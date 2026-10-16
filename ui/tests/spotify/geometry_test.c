@@ -1400,6 +1400,7 @@ static void v8_flows(void) {
     qpoll(&between, &moving, false); scene("V8-step-in-flight");
     CHECK(!strcmp(text(now_title), "Album Track") && !strcmp(text(now_collapse_label), "Album") && !shown(stop_button),
           "v8: the last track stays during the step and no Stop appears (title '%s', source '%s')", text(now_title), text(now_collapse_label));
+    CHECK(!shown(now_ring) && !shown(now_time), "v8: no progress while the old title is held");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);

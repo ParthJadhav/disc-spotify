@@ -292,7 +292,7 @@ static void render_playing(bool np) {
     hidden(prev_button,!queue);hidden(next_button,!queue);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
     hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
-    render_progress(failed);
+    render_progress(failed||hold);   /* no new track's length under the held old title */
     render_settings(failed);
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;
