@@ -968,6 +968,12 @@ fn pure_checks()->Result<usize> {
 }
 fn main(){
     std::panic::set_hook(Box::new(|_|{}));
+    // Isolated D-Bus publisher child: no DSCP pipes, activation or PCM work.
+    let args:Vec<_>=std::env::args_os().collect();
+    if args.len()==3 && args[1]=="--dacp-publish" {
+        let port=args[2].to_str().and_then(|s|s.parse::<u16>().ok()).filter(|p|*p!=0);
+        std::process::exit(if port.is_some_and(|p|dacp::publish(p).is_ok()){0}else{1});
+    }
     let mut state=Runtime::default();
     let result=catch_unwind(AssertUnwindSafe(||->Result<()>{
         let args:Vec<_>=std::env::args_os().collect();

@@ -22,8 +22,13 @@ const JSON_MAX: usize = 32768; // Includes LF (native v8).
 const TICK: Duration = Duration::from_millis(10);
 const REQUEST_CAP: Duration = Duration::from_millis(400); // Stock HTTP receive timeout is 500 ms.
 const HEADER_CAP: Duration = Duration::from_millis(100);
-const PUBLISH_BACKOFF: Duration = Duration::from_millis(250);
-const PUBLISH_RESTARTS: u8 = 3;
+const PIN_CAP: Duration = Duration::from_secs(15);
+const PUBLISH_CAP: Duration = Duration::from_secs(30);
+const RETRY_MIN: Duration = Duration::from_millis(250);
+const RETRY_MAX: Duration = Duration::from_secs(2);
+#[path = "dacp_publish.rs"]
+mod publisher;
+pub(crate) use publisher::run as publish;
 
 // Only static labels and numeric status leave this module; never log HTTP,
 // catalog replies, panic payloads, account data or native error strings.
@@ -63,6 +68,14 @@ impl Budget<'_> {
             return Err(refused());
         }
         Ok(())
+    }
+    fn pause(&self, delay: Duration) -> io::Result<()> {
+        let pause = Self {
+            end: self.end.min(Instant::now() + delay),
+            stop: self.stop,
+        };
+        let _ = pause.wait(-1, 0);
+        self.check()
     }
     fn wait(&self, fd: RawFd, events: libc::c_short) -> io::Result<()> {
         loop {
@@ -135,15 +148,6 @@ fn parse_http(bytes: &[u8]) -> Result<Key, u16> {
         .strip_prefix("GET ")
         .and_then(|s| s.strip_suffix(" HTTP/1.1"))
         .ok_or(400u16)?;
-    let key = match path {
-        "/ctrl-int/1/playpause" => Key::Toggle,
-        "/ctrl-int/1/pause" => Key::Pause,
-        "/ctrl-int/1/play" => Key::Play,
-        "/ctrl-int/1/nextitem" => Key::Next,
-        "/ctrl-int/1/previtem" => Key::Previous,
-        "/ctrl-int/1/stop" => Key::Stop,
-        _ => return Err(404),
-    };
     let mut names = Vec::new();
     let mut token = false;
     let mut host = false;
@@ -185,6 +189,15 @@ fn parse_http(bytes: &[u8]) -> Result<Key, u16> {
     if !host {
         return Err(400);
     }
+    let key = match path {
+        "/ctrl-int/1/playpause" => Key::Toggle,
+        "/ctrl-int/1/pause" => Key::Pause,
+        "/ctrl-int/1/play" => Key::Play,
+        "/ctrl-int/1/nextitem" => Key::Next,
+        "/ctrl-int/1/previtem" => Key::Previous,
+        "/ctrl-int/1/stop" => Key::Stop,
+        _ => return Err(404),
+    };
     Ok(key)
 }
 fn read_http(stream: &mut TcpStream, budget: &Budget<'_>) -> io::Result<Vec<u8>> {
@@ -405,23 +418,55 @@ impl Catalog {
             instance: String::new(),
             generation: 0,
         };
-        this.instance = this.info(budget)?;
-        let state = this.status(budget)?;
-        // START can precede Playing acknowledgement. Native allocates generation
-        // before loading/starting the sink. Loading can outlast load_pending;
-        // accept it only at pin time, never for command admission.
-        if state.playback.generation == 0
-            || state.playback.failed
-            || !(state.playback.load_pending
-                || matches!(
-                    state.playback.phase.as_str(),
-                    "loading" | "playing" | "paused"
-                ))
-        {
-            return Err(refused());
+        let mut backoff = RETRY_MIN;
+        let mut last = None;
+        loop {
+            budget.check()?;
+            let attempt = Budget {
+                end: budget.end.min(Instant::now() + REQUEST_CAP),
+                stop: budget.stop,
+            };
+            let result = (|| {
+                let instance = this.info(&attempt)?;
+                if this.instance.is_empty() {
+                    this.instance = instance;
+                } else if this.instance != instance {
+                    return Err(refused());
+                }
+                let state = this.status(&attempt)?;
+                // A new START can observe any old/transition phase. Wait for
+                // native's settled generation; never admit keys while loading.
+                let ready = map(Key::Play, &state, state.playback.generation).is_ok();
+                pin_diagnostic(if ready { "ready" } else { "waiting" }, &state);
+                if ready {
+                    this.generation = state.playback.generation;
+                }
+                last = Some(state);
+                Ok(ready)
+            })();
+            match result {
+                Ok(true) => return Ok(this),
+                Ok(false) => (),
+                Err(error) => {
+                    diagnostic(
+                        "pin",
+                        if error.kind() == io::ErrorKind::InvalidData {
+                            "invalid_json"
+                        } else {
+                            "unavailable"
+                        },
+                        error.raw_os_error().unwrap_or(0),
+                    );
+                }
+            }
+            if let Err(error) = budget.pause(backoff) {
+                if let Some(state) = &last {
+                    pin_diagnostic("refused", state);
+                }
+                return Err(error);
+            }
+            backoff = (backoff * 2).min(RETRY_MAX);
         }
-        this.generation = state.playback.generation;
-        Ok(this)
     }
     fn forward(&self, key: Key, budget: &Budget<'_>) -> io::Result<()> {
         if self.info(budget)? != self.instance {
@@ -456,6 +501,26 @@ impl Catalog {
         Ok(()) // Admission/no-op only, not playback completion.
     }
 }
+fn pin_diagnostic(result: &str, state: &State) {
+    // Whitelist native strings before logging. Never emit an arbitrary reply.
+    let phase = match state.playback.phase.as_str() {
+        "idle" | "loading" | "playing" | "paused" | "stopping" | "stopped" | "ended" | "failed"
+        | "closing" | "closed" => state.playback.phase.as_str(),
+        _ => "unknown",
+    };
+    let _ = writeln!(
+        io::stderr().lock(),
+        "{}",
+        serde_json::json!({
+            "event":"disc_dacp_v1", "phase":"pin", "result":result, "code":0,
+            "playback_phase":phase, "generation":state.playback.generation,
+            "busy":state.busy, "load_queued":state.load_queued,
+            "failed":state.playback.failed, "load_pending":state.playback.load_pending,
+            "control_pending":state.playback.control_pending
+        })
+    );
+}
+
 fn map(key: Key, state: &State, generation: u64) -> io::Result<Option<&'static str>> {
     let p = &state.playback;
     if generation == 0
@@ -496,15 +561,15 @@ fn map(key: Key, state: &State, generation: u64) -> io::Result<Option<&'static s
 
 // Keep the D-Bus client in the foreground: closing/killing it withdraws the group.
 // Linux PDEATHSIG also closes it on helper SIGKILL/abort, including worker death.
-struct Publication(Child);
+struct Publication(Child, bool);
 impl Publication {
     fn start(executable: &Path, port: u16) -> io::Result<Self> {
         let mut command = Command::new(executable);
         command
-            .args(["-s", SERVICE, "_dacp._tcp", &port.to_string()])
+            .args(["--dacp-publish", &port.to_string()])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
         let parent = unsafe { libc::getpid() };
         unsafe {
             command.pre_exec(move || {
@@ -517,7 +582,24 @@ impl Publication {
                 Ok(())
             });
         }
-        Ok(Self(command.spawn()?))
+        let mut child = Self(command.spawn()?, false);
+        let fd = child.0.stdout.as_mut().ok_or_else(refused)?.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(refused());
+        }
+        Ok(child)
+    }
+    fn ready(&mut self) -> bool {
+        if !self.1 {
+            let mut byte = [0];
+            self.1 = self
+                .0
+                .stdout
+                .as_mut()
+                .is_some_and(|s| s.read(&mut byte).ok() == Some(1) && byte[0] == b'R');
+        }
+        self.1
     }
     fn running(&mut self) -> bool {
         matches!(self.0.try_wait(), Ok(None))
@@ -546,7 +628,7 @@ pub(crate) struct Server {
 }
 impl Server {
     pub(crate) fn start(path: PathBuf, pid: libc::pid_t, uid: libc::uid_t) -> io::Result<Self> {
-        let result = Self::start_with(path, pid, uid, PathBuf::from("/usr/bin/avahi-publish"));
+        let result = Self::start_with(path, pid, uid, std::env::current_exe()?);
         if let Err(error) = &result {
             diagnostic("worker", "start_failed", error.raw_os_error().unwrap_or(0));
         }
@@ -568,25 +650,15 @@ impl Server {
             let _ = guarded("worker", || {
                 let stop = &*worker_stop;
                 let setup = Budget {
-                    end: Instant::now() + REQUEST_CAP,
+                    end: Instant::now() + PIN_CAP,
                     stop,
                 };
                 let catalog = match Catalog::pin(path, pid, uid, &setup) {
                     Ok(catalog) => catalog,
-                    Err(error) => {
-                        diagnostic(
-                            "pin",
-                            if error.kind() == io::ErrorKind::InvalidData {
-                                "invalid_json"
-                            } else {
-                                "refused"
-                            },
-                            error.raw_os_error().unwrap_or(0),
-                        );
-                        return;
-                    }
+                    // pin emits the last observed status on refusal; avoid a
+                    // second, context-free refusal hiding that diagnostic.
+                    Err(_) => return,
                 };
-                diagnostic("pin", "ready", 0);
                 if setup.check().is_err() {
                     return;
                 }
@@ -595,7 +667,8 @@ impl Server {
                     return;
                 };
                 let mut publication: Option<Publication> = None;
-                let mut attempts = 0;
+                let mut recovery_end = Some(Instant::now() + PUBLISH_CAP);
+                let mut backoff = RETRY_MIN;
                 let mut next_publish = Instant::now();
                 while !stop.load(Ordering::Acquire) && !crate::CANCEL.load(Ordering::Acquire) {
                     if let Some(child) = &mut publication {
@@ -617,15 +690,20 @@ impl Server {
                         };
                         if exited {
                             publication = None;
-                            next_publish = Instant::now() + PUBLISH_BACKOFF;
+                            recovery_end.get_or_insert(Instant::now() + PUBLISH_CAP);
+                            next_publish = Instant::now() + backoff;
+                            backoff = (backoff * 2).min(RETRY_MAX);
                         }
                     }
+                    if publication.as_mut().is_some_and(Publication::ready) {
+                        recovery_end = None;
+                        backoff = RETRY_MIN;
+                    }
+                    if recovery_end.is_some_and(|end| Instant::now() >= end) {
+                        diagnostic("publish", "exhausted", 0);
+                        return;
+                    }
                     if publication.is_none() && Instant::now() >= next_publish {
-                        if attempts > PUBLISH_RESTARTS {
-                            diagnostic("publish", "exhausted", 0);
-                            return;
-                        }
-                        attempts += 1;
                         match Publication::start(&publisher, address.port()) {
                             Ok(child) => {
                                 publication = Some(child);
@@ -637,7 +715,8 @@ impl Server {
                                     "spawn_failed",
                                     error.raw_os_error().unwrap_or(0),
                                 );
-                                next_publish = Instant::now() + PUBLISH_BACKOFF;
+                                next_publish = Instant::now() + backoff;
+                                backoff = (backoff * 2).min(RETRY_MAX);
                             }
                         }
                     }

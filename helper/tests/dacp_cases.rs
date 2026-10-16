@@ -24,7 +24,7 @@ impl Scratch {
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho $$ > '{}'\necho spawn >> '{}'\n{}exec sleep 60\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho $$ > '{}'\necho spawn >> '{}'\n{}printf R\nexec sleep 60\n",
                 self.path("args").display(),
                 self.path("publisher-pid").display(),
                 self.path("attempts").display(),
@@ -39,7 +39,7 @@ impl Scratch {
         wait_for(|| {
             fs::read_to_string(self.path("args"))
                 .ok()
-                .and_then(|s| s.lines().nth(3)?.parse().ok())
+                .and_then(|s| s.lines().nth(1)?.parse().ok())
         })
     }
 }
@@ -154,6 +154,10 @@ fn parser_accepts_only_bounded_authenticated_transport_requests() {
     ] {
         assert_eq!(parse_http(request(path).as_bytes()), Err(404));
     }
+    assert_eq!(
+        parse_http(request("unknown").replace(ACTIVE_REMOTE, "0").as_bytes()),
+        Err(403)
+    );
     assert_eq!(pure_checks().unwrap(), 4);
 }
 #[test]
@@ -283,7 +287,7 @@ impl FakeCatalog {
                     }
                     "pause" | "resume" | "next" | "previous" => {
                         assert_eq!(request.as_object().unwrap().len(), 4);
-                        assert_eq!(request["generation"], 42); // Never helper-local seed (1) or catalog generation (999).
+                        assert_eq!(request["generation"], model.generation); // Never helper-local seed (1) or catalog generation (999).
                         assert_eq!(request["instance_id"], model.instance);
                         if let Some(stop) = &model.cancel_on_mutation {
                             stop.store(true, Ordering::Release);
@@ -362,7 +366,7 @@ fn loopback_http_catalog_integration_and_no_blind_retry() {
     let port = dir.port();
     assert_eq!(
         fs::read_to_string(dir.path("args")).unwrap(),
-        format!("-s\n{SERVICE}\n_dacp._tcp\n{port}\n")
+        format!("--dacp-publish\n{port}\n")
     );
     for key in ["playpause", "pause", "stop", "nextitem", "previtem", "play"] {
         assert!(
@@ -385,6 +389,9 @@ fn loopback_http_catalog_integration_and_no_blind_retry() {
         http(port, &request("nextitem").replace(ACTIVE_REMOTE, "0")).starts_with("HTTP/1.1 403")
     );
     assert!(http(port, &request("volumeup")).starts_with("HTTP/1.1 404"));
+    assert!(
+        http(port, &request("volumeup").replace(ACTIVE_REMOTE, "0")).starts_with("HTTP/1.1 403")
+    );
     assert_eq!(fake.model.lock().unwrap().requests.len(), count);
     fake.model.lock().unwrap().generation = 43;
     assert!(http(port, &request("nextitem")).starts_with("HTTP/1.1 409"));
@@ -448,8 +455,8 @@ fn unix_peer_identity_and_native_generation_are_pinned() {
     let dir = Scratch::new();
     let fake = FakeCatalog::start(&dir);
     let stop = AtomicBool::new(false);
-    let budget = Budget {
-        end: Instant::now() + Duration::from_secs(2),
+    let budget = || Budget {
+        end: Instant::now() + Duration::from_millis(150),
         stop: &stop,
     };
     let pinned = fake.pin();
@@ -459,7 +466,7 @@ fn unix_peer_identity_and_native_generation_are_pinned() {
             fake.path.clone(),
             unsafe { libc::getpid() } + 1,
             unsafe { libc::geteuid() },
-            &budget
+            &budget()
         )
         .is_err()
     );
@@ -468,14 +475,14 @@ fn unix_peer_identity_and_native_generation_are_pinned() {
             fake.path.clone(),
             unsafe { libc::getpid() },
             unsafe { libc::geteuid() } + 1,
-            &budget
+            &budget()
         )
         .is_err()
     );
     fake.model.lock().unwrap().generation = u64::MAX;
     let max = fake.pin();
     assert_eq!(max.generation, u64::MAX);
-    assert!(pinned.forward(Key::Next, &budget).is_err());
+    assert!(pinned.forward(Key::Next, &budget()).is_err());
     assert!(fake.mutations().is_empty());
     fake.model.lock().unwrap().generation = 0;
     assert!(
@@ -483,7 +490,7 @@ fn unix_peer_identity_and_native_generation_are_pinned() {
             fake.path.clone(),
             unsafe { libc::getpid() },
             unsafe { libc::geteuid() },
-            &budget
+            &budget()
         )
         .is_err()
     );
@@ -614,13 +621,17 @@ fn catalog_reply_size_framing_json_and_timeout_bounds() {
     assert!(start.elapsed() < Duration::from_millis(300));
 }
 #[test]
-fn publication_restart_exhaustion_and_dead_catalog_close_the_listener() {
+fn daemon_absence_outlasts_old_retry_limit_and_recovers_on_same_port() {
     let dir = Scratch::new();
     let fake = FakeCatalog::start(&dir);
     let publisher = dir.publisher(false);
-    let script = fs::read_to_string(&publisher)
-        .unwrap()
-        .replace("exec sleep 60", "exit 7");
+    let script = fs::read_to_string(&publisher).unwrap().replace(
+        "printf R",
+        &format!(
+            "if [ ! -e '{}' ]; then exit 1; fi\nprintf R",
+            dir.path("daemon-up").display()
+        ),
+    );
     fs::write(&publisher, script).unwrap();
     let server = Server::start_with(
         fake.path.clone(),
@@ -630,17 +641,56 @@ fn publication_restart_exhaustion_and_dead_catalog_close_the_listener() {
     )
     .unwrap();
     let port = dir.port();
-    wait_for(|| server.thread.as_ref().unwrap().is_finished().then_some(()));
-    assert_eq!(
-        fs::read_to_string(dir.path("attempts"))
-            .unwrap()
-            .lines()
-            .count(),
-        4
-    );
+    thread::sleep(Duration::from_millis(2200)); // Old implementation already exhausted.
+    assert!(!server.thread.as_ref().unwrap().is_finished());
+    assert!(http(port, &request("play")).starts_with("HTTP/1.1 204"));
+    fs::write(dir.path("daemon-up"), "").unwrap();
+    let end = Instant::now() + Duration::from_secs(3);
+    loop {
+        if fs::read_to_string(dir.path("publisher-pid"))
+            .ok()
+            .and_then(|p| p.trim().parse::<i32>().ok())
+            .is_some_and(|p| unsafe { libc::kill(p, 0) } == 0)
+        {
+            break;
+        }
+        assert!(Instant::now() < end);
+        thread::sleep(TICK);
+    }
+    assert_eq!(dir.port(), port);
+    assert!(http(port, &request("nextitem")).starts_with("HTTP/1.1 204"));
+    drop(server);
+}
+
+#[test]
+fn publication_recovery_is_bounded_and_cancellable() {
+    let dir = Scratch::new();
+    let fake = FakeCatalog::start(&dir);
+    let publisher = dir.publisher(false);
+    let script = fs::read_to_string(&publisher)
+        .unwrap()
+        .replace("printf R\nexec sleep 60", "exit 7");
+    fs::write(&publisher, script).unwrap();
+    let server = Server::start_with(
+        fake.path.clone(),
+        unsafe { libc::getpid() },
+        unsafe { libc::geteuid() },
+        publisher,
+    )
+    .unwrap();
+    let port = dir.port();
+    let end = Instant::now() + PUBLISH_CAP + Duration::from_secs(2);
+    while !server.thread.as_ref().unwrap().is_finished() {
+        assert!(Instant::now() < end);
+        thread::sleep(Duration::from_millis(50));
+    }
+    let attempts = fs::read_to_string(dir.path("attempts"))
+        .unwrap()
+        .lines()
+        .count();
+    assert!((10..=20).contains(&attempts));
     assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
     drop(server);
-    fs::remove_file(dir.path("args")).unwrap();
     let server = Server::start_with(
         dir.path("absent.sock"),
         unsafe { libc::getpid() },
@@ -648,9 +698,10 @@ fn publication_restart_exhaustion_and_dead_catalog_close_the_listener() {
         dir.publisher(false),
     )
     .unwrap();
-    wait_for(|| server.thread.as_ref().unwrap().is_finished().then_some(()));
-    assert!(!dir.path("args").exists());
+    thread::sleep(Duration::from_millis(50));
+    let start = Instant::now();
     drop(server);
+    assert!(start.elapsed() < Duration::from_millis(300));
 }
 
 #[test]
@@ -711,26 +762,90 @@ fn real_shaped_v8_replies_and_exact_busybox_wget_request() {
     assert!(serde_json::from_value::<StatusReply>(reply).is_ok());
 }
 #[test]
-fn loading_without_load_pending_pins_before_playing() {
+fn start_waits_through_transitions_and_new_session_repins() {
     let dir = Scratch::new();
     let fake = FakeCatalog::start(&dir);
-    fake.model.lock().unwrap().phase = "loading".into();
+    fake.model.lock().unwrap().phase = "stopping".into();
+    let publisher = dir.publisher(false);
     let server = Server::start_with(
         fake.path.clone(),
         unsafe { libc::getpid() },
         unsafe { libc::geteuid() },
-        dir.publisher(false),
+        publisher.clone(),
     )
     .unwrap();
-    let port = dir.port(); // Publication exists even before Playing acknowledgement.
-    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 409"));
-    assert!(fake.mutations().is_empty());
-    fake.model.lock().unwrap().phase = "playing".into();
-    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 204"));
-    fake.model.lock().unwrap().generation = 43;
-    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 409"));
-    assert_eq!(fake.mutations(), ["next"]); // Never repins after loading.
+    // Each pre-playing/transition state is observed without killing this START.
+    for phase in ["stopping", "stopped", "idle", "ended", "loading"] {
+        fake.model.lock().unwrap().phase = phase.into();
+        let before = fake.model.lock().unwrap().requests.len();
+        wait_for(|| (fake.model.lock().unwrap().requests.len() > before + 1).then_some(()));
+        assert!(!dir.path("args").exists());
+    }
+    {
+        let mut m = fake.model.lock().unwrap();
+        m.generation = 43;
+        m.phase = "playing".into();
+        m.busy = true;
+    }
+    thread::sleep(Duration::from_millis(100));
+    assert!(!dir.path("args").exists());
+    fake.model.lock().unwrap().busy = false;
+    let port = dir.port();
+    assert!(http(port, &request("nextitem")).starts_with("HTTP/1.1 204"));
+    fake.model.lock().unwrap().generation = 44;
+    assert!(http(port, &request("nextitem")).starts_with("HTTP/1.1 409"));
     drop(server);
+    fs::remove_file(dir.path("args")).unwrap();
+    fake.model.lock().unwrap().phase = "paused".into();
+    let next = Server::start_with(
+        fake.path.clone(),
+        unsafe { libc::getpid() },
+        unsafe { libc::geteuid() },
+        publisher,
+    )
+    .unwrap();
+    let port = dir.port();
+    assert!(http(port, &request("play")).starts_with("HTTP/1.1 204"));
+    assert_eq!(fake.mutations(), ["next", "resume"]);
+    drop(next);
+}
+
+#[test]
+fn pin_timeout_and_cancellation_preserve_generation_fence() {
+    let dir = Scratch::new();
+    let fake = FakeCatalog::start(&dir);
+    fake.model.lock().unwrap().phase = "loading".into();
+    let stop = AtomicBool::new(false);
+    let start = Instant::now();
+    assert!(
+        Catalog::pin(
+            fake.path.clone(),
+            unsafe { libc::getpid() },
+            unsafe { libc::geteuid() },
+            &Budget {
+                end: start + Duration::from_millis(150),
+                stop: &stop
+            }
+        )
+        .is_err()
+    );
+    assert!(start.elapsed() < Duration::from_millis(400));
+    assert!(fake.mutations().is_empty());
+    stop.store(true, Ordering::Release);
+    let start = Instant::now();
+    assert!(
+        Catalog::pin(
+            fake.path.clone(),
+            unsafe { libc::getpid() },
+            unsafe { libc::geteuid() },
+            &Budget {
+                end: start + PIN_CAP,
+                stop: &stop
+            }
+        )
+        .is_err()
+    );
+    assert!(start.elapsed() < Duration::from_millis(50));
 }
 
 #[test]
@@ -745,12 +860,21 @@ fn publication_restart_keeps_listener_port_and_pinned_generation() {
     )
     .unwrap();
     let port = dir.port();
-    wait_for(|| dir.path("publisher-pid").exists().then_some(()));
-    let pid: i32 = fs::read_to_string(dir.path("publisher-pid"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid: i32 = wait_for(|| {
+        // The shell can create/truncate the PID file before writing it, and
+        // must record this first spawn before the test kills it.
+        let pid = fs::read_to_string(dir.path("publisher-pid"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        (fs::read_to_string(dir.path("attempts"))
+            .ok()?
+            .lines()
+            .count()
+            == 1)
+            .then_some(pid)
+    });
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     wait_for(|| {
         (fs::read_to_string(dir.path("attempts"))
@@ -797,4 +921,58 @@ fn panic_diagnostics_are_json_bounded_and_do_not_expose_payload() {
             json!({"event":"disc_dacp_v1", "phase":phase, "result":"panic", "code":0})
         );
     }
+}
+
+#[test]
+fn pin_diagnostic_helper() {
+    if std::env::var_os("DISC_DACP_PIN_LOG_FIXTURE").is_some() {
+        pin_diagnostic("refused", &state("private untrusted phase", 73));
+    }
+}
+
+#[test]
+fn pin_refusal_diagnostic_has_generation_and_whitelisted_phase() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "dacp::tests::pin_diagnostic_helper"])
+        .env("DISC_DACP_PIN_LOG_FIXTURE", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("private"));
+    assert!(stderr.len() < 400);
+    let value: Value = serde_json::from_str(stderr.trim()).unwrap();
+    assert_eq!(value["phase"], "pin");
+    assert_eq!(value["result"], "refused");
+    assert_eq!(value["playback_phase"], "unknown");
+    assert_eq!(value["generation"], 73);
+    for field in [
+        "busy",
+        "load_queued",
+        "load_pending",
+        "control_pending",
+        "failed",
+    ] {
+        assert_eq!(value[field], false);
+    }
+}
+
+#[test]
+fn live_publisher_without_readiness_is_not_established_and_cancels() {
+    let dir = Scratch::new();
+    let script = dir.publisher(false);
+    fs::write(
+        &script,
+        fs::read_to_string(&script)
+            .unwrap()
+            .replace("printf R", ":"),
+    )
+    .unwrap();
+    let mut child = Publication::start(&script, 12345).unwrap();
+    assert_eq!(dir.port(), 12345);
+    assert!(child.running());
+    assert!(!child.ready());
+    let start = Instant::now();
+    drop(child);
+    assert!(start.elapsed() < Duration::from_millis(300));
 }

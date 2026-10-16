@@ -10,6 +10,7 @@ path = "src/mips_entry.rs"
 test = false
 
 [dependencies]
+dbus = { version = "=0.9.9", features = ["vendored"] }
 libc = "=0.2.190"
 openssl = { version = "=0.10.81", features = ["vendored"] }
 serde = { version = "=1.0.229", features = ["derive"] }
