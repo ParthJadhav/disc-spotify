@@ -27,7 +27,7 @@ impl Default for Settings {
         let state_dir = PathBuf::from("/usr/data/disc-spotify");
         Self {
             vault_dir: state_dir.join("vault"),
-            scratch_dir: state_dir.join("scratch"),
+            scratch_dir: "/run/disc-spotify/scratch".into(),
             catalog_socket: state_dir.join("catalog.sock"),
             audio_socket: state_dir.join("audio.sock"),
             state_dir,
@@ -128,11 +128,7 @@ impl Settings {
         let _ = librespot_audio::scratch::ScratchSpace::open(
             &self.scratch_dir,
             &self.vault_dir,
-            librespot_audio::scratch::ScratchLimits {
-                max_file_bytes: 32 * 1024 * 1024,
-                max_total_bytes: 64 * 1024 * 1024,
-                min_free_bytes: 32 * 1024 * 1024,
-            },
+            librespot_audio::scratch::RAM_LIMITS,
         )
         .map_err(|_| Failure::new("scratch", 9))?;
         Ok(())
@@ -190,7 +186,6 @@ impl Settings {
             }
         }
         if self.vault_dir.parent() != Some(self.state_dir.as_path())
-            || self.scratch_dir.parent() != Some(self.state_dir.as_path())
             || self.catalog_socket.parent() != Some(self.state_dir.as_path())
             || self.audio_socket.parent() != Some(self.state_dir.as_path())
         {
@@ -338,19 +333,22 @@ pub(crate) fn prepare_scratch() -> Result<()> {
     let scratch = librespot_audio::scratch::ScratchSpace::open(
         &value.scratch_dir,
         &value.vault_dir,
-        librespot_audio::scratch::ScratchLimits {
-            max_file_bytes: 32 * 1024 * 1024,
-            max_total_bytes: 64 * 1024 * 1024,
-            min_free_bytes: 32 * 1024 * 1024,
-        },
+        librespot_audio::scratch::RAM_LIMITS,
     )
     .map_err(|_| Failure::new("scratch", 9))?;
+    scratch.cleanup_stale().map_err(|_| Failure::new("scratch", 9))?;
     librespot_audio::scratch::configure(scratch).map_err(|_| Failure::new("scratch", 9))
 }
 
 // Appended to service_config.rs by prepare.py; no separate runtime or supervisor.
 pub(crate) fn own_runtime() -> Result<std::fs::File> {
-    runtime_ownership::acquire(settings().ok_or_else(|| bad(3))?)
+    let value = settings().ok_or_else(|| bad(3))?;
+    let owner = runtime_ownership::acquire(value)?;
+    let scratch = librespot_audio::scratch::ScratchSpace::open(
+        &value.scratch_dir, &value.vault_dir, librespot_audio::scratch::RAM_LIMITS,
+    ).map_err(|_| Failure::new("scratch", 9))?;
+    scratch.cleanup_stale().map_err(|_| Failure::new("scratch", 9))?;
+    Ok(owner)
 }
 
 mod runtime_ownership {
@@ -490,6 +488,22 @@ mod runtime_ownership {
                 std::mem::size_of_val(&address) as libc::socklen_t) }, 0);
             fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
             fd
+        }
+
+        #[test]
+        fn scratch_may_live_outside_state_but_must_be_tmpfs() {
+            let mut f = Fixture::new();
+            // The test runner's state fixture is disk-backed: no NAND fallback.
+            assert!(f.0.validate_storage().is_err());
+            let ram = PathBuf::from(format!("/dev/shm/disc-config-{}-{}",
+                std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            fs::DirBuilder::new().mode(0o700).create(&ram).unwrap();
+            f.0.scratch_dir = ram.clone();
+            assert!(f.0.validate().is_ok());
+            assert!(f.0.validate_storage().is_ok());
+            fs::set_permissions(&ram, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(f.0.validate().is_err());
+            fs::remove_dir(&ram).unwrap();
         }
 
         #[test]

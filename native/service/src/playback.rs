@@ -305,13 +305,10 @@ pub(super) fn prepare_scratch() -> Result<()> {
     let scratch = librespot_audio::scratch::ScratchSpace::open(
         Path::new("/scratch"),
         Path::new("/private"),
-        librespot_audio::scratch::ScratchLimits {
-            max_file_bytes: 32 * 1024 * 1024,
-            max_total_bytes: 64 * 1024 * 1024,
-            min_free_bytes: 32 * 1024 * 1024,
-        },
+        librespot_audio::scratch::RAM_LIMITS,
     )
     .map_err(|_| Failure::new("scratch", 9))?;
+    scratch.cleanup_stale().map_err(|_| Failure::new("scratch", 9))?;
     librespot_audio::scratch::configure(scratch).map_err(|_| Failure::new("scratch", 9))?;
     Ok(())
 }

@@ -25,10 +25,10 @@ if pathlib.Path(sys.argv[0]).name=='ssd':
   assert os.environ['DISC_SPOTIFY_ART']=='1' and os.environ['DISC_SPOTIFY_QUEUE']=='1'
   assert 'DISC_PLAYBACK_DIAGNOSTIC' not in os.environ
   print('public startup event',flush=True)
-  assert args==['-S','-m','-u',str(os.geteuid()),'-x',daemon,'-p',str(r/'run/native.pid'),'--','--resident-service','--manage-audio-helper','--audio-helper','/opt/diskos/bin/disc-audio']
+  assert args==['-S','-m','-u',str(os.geteuid()),'-x',daemon,'-p',str(r/'run/native.pid'),'--','--resident-service','--scratch-dir',str(r/'run/scratch'),'--manage-audio-helper','--audio-helper','/opt/diskos/bin/disc-audio']
   p=proc/'48001';p.mkdir();(p/'exe').symlink_to(r/'native')
   (p/'stat').write_text('48001 (disc-resident-s) '+' '.join(['S']+['0']*18+['12345']+['0']*5)+'\n')
-  (p/'cmdline').write_bytes(daemon.encode()+b'\0--resident-service\0--manage-audio-helper\0--audio-helper\0/opt/diskos/bin/disc-audio\0')
+  (p/'cmdline').write_bytes(daemon.encode()+b'\0--resident-service\0--scratch-dir\0'+str(r/'run/scratch').encode()+b'\0--manage-audio-helper\0--audio-helper\0/opt/diskos/bin/disc-audio\0')
   pidfile.write_text('48001\n');pidfile.chmod(0o600);sys.exit(0)
  assert args==['-K','-s','TERM','-u',str(os.geteuid()),'-x',daemon,'-p',str(r/'run/native.pid')]
  p=proc/pidfile.read_text().strip()
@@ -139,7 +139,8 @@ class InitHook(unittest.TestCase):
             self.assertFalse((root/'run/native.pid').exists());call('stop',0,'ALREADY_STOPPED')
             self.assertFalse((root/'run/control.lock').exists())
             self.assertTrue((root/'userdata/disc-spotify/vault').is_dir())
-            self.assertTrue((root/'userdata/disc-spotify/scratch').is_dir())
+            self.assertFalse((root/'userdata/disc-spotify/scratch').exists())
+            self.assertEqual((root/'run/scratch').stat().st_mode&0o777,0o700)
 
             # Absent view: mount exposes the existing stock queues, then startup proceeds.
             for name in ('ui','player'):(root/'queues'/name).unlink()

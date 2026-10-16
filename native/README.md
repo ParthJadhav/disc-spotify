@@ -30,8 +30,9 @@ catalog generations, artwork, playback and queue tickets. Librespot decodes to
 PCM. An owned `disc-audio` child sends PCM to the stock receiver; it does not open
 the DAC itself. The default service does not automatically enable the helper.
 
-The firmware launcher must prepare three owned `0700` directories before use:
-`/usr/data/disc-spotify`, its `vault` child and its `scratch` child. Paths must be
+The firmware launcher must prepare owned `0700` directories before use:
+`/usr/data/disc-spotify`, its `vault` child, `/run/disc-spotify` and
+`/run/disc-spotify/scratch` (tmpfs). Paths must be
 absolute, distinct, without symlinks. Example launcher command:
 
 ```sh
@@ -113,8 +114,42 @@ The payload binds client ID, device ID, native username and reusable credentials
 Copying the whole volume includes the decryption key; this is not hardware-backed
 storage. Never commit or publish either file.
 
-Audio scratch is separate from the vault, with 32 MiB per-file / 64 MiB total
-bounds and a 32 MiB free-space floor. TLS uses the pinned Mozilla CA bundle via
+Audio scratch defaults to `/run/disc-spotify/scratch`. `--scratch-dir` may
+select another private, service-owned tmpfs directory; disk/NAND, ramfs and
+pseudo filesystems are refused. There is no NAND fallback: low memory rejects
+the track instead of wearing flash or consuming update space. Existing old
+`/usr/data/disc-spotify/scratch` directories are unused and are not traversed.
+
+The limits are 32 MiB per file, 48 MiB total live reservations and a 20 MiB
+`MemAvailable` reserve. The reserve leaves roughly one third of the observed
+56 MiB available during playback for stock/UI/helper bursts and kernel work;
+it is an engineering margin, not a measured peak guarantee. A 20-minute
+160 kbps track is about 24,000,000 bytes (22.9 MiB), leaving room for Ogg
+overhead under the per-file limit and passing admission at 56 MiB available.
+Each admission requires both tmpfs `statvfs` available bytes >= total live
+reservations including the new file, and `/proc/meminfo` `MemAvailable` minus
+that total >= 20 MiB. Missing/malformed memory data fails closed. No separate
+32 MiB disk floor applies.
+
+The current service sets `gapless: false` and does not issue `Player::preload`
+commands. For any future preload caller, the same shared budget applies.
+Because files are sparse until downloaded, admission conservatively charges
+**all** existing reservations again, even pages already reflected in memory
+and tmpfs usage. Preload/gapless may therefore be refused until the current
+spool is released: two 24 MiB spools need at least 68 MiB `MemAvailable` and
+48 MiB tmpfs free at admission, while two smaller spools can coexist. The
+48 MiB total ceiling also applies when more RAM is free. Admission cannot
+prevent unrelated processes consuming RAM after the check; no swap is assumed.
+
+The pinned directory, no-follow checks, O_EXCL creation, unlink-before-size
+allocation and bounded reads/writes remain. An exclusive directory lock
+prevents two services sharing it. Startup (after runtime ownership) removes
+only service-owned regular `disc-audio-*` stale files through the pinned
+directory, without following links or recursing; live spools are already
+unlinked and reclaimed by the kernel on exit. Unexpected matching links or
+nodes fail closed. `--check-service-config` does not clean files.
+
+TLS uses the pinned Mozilla CA bundle via
 `disc-trust`; there is no production root-file override.
 
 This import and its tests establish source/build and host fixture evidence.

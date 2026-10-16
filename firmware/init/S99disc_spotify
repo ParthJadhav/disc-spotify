@@ -107,7 +107,7 @@ snapshot() {
     [ "$PROC/$PID/exe" -ef "$DAEMON" ] || return 1
     inode "$PROC/$PID/exe" || return 1
     argv=$("$BB" tr '\000' '\n' < "$PROC/$PID/cmdline") || return 1
-    [ "$argv" = "$(printf '%s\n' "$DAEMON" --resident-service --manage-audio-helper --audio-helper "$HELPER")" ] || return 1
+    [ "$argv" = "$(printf '%s\n' "$DAEMON" --resident-service --scratch-dir "$RUN/scratch" --manage-audio-helper --audio-helper "$HELPER")" ] || return 1
     SNAPSHOT="$PID $STARTTIME $INODE"
 }
 owned() {
@@ -197,7 +197,7 @@ fi
 [ -f "$DAEMON" ] && [ ! -L "$DAEMON" ] && [ -x "$DAEMON" ] || fail EXECUTABLE_REFUSED
 metadata "$DAEMON" && [ "$META_UID" = "$ROOT_UID" ] || fail EXECUTABLE_REFUSED
 [ ! -L /usr/data ] && [ -d /usr/data ] || fail USERDATA_REFUSED
-private_dir "$DATA" && private_dir "$DATA/vault" && private_dir "$DATA/scratch" || fail STORAGE_REFUSED
+private_dir "$DATA" && private_dir "$DATA/vault" && private_dir "$RUN/scratch" || fail STORAGE_REFUSED
 "$SSD" -K -t -u "$ROOT_UID" -x "$DAEMON" >/dev/null 2>&1
 case "$?" in 0) fail UNRECORDED_PROCESS;; 1) ;; *) fail PROCESS_PROBE_FAILED;; esac
 # Stock creates POSIX queues without mounting their filesystem view. Share that
@@ -234,7 +234,7 @@ bounded_log < "$PIPE" &
 # Without -b start-stop-daemon execs the native in this background process;
 # -m records that same PID, and stdout/stderr remain attached to the logger.
 "$SSD" -S -m -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" -- \
-    --resident-service --manage-audio-helper --audio-helper "$HELPER" > "$PIPE" 2>&1 &
+    --resident-service --scratch-dir "$RUN/scratch" --manage-audio-helper --audio-helper "$HELPER" > "$PIPE" 2>&1 &
 
 count=0
 while [ "$count" -lt 5 ]; do

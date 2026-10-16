@@ -14,6 +14,8 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -e CARGO_BUILD_JOBS=2 "$IMAGE" sh -euc '
     cd /source/native
     cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test -- --test-threads=1
+    # Include the service to retain its vendored OpenSSL feature unification.
+    cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test scratch::tests -- --test-threads=1
     cargo test --offline --locked -p disc-trust -- --test-threads=1
     cd /source/helper
     cargo build --offline --locked

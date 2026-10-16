@@ -24,6 +24,15 @@ for p in /proc/[0-9]*; do
   case "$(readlink $p/exe 2>/dev/null)" in */disc-resident-service) old=${p#/proc/}; echo "stopping native pid=$old exe=$(readlink $p/exe)"; kill -TERM $old;; esac
 done
 n=0; while [ -n "${old:-}" ] && [ -d /proc/$old ]; do [ $n -lt 40 ] || { echo stop_timeout; exit 4; }; sleep 0.5; n=$((n+1)); done
+# Private RAM scratch; reject symlinks/non-private existing paths. The native
+# pins this directory and verifies tmpfs before admitting any streamed audio.
+for path in /run/disc-spotify /run/disc-spotify/scratch; do
+  [ ! -L "$path" ] || { echo scratch_refused; exit 4; }
+  [ -e "$path" ] || mkdir -m 700 "$path"
+  [ -d "$path" ] && ls -ldn "$path" | awk -v uid="$(id -u)" '
+    NF==9 && $1=="drwx------" && $3==uid {ok=1} END {exit !ok}
+  ' || { echo scratch_refused; exit 4; }
+done
 # queues the stock boot may not mount
 [ -e /dev/mqueue ] || mkdir -m 755 /dev/mqueue
 awk '$2=="/dev/mqueue"&&$3=="mqueue"{f=1}END{exit !f}' /proc/mounts || mount -t mqueue mqueue /dev/mqueue
@@ -34,7 +43,7 @@ for name in catalog audio; do
 done
 setsid sh -c '
   d=$1; umask 077
-  DISC_PLAYBACK_DIAGNOSTIC=1 DISC_SPOTIFY_ART=1 DISC_SPOTIFY_QUEUE=1 "$d/disc-resident-service" --resident-service --manage-audio-helper --audio-helper "$d/disc-audio" >"$d/native.stdout" 2>"$d/native.stderr" &
+  DISC_PLAYBACK_DIAGNOSTIC=1 DISC_SPOTIFY_ART=1 DISC_SPOTIFY_QUEUE=1 "$d/disc-resident-service" --resident-service --scratch-dir /run/disc-spotify/scratch --manage-audio-helper --audio-helper "$d/disc-audio" >"$d/native.stdout" 2>"$d/native.stderr" &
   echo $! > "$d/native.pid"; wait $!; echo $? > "$d/native.exit"' sh "$d" </dev/null >/dev/null 2>&1 &
 n=0; while [ ! -S /usr/data/disc-spotify/catalog.sock ]; do [ $n -lt 30 ] || { echo no_catalog_socket; tail -5 $d/native.stderr; exit 5; }; sleep 0.5; n=$((n+1)); done
 echo "started native pid=$(cat $d/native.pid) dir=$d"; free | sed -n 2p
