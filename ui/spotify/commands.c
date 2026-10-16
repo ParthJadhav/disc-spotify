@@ -418,7 +418,14 @@ static bool can_seek(void) {
  * presses stay with the screen's gestures (#43) */
 #define RING_BACK_STRIP 64
 #define RING_PULL_STRIP 40
-#define RING_DRAG_MIN 8   /* px a finger travels before a press on the ring is a scrub, so a rim tap never seeks */
+/* px a finger travels ALONG the ring before a press is a scrub: this panel's taps wobble 10-16 px (the tap guard in
+ * theme_kit.c uses 16), and only motion around the circle counts, so a rim tap or resting thumb never seeks */
+#define RING_DRAG_MIN 16
+static bool ring_travelled(lv_point_t from,lv_point_t to) {
+    int64_t rx=from.x-180,ry=from.y-180,dx=to.x-from.x,dy=to.y-from.y;
+    int64_t cross=dx*ry-dy*rx;   /* |cross| / |r| = travel along the tangent at the press point */
+    return cross*cross>=(int64_t)RING_DRAG_MIN*RING_DRAG_MIN*(rx*rx+ry*ry);
+}
 static lv_point_t scrub_from;
 static bool scrub_moved;
 static int32_t scrub_restore;
@@ -442,8 +449,7 @@ static void ring_scrub(lv_event_t *event) {
     if(!scrubbing) return;
     if(indev&&!scrub_moved&&(code==LV_EVENT_PRESSING||code==LV_EVENT_VALUE_CHANGED)) {
         lv_point_t p;lv_indev_get_point(indev,&p);
-        int32_t dx=p.x-scrub_from.x,dy=p.y-scrub_from.y;
-        scrub_moved=dx*dx+dy*dy>=RING_DRAG_MIN*RING_DRAG_MIN;
+        scrub_moved=ring_travelled(scrub_from,p);
     }
     if(!progress_numbers(&at,&length)) { scrubbing=false;render();return; }
     uint64_t target=(uint64_t)lv_arc_get_value(now_ring)*length/1000u;

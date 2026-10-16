@@ -1349,6 +1349,10 @@ static void v8_flows(void) {
       CHECK(on_cover != now_ring && on_title != now_ring && on_rim == now_ring, "v8.3: only the rim band reaches the ring (#43)");
       CHECK(lv_indev_search_obj(screen, &back) != now_ring && lv_indev_search_obj(screen, &back_hi) != now_ring
             && lv_indev_search_obj(screen, &pull) != now_ring, "#43: the back-swipe and pull-down strips never reach the ring"); }
+    /* only travel around the circle makes a scrub: a 12 px radial wobble or a 10 px slip is still a tap */
+    CHECK(!ring_travelled((lv_point_t){ 340, 180 }, (lv_point_t){ 328, 180 }) && !ring_travelled((lv_point_t){ 340, 180 }, (lv_point_t){ 340, 190 })
+          && ring_travelled((lv_point_t){ 340, 180 }, (lv_point_t){ 338, 200 }) && ring_travelled((lv_point_t){ 180, 340 }, (lv_point_t){ 160, 338 }),
+          "#43: the scrub threshold counts 16 px along the ring, not radial wobble");
     /* a tap on the rim (no travel) previews nothing and seeks nothing */
     { int32_t was = lv_arc_get_value(now_ring); lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL); scrub_moved = false;
       lv_arc_set_value(now_ring, 750); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
