@@ -5,6 +5,7 @@ use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::{ffi::OsStrExt, net::UnixStream, process::CommandExt};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -21,6 +22,30 @@ const JSON_MAX: usize = 32768; // Includes LF (native v8).
 const TICK: Duration = Duration::from_millis(10);
 const REQUEST_CAP: Duration = Duration::from_millis(400); // Stock HTTP receive timeout is 500 ms.
 const HEADER_CAP: Duration = Duration::from_millis(100);
+const PUBLISH_BACKOFF: Duration = Duration::from_millis(250);
+const PUBLISH_RESTARTS: u8 = 3;
+
+// Only static labels and numeric status leave this module; never log HTTP,
+// catalog replies, panic payloads, account data or native error strings.
+fn diagnostic(phase: &str, result: &str, code: i32) {
+    let _ = writeln!(
+        io::stderr().lock(),
+        "{}",
+        serde_json::json!({
+            "event":"disc_dacp_v1", "phase":phase, "result":result, "code":code
+        })
+    );
+}
+fn guarded<T>(phase: &str, action: impl FnOnce() -> T) -> Option<T> {
+    match catch_unwind(AssertUnwindSafe(action)) {
+        Ok(value) => Some(value),
+        Err(_) => {
+            // main's panic hook is silent. Report without exposing the payload.
+            diagnostic(phase, "panic", 0);
+            None
+        }
+    }
+}
 
 fn refused() -> io::Error {
     io::Error::other("DACP unavailable or fenced")
@@ -331,7 +356,8 @@ impl Catalog {
                         if at + 1 != len {
                             return Err(refused());
                         }
-                        let reply = serde_json::from_slice(&bytes[..at]).map_err(|_| refused())?;
+                        let reply = serde_json::from_slice(&bytes[..at])
+                            .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
                         budget.check()?;
                         return Ok(reply);
                     }
@@ -382,11 +408,15 @@ impl Catalog {
         this.instance = this.info(budget)?;
         let state = this.status(budget)?;
         // START can precede Playing acknowledgement. Native allocates generation
-        // before loading/starting the sink; load_pending is allowed only here.
+        // before loading/starting the sink. Loading can outlast load_pending;
+        // accept it only at pin time, never for command admission.
         if state.playback.generation == 0
             || state.playback.failed
             || !(state.playback.load_pending
-                || matches!(state.playback.phase.as_str(), "playing" | "paused"))
+                || matches!(
+                    state.playback.phase.as_str(),
+                    "loading" | "playing" | "paused"
+                ))
         {
             return Err(refused());
         }
@@ -516,7 +546,11 @@ pub(crate) struct Server {
 }
 impl Server {
     pub(crate) fn start(path: PathBuf, pid: libc::pid_t, uid: libc::uid_t) -> io::Result<Self> {
-        Self::start_with(path, pid, uid, PathBuf::from("/usr/bin/avahi-publish"))
+        let result = Self::start_with(path, pid, uid, PathBuf::from("/usr/bin/avahi-publish"));
+        if let Err(error) = &result {
+            diagnostic("worker", "start_failed", error.raw_os_error().unwrap_or(0));
+        }
+        result
     }
     fn start_with(
         path: PathBuf,
@@ -531,86 +565,175 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
         let thread = thread::Builder::new().name("dacp".into()).spawn(move || {
-            let stop = &*worker_stop;
-            let setup = Budget {
-                end: Instant::now() + REQUEST_CAP,
-                stop,
-            };
-            let Ok(catalog) = Catalog::pin(path, pid, uid, &setup) else {
-                return;
-            };
-            if setup.check().is_err() {
-                return;
-            }
-            let Ok(address) = listener.local_addr() else {
-                return;
-            };
-            let Ok(mut publication) = Publication::start(&publisher, address.port()) else {
-                return;
-            };
-            while !stop.load(Ordering::Acquire)
-                && !crate::CANCEL.load(Ordering::Acquire)
-                && publication.running()
-            {
-                let idle = Budget {
-                    end: Instant::now() + TICK,
-                    stop,
-                };
-                if idle.wait(listener.as_raw_fd(), libc::POLLIN).is_err() {
-                    continue;
-                }
-                let Ok((mut stream, peer)) = listener.accept() else {
-                    continue;
-                };
-                if peer.ip() != Ipv4Addr::LOCALHOST || stream.set_nonblocking(true).is_err() {
-                    continue;
-                }
-                let request = Budget {
+            let _ = guarded("worker", || {
+                let stop = &*worker_stop;
+                let setup = Budget {
                     end: Instant::now() + REQUEST_CAP,
                     stop,
                 };
-                let header = Budget {
-                    end: Instant::now() + HEADER_CAP,
-                    stop,
-                };
-                let code = match read_http(&mut stream, &header) {
-                    Ok(bytes) => match parse_http(&bytes) {
-                        Ok(key) => {
-                            // Reserve reply time even if native exhausts its budget.
-                            let control = Budget {
-                                end: request.end - Duration::from_millis(25),
-                                stop,
-                            };
-                            if catalog.forward(key, &control).is_ok() {
-                                204
+                let catalog = match Catalog::pin(path, pid, uid, &setup) {
+                    Ok(catalog) => catalog,
+                    Err(error) => {
+                        diagnostic(
+                            "pin",
+                            if error.kind() == io::ErrorKind::InvalidData {
+                                "invalid_json"
                             } else {
-                                409
+                                "refused"
+                            },
+                            error.raw_os_error().unwrap_or(0),
+                        );
+                        return;
+                    }
+                };
+                diagnostic("pin", "ready", 0);
+                if setup.check().is_err() {
+                    return;
+                }
+                let Ok(address) = listener.local_addr() else {
+                    diagnostic("worker", "address_failed", 0);
+                    return;
+                };
+                let mut publication: Option<Publication> = None;
+                let mut attempts = 0;
+                let mut next_publish = Instant::now();
+                while !stop.load(Ordering::Acquire) && !crate::CANCEL.load(Ordering::Acquire) {
+                    if let Some(child) = &mut publication {
+                        use std::os::unix::process::ExitStatusExt;
+                        let exited = match child.0.try_wait() {
+                            Ok(None) => false,
+                            Ok(Some(status)) => {
+                                diagnostic("publish", "exited", status.into_raw());
+                                true
+                            }
+                            Err(error) => {
+                                diagnostic(
+                                    "publish",
+                                    "wait_failed",
+                                    error.raw_os_error().unwrap_or(0),
+                                );
+                                true
+                            }
+                        };
+                        if exited {
+                            publication = None;
+                            next_publish = Instant::now() + PUBLISH_BACKOFF;
+                        }
+                    }
+                    if publication.is_none() && Instant::now() >= next_publish {
+                        if attempts > PUBLISH_RESTARTS {
+                            diagnostic("publish", "exhausted", 0);
+                            return;
+                        }
+                        attempts += 1;
+                        match Publication::start(&publisher, address.port()) {
+                            Ok(child) => {
+                                publication = Some(child);
+                                diagnostic("publish", "spawned", i32::from(address.port()));
+                            }
+                            Err(error) => {
+                                diagnostic(
+                                    "publish",
+                                    "spawn_failed",
+                                    error.raw_os_error().unwrap_or(0),
+                                );
+                                next_publish = Instant::now() + PUBLISH_BACKOFF;
                             }
                         }
-                        Err(code) => code,
-                    },
-                    Err(_) => 400,
-                };
-                let reason = match code {
-                    204 => "No Content",
-                    403 => "Forbidden",
-                    404 => "Not Found",
-                    409 => "Conflict",
-                    _ => "Bad Request",
-                };
-                let reply = format!(
-                    "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let drain = AtomicBool::new(false);
-                let _ = send(
-                    &mut stream,
-                    reply.as_bytes(),
-                    &Budget {
-                        end: request.end,
-                        stop: &drain,
-                    },
-                );
-            }
+                    }
+                    let idle = Budget {
+                        end: Instant::now() + TICK,
+                        stop,
+                    };
+                    if idle.wait(listener.as_raw_fd(), libc::POLLIN).is_err() {
+                        continue;
+                    }
+                    let (mut stream, peer) = match listener.accept() {
+                        Ok(accepted) => accepted,
+                        Err(error) if transient(&error) => continue,
+                        Err(error) => {
+                            diagnostic(
+                                "worker",
+                                "accept_failed",
+                                error.raw_os_error().unwrap_or(0),
+                            );
+                            return;
+                        }
+                    };
+                    if peer.ip() != Ipv4Addr::LOCALHOST || stream.set_nonblocking(true).is_err() {
+                        diagnostic("request", "peer_refused", 0);
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let request = Budget {
+                        end: started + REQUEST_CAP,
+                        stop,
+                    };
+                    let header = Budget {
+                        end: Instant::now() + HEADER_CAP,
+                        stop,
+                    };
+                    let code = guarded("request", || match read_http(&mut stream, &header) {
+                        Ok(bytes) => match parse_http(&bytes) {
+                            Ok(key) => {
+                                // Reserve reply time even if native exhausts its budget.
+                                let control = Budget {
+                                    end: started + (REQUEST_CAP - Duration::from_millis(25)),
+                                    stop,
+                                };
+                                match catalog.forward(key, &control) {
+                                    Ok(()) => 204,
+                                    Err(error) => {
+                                        diagnostic(
+                                            "forward",
+                                            if error.kind() == io::ErrorKind::InvalidData {
+                                                "invalid_json"
+                                            } else {
+                                                "refused"
+                                            },
+                                            error.raw_os_error().unwrap_or(0),
+                                        );
+                                        409
+                                    }
+                                }
+                            }
+                            Err(code) => {
+                                diagnostic("request", "refused", i32::from(code));
+                                code
+                            }
+                        },
+                        Err(_) => {
+                            diagnostic("request", "read_failed", 400);
+                            400
+                        }
+                    })
+                    .unwrap_or(500);
+                    let reason = match code {
+                        204 => "No Content",
+                        403 => "Forbidden",
+                        404 => "Not Found",
+                        409 => "Conflict",
+                        500 => "Internal Server Error",
+                        _ => "Bad Request",
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let drain = AtomicBool::new(false);
+                    if send(
+                        &mut stream,
+                        reply.as_bytes(),
+                        &Budget {
+                            end: request.end,
+                            stop: &drain,
+                        },
+                    )
+                    .is_err()
+                    {
+                        diagnostic("request", "reply_failed", i32::from(code));
+                    }
+                }
+            });
         })?;
         Ok(Self {
             stop,

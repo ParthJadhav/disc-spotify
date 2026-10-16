@@ -24,8 +24,10 @@ impl Scratch {
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n{}exec sleep 60\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho $$ > '{}'\necho spawn >> '{}'\n{}exec sleep 60\n",
                 self.path("args").display(),
+                self.path("publisher-pid").display(),
+                self.path("attempts").display(),
                 if ignore_term { "trap '' TERM\n" } else { "" }
             ),
         )
@@ -260,12 +262,24 @@ impl FakeCatalog {
                 let reply = match command {
                     "info" => {
                         assert_eq!(request.as_object().unwrap().len(), 2);
-                        json!({"v":8,"ok":true,"accepted":false,"error":null,"info":{"backend":"native","instance_id":model.instance}})
+                        // Full source-shaped v8 envelopes, including nullable/optional fields.
+                        // Shapes: enrollment.rs State/reply/INFO, resident_player.rs
+                        // PlaybackView, artwork.rs manifest and v8_fixtures.rs.
+                        let mut reply: Value =
+                            serde_json::from_str(include_str!("fixtures/dacp-info-v8.json"))
+                                .unwrap();
+                        reply["info"]["instance_id"] = model.instance.clone().into();
+                        reply
                     }
                     "status" => {
                         assert_eq!(request.as_object().unwrap().len(), 2);
-                        json!({"v":8,"ok":true,"accepted":false,"error":null,"state":{"generation":999,"busy":model.busy,"load_queued":false,
-                            "playback":{"phase":model.phase,"generation":model.generation,"failed":false,"load_pending":false,"control_pending":false}}})
+                        let mut reply: Value =
+                            serde_json::from_str(include_str!("fixtures/dacp-status-v8.json"))
+                                .unwrap();
+                        reply["state"]["busy"] = model.busy.into();
+                        reply["state"]["playback"]["phase"] = model.phase.clone().into();
+                        reply["state"]["playback"]["generation"] = model.generation.into();
+                        reply
                     }
                     "pause" | "resume" | "next" | "previous" => {
                         assert_eq!(request.as_object().unwrap().len(), 4);
@@ -600,18 +614,33 @@ fn catalog_reply_size_framing_json_and_timeout_bounds() {
     assert!(start.elapsed() < Duration::from_millis(300));
 }
 #[test]
-fn publication_failure_and_dead_catalog_close_the_listener() {
+fn publication_restart_exhaustion_and_dead_catalog_close_the_listener() {
     let dir = Scratch::new();
     let fake = FakeCatalog::start(&dir);
+    let publisher = dir.publisher(false);
+    let script = fs::read_to_string(&publisher)
+        .unwrap()
+        .replace("exec sleep 60", "exit 7");
+    fs::write(&publisher, script).unwrap();
     let server = Server::start_with(
         fake.path.clone(),
         unsafe { libc::getpid() },
         unsafe { libc::geteuid() },
-        PathBuf::from("/bin/false"),
+        publisher,
     )
     .unwrap();
+    let port = dir.port();
     wait_for(|| server.thread.as_ref().unwrap().is_finished().then_some(()));
+    assert_eq!(
+        fs::read_to_string(dir.path("attempts"))
+            .unwrap()
+            .lines()
+            .count(),
+        4
+    );
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
     drop(server);
+    fs::remove_file(dir.path("args")).unwrap();
     let server = Server::start_with(
         dir.path("absent.sock"),
         unsafe { libc::getpid() },
@@ -642,4 +671,130 @@ fn slow_native_gets_http_refusal_within_stock_timeout_without_retry() {
     assert!(started.elapsed() < Duration::from_millis(500));
     assert_eq!(fake.mutations(), ["next"]);
     drop(server);
+}
+
+// BusyBox 1.36 networking/wget.c:1156-1214 emits no Accept header.
+// https://github.com/mirror/busybox/blob/1_36_stable/networking/wget.c
+fn wget_request(port: u16) -> String {
+    format!(
+        "GET /ctrl-int/1/nextitem HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: Wget\r\nConnection: close\r\nActive-Remote: {ACTIVE_REMOTE}\r\n\r\n"
+    )
+}
+#[test]
+fn real_shaped_v8_replies_and_exact_busybox_wget_request() {
+    let dir = Scratch::new();
+    let fake = FakeCatalog::start(&dir);
+    let catalog = fake.pin();
+    assert_eq!(catalog.generation, 42);
+    let server = Server::start_with(
+        fake.path.clone(),
+        unsafe { libc::getpid() },
+        unsafe { libc::geteuid() },
+        dir.publisher(false),
+    )
+    .unwrap();
+    let port = dir.port();
+    assert_eq!(parse_http(wget_request(port).as_bytes()), Ok(Key::Next));
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 204"));
+    assert_eq!(fake.mutations(), ["next"]);
+    // Forward refusal must not end the listener/publication or retry a mutation.
+    fake.model.lock().unwrap().accept = false;
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 409"));
+    fake.model.lock().unwrap().accept = true;
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 204"));
+    assert_eq!(fake.mutations(), ["next", "next", "next"]);
+    assert!(!server.thread.as_ref().unwrap().is_finished());
+    // Future nullable position fields are ignored, just like unknown library/art.
+    let mut reply: Value =
+        serde_json::from_str(include_str!("fixtures/dacp-status-v8.json")).unwrap();
+    reply["state"]["playback"]["position_ms"] = Value::Null;
+    assert!(serde_json::from_value::<StatusReply>(reply).is_ok());
+}
+#[test]
+fn loading_without_load_pending_pins_before_playing() {
+    let dir = Scratch::new();
+    let fake = FakeCatalog::start(&dir);
+    fake.model.lock().unwrap().phase = "loading".into();
+    let server = Server::start_with(
+        fake.path.clone(),
+        unsafe { libc::getpid() },
+        unsafe { libc::geteuid() },
+        dir.publisher(false),
+    )
+    .unwrap();
+    let port = dir.port(); // Publication exists even before Playing acknowledgement.
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 409"));
+    assert!(fake.mutations().is_empty());
+    fake.model.lock().unwrap().phase = "playing".into();
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 204"));
+    fake.model.lock().unwrap().generation = 43;
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 409"));
+    assert_eq!(fake.mutations(), ["next"]); // Never repins after loading.
+    drop(server);
+}
+
+#[test]
+fn publication_restart_keeps_listener_port_and_pinned_generation() {
+    let dir = Scratch::new();
+    let fake = FakeCatalog::start(&dir);
+    let server = Server::start_with(
+        fake.path.clone(),
+        unsafe { libc::getpid() },
+        unsafe { libc::geteuid() },
+        dir.publisher(false),
+    )
+    .unwrap();
+    let port = dir.port();
+    wait_for(|| dir.path("publisher-pid").exists().then_some(()));
+    let pid: i32 = fs::read_to_string(dir.path("publisher-pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    wait_for(|| {
+        (fs::read_to_string(dir.path("attempts"))
+            .ok()?
+            .lines()
+            .count()
+            == 2)
+            .then_some(())
+    });
+    assert_eq!(dir.port(), port);
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 204"));
+    fake.model.lock().unwrap().generation = 43;
+    assert!(http(port, &wget_request(port)).starts_with("HTTP/1.1 409"));
+    assert_eq!(fake.mutations(), ["next"]);
+    drop(server);
+}
+
+#[test]
+fn panic_diagnostic_helper() {
+    if std::env::var_os("DISC_DACP_PANIC_FIXTURE").is_none() {
+        return;
+    }
+    std::panic::set_hook(Box::new(|_| {})); // Same silent hook as helper main.
+    assert_eq!(guarded("request", || panic!("private payload")), None::<()>);
+    assert_eq!(guarded("request", || 204), Some(204)); // Boundary remains usable.
+    assert_eq!(guarded("worker", || panic!("private payload")), None::<()>);
+}
+#[test]
+fn panic_diagnostics_are_json_bounded_and_do_not_expose_payload() {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "dacp::tests::panic_diagnostic_helper"])
+        .env("DISC_DACP_PANIC_FIXTURE", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("private payload"));
+    assert_eq!(stderr.lines().count(), 2);
+    for (line, phase) in stderr.lines().zip(["request", "worker"]) {
+        assert!(line.len() < 160);
+        let value: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            value,
+            json!({"event":"disc_dacp_v1", "phase":phase, "result":"panic", "code":0})
+        );
+    }
 }
