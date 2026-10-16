@@ -169,8 +169,8 @@ fn body_size_mime_and_signature_are_independent_gates() {
 #[test]
 fn manifest_is_opaque_deduplicated_and_bounded() {
     let mut e = Engine::new(true);
-    let v = e.manifest(7, &[pair(); 8], pair(), 0, false, false);
-    assert_eq!(v["rows"].as_array().unwrap().len(), 5);
+    let v = e.manifest(7, &[pair(); crate::catalog::ROWS+1], pair(), 0, false, false);
+    assert_eq!(v["rows"].as_array().unwrap().len(), crate::catalog::ROWS);
     assert_eq!(e.refs.len(), 1);
     let id = v["rows"][0]["image_id"].as_str().unwrap();
     assert!(hex32(id));
@@ -371,4 +371,14 @@ fn expired_transfer_and_counter_overflow_remain_bounded() {
     e.epoch = u64::MAX;
     e.reset();
     assert!(!e.enabled);
+}
+
+#[test]
+fn v8_manifest_holds_twenty_distinct_rows_plus_context_and_now() {
+    let mut e=Engine::new(true);let rows=(1..=crate::catalog::ROWS).map(|n|ImagePair{small:Some([n as u8;20]),default:None}).collect::<Vec<_>>();
+    // Select binds on the first newer active playback generation.
+    let now=ImagePair{small:Some([22;20]),default:None};let context=ImagePair{small:Some([21;20]),default:None};
+    e.selected(now,10);let manifest=e.manifest(7,&rows,context,11,true,false);
+    assert_eq!(manifest["rows"].as_array().unwrap().len(),20);assert!(!manifest["context"].is_null());assert!(!manifest["now"].is_null());
+    assert_eq!(e.refs.len(),22);
 }

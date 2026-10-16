@@ -9,6 +9,8 @@ pub mod library_browser;
 pub mod artwork;
 #[path="queue_provider.rs"]
 pub mod queue_provider;
+#[path="collection.rs"]
+pub mod collection;
 use crate::{Cancellation, Failure, Result, account, bounded};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
@@ -31,7 +33,8 @@ use zeroize::Zeroizing;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_PAGES: usize = 64;
 const MAX_TRACKS: usize = 256;
-const ROWS: usize = 5;
+pub const ROWS: usize = 20;
+pub const RESPONSE_MAX: usize = 32767;
 const SEARCH: &str = "Riders on the Storm The Doors";
 
 #[derive(Clone)]
@@ -799,7 +802,7 @@ pub fn fixture_checks() -> Result<u32> {
         )
         .is_err(),
     )?;
-    let six = (1u128..=6)
+    let six = (1u128..=ROWS as u128+1)
         .map(|id| {
             Ok(format!(
                 "spotify:track:{}",

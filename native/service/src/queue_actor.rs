@@ -5,12 +5,12 @@ pub mod model;
 use catalog::queue_provider::QueueContext;
 
 pub struct QueueState {
-    pub enabled:bool,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
+    pub enabled:bool,pub save_qualified:bool,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
 }
-struct Owner {model:model::Queue,context:QueueContext,current:Row}
+struct Owner {model:model::Queue,context:QueueContext,current:Row,saved:Option<bool>}
 impl QueueState {
-    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),epoch:0,owner:None,error:None}}
-    pub fn reset(&mut self) {self.owner=None;self.error=None;}
+    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_qualified:false,epoch:0,owner:None,error:None}}
+    pub fn reset(&mut self) {self.owner=None;self.error=None;self.save_qualified=false;}
     pub fn disarm(&mut self) {if let Some(owner)=&mut self.owner{owner.model.disarm();}}
     pub fn failed(&mut self,error:&'static str) {if let Some(owner)=&mut self.owner{owner.model.failed();self.error=Some(error);}}
 }
@@ -29,7 +29,8 @@ pub fn reply(request:&Request,state:&State)->Value {
     let result=request.validate();
     let mut view=json!({"schema":1,"enabled":state.queue.enabled,"instance_id":state.instance,
         "epoch":0,"kind":"none","generation":0,"pending":false,"auto_enabled":false,
-        "can_next":false,"can_previous":false,"error":state.queue.error,"current":null});
+        "can_next":false,"can_previous":false,"error":state.queue.error,"current":null,
+        "saved":null,"shuffle":false,"repeat":"off"});
     if let Some(owner)=&state.queue.owner {
         let q=owner.model.view();
         let healthy=!q.failed&&!state.playback.failed&&!q.pending&&!state.control_queued
@@ -38,6 +39,7 @@ pub fn reply(request:&Request,state:&State)->Value {
         view["kind"]=match q.kind {model::Kind::Playlist=>"playlist",model::Kind::Album=>"album",model::Kind::Liked=>"liked",model::Kind::Radio=>"radio"}.into();
         view["pending"]=q.pending.into();view["auto_enabled"]=q.auto_enabled.into();
         view["can_next"]=(q.can_next&&healthy).into();view["can_previous"]=(q.can_previous&&healthy).into();
+        view["saved"]=owner.saved.into();view["shuffle"]=q.shuffle.into();view["repeat"]=serde_json::to_value(q.repeat).unwrap();
         view["current"]=json!({"title":owner.current.title,"artist":owner.current.artist,"duration_ms":owner.current.duration_ms});
     }
     json!({"v":7,"ok":result.is_ok(),"accepted":false,"error":result.err(),"queue":if result.is_ok(){view}else{Value::Null}})
@@ -55,6 +57,35 @@ pub fn admit(request:&Request,state:&mut State,jobs:&mpsc::Sender<Job>)->std::re
     jobs.try_send(Job::QueueStep(ticket)).map_err(|_|"busy")?;
     owner.model=next;state.busy=true;state.load_queued=true;state.work=WorkKind::Select;
     state.jobs=state.jobs.saturating_add(1);Ok(true)
+}
+// Settings and collection writes are fenced by PLAYBACK identity, never browser identity.
+pub fn setting(request:&Request,state:&mut State,jobs:&mpsc::Sender<Job>)->std::result::Result<bool,&'static str> {
+    if request.instance_id.as_deref()!=Some(state.instance.as_str()){return Err("stale_instance");}
+    if request.generation!=Some(state.playback.generation){return Err("stale_playback");}
+    if !state.queue.enabled{return Err("queue_disabled");}
+    if !state.grant_present||!state.playback_enabled{return Err("playback_unqualified");}
+    if state.busy||state.control_queued||state.work!=WorkKind::None{return Err("busy");}
+    let owner=state.queue.owner.as_mut().ok_or("queue_unavailable")?;
+    owner.model.healthy(playback(state.playback)).map_err(error)?;
+    if request.command==Command::Save {
+        jobs.try_send(Job::Save{generation:state.playback.generation,uri:owner.model.current().into(),saved:request.saved.unwrap()}).map_err(|_|"busy")?;
+        owner.saved=None;state.queue.error=None;state.busy=true;state.work=WorkKind::Catalog;
+        state.jobs=state.jobs.saturating_add(1);return Ok(true);
+    }
+    let mut next=owner.model.clone();
+    next.settings(playback(state.playback),request.on,request.mode).map_err(error)?;
+    owner.model=next;Ok(true)
+}
+pub fn save_finished(state:&Shared,generation:u64,uri:&str,saved:bool,result:&Result<Operation<()>>) {
+    let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
+    if state.mutations_closed||state.playback.generation!=generation{return;}
+    let Some(owner)=state.queue.owner.as_mut().filter(|o|o.model.view().playback_generation==generation&&o.model.current()==uri) else{return;};
+    match result {
+        Ok(Operation::Complete(()))=>{owner.saved=Some(saved);state.queue.save_qualified=true;state.queue.error=None;},
+        Err(failure)=>{owner.saved=None;state.queue.save_qualified=false;
+            state.queue.error=Some(match failure.phase {"collection_forbidden"=>"save_forbidden","collection_unconfirmed"=>"save_unconfirmed",_=>"save_unavailable"});},
+        _=>{},
+    }
 }
 pub fn natural(state:&Shared,inside_catalog:bool)->Option<model::Ticket> {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
@@ -90,7 +121,10 @@ pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::
     };
     let epoch=state.queue.epoch.checked_add(1).ok_or_else(||Failure::new("queue_limit",8))?;
     let model=model::Queue::new(epoch,kind,items,chosen,context.more(),state.playback.generation).map_err(|_|Failure::new("queue_context",9))?;
-    state.queue.epoch=epoch;state.queue.error=None;state.queue.owner=Some(Owner{model,context,current:selected});Ok(())
+    state.queue.epoch=epoch;state.queue.error=None;state.queue.owner=Some(Owner{model,context,current:selected,saved:None});Ok(())
+}
+pub fn membership(state:&mut State,generation:u64,saved:Option<bool>) {
+    if let Some(owner)=state.queue.owner.as_mut().filter(|o|o.model.view().playback_generation==generation){owner.saved=saved;}
 }
 pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shared,cancel:&mut Cancellation)->Result<()> {
     let (mut next,mut context,session)={
@@ -106,7 +140,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         return Err(Failure::new("resident_playback",9));
     }
     if ticket.target==model::Target::FetchNext {
-        let batch=context.next(&session,&next.recent(),cancel).await?;
+        let batch=context.next_mode(&session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
         next.provide(ticket,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
         if batch.radio && !batch.rows.is_empty() {next.radio();}
     }
@@ -118,6 +152,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         owner.model=next;owner.context=context;return Ok(());
     };
     let row=context.row(&uri).ok_or_else(||Failure::new("queue_context",9))?;
+    let saved=catalog::collection::contains(&session,&uri,cancel).await.ok();
     {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
         if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(ticket).is_ok()){return Err(Failure::new("queue_stale",9));}
         status.artwork.selected(row.art,stopped.generation);
@@ -132,7 +167,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
     let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
     owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
-    owner.model=next;owner.context=context;owner.current=row.into();state.queue.error=None;state.playback=observed;
+    owner.model=next;owner.context=context;owner.current=row.into();owner.saved=saved;state.queue.error=None;state.playback=observed;
     Ok(())
 }
 pub fn finish(state:&Shared,result:&Result<Operation<()>>) {

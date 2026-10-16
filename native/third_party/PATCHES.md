@@ -50,7 +50,9 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   normalization-report hook. PCM is sent through the service sink.
 - **protocol**: the exact cached `protocol-build.rs` enables collection2v2 and
   audio-files extension generation, using the existing pure-Rust protobuf code
-  generator. No externally installed protoc is needed.
+  generator. No externally installed protoc is needed. Protocol v8 adds
+  ContainsRequest/ContainsResponse to collection2v2.proto for a bounded
+  single-current-track collection membership readback.
 - **oauth**: only manifest paths/workspace inheritance change; source is upstream.
 
 `core/build.rs` is upstream. Build scripts supply fixed `SOURCE_DATE_EPOCH` and

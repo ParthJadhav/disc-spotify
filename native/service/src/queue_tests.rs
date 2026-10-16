@@ -21,10 +21,56 @@ fn spotify_queue_stale_generation_and_control_pending_refuse(){for p in [Playbac
 #[test]
 fn spotify_queue_old_epoch_and_consumed_tickets_cannot_commit(){let mut q=queue(false);let t=q.manual(Direction::Next,live()).unwrap();let mut replacement=Queue::new(2,Kind::Album,vec![uri(3),uri(4)],0,false,10).unwrap();assert!(replacement.started(t,11).is_err());q.disarm();assert!(q.started(t,11).is_err());}
 #[test]
-fn spotify_queue_page_bounds_and_empty_continuation_refuse(){let mut q=Queue::new(1,Kind::Liked,vec![uri(1)],0,true,10).unwrap();let t=q.manual(Direction::Next,stopped()).unwrap();assert_eq!(t.target,Target::FetchNext);assert!(q.provide(t,vec![],true).is_err());assert!(q.provide(t,(2..8).map(uri).collect(),true).is_err());q.provide(t,vec![],false).unwrap();assert!(q.provide(t,vec![],false).is_err());q.terminal(t).unwrap();assert!(!q.view().auto_enabled);}
+fn spotify_queue_page_bounds_and_empty_continuation_refuse(){let mut q=Queue::new(1,Kind::Liked,vec![uri(1)],0,true,10).unwrap();let t=q.manual(Direction::Next,stopped()).unwrap();assert_eq!(t.target,Target::FetchNext);assert!(q.provide(t,vec![],true).is_err());assert!(q.provide(t,(2..=22).map(uri).collect(),true).is_err());q.provide(t,vec![],false).unwrap();assert!(q.provide(t,vec![],false).is_err());q.terminal(t).unwrap();assert!(!q.view().auto_enabled);}
 #[test]
-fn spotify_queue_previous_history_stays_at_most_thirty_two(){let mut q=Queue::new(1,Kind::Album,vec![uri(1)],0,true,10).unwrap();let mut generation=10;for n in 2..150{let t=q.manual(Direction::Next,Playback{generation,..stopped()}).unwrap();if t.target==Target::FetchNext{q.provide(t,vec![uri(n)],true).unwrap();}generation+=1;q.started(t,generation).unwrap();assert!(q.view().retained<=38);assert!(q.recent().len()<=32);}let mut previous=0;while let Ok(t)=q.manual(Direction::Previous,Playback{generation,..stopped()}){generation+=1;q.started(t,generation).unwrap();previous+=1;}assert_eq!(previous,32);}
+fn spotify_queue_previous_history_stays_at_most_thirty_two(){let mut q=Queue::new(1,Kind::Album,vec![uri(1)],0,true,10).unwrap();let mut generation=10;for n in 2..150{let t=q.manual(Direction::Next,Playback{generation,..stopped()}).unwrap();if t.target==Target::FetchNext{q.provide(t,vec![uri(n)],true).unwrap();}generation+=1;q.started(t,generation).unwrap();assert!(q.view().retained<=53);assert!(q.recent().len()<=32);}let mut previous=0;while let Ok(t)=q.manual(Direction::Previous,Playback{generation,..stopped()}){generation+=1;q.started(t,generation).unwrap();previous+=1;}assert_eq!(previous,32);}
 #[test]
 fn spotify_queue_browsing_does_not_exist_in_playback_identity(){let mut q=queue(false);let before=q.current().to_owned();let unrelated_catalog=vec![uri(7),uri(8)];assert_ne!(unrelated_catalog[0],before);let t=q.manual(Direction::Next,live()).unwrap();assert_eq!(q.target(t).unwrap(),Some(uri(2).as_str()));assert_eq!(q.view().epoch,1);}
 #[test]
 fn spotify_queue_explicit_failed_flag_preserves_position_and_fences_ticket(){let mut q=queue(false);let t=q.manual(Direction::Next,live()).unwrap();q.failed();assert_eq!(q.current(),uri(1));assert!(q.started(t,11).is_err());assert!(q.view().failed);}
+
+#[test]
+fn v8_shuffle_is_deterministic_reversible_and_does_not_move_current_or_history() {
+    let make=||Queue::new(9,Kind::Album,(1..=20).map(uri).collect(),3,false,10).unwrap();
+    let mut a=make();let mut b=make();
+    a.settings(live(),Some(true),None).unwrap();b.settings(live(),Some(true),None).unwrap();
+    assert_eq!(a.items,b.items);assert_eq!(a.current(),uri(4));assert_eq!(a.recent(),make().recent());
+    assert_ne!(a.items,make().items);
+    a.settings(live(),Some(false),None).unwrap();assert_eq!(a.items,make().items);
+    a.settings(live(),Some(true),None).unwrap();let t=a.manual(Direction::Next,live()).unwrap();
+    assert_eq!(a.settings(live(),Some(false),None),Err(Error::Busy));
+    a.started(t,11).unwrap();let previous=a.manual(Direction::Previous,Playback{generation:11,..live()}).unwrap();
+    assert_eq!(a.target(previous).unwrap(),Some(uri(4).as_str()));
+}
+#[test]
+fn v8_repeat_track_only_replays_natural_qualified_end() {
+    let mut q=queue(false);q.settings(live(),None,Some(Repeat::Track)).unwrap();
+    let t=q.natural(stopped(),completed()).unwrap();assert_eq!(t.target,Target::Replay);
+    assert_eq!(q.target(t).unwrap(),Some(uri(1).as_str()));q.started(t,11).unwrap();assert_eq!(q.current(),uri(1));
+    let t=q.manual(Direction::Next,Playback{generation:11,..live()}).unwrap();
+    assert_eq!(q.target(t).unwrap(),Some(uri(2).as_str()));
+}
+#[test]
+fn v8_repeat_context_fetches_again_and_keeps_previous_across_wrap() {
+    let mut q=Queue::new(3,Kind::Liked,vec![uri(1)],0,false,10).unwrap();
+    q.settings(live(),None,Some(Repeat::Context)).unwrap();assert!(q.view().can_next);
+    let t=q.natural(stopped(),completed()).unwrap();assert_eq!(t.target,Target::FetchNext);
+    q.provide(t,vec![uri(1),uri(2)],false).unwrap();q.started(t,11).unwrap();
+    assert_eq!(q.current(),uri(1));assert!(q.view().can_previous);
+    let t=q.manual(Direction::Previous,Playback{generation:11,..live()}).unwrap();
+    assert_eq!(q.target(t).unwrap(),Some(uri(1).as_str()));
+    let mut radio=Queue::new(1,Kind::Radio,vec![uri(1)],0,true,10).unwrap();
+    assert_eq!(radio.settings(live(),None,Some(Repeat::Context)),Err(Error::Unavailable));
+}
+#[test]
+fn v8_queue_retains_at_most_history_current_and_one_window_under_shuffle() {
+    let mut q=Queue::new(1,Kind::Liked,vec![uri(1)],0,true,10).unwrap();q.settings(live(),Some(true),None).unwrap();
+    let mut generation=10;
+    for batch in 0..10 {
+        for _ in 0..20 {
+            let t=q.manual(Direction::Next,Playback{generation,..stopped()}).unwrap();
+            if t.target==Target::FetchNext {q.provide(t,(0..20).map(|n|uri(2+batch*20+n)).collect(),true).unwrap();}
+            generation+=1;q.started(t,generation).unwrap();assert!(q.items.len()<=53);assert_eq!(q.items.len(),q.order.len());
+        }
+    }
+}

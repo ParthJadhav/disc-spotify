@@ -10,7 +10,7 @@ fn read()->Request{serde_json::from_value(json!({"v":7,"command":"queue_status"}
 #[test]
 fn spotify_queue_current_metadata_survives_catalog_navigation(){let mut s=state();let before=reply(&read(),&s)["queue"]["current"].clone();s.clear();s.query="another query".into();assert_eq!(reply(&read(),&s)["queue"]["current"],before);assert!(s.tracks.is_empty());}
 #[test]
-fn spotify_queue_read_has_instance_and_no_uri_or_account(){let s=state();let value=reply(&read(),&s);assert_eq!(value["queue"]["instance_id"],"a".repeat(32));assert_eq!(value["queue"].as_object().unwrap().len(),12);assert_eq!(value["queue"]["current"].as_object().unwrap().len(),3);assert!(!value.to_string().contains("spotify:track"));}
+fn spotify_queue_read_has_instance_and_no_uri_or_account(){let s=state();let value=reply(&read(),&s);assert_eq!(value["queue"]["instance_id"],"a".repeat(32));assert_eq!(value["queue"].as_object().unwrap().len(),15);assert_eq!(value["queue"]["current"].as_object().unwrap().len(),3);assert!(!value.to_string().contains("spotify:track"));}
 #[test]
 fn spotify_queue_next_checks_generation_instance_and_one_pending_owner(){let mut s=state();let(tx,mut rx)=mpsc::channel(1);assert_eq!(admit(&req("next",9),&mut s,&tx),Err("stale_playback"));let mut wrong=req("next",10);wrong.instance_id=Some("b".repeat(32));assert_eq!(admit(&wrong,&mut s,&tx),Err("stale_instance"));assert_eq!(admit(&req("next",10),&mut s,&tx),Ok(true));assert!(matches!(rx.try_recv(),Ok(Job::QueueStep(_))));assert_eq!(admit(&req("next",10),&mut s,&tx),Err("busy"));}
 #[test]
