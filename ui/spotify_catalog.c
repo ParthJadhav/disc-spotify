@@ -30,7 +30,7 @@
 #define COL_Y 88
 #define COL_W 256
 #define COL_H 208
-#define ROW_H 58        /* 3 whole rows and a peek; the swipe guard drops a tap after 16 px */
+#define ROW_H 52        /* 3 whole rows under the title; the swipe guard drops a tap after 16 px */
 #define PAGE_H 44
 #define HEAD_H 52
 
@@ -320,7 +320,7 @@ static const char *message(const char *error) {
     if(!strcmp(error,"library_changed")) return "Your library changed.\nReload to continue";
     if(!strcmp(error,"library_limit")) return "Browsing limit reached.\nGo back or reload";
     if(!strcmp(error,"invalid_request")) return "This Spotify service can't\nbrowse your library yet";
-    return "Catalog unavailable. Try again";
+    return "Couldn't load. Check Wi-Fi";
 }
 static void clear_code(void) {
     volatile unsigned char *value=(volatile unsigned char*)shown_code;

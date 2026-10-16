@@ -1181,7 +1181,7 @@ static void global_flows(void) {
     snprintf(failed.phase, sizeof failed.phase, "error");
     view = VIEW_LIST; root_kind = ROOT_LIKED; status(&failed); status(&failed);
     scene("L12-failed-retry");
-    CHECK(shown(rows[0]) && !lv_obj_has_state(rows[0], LV_STATE_DISABLED) && strstr(text(note_label), "try again") && !shown(retry_row), "rows stay with a retry note");
+    CHECK(shown(rows[0]) && !lv_obj_has_state(rows[0], LV_STATE_DISABLED) && strstr(text(note_label), "retry") && !shown(retry_row), "rows stay with a retry note");
     before = sent_count; click(rows[1]);
     CHECK(sent[before] == CAT_SELECT && sent_index[before] == 1 && count_sent(CAT_LOGOUT, before) == 0, "explicit retry is a Select, no sign-out");
     respond(1, true, false, "playback_busy", &failed);

@@ -325,6 +325,7 @@ static void row_peek(lv_event_t *event) {
 }
 static void page_go(bool forward) {
     cancel_switch(NULL);page_direction=forward?1:-1;
+    lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);   /* the loading card shows at the top, not off-screen below */
     if(library_root()) { library_action(forward?CAT_LIBRARY_NEXT:CAT_LIBRARY_PREVIOUS,0);return; }
     const cat_state *s=&client.state;
     uint32_t offset=forward?s->offset+page_rows():s->offset-page_rows();

@@ -177,13 +177,13 @@ static void build_list(lv_obj_t *root) {
     head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"Liked Songs");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
     head_sub=caption(list_head,8,28,COL_W-16,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
     /* an album or playlist opens on its cover, name, Play and Shuffle (first window only; render places them) */
-    head_cover=box(list_head,(COL_W-88)/2,2,88,88,6,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
+    head_cover=box(list_head,8,4,64,64,6,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
     head_glyph=glyph(head_cover,LV_SYMBOL_AUDIO,ui_face(20),SP_TEXT2);
-    head_image=lv_image_create(head_cover);lv_obj_set_size(head_image,88,88);lv_obj_center(head_image);
+    head_image=lv_image_create(head_cover);lv_obj_set_size(head_image,64,64);lv_obj_center(head_image);
     lv_image_set_inner_align(head_image,LV_IMAGE_ALIGN_STRETCH);lv_obj_clear_flag(head_image,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(head_image,LV_OBJ_FLAG_EVENT_BUBBLE);hidden(head_image,true);
-    head_play=primary(list_head,24,138,100,40,LV_SYMBOL_PLAY "  Play",context_play_cb,(void*)(uintptr_t)0,"spotify.context.play");
-    head_shuffle=outline(list_head,132,138,100,40,LV_SYMBOL_SHUFFLE "  Shuffle",context_play_cb,(void*)(uintptr_t)1,"spotify.context.shuffle");
+    head_play=primary(list_head,8,76,116,38,LV_SYMBOL_PLAY "  Play",context_play_cb,(void*)(uintptr_t)0,"spotify.context.play");
+    head_shuffle=outline(list_head,132,76,116,38,LV_SYMBOL_SHUFFLE "  Shuffle",context_play_cb,(void*)(uintptr_t)1,"spotify.context.shuffle");
     hidden(head_cover,true);hidden(head_play,true);hidden(head_shuffle,true);
     query_row=button(list,0,0,COL_W,48,NULL,edit,NULL,"spotify.catalog.query");
     lv_obj_set_style_radius(query_row,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(query_row,sp(SP_TEXT),0);
@@ -231,10 +231,10 @@ static void build_list(lv_obj_t *root) {
     lv_obj_set_style_text_font(footer_label,user_face(14),0); lv_obj_set_style_text_color(footer_label,sp(SP_TEXT2),0);
     lv_obj_set_style_text_align(footer_label,LV_TEXT_ALIGN_CENTER,0); lv_obj_set_style_pad_ver(footer_label,8,0);
     /* the bottom slot under the column (114..246 x 300..344) opens Now Playing; it never covers rows */
-    pill=button(root,114,300,132,44,NULL,open_playing,NULL,"spotify.nowplaying.open");
+    pill=button(root,100,290,160,44,NULL,open_playing,NULL,"spotify.nowplaying.open");   /* wide enough for a title */
     lv_obj_set_style_radius(pill,LV_RADIUS_CIRCLE,0);lv_obj_set_ext_click_area(pill,4);
     lv_obj_t *eq=glyph(pill,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);lv_obj_align(eq,LV_ALIGN_LEFT_MID,14,0);
-    pill_text=lv_label_create(pill); lv_obj_set_size(pill_text,82,user_face(14)->line_height); lv_label_set_long_mode(pill_text,LV_LABEL_LONG_DOT); lv_label_set_text(pill_text,"");   /* one line: the dots need a fixed height */
+    pill_text=lv_label_create(pill); lv_obj_set_size(pill_text,112,user_face(14)->line_height); lv_label_set_long_mode(pill_text,LV_LABEL_LONG_DOT); lv_label_set_text(pill_text,"");   /* one line: the dots need a fixed height */
     lv_obj_set_style_text_font(pill_text,user_face(14),0); lv_obj_set_style_text_color(pill_text,sp(SP_TEXT),0); lv_obj_align(pill_text,LV_ALIGN_LEFT_MID,36,0);
     /* edge fades over the column (not clickable: taps reach the rows underneath) */
     fade_top=box(root,COL_X,COL_Y,COL_W,16,0,SP_BG);
@@ -334,7 +334,7 @@ static lv_obj_t *sheet_card(lv_obj_t *parent) {
 }
 static void build_sheets(lv_obj_t *root) {
     /* a scrim that takes every tap, and a card in the middle of the glass */
-    sheet_panel=box(root,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(sheet_panel,LV_OPA_70,0);
+    sheet_panel=box(root,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(sheet_panel,LV_OPA_90,0);   /* Home must not read as a second card */
     lv_obj_add_flag(sheet_panel,LV_OBJ_FLAG_CLICKABLE);lv_obj_remove_flag(sheet_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
     sheet_account=sheet_card(sheet_panel);
     spotify_icon(sheet_account,118,12,24);

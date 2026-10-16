@@ -627,7 +627,7 @@
 #if LV_USE_LABEL
     #define LV_LABEL_TEXT_SELECTION 1 /*Enable selecting text of the label*/
     #define LV_LABEL_LONG_TXT_HINT 1  /*Store some extra info in labels to speed up drawing of very long texts*/
-    #define LV_LABEL_WAIT_CHAR_COUNT 3  /*The count of wait chart*/
+    #define LV_LABEL_WAIT_CHAR_COUNT 6  /*The count of wait chart: a clear gap between a scrolling title's end and start*/
 #endif
 
 #define LV_USE_LED        1

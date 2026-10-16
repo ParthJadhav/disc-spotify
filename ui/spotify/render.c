@@ -116,16 +116,20 @@ static bool context_header(void) {
         &&(!strcmp(l->view,"album")||!strcmp(l->view,"playlist"));
 }
 static bool head_cover_wanted(void) {
-    return context_header()&&list&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_scroll_y(list)<92;
+    return context_header()&&list&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_scroll_y(list)<68;
 }
 static void render_context_head(bool listing) {
     bool on=listing&&context_header();
     int line=ui_face(16)->line_height;
     hidden(head_cover,!on);hidden(head_play,!on);
     hidden(head_shuffle,!on||!client.shuffle_capable);
-    lv_obj_set_y(head_title,on?92:4);lv_obj_set_y(head_sub,on?94+line:28);
-    lv_obj_set_height(list_head,on?182:HEAD_H);
-    lv_obj_set_x(head_play,client.shuffle_capable?24:(COL_W-100)/2);   /* alone, Play is centred */
+    /* compact: cover left, name beside it, Play/Shuffle below, so the first tracks still show under the header */
+    lv_obj_set_pos(head_title,on?82:8,on?12:4);lv_obj_set_width(head_title,on?COL_W-90:COL_W-16);
+    lv_obj_set_pos(head_sub,on?82:8,on?16+line:28);lv_obj_set_width(head_sub,on?COL_W-90:COL_W-16);
+    lv_obj_set_style_text_align(head_title,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_set_style_text_align(head_sub,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER,0);
+    lv_obj_set_height(list_head,on?120:HEAD_H);
+    lv_obj_set_x(head_play,client.shuffle_capable?8:(COL_W-116)/2);   /* alone, Play is centred */
     art_show(head_image,head_glyph,on?art_find_context():NULL);
     if(!on) return;
     bool can=client.state.count&&(can_select()||can_switch());
@@ -147,6 +151,8 @@ static void render_list(bool in_list) {
     hidden(state_card,!card);
     if(card) {
         label_text(state_label,card_text);
+        bool trouble=!valid||(client.state.error[0]&&strcmp(client.state.error,"library_limit"))||list_refusal[0];   /* an error, not an answer */
+        lv_obj_set_style_text_color(state_label,sp(trouble&&action==CARD_RETRY?SP_DANGER:SP_TEXT2),0);
         hidden(state_button,action==CARD_NONE);
         label_text(state_button_label,action==CARD_CONTINUE?"Continue":"Try again");
         enabled(state_button,action!=CARD_NONE&&can_act()&&(action!=CARD_CONTINUE||can_page(true)));
@@ -158,7 +164,7 @@ static void render_list(bool in_list) {
     render_context_head(listing);
     /* a note under the title: a kept window's error, or why rows cannot be chosen right now */
     const char *note=NULL;
-    if(listing&&retained_window()) note=!strcmp(s->error,"playback_failed")?"Couldn't play. Tap a song to try again":message(s->error);
+    if(listing&&retained_window()) note=!strcmp(s->error,"playback_failed")?"Couldn't play. Tap to retry":message(s->error);
     else if(listing&&count&&!box&&!can_select()&&!can_switch()&&!sw.active) {
         if(playback_failed()) note="Playback unavailable right now";
         else if(s->playback.load_pending||s->load_queued||!strcmp(s->playback.phase,"loading")) note="Wait for the track to start";
@@ -384,7 +390,8 @@ static void render(void) {
     render_list(in_list);
     render_playing(np);
     hidden(pill,!in_list||!showable||sheet!=SHEET_NONE);
-    label_text(pill_text,sw.active?"Switching...":named()?named_title():playback_text());
+    label_text(pill_text,sw.active?"Switching...":playback_failed()?"Couldn't play":named()?named_title():playback_text());
+    lv_obj_set_style_text_color(pill_text,sp(playback_failed()?SP_DANGER:SP_TEXT),0);
 
     hidden(sheet_panel,sheet==SHEET_NONE);hidden(sheet_account,sheet!=SHEET_ACCOUNT);hidden(sheet_confirm,sheet!=SHEET_CONFIRM);
     if(sheet!=SHEET_NONE) lv_obj_move_foreground(sheet_panel);
