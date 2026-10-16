@@ -69,6 +69,7 @@ void home_set_art_src(const void *src) { (void)src; }
 void home_set_backdrop(const char *src) { (void)src; }
 void quicksettings_refresh(int playing) { (void)playing; }
 void screen_show(int which) { (void)which; }
+void wifi_open(void) {}
 void ui_stock_now_playing_resync(void) {}
 bool ui_local_audio_playing(void) { return false; }
 int ui_local_pause(void) { return 0; }

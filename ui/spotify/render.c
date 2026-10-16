@@ -376,6 +376,7 @@ static void render(void) {
         else if(!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->error,"vault_failed")) { title="Saved sign-in needs recovery";hint="Restart Spotify to check\nsaved sign-in"; }
         else if(s->error[0]) { title="Sign-in unavailable";hint="Try again when you're ready"; }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
+        if(!wifi_link()&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
         label_text(auth_title,title);label_text(auth_hint,hint);
     }
     bool display_code=visible&&auth&&awaiting_code()&&shown_code[0]&&code_deadline>now;
@@ -390,7 +391,9 @@ static void render(void) {
         if(!strncmp(url,"www.",4)) url+=4;
         label_text(auth_hint,url);
     }
-    hidden(sign_in,!auth||!can_enroll());enabled(sign_in,can_enroll());
+    bool no_wifi=(auth||offline)&&!wifi_link()&&!awaiting_code();
+    hidden(wifi_button,!no_wifi);
+    hidden(sign_in,!auth||!can_enroll()||no_wifi);enabled(sign_in,can_enroll());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
     label_text(playback_label,playback_text());
 

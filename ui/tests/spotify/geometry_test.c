@@ -56,6 +56,7 @@ void home_set_backdrop(const char *src) { (void)src; }
 void quicksettings_refresh(int playing) { qs_refreshes++; qs_playing = playing; }
 void spotify_catalog_visibility(bool value);
 static bool screen_show_reveals;   /* when set, showing SCR_SPOTIFY runs the real visibility path like main.c does */
+static int wifi_opens; void wifi_open(void) { wifi_opens++; }
 void screen_show(int which) { screens_shown++; last_screen = which; if(screen_show_reveals && which == SCR_SPOTIFY) spotify_catalog_visibility(true); }
 void ui_stock_now_playing_resync(void) { resyncs++; }
 static bool local_playing, source_ok = true; static int local_pauses;
@@ -406,6 +407,10 @@ static void sign_in_flows(void) {
     snprintf(out.authorization.phase, sizeof out.authorization.phase, "idle");
     respond(1, true, false, NULL, &out);
     scene("A2-signed-out");
+    sp_test_wifi = false; render(); scene("A9-no-wifi");
+    CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(wifi_button) && !shown(sign_in), "no Wi-Fi: say so, offer Wi-Fi settings, not Sign in");
+    int wo = wifi_opens; click(wifi_button); CHECK(wifi_opens == wo + 1, "the button opens Wi-Fi settings");
+    sp_test_wifi = true; render();
     CHECK(shown(sign_in) && !shown(list) && !shown(pill) && !shown(home) && shown(back_button), "sign-in alone when signed out");
     CHECK(!spotify_catalog_back(), "Back leaves the screen from sign-in");
     int before = sent_count; click(sign_in); CHECK(sent[before] == CAT_AUTHORIZE, "Sign in authorizes");

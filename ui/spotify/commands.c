@@ -368,6 +368,7 @@ static void list_scroll_end(lv_event_t *event) {
     if(lv_obj_get_scroll_bottom(list)>8||auto_paged_generation==s->generation||!can_page(true)) return;
     auto_paged_generation=s->generation;page_go(true);
 }
+static void open_wifi(lv_event_t *event) { if(clicked(event)) wifi_open(); }
 static void authorize(lv_event_t *event) {
     if(!clicked(event)||!can_enroll()) return;
     clear_code();code_fetched=false;begin(CAT_AUTHORIZE,NULL,0,0,0);

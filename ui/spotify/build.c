@@ -333,6 +333,7 @@ static void build_auth(lv_obj_t *root) {
     lv_label_set_text_static(auth_code,shown_code);lv_obj_center(auth_code);
     auth_time=caption(auth_panel,90,258,180,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");
     sign_in=primary(auth_panel,100,248,160,52,"Sign in",authorize,NULL,"spotify.signin.begin");
+    wifi_button=primary(auth_panel,100,248,160,52,"Wi-Fi settings",open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
     cancel_auth=outline(auth_panel,116,284,128,40,"Cancel",cancel_authorization,NULL,"spotify.signin.cancel");
     /* recovery keeps Stop and a confirm-gated Sign out */
     playback_label=caption(auth_panel,60,214,240,user_face(14)->line_height+2,user_face(14),SP_TEXT,"");

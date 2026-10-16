@@ -19,6 +19,11 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef DISKOS_HOST
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#endif
 
 /* PHYSICALLY CIRCULAR 360x360 GLASS. Anything outside the chord is invisible and untappable. Every
  * touch target clears the circle by at least 8 px, text by 6 px; tests/geometry_test.c measures the
@@ -91,6 +96,7 @@ static void build_lyrics(lv_obj_t *root);
 /* sheets, sign-in */
 static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *confirm_signout;
 static lv_obj_t *recovery_stop, *recovery_signout;
+static lv_obj_t *wifi_button;
 static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *cancel_auth;
 static char shown_code[35], code_instance[33];
 static uint64_t code_attempt, code_deadline;
@@ -148,7 +154,25 @@ static char held_title[129], held_artist[97], held_source[32];
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
 static uint64_t seek_target_ms, seek_hold_until, seek_generation;   /* Now Playing's last named track, kept across a step */
-static bool user_scroll;   /* the current list scroll began under a finger */
+static bool user_scroll;
+/* Wi-Fi: Spotify streams over it, so the sign-in and not-responding screens say so when wlan0 has no IPv4 address.
+ * Read at most every 2 s. Host tests set sp_test_wifi. */
+#ifdef DISKOS_HOST
+static bool sp_test_wifi=true;
+static bool wifi_link(void) { return sp_test_wifi; }
+#else
+static bool wifi_link(void) {
+    static uint64_t at;static bool up=true;
+    uint64_t now=sp_now_ms();
+    if(at&&now-at<2000) return up;
+    at=now?now:1;struct ifaddrs *list=NULL;
+    if(getifaddrs(&list)) return up=true;   /* unknown: never claim Wi-Fi is off */
+    up=false;
+    for(struct ifaddrs *a=list;a;a=a->ifa_next)
+        if(a->ifa_addr&&a->ifa_addr->sa_family==AF_INET&&(a->ifa_flags&IFF_UP)&&!strncmp(a->ifa_name,"wlan",4)) up=true;
+    freeifaddrs(list);return up;
+}
+#endif   /* the current list scroll began under a finger */
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
 static void clear_page(void) {
     page_visible=false;rendered=false;rendered_generation=0;peek=-1;
