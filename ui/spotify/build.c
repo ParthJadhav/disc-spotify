@@ -264,7 +264,11 @@ static void build_playing(lv_obj_t *root) {
     lv_obj_set_style_arc_rounded(now_ring,true,LV_PART_MAIN);
     lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_color(now_ring,sp(SP_GREEN),LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(now_ring,true,LV_PART_INDICATOR);
-    lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);lv_obj_set_style_pad_all(now_ring,0,LV_PART_KNOB);
+    lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);lv_obj_set_style_pad_all(now_ring,4,LV_PART_KNOB);
+    lv_obj_set_style_bg_color(now_ring,sp(SP_TEXT),LV_PART_KNOB);
+    /* scrubbing: a 28 px band along the glass grabs the ring (buttons drawn above it keep their own taps) */
+    lv_obj_set_ext_click_area(now_ring,24);
+    lv_obj_add_event_cb(now_ring,ring_scrub,LV_EVENT_ALL,NULL);
     lv_obj_add_flag(now_ring,LV_OBJ_FLAG_HIDDEN);lv_obj_move_to_index(now_ring,0);
     /* the source line carries the Spotify attribution inline instead of a badge floating beside the cover */
     lv_obj_t *mark=spotify_icon(now_collapse,6,6,24);(void)mark;

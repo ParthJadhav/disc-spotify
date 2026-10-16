@@ -8,6 +8,8 @@ void spotify_catalog_create(lv_obj_t *root);
 void spotify_catalog_visibility(bool visible);
 /* header Back: pops the Spotify view stack; false when the screen itself should close */
 bool spotify_catalog_back(void);
+/* true while a finger is scrubbing the Now Playing ring: main.c's nav gestures leave that touch alone */
+bool spotify_scrubbing(void);
 
 /* ---- shared playback ownership (the one catalog client keeps polling while the screen is hidden) ----
  * spotify_owns_audio: native Spotify holds the audio path (loading/playing/paused, sink running, a Select,

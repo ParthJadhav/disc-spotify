@@ -17,6 +17,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
+        command==CAT_SEEK?cat_begin_seek(&client,socket_path(),client.native_instance,generation,offset,now):
         command==CAT_SAVE?cat_begin_save(&client,socket_path(),client.native_instance,generation,index!=0,now):
         command==CAT_SHUFFLE?cat_begin_shuffle(&client,socket_path(),client.native_instance,generation,index!=0,now):
         command==CAT_REPEAT?cat_begin_repeat(&client,socket_path(),client.native_instance,generation,(cat_repeat)index,now):
@@ -394,6 +395,39 @@ static void shuffle_after_step(uint64_t now) {
     setting_wait=CAT_SHUFFLE;setting_value=1;setting_deadline=now+6000;
     begin(CAT_SHUFFLE,NULL,0,client.state.playback.generation,1);
     if(!(cat_busy(&client)&&client.command==CAT_SHUFFLE)) setting_wait=CAT_STATUS;
+}
+bool spotify_scrubbing(void) { return scrubbing; }
+static bool can_seek(void) {
+    const cat_playback *p=&client.state.playback;uint64_t at,length;
+    return client.seek_capable&&valid&&!playback_failed()&&(playback_active(p)||!strcmp(p->phase,"paused"))&&!p->load_pending
+        &&!p->control_pending&&control_wait==CAT_STATUS&&queue_wait==CAT_STATUS&&!catalog_request()&&progress_numbers(&at,&length);
+}
+static void ring_scrub(lv_event_t *event) {
+    lv_event_code_t code=lv_event_get_code(event);uint64_t at,length;
+    if(code==LV_EVENT_PRESSED) {
+        if(!can_seek()) return;
+        scrubbing=true;lv_obj_set_style_arc_width(now_ring,8,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,8,LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(now_ring,LV_OPA_COVER,LV_PART_KNOB);
+        return;
+    }
+    if(!scrubbing) return;
+    if(!progress_numbers(&at,&length)) { scrubbing=false;render();return; }
+    uint64_t target=(uint64_t)lv_arc_get_value(now_ring)*length/1000u;
+    if(code==LV_EVENT_VALUE_CHANGED) {   /* preview only: the time follows the finger */
+        char a[16],b[16],text[40];clock_text(a,sizeof a,target);clock_text(b,sizeof b,length);
+        snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);return;
+    }
+    if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST) {
+        scrubbing=false;
+        lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,4,LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);
+        if(code==LV_EVENT_RELEASED&&can_seek()) {
+            if(target>=length) target=length-1;
+            seek_target_ms=target;seek_hold_until=sp_now_ms()+4000;seek_generation=client.state.playback.generation;
+            begin(CAT_SEEK,NULL,(uint32_t)target,client.state.playback.generation,0);
+        }
+        render();
+    }
 }
 static void setting_control(lv_event_t *event) {
     cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);

@@ -140,6 +140,13 @@ int cat_begin_library(cat_client *c, const char *path, cat_command command, cons
 int cat_begin_queue(cat_client *c, const char *path, cat_command command, const char *instance, uint64_t generation, uint64_t now) {
     (void)path; (void)instance; (void)now; return record(c, command, 0, generation, 0);
 }
+/* v8.3: seek records its target in sent_offset; lyrics its line offset */
+int cat_begin_seek(cat_client *c, const char *path, const char *instance, uint64_t generation, uint64_t position_ms, uint64_t now) {
+    (void)path; (void)instance; (void)now; return c->seek_capable ? record(c, CAT_SEEK, (uint32_t)position_ms, generation, 0) : -1;
+}
+int cat_begin_lyrics(cat_client *c, const char *path, const char *instance, uint64_t generation, uint32_t offset, uint64_t now) {
+    (void)path; (void)instance; (void)now; return c->lyrics_capable ? record(c, CAT_LYRICS, offset, generation, 0) : -1;
+}
 /* v8.2: the real container rule (catalog_ipc.c) and a recorded categorized search */
 bool cat_library_is_container(const cat_library *l) {
     static const char *const views[] = { "playlists", "albums", "search", "artists", "artist", "recent" };
@@ -171,7 +178,7 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -1329,6 +1336,22 @@ static void v8_flows(void) {
     forget_now(); qpoll(&play, &qp, false); view = VIEW_PLAYING; render();
     scene("V3-native-position");
     CHECK(shown(now_ring) && !strcmp(text(now_time), "1:23 / 3:45"), "v8: ring and time from native position (%s)", text(now_time));
+    /* scrubbing (v8.3 seek): the ring takes a finger, the time follows it, release sends one seek */
+    CHECK(lv_obj_has_flag(now_ring, LV_OBJ_FLAG_CLICKABLE), "v8.3: the ring is a scrubber when seek is advertised");
+    lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL);
+    CHECK(spotify_scrubbing(), "v8.3: a finger on the ring is a scrub (nav gestures stand down)");
+    lv_arc_set_value(now_ring, 500); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
+    CHECK(!strcmp(text(now_time), "1:52 / 3:45"), "v8.3: the time follows the finger (%s)", text(now_time));
+    qpoll(&play, &qp, false); CHECK(lv_arc_get_value(now_ring) == 500, "v8.3: a poll does not yank the ring from under the finger");
+    before = sent_count; lv_obj_send_event(now_ring, LV_EVENT_RELEASED, NULL);
+    CHECK(!spotify_scrubbing() && sent[before] == CAT_SEEK && sent_offset[before] == 112500 && sent_generation[before] == 41,
+          "v8.3: release seeks once to 1:52.5 for playback 41 (sent %d at %u)", sent[before], sent_offset[before]);
+    respond(1, true, true, NULL, &play); if(cat_busy(&client)) { fake_queue = qp; respond(1, true, false, NULL, NULL); }
+    qpoll(&play, &qp, false); scene("V13-seek-held");
+    CHECK(!strcmp(text(now_time), "1:52 / 3:45"), "v8.3: the display holds the target until native gets there (%s)", text(now_time));
+    cat_state there = play; there.playback.position_ms = 113000; qpoll(&there, &qp, false);
+    CHECK(!strcmp(text(now_time), "1:53 / 3:45") && !seek_hold_until, "v8.3: native's position takes over once it arrives");
+    qpoll(&play, &qp, false);
     /* shuffle and repeat: native's state, one fenced setting at a time, settled by a fresh view */
     CHECK(shown(shuffle_button) && shown(repeat_button) && !shown(shuffle_dot) && !shown(repeat_dot), "v8: shuffle/repeat offered, both off");
     before = sent_count; click(shuffle_button);

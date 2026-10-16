@@ -246,13 +246,19 @@ static bool progress_numbers(uint64_t *at,uint64_t *length) {
     if(*length<1000) return false;
     *at=v8?p->position_ms:p->pcm_samples*1000u/SP_PCM_RATE;
     if(*at>*length) *at=*length;
+    /* just after a seek, show where the user asked until native's own position gets there */
+    if(seek_hold_until&&seek_generation==client.state.playback.generation&&sp_now_ms()<seek_hold_until) {
+        uint64_t d=*at>seek_target_ms?*at-seek_target_ms:seek_target_ms-*at;
+        if(d>1500) *at=seek_target_ms; else seek_hold_until=0;
+    }
     return true;
 }
 static void render_progress(bool failed) {
     const cat_playback *p=&client.state.playback;uint64_t at=0,length=0;
     bool known=!failed&&(playback_active(p)||!strcmp(p->phase,"paused"))&&progress_numbers(&at,&length);
     hidden(now_ring,!known);hidden(now_time,!known);
-    if(!known) return;
+    if(known&&client.seek_capable) lv_obj_add_flag(now_ring,LV_OBJ_FLAG_CLICKABLE); else lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);   /* the ring is the scrubber */
+    if(!known||scrubbing) return;   /* while a finger scrubs, the ring and time follow the finger */
     lv_arc_set_value(now_ring,(int32_t)(at*1000u/length));
     char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,length);
     snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
