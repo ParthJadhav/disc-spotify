@@ -8,6 +8,7 @@
 #include "spotify_catalog.c"
 #include <math.h>
 #include "lvgl/src/misc/lv_timer_private.h"
+#include "lvgl/src/core/lv_obj_private.h"
 #include <sys/stat.h>
 
 /* ---------------- fixtures for the screen's few external calls ---------------- */
@@ -1343,9 +1344,16 @@ static void v8_flows(void) {
     CHECK(shown(now_ring) && !strcmp(text(now_time), "1:23 / 3:45"), "v8: ring and time from native position (%s)", text(now_time));
     /* scrubbing (v8.3 seek): the ring takes a finger, the time follows it, release sends one seek */
     CHECK(lv_obj_has_flag(now_ring, LV_OBJ_FLAG_CLICKABLE), "v8.3: the ring is a scrubber when seek is advertised");
-    { lv_point_t cover = { 180, 128 }, title = { 180, 214 }, rim = { 20, 180 };
+    { lv_point_t cover = { 180, 128 }, title = { 180, 214 }, rim = { 340, 180 }, back = { 20, 180 }, back_hi = { 50, 100 }, pull = { 150, 16 };
       lv_obj_t *on_cover = lv_indev_search_obj(screen, &cover), *on_title = lv_indev_search_obj(screen, &title), *on_rim = lv_indev_search_obj(screen, &rim);
-      CHECK(on_cover != now_ring && on_title != now_ring && on_rim == now_ring, "v8.3: only the rim band reaches the ring (#43)"); }
+      CHECK(on_cover != now_ring && on_title != now_ring && on_rim == now_ring, "v8.3: only the rim band reaches the ring (#43)");
+      CHECK(lv_indev_search_obj(screen, &back) != now_ring && lv_indev_search_obj(screen, &back_hi) != now_ring
+            && lv_indev_search_obj(screen, &pull) != now_ring, "#43: the back-swipe and pull-down strips never reach the ring"); }
+    /* a tap on the rim (no travel) previews nothing and seeks nothing */
+    { int32_t was = lv_arc_get_value(now_ring); lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL); scrub_moved = false;
+      lv_arc_set_value(now_ring, 750); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
+      before = sent_count; lv_obj_send_event(now_ring, LV_EVENT_RELEASED, NULL);
+      CHECK(sent_count == before && lv_arc_get_value(now_ring) == was && !spotify_scrubbing(), "#43: a rim tap does not seek"); }
     lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL);
     CHECK(spotify_scrubbing(), "v8.3: a finger on the ring is a scrub (nav gestures stand down)");
     lv_arc_set_value(now_ring, 500); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
@@ -1536,12 +1544,16 @@ static void v82_flows(void) {
     /* Recently played (v8.2, this DISC's session): the clock on Home opens it; entries open into one playable track */
     view = VIEW_HOME; render(); scene("H4-home-recent");
     CHECK(shown(home_recent) && shown(home_account) && lv_obj_get_x(home_account) == 184, "v8.2: Home offers Recently played beside Account");
+    { lv_area_t r, a, c; lv_obj_get_coords(home_recent, &r); lv_obj_get_coords(home_account, &a); lv_obj_get_coords(home_card, &c);
+      int32_t er = home_recent->spec_attr ? home_recent->spec_attr->ext_click_pad : 0, ea = home_account->spec_attr ? home_account->spec_attr->ext_click_pad : 0;
+      CHECK(r.y1 - er - c.y2 >= 4 && a.y1 - ea - c.y2 >= 4 && (a.x1 - ea) - (r.x2 + er) >= 4,
+            "#45: the Recent/Account touch areas clear the card and each other by 4 px"); }
     before = sent_count; click(home_recent);
     CHECK(sent[before] == CAT_LIBRARY_RECENT && root_kind == ROOT_RECENT && view == VIEW_LIST, "v8.2: the clock opens Recently played");
     cat_state recent = artist; lib_window(&recent, "recent", "Recently played on this DISC", 2, "track", false);
     cat_state recent_empty = artist; lib_window(&recent_empty, "recent", "Recently played on this DISC", 0, "track", false);
     respond(1, true, true, NULL, &recent_empty); vstatus(&recent_empty); scene("V18-recent-empty");
-    CHECK(shown(state_card) && !strcmp(text(state_label), "Nothing played yet.\nSongs you play on this\nDISC show up here"),
+    CHECK(shown(state_card) && !strcmp(text(state_label), "Nothing played yet.\nSongs you play on\nthis DISC show up here"),
           "v8.2: an empty Recently played explains itself (%s)", text(state_label));
     vstatus(&recent); scene("V12-recent");
     CHECK(!strcmp(text(head_title), "Recently played") && shown(rows[1]) && shown(chevrons[0]), "v8.2: recent entries listed");

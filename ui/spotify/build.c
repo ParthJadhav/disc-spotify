@@ -117,35 +117,36 @@ static void build_home(lv_obj_t *root) {
     home_albums=tile(home,130,"Albums",LV_SYMBOL_IMAGE,ROOT_ALBUMS,"spotify.catalog.albums");
     home_playlists=tile(home,236,"Playlists",LV_SYMBOL_LIST,ROOT_PLAYLISTS,"spotify.catalog.playlists");
     /* the now-playing slot is always there, so nothing moves when playback starts */
-    home_idle=box(home,56,244,248,56,12,SP_SURFACE);   /* the same slot as the mini-player */
-    lv_obj_t *idle_art=box(home_idle,8,8,40,40,4,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
-    idle_title=caption(home_idle,56,8,180,user_face(16)->line_height,user_face(16),SP_TEXT,"Nothing playing");
+    home_idle=box(home,56,242,248,52,12,SP_SURFACE);   /* the same slot as the mini-player */
+    lv_obj_t *idle_art=box(home_idle,8,6,40,40,4,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
+    idle_title=caption(home_idle,56,6,180,user_face(16)->line_height,user_face(16),SP_TEXT,"Nothing playing");
     lv_obj_set_style_text_align(idle_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_title,LV_LABEL_LONG_DOT);
-    idle_note=caption(home_idle,56,30,180,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
+    idle_note=caption(home_idle,56,28,180,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
     lv_obj_set_style_text_align(idle_note,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_note,LV_LABEL_LONG_DOT);
     /* the card spans the toggle too (a mini-player), so the toggle no longer floats beside it */
-    home_card=button(home,56,244,248,56,NULL,open_playing,NULL,"spotify.nowplaying.open");
+    home_card=button(home,56,242,248,52,NULL,open_playing,NULL,"spotify.nowplaying.open");
     lv_obj_set_style_bg_color(home_card,sp(SP_SURFACE),0);
-    lv_obj_t *card_art=box(home_card,8,8,40,40,4,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
+    lv_obj_t *card_art=box(home_card,8,6,40,40,4,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
     card_note=glyph(card_art,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);
     /* the Now Playing cover (148 px) shown at 40 px: one fetch serves both, so opening Now Playing shows it at once */
     card_image=lv_image_create(card_art);lv_obj_set_size(card_image,40,40);lv_obj_center(card_image);
     lv_image_set_inner_align(card_image,LV_IMAGE_ALIGN_STRETCH);lv_obj_clear_flag(card_image,LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(card_image,LV_OBJ_FLAG_EVENT_BUBBLE);hidden(card_image,true);
-    card_title=caption(home_card,56,8,132,user_face(16)->line_height,user_face(16),SP_TEXT,"");
+    card_title=caption(home_card,56,6,132,user_face(16)->line_height,user_face(16),SP_TEXT,"");
     lv_obj_set_style_text_align(card_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(card_title,LV_LABEL_LONG_DOT);
-    card_artist=caption(home_card,56,30,132,user_face(14)->line_height,user_face(14),SP_TEXT2,"");
+    card_artist=caption(home_card,56,28,132,user_face(14)->line_height,user_face(14),SP_TEXT2,"");
     lv_obj_set_style_text_align(card_artist,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(card_artist,LV_LABEL_LONG_DOT);
-    card_toggle=button(home,256,248,44,48,NULL,card_toggle_cb,NULL,"spotify.playback.toggle");
+    card_toggle=button(home,256,246,44,44,NULL,card_toggle_cb,NULL,"spotify.playback.toggle");
     lv_obj_set_style_radius(card_toggle,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(card_toggle,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(card_toggle,LV_OPA_COVER,LV_STATE_PRESSED);
     card_glyph=glyph(card_toggle,LV_SYMBOL_PAUSE,ui_face(20),SP_TEXT);
-    /* the bottom of the circle is narrow: two small labelled pills, Recent and Account (icons alone were ambiguous, #45) */
+    /* the bottom of the circle is narrow: two small labelled pills, Recent and Account (icons alone were ambiguous, #45);
+     * 6 px under the card and 8 px apart, their 2 px touch margins never reach the card or each other */
     home_recent=outline(home,102,302,74,36,"Recent",browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");
     home_account=outline(home,184,302,74,36,"Account",open_account,NULL,"spotify.account.open");
     for(lv_obj_t *b=home_recent;b;b=b==home_recent?home_account:NULL) {
         lv_obj_t *t=lv_obj_get_child(b,0);lv_obj_set_style_text_font(t,user_face(14),0);lv_obj_set_style_text_color(t,sp(SP_TEXT2),0);
-        lv_obj_set_ext_click_area(b,4);
+        lv_obj_set_ext_click_area(b,2);
     }
 }
 static lv_obj_t *page_button(const char *text,bool forward,const char *action,int width) {

@@ -55,7 +55,7 @@ static bool list_card(const char **text,card_action *action) {
               !strcmp(v,"playlists")?"No playlists found":"Nothing found.\nTry another search";
         return true;
     }
-    if(l->present&&root_kind==ROOT_RECENT) { *text="Nothing played yet.\nSongs you play on this\nDISC show up here";return true; }
+    if(l->present&&root_kind==ROOT_RECENT) { *text="Nothing played yet.\nSongs you play on\nthis DISC show up here";return true; }
     if(l->present) {
         *text=!strcmp(l->view,"albums")?"No saved albums yet.\nAlbums you save in Spotify\nshow up here":
               !strcmp(l->view,"playlists")?"No playlists yet":
@@ -195,7 +195,7 @@ static void render_list(bool in_list) {
         bool context=l->present&&family_ok()&&!box;
         if(root_kind==ROOT_ALBUMS) { title="Albums";prefix="Saved albums "; }
         if(root_kind==ROOT_PLAYLISTS) { title="Playlists";prefix="Your playlists "; }
-        if(root_kind==ROOT_RECENT) { title="Recently played";prefix="On this DISC "; }
+        if(root_kind==ROOT_RECENT) { title="Recently played";prefix="Songs "; }
         if(context) { title=l->title[0]?l->title:(!strcmp(l->view,"album")?"Album":"Playlist");prefix=!strcmp(l->view,"album")?"Album songs ":"Playlist songs "; }
         if(root_kind==ROOT_SEARCH&&search_lib&&l->present) {   /* categorized search: name the category or artist */
             const char *v=l->view;

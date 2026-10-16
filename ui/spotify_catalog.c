@@ -9,6 +9,7 @@
 #include "spotify_art.h"
 #include "spotify_brand_icon.h"
 #include "spotify_keyboard.h"
+#include "lvgl/src/core/lv_obj_event_private.h"   /* lv_hit_test_info_t: the ring leaves the edge gesture strips alone */
 #if __has_include("disc_version.h")
 #include "disc_version.h"   /* generated at build time; never committed */
 #endif

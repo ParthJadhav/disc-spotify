@@ -414,17 +414,40 @@ static bool can_seek(void) {
     return client.seek_capable&&valid&&!playback_failed()&&(playback_active(p)||!strcmp(p->phase,"paused"))&&!p->load_pending
         &&!p->control_pending&&control_wait==CAT_STATUS&&queue_wait==CAT_STATUS&&!catalog_request()&&progress_numbers(&at,&length);
 }
+/* The ring band along the glass also holds the back-swipe strip (left edge) and the pull-down strip (top): those
+ * presses stay with the screen's gestures (#43) */
+#define RING_BACK_STRIP 64
+#define RING_PULL_STRIP 40
+#define RING_DRAG_MIN 8   /* px a finger travels before a press on the ring is a scrub, so a rim tap never seeks */
+static lv_point_t scrub_from;
+static bool scrub_moved;
+static int32_t scrub_restore;
 static void ring_scrub(lv_event_t *event) {
     lv_event_code_t code=lv_event_get_code(event);uint64_t at,length;
+    if(code==LV_EVENT_HIT_TEST) {
+        lv_hit_test_info_t *info=lv_event_get_param(event);
+        if(info->point->x<RING_BACK_STRIP||info->point->y<RING_PULL_STRIP) info->res=false;
+        return;
+    }
+    lv_indev_t *indev=lv_indev_active();
     if(code==LV_EVENT_PRESSED) {
         if(!can_seek()) return;
+        scrub_restore=lv_arc_get_value(now_ring);
+        scrub_moved=!indev;   /* no pointer to measure (synthetic events): every press counts as a drag */
+        if(indev) lv_indev_get_point(indev,&scrub_from);
         scrubbing=true;lv_obj_set_style_arc_width(now_ring,8,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,8,LV_PART_MAIN);
         lv_obj_set_style_bg_opa(now_ring,LV_OPA_COVER,LV_PART_KNOB);
         return;
     }
     if(!scrubbing) return;
+    if(indev&&!scrub_moved&&(code==LV_EVENT_PRESSING||code==LV_EVENT_VALUE_CHANGED)) {
+        lv_point_t p;lv_indev_get_point(indev,&p);
+        int32_t dx=p.x-scrub_from.x,dy=p.y-scrub_from.y;
+        scrub_moved=dx*dx+dy*dy>=RING_DRAG_MIN*RING_DRAG_MIN;
+    }
     if(!progress_numbers(&at,&length)) { scrubbing=false;render();return; }
     uint64_t target=(uint64_t)lv_arc_get_value(now_ring)*length/1000u;
+    if(code==LV_EVENT_VALUE_CHANGED&&!scrub_moved) { lv_arc_set_value(now_ring,scrub_restore);return; }   /* not a drag yet */
     if(code==LV_EVENT_VALUE_CHANGED) {   /* preview only: the time follows the finger */
         char a[16],b[16],text[40];clock_text(a,sizeof a,target);clock_text(b,sizeof b,length);
         snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);return;
@@ -433,7 +456,8 @@ static void ring_scrub(lv_event_t *event) {
         scrubbing=false;
         lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,4,LV_PART_MAIN);
         lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);
-        if(code==LV_EVENT_RELEASED&&can_seek()) {
+        if(!scrub_moved) lv_arc_set_value(now_ring,scrub_restore);   /* a tap on the rim: nothing moves */
+        else if(code==LV_EVENT_RELEASED&&can_seek()) {
             if(target>=length) target=length-1;
             seek_target_ms=target;seek_hold_until=sp_now_ms()+4000;seek_generation=client.state.playback.generation;
             begin(CAT_SEEK,NULL,(uint32_t)target,client.state.playback.generation,0);
