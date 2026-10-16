@@ -294,7 +294,11 @@ static void row_cb(lv_event_t *e){
         }
         return;
     }
-    if(ui_set_source_mode(m) == 0){
+    if(ui_set_source_mode(m) == 0) modes_spotify_source_pending(m);
+}
+
+void modes_spotify_source_pending(int m){   /* same settled-selection feedback for a Spotify hand-off */
+    if(m >= 0 && m < N_MODES){   /* validate the retained Spotify hand-off mode */
         g_pending_mode = m;
         mark_pending(m);      /* async switch in flight: show "switching", not a confirmed selection */
         if(g_settle) lv_timer_del(g_settle);

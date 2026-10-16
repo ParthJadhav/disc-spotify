@@ -1831,11 +1831,13 @@ static void wifi_resume_flows(void) {
       memset(&client.queue,0,sizeof client.queue); status(&s); render(); }
     before=sent_count;click(pause_button);CHECK(sent[before]==CAT_PAUSE,"centre toggles back to Pause");respond(1,true,true,NULL,&s);
     client.queue_capable=true;
-    uint64_t release=spotify_release_begin();CHECK(release!=0,"local hand-off starts without a grant during recovery");
+    lh_intent source = { .kind = LH_SOURCE_MODE, .pos = 1 }; int ran_before = ran_count;
+    CHECK(lh_gate(&source)==0&&lh_pending(),"source change sends fenced hand-off Stop during recovery");
     s.reconnecting=false;s.busy=false;playback(&s,"stopped",4,false);respond(1,true,true,NULL,&s);
     CHECK(rel.active&&rel.acked,"recovery Stop ACK retains hand-off until settled status");
     fake_queue=qview("none",0,NULL,false,false,false,false);respond(1,true,false,NULL,NULL);
-    CHECK(!rel.active&&!spotify_owns_audio(),"fresh disarmed queue settles recovery hand-off without a grant");
+    CHECK(!rel.active&&!spotify_owns_audio()&&!lh_pending()&&ran_count==ran_before+1&&ran[ran_before].kind==LH_SOURCE_MODE&&ran[ran_before].pos==1,
+          "fresh disarmed queue executes retained source change once without a grant");
     client.queue_capable=false;
     s.reconnecting=true;s.busy=true;
     playback(&s,"closed",4,false);s.playback.failed=true;status(&s);view=VIEW_PLAYING;render();

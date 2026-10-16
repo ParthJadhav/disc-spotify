@@ -48,7 +48,7 @@ for sig, gate in (('static int ui_play_list_ex(int list_type', 'lh_gate('),
                   ('int ui_play_book(const char *path', 'lh_gate('),
                   ('int ui_route_bt(const char *mac', 'spotify_owns_audio()'),
                   ('int ui_route_analog(void', 'spotify_owns_audio()'),
-                  ('int ui_set_source_mode(int mode', 'spotify_owns_audio()'),
+                  ('int ui_set_source_mode(int mode', 'lh_gate('),
                   ('int ui_seek_to(long ms', 'spotify_home_source()')):
     b = body(main, sig)
     g = b.find(gate) if b else -1
@@ -63,6 +63,12 @@ check(b and b.find('spotify_transport(') < first(b, ['ipc_send_cmd', 'ui_seek_to
 modes = open(OVL + '/modes.c').read()
 b = body(modes, 'static int out_switch(int target, int via_mode)')
 check(b and b.find('spotify_owns_audio()') < first(b, ['ipc_send_cmd', 'out_set_state']), 'out_switch refuses under Spotify first')
+check('modes_spotify_source_pending(m)' in body(modes, 'static void row_cb(lv_event_t *e)')
+      and 'modes_spotify_source_pending(in->pos)' in body(main, 'int ui_local_intent_run(const lh_intent *in)'),
+      'direct and handed-off source changes share pending/settled selection feedback')
+check('mark_pending(m)' in body(modes, 'void modes_spotify_source_pending(int m)')
+      and 'lv_timer_create(settle_cb' in body(modes, 'void modes_spotify_source_pending(int m)'),
+      'source hand-off feedback waits for the existing settle observation')
 home = open(OVL + '/home.c').read()
 check('spotify_open_now_playing()' in body(home, 'static void nav_event_cb(lv_event_t *e)'), 'Home card opens Spotify Now Playing')
 

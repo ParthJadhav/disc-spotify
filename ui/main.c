@@ -516,8 +516,8 @@ static void storage_unknown(const char *why){
 }
 int ui_set_source_mode(int mode){
     if(modes_output_busy()){ ui_toast("Switching output - try again"); return -1; }
-    if(spotify_owns_audio()){ ui_toast("Stop Spotify first"); return -1; }   /* a source switch would tear live Spotify down */
     if(mode < 0 || mode > 3) return -1;
+    { lh_intent in = { .kind = LH_SOURCE_MODE, .pos = mode }; if(!lh_gate(&in)) return -1; }
     if(ui_source_switch_pending()){ ui_toast("Storage is switching"); return -1; }
     if(g_sd_phase == SD_UNKNOWN || g_sd_hold || !sd_io_healthy()){ ui_toast("SD access is held this boot"); return -1; }
     /* Every source change drives the player (and USB/card ownership with it), so none may happen before this
@@ -1281,6 +1281,11 @@ int ui_play_book(const char *path, long resume_ms){
  * re-asserted first, unless the entry point sends it itself (playlist, type-5 plan, book) or the V2.40 list preamble
  * will (stopped player). Local source + analog only; never a BT route, never 0666 under a stream. */
 int ui_local_intent_run(const lh_intent *in){
+    if(in->kind == LH_SOURCE_MODE){
+        int ok = ui_set_source_mode(in->pos) == 0;
+        if(ok) modes_spotify_source_pending(in->pos);
+        return ok;
+    }
     int own_0657 = in->kind == LH_PLAYLIST || in->kind == LH_BOOK || (in->kind == LH_PLAN && in->list_type == 5);
     if(!own_0657 && !fw_needs_localplayer_init() && ui_get_source_mode() == 0 && !g_route_mac[0]) ipc_send_cmd("0657000C0008");
     switch(in->kind){

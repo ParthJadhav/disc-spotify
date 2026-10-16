@@ -4,7 +4,7 @@
 #include <stdint.h>
 /* One retained local playback intent while Spotify is stopped for it (main.c's play entry points).
  * Typed and bounded: a copy of exactly what the entry point was called with, nothing resolved later. */
-typedef enum { LH_NONE, LH_LIST, LH_PLAYLIST, LH_PLAN, LH_BOOK, LH_JUMP } lh_kind;
+typedef enum { LH_NONE, LH_LIST, LH_PLAYLIST, LH_PLAN, LH_BOOK, LH_JUMP, LH_SOURCE_MODE } lh_kind;
 typedef struct {
     lh_kind kind;
     int list_type, pos, build_idx;      /* LIST: ui_play_list_ex(list_type, text, pos, build_idx); PLAYLIST/JUMP: pos */
