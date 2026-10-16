@@ -70,7 +70,7 @@ static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button,
 static lv_obj_t *rows[5], *row_glyphs[5], *titles[5], *subtitles[5], *chevrons[5], *row_images[5];
 static lv_obj_t *pill, *pill_text;
 /* Now Playing */
-static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back;
+static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
 static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time;
 /* sheets, sign-in */
 static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *confirm_signout;
@@ -217,6 +217,8 @@ static bool page_current(void) { return page_visible&&rendered&&rendered_generat
 /* Native Select refuses ("playback_busy") unless playback is idle or stopped with no load or
  * control pending (enrollment.rs dispatch). Container windows refuse Select entirely. */
 static bool playback_failed(void);
+static bool clicked(lv_event_t *event);
+static int retry_index(void);
 /* After a failure only an explicit row tap retries. Native admits that Select despite the failed Player's own
  * sink/load/control flags (it retires the old Player first), so those flags are not checked here; the screen,
  * page, client, auth and catalog fences are. A queued control is refused by native (playback_busy): shown, never
@@ -1026,6 +1028,7 @@ static void render_playing(bool np) {
         state=queue_message(q->error);
     bool plain=!strcmp(state,"Playing")||!strcmp(state,"Paused")||!state[0];
     label_text(now_state,state);
+    lv_obj_set_style_text_color(now_state,sp(failed?SP_DANGER:SP_GREEN),0);   /* a failure never reads as Spotify green */
     hidden(now_state,plain);hidden(now_artist,!plain);
     bool paused=!strcmp(p->phase,"paused");
     /* queue layout (N2): previous/next flank play/pause. Like Spotify there is no Stop on this surface: a local play
@@ -1040,7 +1043,10 @@ static void render_playing(bool np) {
     hidden(prev_button,!queue);hidden(next_button,!queue);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
     hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
-    render_progress(failed);hidden(now_back,!failed);
+    render_progress(failed);
+    /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
+    bool retry=failed&&retry_index()>=0;
+    hidden(now_retry,!retry);hidden(now_back,!failed||retry);
     hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
@@ -1151,8 +1157,27 @@ static void queue_settle(uint64_t now) {
     /* moved on, or native answered the step authoritatively for the same generation: an error or no queue left */
     if((p->generation!=queue_wait_generation&&q->generation==p->generation)||q->error[0]||!strcmp(q->kind,"none")) queue_wait=CAT_STATUS;
 }
+/* The row this UI last selected, so a failed track can be retried from Now Playing with one tap. Only while that
+ * exact window is still the current page (same root, catalog generation, offset, instance and track URI): a retry is
+ * the same explicit row Select a list tap would send, never a replay of anything else. */
+static struct { bool set; list_root root; uint64_t generation; uint32_t offset; unsigned index; char uri[37], instance[33]; } last_pick;
+static int retry_index(void) {
+    const cat_state *s=&client.state;
+    /* now_known: the failing playback is the one this pick started, not a later queue item */
+    if(!now_known||!last_pick.set||last_pick.root!=root_kind||last_pick.generation!=s->generation||last_pick.offset!=s->offset
+       ||last_pick.index>=s->count||strcmp(last_pick.uri,s->tracks[last_pick.index].uri)||strcmp(last_pick.instance,client.native_instance)) return -1;
+    return can_select()?(int)last_pick.index:-1;
+}
+static void retry_playing(lv_event_t *event) {
+    if(!clicked(event)) return;
+    int index=retry_index();
+    if(index<0) { spotify_catalog_back();return; }
+    select_row((unsigned)index);
+}
 static void start_select(unsigned index) {
     const cat_track *track=&client.state.tracks[index];
+    last_pick.set=true;last_pick.root=root_kind;last_pick.generation=client.state.generation;last_pick.offset=client.state.offset;last_pick.index=index;
+    snprintf(last_pick.uri,sizeof last_pick.uri,"%s",track->uri);snprintf(last_pick.instance,sizeof last_pick.instance,"%s",client.native_instance);
     release_cancel("Local play canceled");
     forget_now();
     snprintf(now_track,sizeof now_track,"%s",track->title[0]?track->title:"Untitled");
@@ -1725,6 +1750,7 @@ static void build_playing(lv_obj_t *root) {
     /* elapsed / length under the transport row, only while both are known */
     now_time=caption(now_panel,130,322,100,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");hidden(now_time,true);
     now_back=outline(now_panel,116,266,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");
+    now_retry=primary(now_panel,116,266,128,44,"Try again",retry_playing,NULL,"spotify.nowplaying.retry");hidden(now_retry,true);
 }
 static void build_auth(lv_obj_t *root) {
     auth_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(auth_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(auth_panel,LV_OBJ_FLAG_EVENT_BUBBLE);

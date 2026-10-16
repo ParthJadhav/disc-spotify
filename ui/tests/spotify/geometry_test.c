@@ -1024,6 +1024,18 @@ static void global_flows(void) {
     cat_state again = idle; playback(&again, "playing", 14, true); status(&again);   /* generation skipped 9 -> 14 */
     CHECK(now_bound && now_generation == 14 && view == VIEW_PLAYING, "the retry binds to the new (skipping) playback generation (sent %d bound %d gen %llu view %d known %d)",
           count_sent(CAT_SELECT, before), now_bound, (unsigned long long)now_generation, (int)view, now_known);
+    /* that track fails while Now Playing is open and its row is still the current page: one Try again re-selects that
+     * same row; nothing is sent automatically */
+    cat_state failed2 = failed; failed2.playback.generation = 14; status(&failed2); status(&failed2);
+    view = VIEW_PLAYING; render(); scene("N8-failed-try-again");
+    CHECK(shown(now_retry) && !shown(now_back) && !shown(pause_button), "Try again on Now Playing");
+    before = sent_count; status(&failed2); CHECK(count_sent(CAT_SELECT, before) == 0, "no automatic retry from Now Playing");
+    before = sent_count; click(now_retry); CHECK(sent[before] == CAT_SELECT && sent_index[before] == 1, "Try again is the same row Select");
+    respond(1, true, true, NULL, &failed2); status(&again);
+    /* another window on the page: the old pick no longer matches, so only the way back is offered */
+    cat_state moved = failed2; moved.generation++; status(&moved); view = VIEW_PLAYING; render();
+    CHECK(!shown(now_retry) && shown(now_back), "a stale pick offers Back to list, not a retry");
+    status(&again);
 
     /* native truthful failure: the old Player's sink/load/control flags all still set, current catalog */
     cat_state stuck = idle; playback(&stuck, "failed", 20, true); stuck.playback.failed = true;
