@@ -1094,7 +1094,11 @@ static void render(void) {
     if(display_code) {
         uint64_t seconds=(code_deadline-now)/1000;char remaining[48];
         snprintf(remaining,sizeof remaining,"Expires in %u:%02u",(unsigned)(seconds/60),(unsigned)(seconds%60));label_text(auth_time,remaining);
-        label_text(auth_hint,client.state.authorization.phone_url);
+        /* shown the way people type it: no scheme, no www. (the native URL is unchanged on the wire) */
+        const char *url=client.state.authorization.phone_url;
+        if(!strncmp(url,"https://",8)) url+=8; else if(!strncmp(url,"http://",7)) url+=7;
+        if(!strncmp(url,"www.",4)) url+=4;
+        label_text(auth_hint,url);
     }
     hidden(sign_in,!auth||!can_enroll());enabled(sign_in,can_enroll());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
@@ -1102,7 +1106,7 @@ static void render(void) {
 
     bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING;
     bool showable=now_showable();
-    hidden(back_button,np);hidden(header_logo,np);
+    hidden(back_button,np);hidden(header_logo,np||auth||offline);   /* sign-in/offline screens carry their own large logo */
     hidden(list,!in_list);
     render_home(home_view,showable);
     render_list(in_list);
@@ -1603,11 +1607,11 @@ static void build_home(lv_obj_t *root) {
     home_albums=tile(home,130,"Albums",LV_SYMBOL_IMAGE,ROOT_ALBUMS,"spotify.catalog.albums");
     home_playlists=tile(home,236,"Playlists",LV_SYMBOL_LIST,ROOT_PLAYLISTS,"spotify.catalog.playlists");
     /* the now-playing slot is always there, so nothing moves when playback starts */
-    home_idle=box(home,56,244,196,56,12,SP_SURFACE);
+    home_idle=box(home,56,244,248,56,12,SP_SURFACE);   /* the same slot as the mini-player */
     lv_obj_t *idle_art=box(home_idle,8,8,40,40,4,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
-    idle_title=caption(home_idle,56,8,132,user_face(16)->line_height,user_face(16),SP_TEXT,"Nothing playing");
+    idle_title=caption(home_idle,56,8,180,user_face(16)->line_height,user_face(16),SP_TEXT,"Nothing playing");
     lv_obj_set_style_text_align(idle_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_title,LV_LABEL_LONG_DOT);
-    idle_note=caption(home_idle,56,30,132,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
+    idle_note=caption(home_idle,56,30,180,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
     lv_obj_set_style_text_align(idle_note,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_note,LV_LABEL_LONG_DOT);
     /* the card spans the toggle too (a mini-player), so the toggle no longer floats beside it */
     home_card=button(home,56,244,248,56,NULL,open_playing,NULL,"spotify.nowplaying.open");

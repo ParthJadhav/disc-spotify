@@ -371,6 +371,7 @@ static void sign_in_flows(void) {
     respond(1, true, false, NULL, NULL);
     scene("A3-pair-code");
     CHECK(shown(auth_code_box) && !strcmp(text(auth_code), "SYNTH-CODE") && shown(cancel_auth) && !shown(sign_in), "pair code with Cancel");
+    CHECK(!strcmp(text(auth_hint), "spotify.com/pair") && !shown(header_logo), "the pairing address is shown as typed, one logo");
     before = sent_count; click(cancel_auth); CHECK(sent[before] == CAT_CANCEL_AUTH && !shown_code[0], "Cancel clears the code");
     respond(1, true, true, NULL, &out);
 
