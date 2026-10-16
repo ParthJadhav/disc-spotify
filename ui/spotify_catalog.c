@@ -56,7 +56,7 @@ static const lv_font_t *user_face(int px) { return ui_text_font(sp_px(px,true));
 
 /* Views the header Back walks through: Home -> list (and library context) -> Now Playing. */
 typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING } spotify_view;
-typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS } list_root;
+typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS, ROOT_RECENT } list_root;
 typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM } sheet_state;
 
 static cat_client client;
@@ -69,7 +69,7 @@ static uint64_t control_generation, control_deadline;
 static lv_timer_t *timer;
 static lv_obj_t *panel, *back_button, *header_logo;
 /* Home */
-static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_account;
+static lv_obj_t *home, *home_search, *home_hint, *home_liked, *home_albums, *home_playlists, *home_recent, *home_account;
 static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph, *card_note, *card_image, *home_idle, *idle_title, *idle_note;
 /* list column */
 static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *range_label, *note_label;
@@ -95,6 +95,7 @@ static void release_cancel(const char *why);
 static bool queue_holds(void);
 static bool queue_hold_latch;   /* set/cleared only by a fresh queue view; see queue_holds() */
 static void render(void);
+static void home_tiles(bool four);
 /* the round search keyboard (spotify_keyboard.c, #included below the construction helpers) */
 static void keyboard_build(lv_obj_t *root);
 static void keyboard_open(const char *initial,void (*done)(const char *value));
@@ -109,12 +110,15 @@ static bool page_visible;
 static spotify_view view=VIEW_HOME, playing_return=VIEW_HOME;
 static uint64_t open_grace;       /* Now Playing was opened before its state arrived: keep it until this deadline */
 static list_root root_kind=ROOT_LIKED;
+/* v8.2: this search opened native's categorized root (Top tracks / Artists / Albums / Playlists), browsed like the
+ * library; false: the track-only search of an older native. Chosen from INFO when the search (re)starts. */
+static bool search_lib;
 static sheet_state sheet;
 static int peek=-1;               /* the row whose title scrolls after a long press */
 /* library navigation the user last asked for, so Retry repeats it with the current generation */
 static cat_command last_library=CAT_STATUS;
 static unsigned last_library_index;
-static char pending_title[129], list_refusal[48];
+static char pending_title[129], pending_kind[10], list_refusal[48];
 /* Now Playing identity: only the row this UI selected, kept while the playback that Select
  * started is the one native reports. The wire has no track identity or position. */
 static char now_track[129], now_by[97], now_instance[33];
@@ -144,7 +148,9 @@ static void clear_page(void) {
     page_visible=false;rendered=false;rendered_generation=0;peek=-1;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
 }
-static bool library_command(cat_command command) { return command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK; }
+static bool library_command(cat_command command) {
+    return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_LIBRARY_RECENT||command==CAT_SEARCH_CATEGORIES;
+}
 static bool catalog_request(void) {
     return cat_busy(&client)&&(client.command==CAT_SEARCH||client.command==CAT_SAVED_TRACKS||library_command(client.command));
 }
@@ -213,18 +219,22 @@ static bool can_control(cat_command command) {
 }
 /* ---- what the current state is: list family, library view ---- */
 static const cat_library *library(void) { return &client.state.library; }
-static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS; }
-static bool containers(void) {
-    const cat_library *l=library();
-    return l->present&&(!strcmp(l->view,"playlists")||!strcmp(l->view,"albums"));
-}
+/* the open list is browsed through native's library windows (Next/Previous/Back/Open), not offset paging */
+static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS||root_kind==ROOT_RECENT||(root_kind==ROOT_SEARCH&&search_lib); }
+/* entries to open (playlists, albums, search, artists, artist, recent), not tracks to select */
+static bool containers(void) { return cat_library_is_container(library()); }
+static bool view_is(const char *name) { return !strcmp(library()->view,name); }
+/* the empty search field says what a search finds: categories only from a native that advertises them */
+static const char *search_hint(void) { return client.search_categories_capable?"Songs and artists":"Search songs"; }
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(root_kind==ROOT_LIKED) return !l->present&&!s->query[0];
-    if(root_kind==ROOT_SEARCH) return !l->present&&s->query[0];
+    if(root_kind==ROOT_SEARCH&&!search_lib) return !l->present&&s->query[0];
     if(!l->present) return false;
-    return root_kind==ROOT_ALBUMS?(!strcmp(l->view,"albums")||!strcmp(l->view,"album")):(!strcmp(l->view,"playlists")||!strcmp(l->view,"playlist"));
+    if(root_kind==ROOT_SEARCH) return !view_is("recent")&&!view_is("track");   /* every view reachable from a search */
+    if(root_kind==ROOT_RECENT) return view_is("recent")||view_is("track");
+    return root_kind==ROOT_ALBUMS?(view_is("albums")||view_is("album")):(view_is("playlists")||view_is("playlist"));
 }
 static bool library_error(void) {
     const char *e=client.state.error;
@@ -388,7 +398,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
     visible=valid=rendered=ever_valid=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);
-    last_library=CAT_STATUS;pending_title[0]=list_refusal[0]=0;
+    last_library=CAT_STATUS;pending_title[0]=pending_kind[0]=list_refusal[0]=0;search_lib=false;
     clear_page();
     /* screenmgr gave the root the theme canvas and maybe a dot-grid texture: Spotify is plain black */
     lv_obj_set_style_bg_color(root,sp(SP_BG),0);lv_obj_set_style_bg_opa(root,LV_OPA_COVER,0);theme_screen_solid(root);

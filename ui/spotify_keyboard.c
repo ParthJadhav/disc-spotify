@@ -67,7 +67,7 @@ static void kb_show_text(void) {
         }
         snprintf(clipped,sizeof clipped,"...%s",kb_value+at);shown=clipped;
     }
-    label_text(kb_text,length?shown:"Search songs");
+    label_text(kb_text,length?shown:search_hint());
     lv_obj_set_style_text_color(kb_text,sp(length?SP_INK:KB_HINT),0);
     lv_obj_set_x(kb_text,length?KB_TEXT_X:KB_TEXT_X+5);
     lv_obj_set_x(kb_caret,length?KB_TEXT_X+lv_text_get_width(shown,strlen(shown),font,0)+1:KB_TEXT_X);

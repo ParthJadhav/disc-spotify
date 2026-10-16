@@ -9,12 +9,14 @@ static void set_range(char *out,size_t cap,const char *prefix,unsigned count) {
 }
 static const char *loading_text(void) {
     cat_command c=catalog_request()?client.command:CAT_STATUS;
-    if(c==CAT_SEARCH||(c==CAT_STATUS&&root_kind==ROOT_SEARCH)) return "Searching...";
+    if(c==CAT_SEARCH||c==CAT_SEARCH_CATEGORIES||(c==CAT_STATUS&&root_kind==ROOT_SEARCH&&(!search_lib||last_library==CAT_SEARCH_CATEGORIES))) return "Searching...";
     if(c==CAT_SAVED_TRACKS||(c==CAT_STATUS&&root_kind==ROOT_LIKED)) return "Loading liked songs...";
-    if(c==CAT_LIBRARY_OPEN||last_library==CAT_LIBRARY_OPEN) return root_kind==ROOT_ALBUMS?"Opening album...":"Opening playlist...";
+    if(c==CAT_LIBRARY_OPEN||last_library==CAT_LIBRARY_OPEN)
+        return !strcmp(pending_kind,"album")?"Opening album...":!strcmp(pending_kind,"playlist")?"Opening playlist...":
+               !strcmp(pending_kind,"artist")?"Opening artist...":!strcmp(pending_kind,"track")?"Opening song...":"Opening...";
     if(c==CAT_LIBRARY_NEXT||last_library==CAT_LIBRARY_NEXT) return "Loading more...";
     if(c==CAT_LIBRARY_BACK||last_library==CAT_LIBRARY_BACK) return "Going back...";
-    return root_kind==ROOT_ALBUMS?"Loading albums...":"Loading playlists...";
+    return root_kind==ROOT_ALBUMS?"Loading albums...":root_kind==ROOT_RECENT?"Loading recently played...":"Loading playlists...";
 }
 static bool list_loading(void) {
     const cat_state *s=&client.state;
@@ -48,14 +50,38 @@ static bool list_card(const char **text,card_action *action) {
     if(l->present&&l->scanning) { *text="Still scanning your library";*action=CARD_CONTINUE;return true; }
     if(l->present&&s->offset) { *text="End of list";return true; }   /* the end of this scan, not an empty library */
     if(l->present) {
-        *text=!strcmp(l->view,"albums")?"No saved albums yet.\nAlbums you save in Spotify\nshow up here":
-              !strcmp(l->view,"playlists")?"No playlists yet":
-              !strcmp(l->view,"album")?"No playable songs\non this album":"This playlist is empty";
+        bool found=root_kind==ROOT_SEARCH;   /* a search's category, not the user's own library */
+        *text=view_is("albums")?(found?"No albums found":"No saved albums yet.\nAlbums you save in Spotify\nshow up here"):
+              view_is("playlists")?(found?"No playlists found":"No playlists yet"):
+              view_is("tracks")?"No songs found":view_is("artists")?"No artists found":
+              view_is("recent")?"Songs you play on this DISC\nshow up here":view_is("track")?"This song can't be played":
+              view_is("search")||view_is("artist")?"Nothing found":
+              view_is("album")?"No playable songs\non this album":"This playlist is empty";
         return true;
     }
     if(!strcmp(s->phase,"ready")) { *text=root_kind==ROOT_LIKED?"No liked songs yet":"No songs found.\nTry another search";return true; }
     if(s->busy||s->load_queued) { *text="Please wait";return true; }
     *text="Nothing loaded yet";*action=CARD_RETRY;nothing_loaded=true;return true;
+}
+/* how a container entry reads: its placeholder (artists round, with their initial), and the words for a blank field */
+typedef struct { const char *glyph, *title, *sub; bool round; } entry_look;
+static entry_look look_of(const char *kind) {
+    if(!strcmp(kind,"album")) return (entry_look){LV_SYMBOL_IMAGE,"Untitled album","Album",false};
+    if(!strcmp(kind,"artist")) return (entry_look){NULL,"Unknown artist","Artist",true};
+    if(!strcmp(kind,"track")) return (entry_look){LV_SYMBOL_AUDIO,"Untitled","Song",false};
+    if(!strcmp(kind,"tracks")) return (entry_look){LV_SYMBOL_AUDIO,"Songs","",false};
+    if(!strcmp(kind,"artists")) return (entry_look){LV_SYMBOL_AUDIO,"Artists","",true};
+    if(!strcmp(kind,"albums")) return (entry_look){LV_SYMBOL_IMAGE,"Albums","",false};
+    if(!strcmp(kind,"playlists")) return (entry_look){LV_SYMBOL_LIST,"Playlists","",false};
+    return (entry_look){LV_SYMBOL_LIST,"Untitled playlist","Playlist",false};
+}
+/* the first character of a name (one UTF-8 sequence), for an artist without a portrait */
+static void initial(char *out,const char *name) {
+    size_t n=1;unsigned char c=(unsigned char)name[0];
+    if(c>=0xF0) n=4; else if(c>=0xE0) n=3; else if(c>=0xC0) n=2;
+    for(size_t i=1;i<n;i++) if(((unsigned char)name[i]&0xC0)!=0x80) { n=1;break; }
+    if(!c||c<0x20||(c>=0x80&&c<0xC0)) { snprintf(out,5,"%s","?");return; }
+    memcpy(out,name,n);out[n]=0;
 }
 static void render_rows(bool listing) {
     const cat_state *s=&client.state;const cat_library *l=library();
@@ -67,11 +93,13 @@ static void render_rows(bool listing) {
         hidden(rows[i],!present);
         art_show(row_images[i],row_glyphs[i],present?art_find_row(i):NULL);
         if(!present) continue;
-        const char *title,*sub;
+        const char *title,*sub,*glyph=LV_SYMBOL_AUDIO;bool round=false;char letter[5];
         if(box) {
-            const cat_entry *e=&l->entries[i];
-            title=e->title[0]?e->title:(!strcmp(l->view,"albums")?"Untitled album":"Untitled playlist");
-            sub=e->artist[0]?e->artist:(!strcmp(l->view,"albums")?"Album":"Playlist");
+            const cat_entry *e=&l->entries[i];entry_look look=look_of(e->kind);
+            title=e->title[0]?e->title:look.title;
+            sub=e->artist[0]?e->artist:look.sub;
+            round=look.round;
+            if(look.glyph) glyph=look.glyph; else { initial(letter,title);glyph=letter; }
             enabled(rows[i],can_open(i));
         } else {
             title=s->tracks[i].title[0]?s->tracks[i].title:"Untitled";
@@ -79,7 +107,12 @@ static void render_rows(bool listing) {
             enabled(rows[i],selectable||switchable);
         }
         label_text(titles[i],title);label_text(subtitles[i],sub);
-        label_text(row_glyphs[i],box?(!strcmp(l->view,"albums")?LV_SYMBOL_IMAGE:LV_SYMBOL_LIST):LV_SYMBOL_AUDIO);
+        /* a category has no subtitle: its one line sits in the middle of the row */
+        int title_height=user_face(16)->line_height,sub_height=user_face(14)->line_height;
+        lv_obj_set_y(titles[i],sub[0]?(ROW_H-title_height-sub_height-2)/2:(ROW_H-title_height)/2);hidden(subtitles[i],!sub[0]);
+        label_text(row_glyphs[i],glyph);
+        lv_obj_set_style_text_font(row_glyphs[i],glyph==letter?user_face(16):ui_face(16),0);   /* a name's letter may need the international faces */
+        lv_obj_set_style_radius(lv_obj_get_parent(row_glyphs[i]),round?LV_RADIUS_CIRCLE:4,0);
         hidden(chevrons[i],!box);
         lv_obj_set_width(titles[i],box?COL_W-60-34:COL_W-60-12);lv_obj_set_width(subtitles[i],box?COL_W-60-34:COL_W-60-12);
         long_mode(titles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
@@ -99,7 +132,7 @@ static void place_after_page(unsigned count) {
 static bool context_header(void) {
     const cat_library *l=library();
     return view==VIEW_LIST&&library_root()&&l->present&&family_ok()&&!containers()&&client.state.offset==0
-        &&(!strcmp(l->view,"album")||!strcmp(l->view,"playlist"));
+        &&(view_is("album")||view_is("playlist")||view_is("track"));
 }
 static bool head_cover_wanted(void) {
     return context_header()&&list&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_scroll_y(list)<92;
@@ -108,10 +141,11 @@ static void render_context_head(bool listing) {
     bool on=listing&&context_header();
     int line=ui_face(16)->line_height;
     hidden(head_cover,!on);hidden(head_play,!on);
-    hidden(head_shuffle,!on||!client.shuffle_capable);
+    bool shuffle=client.shuffle_capable&&!view_is("track");   /* one song: Play only */
+    hidden(head_shuffle,!on||!shuffle);
     lv_obj_set_y(head_title,on?92:4);lv_obj_set_y(head_sub,on?94+line:28);
     lv_obj_set_height(list_head,on?182:HEAD_H);
-    lv_obj_set_x(head_play,client.shuffle_capable?24:(COL_W-100)/2);   /* alone, Play is centred */
+    lv_obj_set_x(head_play,shuffle?24:(COL_W-100)/2);   /* alone, Play is centred */
     art_show(head_image,head_glyph,on?art_find_context():NULL);
     if(!on) return;
     bool can=client.state.count&&(can_select()||can_switch());
@@ -124,7 +158,10 @@ static void render_list(bool in_list) {
         lv_obj_scroll_to_y(list,0,LV_ANIM_OFF); rendered_generation=s->generation; rendered=true;
         scroll_after_page=page_direction;page_direction=0;
     }
-    bool search=in_list&&root_kind==ROOT_SEARCH;
+    /* the search field heads a search's results; a category, artist, album or playlist opened from them has its own title
+     * (from the moment it is being opened) and Back returns to the field */
+    bool search=in_list&&root_kind==ROOT_SEARCH&&(!search_lib||!l->present||!family_ok()
+        ||(view_is("search")&&!(list_loading()&&last_library==CAT_LIBRARY_OPEN)));
     hidden(query_row,!search);enabled(query_row,can_act());
     hidden(list_head,!in_list||search);
     const char *card_text=NULL;card_action action=CARD_NONE;
@@ -160,18 +197,26 @@ static void render_list(bool in_list) {
     hidden(footer_label,!(listing&&count&&!s->has_more));
     if(listing&&count) { char first[32];snprintf(first,sizeof first,"Showing the first %u",page_rows());label_text(footer_label,lib||s->paging_qualified?"End of list":first); }
     char range[64]="";
-    if(search) { set_range(range,sizeof range,"",listing?count:0);label_text(range_label,range); }
+    if(search) { set_range(range,sizeof range,"",listing&&!search_lib?count:0);label_text(range_label,range); }   /* categories need no count */
     else if(in_list) {
-        const char *title="Liked Songs",*prefix="Songs ";
+        /* title, the range prefix while rows show (NULL: no range) and the line under the title otherwise */
+        const char *title="Liked Songs",*prefix="Songs ",*bare="";
         bool context=l->present&&family_ok()&&!box;
+        bool named=context||(l->present&&family_ok()&&root_kind==ROOT_SEARCH);   /* a search's views carry their own titles */
         if(root_kind==ROOT_ALBUMS) { title="Albums";prefix="Saved albums "; }
         if(root_kind==ROOT_PLAYLISTS) { title="Playlists";prefix="Your playlists "; }
-        if(context) { title=l->title[0]?l->title:(!strcmp(l->view,"album")?"Album":"Playlist");prefix=!strcmp(l->view,"album")?"Album songs ":"Playlist songs "; }
+        if(root_kind==ROOT_RECENT) { title="Recently played";prefix=NULL;bare="Played on this DISC"; }   /* native's own scope */
+        if(named) {
+            title=l->title[0]?l->title:view_is("album")?"Album":view_is("playlist")?"Playlist":view_is("artist")?"Artist":"Search";
+            prefix=view_is("album")?"Album songs ":view_is("playlist")?"Playlist songs ":view_is("tracks")?"Songs ":view_is("artists")?"Artists ":
+                   view_is("albums")?"Albums ":view_is("playlists")?"Playlists ":NULL;
+            bare=view_is("album")?"Album":view_is("playlist")?"Playlist":view_is("artist")?"Artist":view_is("track")?"Song":"";
+        }
         if(lib&&list_loading()&&pending_title[0]) title=pending_title;   /* the album being opened, not the root still on file */
         label_text(head_title,title);
-        long_mode(head_title,context||pending_title[0]?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
-        set_range(range,sizeof range,prefix,listing?count:0);
-        if(!range[0]) snprintf(range,sizeof range,"%s",context?(!strcmp(l->view,"album")?"Album":"Playlist"):"");
+        long_mode(head_title,named||pending_title[0]?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+        if(prefix) set_range(range,sizeof range,prefix,listing?count:0);
+        if(!range[0]) snprintf(range,sizeof range,"%s",bare);
         label_text(head_sub,range);
     }
 }
@@ -181,7 +226,9 @@ static void render_home(bool home_view,bool showable) {
     art_show(card_image,card_note,home_view&&showable?art_find_now():NULL);
     if(!home_view) return;
     bool action=can_act();
-    enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
+    home_tiles(client.recent_capable);
+    label_text(home_hint,search_hint());
+    enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);enabled(home_recent,action);
     enabled(home_account,can_logout());
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");

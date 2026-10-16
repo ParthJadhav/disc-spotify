@@ -13,6 +13,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         cat_begin_playback(&client,socket_path(),command,client.native_instance,generation,now):
         (command==CAT_AUTHORIZE||command==CAT_CANCEL_AUTH||command==CAT_PAIRING)?
         cat_begin_authorization(&client,socket_path(),command,client.native_instance,command==CAT_AUTHORIZE?0:client.state.authorization.id,now):
+        command==CAT_SEARCH_CATEGORIES?cat_begin_search_categories(&client,socket_path(),client.native_instance,generation,text,now):
         library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
@@ -73,8 +74,11 @@ static void start_select(unsigned index) {
     snprintf(now_track,sizeof now_track,"%s",track->title[0]?track->title:"Untitled");
     snprintf(now_by,sizeof now_by,"%s",track->artist);
     snprintf(now_instance,sizeof now_instance,"%s",client.native_instance);
-    now_from=root_kind==ROOT_SEARCH?"Search":root_kind==ROOT_ALBUMS?"Album":
-        root_kind==ROOT_PLAYLISTS?"Playlist":"Liked Songs";
+    /* inside a categorized search the album or playlist opened from it is the source, as from the library */
+    bool in_context=library()->present&&(view_is("album")||view_is("playlist"));
+    now_from=root_kind==ROOT_RECENT?"Recently played":root_kind==ROOT_SEARCH&&!in_context?"Search":
+        root_kind==ROOT_ALBUMS||(in_context&&view_is("album"))?"Album":
+        root_kind==ROOT_PLAYLISTS||in_context?"Playlist":"Liked Songs";
     now_before=client.state.playback.generation;now_known=true;
     begin(CAT_SELECT,NULL,0,client.state.generation,index);
     if(cat_busy(&client)&&client.command==CAT_SELECT) { playing_return=VIEW_LIST;view=VIEW_PLAYING;render(); }
@@ -95,6 +99,7 @@ static bool switch_step(cat_command command,int result,bool stop_settled) {
     return false;
 }
 static void library_action(cat_command command,unsigned index);
+static void list_root_action(void);
 /* once per opened list and native instance, only when the screen shows nothing for it and nothing is pending */
 static void reload_once(void) {
     if(!nothing_loaded||view!=VIEW_LIST||sheet!=SHEET_NONE||sw.active||!can_act()||client.state.error[0]||list_refusal[0]
@@ -102,8 +107,7 @@ static void reload_once(void) {
     if(root_kind==ROOT_SEARCH&&!query[0]) return;
     reloaded_serial=list_serial;snprintf(reloaded_instance,sizeof reloaded_instance,"%s",client.native_instance);
     if(root_kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
-    else if(root_kind==ROOT_SEARCH) begin(CAT_SEARCH,query,0,0,0);
-    else library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS,0);
+    else list_root_action();
 }
 static void tick(lv_timer_t *unused) {
     (void)unused;uint64_t now=sp_now_ms();
@@ -213,10 +217,22 @@ static void open_list(list_root kind) {
 }
 static void library_action(cat_command command,unsigned index) {
     const cat_state *s=&client.state;
-    pending_title[0]=0;
-    if(command==CAT_LIBRARY_OPEN&&index<s->library.entry_count) snprintf(pending_title,sizeof pending_title,"%s",s->library.entries[index].title);
+    pending_title[0]=pending_kind[0]=0;
+    if(command==CAT_LIBRARY_OPEN&&index<s->library.entry_count) {
+        snprintf(pending_title,sizeof pending_title,"%s",s->library.entries[index].title);
+        snprintf(pending_kind,sizeof pending_kind,"%s",s->library.entries[index].kind);
+    }
     last_library=command;last_library_index=index;
-    begin(command,NULL,0,s->generation,index);
+    begin(command,command==CAT_SEARCH_CATEGORIES?query:NULL,0,s->generation,index);
+}
+/* the open list from its root again (Search, Recently played, Albums, Playlists); a search follows what INFO advertises now */
+static void list_root_action(void) {
+    if(root_kind==ROOT_SEARCH) {
+        search_lib=client.search_categories_capable;
+        if(search_lib) library_action(CAT_SEARCH_CATEGORIES,0); else begin(CAT_SEARCH,query,0,0,0);
+        return;
+    }
+    library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:root_kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS,0);
 }
 static void on_query(const char *value) {
     if(!value||!can_act()) return;
@@ -225,7 +241,7 @@ static void on_query(const char *value) {
     snprintf(query,sizeof query,"%s",value); lv_label_set_text(query_label,query);
     clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
     open_list(ROOT_SEARCH);
-    begin(CAT_SEARCH,query,0,0,0);
+    list_root_action();
 }
 static bool clicked(lv_event_t *event) {
     return lv_event_get_code(event)==LV_EVENT_CLICKED&&!lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED);
@@ -255,15 +271,14 @@ static void edit(lv_event_t *event) {
 }
 static void browse(lv_event_t *event) {
     list_root kind=(list_root)(uintptr_t)lv_event_get_user_data(event);
-    if(!clicked(event)||!can_act()) return;
+    if(!clicked(event)||!can_act()||(kind==ROOT_RECENT&&!client.recent_capable)) return;
     clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
     open_list(kind);
     if(kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
-    else library_action(kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS,0);
+    else list_root_action();
 }
 static void library_retry(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
-    cat_command root=root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS;
     /* a changed library needs its root again; otherwise repeat what failed, if this window still allows it */
     if(strcmp(s->error,"library_changed")&&family_ok()&&l->present) {
         if(last_library==CAT_LIBRARY_OPEN&&containers()&&last_library_index<l->entry_count) { library_action(CAT_LIBRARY_OPEN,last_library_index);return; }
@@ -271,7 +286,7 @@ static void library_retry(void) {
         if(last_library==CAT_LIBRARY_PREVIOUS&&l->can_previous) { library_action(CAT_LIBRARY_PREVIOUS,0);return; }
         if(last_library==CAT_LIBRARY_BACK&&l->can_back) { library_action(CAT_LIBRARY_BACK,0);return; }
     }
-    library_action(root,0);
+    list_root_action();
 }
 static void retry_list(lv_event_t *event) {
     if(!clicked(event)||!can_act()) return;

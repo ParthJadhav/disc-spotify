@@ -84,15 +84,32 @@ static void magnifier(lv_obj_t *parent) {
     lv_obj_set_style_line_width(line,2,0);lv_obj_set_style_line_color(line,sp(SP_BG),0);lv_obj_set_style_line_rounded(line,true,0);
     lv_obj_clear_flag(line,LV_OBJ_FLAG_CLICKABLE);
 }
-static lv_obj_t *tile(lv_obj_t *parent,int x,const char *name,const char *symbol,list_root kind,const char *action) {
+static lv_obj_t *tile(lv_obj_t *parent,int x,const char *name,const char *symbol,const lv_font_t *face,list_root kind,const char *action) {
     lv_obj_t *object=button(parent,x,142,100,94,NULL,browse,(void*)(uintptr_t)kind,action);
     lv_obj_set_style_bg_color(object,sp(SP_SURFACE),0);
     lv_obj_t *art=box(object,30,14,40,40,6,kind==ROOT_LIKED?SP_LIKED_A:SP_RAISED);
     if(kind==ROOT_LIKED) { lv_obj_set_style_bg_grad_color(art,sp(SP_LIKED_B),0);lv_obj_set_style_bg_grad_dir(art,LV_GRAD_DIR_VER,0); }
-    glyph(art,symbol,ui_face(20),SP_TEXT);
+    glyph(art,symbol,face,SP_TEXT);
     lv_obj_t *label=caption(object,4,62,92,user_face(14)->line_height+2,user_face(14),SP_TEXT,name);
     lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
     return object;
+}
+/* Home's shortcuts: three 100 px tiles, or four 76 px ones (two-line names) when native keeps this DISC's recently
+ * played (INFO recent). The row 19..341 x 142..236 clears the glass by 9.7 px at its lower corners. */
+static int tiles_laid;   /* the layout last applied; -1 for a freshly built Home */
+static void home_tiles(bool four) {
+    if(tiles_laid==(int)four) return;
+    tiles_laid=four;
+    lv_obj_t *t[4]={home_liked,home_albums,home_playlists,home_recent};
+    int width=four?76:100,pitch=four?82:106,left=four?19:24,side=four?36:40;
+    hidden(home_recent,!four);
+    for(int i=0;i<4;i++) {
+        lv_obj_t *art=lv_obj_get_child(t[i],0),*label=lv_obj_get_child(t[i],1);
+        lv_obj_set_pos(t[i],left+i*pitch,142);lv_obj_set_width(t[i],width);
+        lv_obj_set_size(art,side,side);lv_obj_set_pos(art,(width-side)/2,four?10:14);
+        if(four) { lv_label_set_long_mode(label,LV_LABEL_LONG_WRAP);lv_obj_set_size(label,width-8,LV_SIZE_CONTENT);lv_obj_align(label,LV_ALIGN_CENTER,0,25); }
+        else { lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);lv_obj_set_size(label,92,user_face(14)->line_height+2);lv_obj_align(label,LV_ALIGN_TOP_LEFT,4,62); }
+    }
 }
 static void build_header(lv_obj_t *root) {
     back_button=lv_button_create(root);lv_obj_remove_style_all(back_button);
@@ -110,11 +127,14 @@ static void build_home(lv_obj_t *root) {
     lv_obj_set_style_radius(home_search,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(home_search,sp(SP_TEXT),0);
     lv_obj_set_style_bg_color(home_search,sp(SP_TEXT2),LV_STATE_PRESSED);
     magnifier(home_search);
-    lv_obj_t *hint=lv_label_create(home_search);lv_label_set_text(hint,"Search songs");
-    lv_obj_set_style_text_font(hint,ui_face(16),0);lv_obj_set_style_text_color(hint,sp(SP_BG),0);lv_obj_align(hint,LV_ALIGN_LEFT_MID,48,0);
-    home_liked=tile(home,24,"Liked Songs",LV_SYMBOL_AUDIO,ROOT_LIKED,"spotify.catalog.liked");
-    home_albums=tile(home,130,"Albums",LV_SYMBOL_IMAGE,ROOT_ALBUMS,"spotify.catalog.albums");
-    home_playlists=tile(home,236,"Playlists",LV_SYMBOL_LIST,ROOT_PLAYLISTS,"spotify.catalog.playlists");
+    home_hint=lv_label_create(home_search);lv_label_set_text(home_hint,"Search songs");
+    lv_obj_set_width(home_hint,256-48-20);lv_label_set_long_mode(home_hint,LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(home_hint,ui_face(16),0);lv_obj_set_style_text_color(home_hint,sp(SP_BG),0);lv_obj_align(home_hint,LV_ALIGN_LEFT_MID,48,0);
+    home_liked=tile(home,24,"Liked Songs",LV_SYMBOL_AUDIO,ui_face(20),ROOT_LIKED,"spotify.catalog.liked");
+    home_albums=tile(home,130,"Albums",LV_SYMBOL_IMAGE,ui_face(20),ROOT_ALBUMS,"spotify.catalog.albums");
+    home_playlists=tile(home,236,"Playlists",LV_SYMBOL_LIST,ui_face(20),ROOT_PLAYLISTS,"spotify.catalog.playlists");
+    home_recent=tile(home,236,"Recently played","\xEF\x80\x97",TF(ICON_20),ROOT_RECENT,"spotify.catalog.recent");   /* FA f017 clock */
+    tiles_laid=-1;home_tiles(false);
     /* the now-playing slot is always there, so nothing moves when playback starts */
     home_idle=box(home,56,244,248,56,12,SP_SURFACE);   /* the same slot as the mini-player */
     lv_obj_t *idle_art=box(home_idle,8,8,40,40,4,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
