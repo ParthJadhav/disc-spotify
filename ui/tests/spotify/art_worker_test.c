@@ -122,7 +122,7 @@ static bool wait_result(spotify_art_result *r, unsigned ms) {
     return false;
 }
 static int stage_dirs(void) {
-    DIR *d = opendir("/tmp"); int n = 0; struct dirent *e;
+    DIR *d = opendir(SPOTIFY_ART_STAGE); int n = 0; struct dirent *e;
     while(d && (e = readdir(d))) n += !strncmp(e->d_name, ".disc-spotify-art-", 18);
     if(d) closedir(d); return n;
 }

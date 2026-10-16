@@ -68,7 +68,7 @@ static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph
 static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *range_label, *note_label;
 static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button, *state_button_label, *next, *footer_label;
 static lv_obj_t *rows[5], *row_glyphs[5], *titles[5], *subtitles[5], *chevrons[5], *row_images[5];
-static lv_obj_t *pill, *pill_text;
+static lv_obj_t *pill, *pill_text, *fade_top, *fade_bottom;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
 static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time;
@@ -831,6 +831,14 @@ static void art_schedule(void) {
     if(timer) lv_timer_set_period(timer,100);   /* pick the answer up promptly; the next reply sets its own period */
 }
 static void art_scrolled(lv_event_t *event) { (void)event;art_schedule(); }
+/* the column's edges fade into the black canvas instead of cutting a row in half, each only while more content lies
+ * past it (so the title and the last button are never dimmed) */
+static void fades_update(void) {
+    bool in_list=list&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN);
+    if(in_list) lv_obj_update_layout(list);
+    hidden(fade_bottom,!in_list||lv_obj_get_scroll_bottom(list)<=4);hidden(fade_top,!in_list||lv_obj_get_scroll_y(list)<=4);
+}
+static void list_scrolling(lv_event_t *event) { (void)event;fades_update(); }
 
 /* ---------------- rendering ---------------- */
 static void set_range(char *out,size_t cap,const char *prefix,unsigned count) {
@@ -1107,7 +1115,7 @@ static void render(void) {
     bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING;
     bool showable=now_showable();
     hidden(back_button,np);hidden(header_logo,np||auth||offline);   /* sign-in/offline screens carry their own large logo */
-    hidden(list,!in_list);
+    hidden(list,!in_list);fades_update();
     render_home(home_view,showable);
     render_list(in_list);
     render_playing(np);
@@ -1657,6 +1665,7 @@ static void build_list(lv_obj_t *root) {
     lv_obj_set_scroll_dir(list,LV_DIR_VER); lv_obj_set_scrollbar_mode(list,LV_SCROLLBAR_MODE_ACTIVE);
     lv_obj_add_flag(list,LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_add_event_cb(list,art_scrolled,LV_EVENT_SCROLL_END,NULL);   /* rows that scroll into view may want art */
+    lv_obj_add_event_cb(list,list_scrolling,LV_EVENT_SCROLL,NULL);
     list_head=box(list,0,0,COL_W,HEAD_H,0,SP_BG);lv_obj_set_style_bg_opa(list_head,LV_OPA_TRANSP,0);
     head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"Liked Songs");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
     head_sub=caption(list_head,8,28,COL_W-16,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
@@ -1711,6 +1720,14 @@ static void build_list(lv_obj_t *root) {
     lv_obj_t *eq=glyph(pill,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);lv_obj_align(eq,LV_ALIGN_LEFT_MID,14,0);
     pill_text=lv_label_create(pill); lv_obj_set_width(pill_text,82); lv_label_set_long_mode(pill_text,LV_LABEL_LONG_DOT); lv_label_set_text(pill_text,"");
     lv_obj_set_style_text_font(pill_text,user_face(14),0); lv_obj_set_style_text_color(pill_text,sp(SP_TEXT),0); lv_obj_align(pill_text,LV_ALIGN_LEFT_MID,36,0);
+    /* edge fades over the column (not clickable: taps reach the rows underneath) */
+    fade_top=box(root,COL_X,COL_Y,COL_W,16,0,SP_BG);
+    lv_obj_set_style_bg_grad_dir(fade_top,LV_GRAD_DIR_VER,0);lv_obj_set_style_bg_grad_color(fade_top,sp(SP_BG),0);
+    lv_obj_set_style_bg_main_opa(fade_top,LV_OPA_COVER,0);lv_obj_set_style_bg_grad_opa(fade_top,LV_OPA_TRANSP,0);
+    fade_bottom=box(root,COL_X,COL_Y+COL_H-28,COL_W,28,0,SP_BG);
+    lv_obj_set_style_bg_grad_dir(fade_bottom,LV_GRAD_DIR_VER,0);lv_obj_set_style_bg_grad_color(fade_bottom,sp(SP_BG),0);
+    lv_obj_set_style_bg_main_opa(fade_bottom,LV_OPA_TRANSP,0);lv_obj_set_style_bg_grad_opa(fade_bottom,LV_OPA_COVER,0);
+    hidden(fade_top,true);hidden(fade_bottom,true);
 }
 static lv_obj_t *transport(lv_obj_t *parent,int x,int y,int size,const char *symbol,const lv_font_t *font,lv_event_cb_t cb,void *data,const char *action) {
     lv_obj_t *object=button(parent,x,y,size,size,NULL,cb,data,action);

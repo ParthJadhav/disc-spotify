@@ -71,7 +71,8 @@ worker: $(OUT)/art_worker_test
 	$(OUT)/art_worker_test
 
 $(OUT)/art_worker_test: $(HERE)/art_worker_test.c $(OVL)/spotify_art.c $(OVL)/spotify_art.h $(OVL)/art.c $(OVL)/art.h $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
-	@$(CC) -O1 -std=gnu11 -D_GNU_SOURCE -DSYS_getdents64=0 -Wall -Wextra -Werror -Wno-unused-function -Wno-deprecated-declarations -I$(OVL) -I$(UI) -o $@ $< -lpthread
+	@mkdir -p $(OUT)/art-stage
+	@$(CC) -O1 -std=gnu11 -D_GNU_SOURCE -DSYS_getdents64=0 '-DSPOTIFY_ART_STAGE="$(OUT)/art-stage"' -Wall -Wextra -Werror -Wno-unused-function -Wno-deprecated-declarations -I$(OVL) -I$(UI) -o $@ $< -lpthread
 # The real overlay diskos-artdec (host build, no address-space limit) on generated JPEG/PNG fixtures, plus a
 # byte-for-byte check that the local-music art/saver modes are unchanged from the pinned base decoder.
 artdec: $(OUT)/artdec-overlay $(OUT)/artdec-base

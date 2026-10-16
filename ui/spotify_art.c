@@ -14,6 +14,9 @@
  * A newer submit or a cancel stops the transfer (one art_cancel for a known request ID) or kills the decoder.
  * Failures are reported once; nothing is retried here. No URL, provider ID or byte is logged. */
 #include "spotify_art.h"
+#ifndef SPOTIFY_ART_STAGE
+#define SPOTIFY_ART_STAGE "/tmp"   /* tmpfs on the DISC; host tests point it at a private directory */
+#endif
 #include "catalog_ipc.h"
 #include "art.h"
 #include <errno.h>
@@ -125,7 +128,8 @@ done:
 }
 static int sa_decode(const spotify_art_job *job,const uint8_t *bytes,uint32_t total,uint8_t **pixels) {
     unsigned side=job->size==64?42:148;
-    char dir[]="/tmp/.disc-spotify-art-XXXXXX", input[64], bmp[64];
+    char dir[160], input[192], bmp[192];
+    snprintf(dir,sizeof dir,"%s/.disc-spotify-art-XXXXXX",SPOTIFY_ART_STAGE);
     if(!mkdtemp(dir)) return SPOTIFY_ART_FAILED;
     snprintf(input,sizeof input,"%s/in",dir);snprintf(bmp,sizeof bmp,"%s/s.bmp",dir);
     int status=SPOTIFY_ART_FAILED;
