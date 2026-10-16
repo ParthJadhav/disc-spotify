@@ -166,3 +166,17 @@ do not infer that the old RAM deployment survived a possible reboot.
   behavior; do not equate downstream ALSA occupancy with decoded content quality.
 
 Firmware installation and cold boot remain separate release acceptance work.
+
+## Historical build notification: 15 October
+
+The delayed `standard-packet-timing-mips-build-v1/build-2` notification belongs
+to the older research checkout, not this production candidate. Its captured
+stdout reports `SOURCE_ADMISSION_OR_PHASE_HOLD`, category `ATTACHMENT_CAPTURE`,
+with `execution_authority: false`, `runtime_qualified: false` and zero hardware
+actions. The outer collector reaped the child and confirmed the process group
+absent; its exit code was one. This is a held experiment, not a qualified compiler
+or device result. Preserve it without rerunning the old pipeline. It does not
+invalidate the separately completed `afb90c54` MIPS build above.
+
+Original capture: `/private/tmp/disc-dpcm-build2-root-standard-timing-mips-build2-capture-1-20261015/`
+(`stdout.log` and `stderr.log`). The inner experiment's own hold remains unresolved.
