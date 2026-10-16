@@ -9,6 +9,12 @@
 #include "spotify_art.h"
 #include "spotify_brand_icon.h"
 #include "spotify_keyboard.h"
+#if __has_include("disc_version.h")
+#include "disc_version.h"   /* generated at build time; never committed */
+#endif
+#ifndef DISC_SPOTIFY_VERSION
+#define DISC_SPOTIFY_VERSION "dev"
+#endif
 #include <stdio.h>
 #include <inttypes.h>
 #include <stdlib.h>

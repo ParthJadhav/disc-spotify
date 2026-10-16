@@ -333,6 +333,9 @@ static void build_sheets(lv_obj_t *root) {
     lv_obj_t *close=button(sheet_account,134,128,104,48,"Close",close_sheet,NULL,"spotify.sheet.close");
     lv_obj_set_style_radius(close,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(close,sp(SP_TEXT),0);
     lv_obj_set_style_text_color(lv_obj_get_child(close,0),sp(SP_INK),0);
+    /* which build this is, for bug reports (scripts/build-ui.sh writes disc_version.h from firmware/VERSION) */
+    lv_obj_set_height(sheet_account,212);
+    caption(sheet_account,10,184,240,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"DISC Spotify " DISC_SPOTIFY_VERSION);
     sheet_confirm=sheet_card(sheet_panel);
     caption(sheet_confirm,10,30,240,ui_face(16)->line_height+4,ui_face(16),SP_TEXT,"Sign out of Spotify?");
     detail=caption(sheet_confirm,16,60,228,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"To sign in again, you'll need\na phone or computer.");

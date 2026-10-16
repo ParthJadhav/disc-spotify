@@ -20,3 +20,4 @@ credentials*
 !native/third_party/librespot/protocol/proto/spotify/login5/v3/credentials/credentials.proto
 *.pem.key
 /captures/
+ui/disc_version.h
