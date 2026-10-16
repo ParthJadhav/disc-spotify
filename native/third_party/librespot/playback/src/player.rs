@@ -177,6 +177,7 @@ static PLAYER_COUNTER: AtomicUsize = AtomicUsize::new(0);
 enum PlayerCommand {
     Load {
         cancellation: LoadCancellation,
+        prepared: Option<PreparedAudio>,
         track_id: SpotifyUri,
         play: bool,
         position_ms: u32,
@@ -787,9 +788,22 @@ impl Player {
         self.load_cancellations.register(&cancellation);
         self.command(PlayerCommand::Load {
             cancellation,
+            prepared: None,
             track_id,
             play: start_playing,
             position_ms,
+        });
+    }
+
+    /// Load the exact metadata-listed Ogg asset whose key the native preflight accepted.
+    /// The item keeps the actual source identity, including a provider-declared
+    /// relink. No identifiers or key enter diagnostics.
+    pub fn load_prepared(&self, prepared: PreparedAudio) {
+        let cancellation = LoadCancellation::new();
+        self.load_cancellations.register(&cancellation);
+        self.command(PlayerCommand::Load {
+            cancellation, track_id: prepared.item.track_id.clone(),
+            prepared: Some(prepared), play: true, position_ms: 0,
         });
     }
 
@@ -963,6 +977,15 @@ impl Drop for Player {
     }
 }
 
+/// Native preflight result. No Debug implementation: contains an audio key.
+pub struct PreparedAudio {
+    pub requested: SpotifyUri,
+    pub item: AudioItem,
+    pub format: AudioFileFormat,
+    pub file: crate::core::FileId,
+    pub key: crate::core::audio_key::AudioKey,
+}
+
 struct PlayerLoadedTrackData {
     decoder: Decoder,
     normalisation_data: NormalisationData,
@@ -1017,7 +1040,10 @@ fn playback_failure_line(site: PlaybackFailureSite, detail: PlaybackFailureDetai
         }, None),
     };
     let errno = errno.map_or_else(|| "null".to_owned(), |n| n.to_string());
-    format!("{{\"event\":\"disc_playback_failure_v1\",\"site\":\"{site}\",\"category\":\"{category}\",\"code\":{code},\"io_errno\":{errno}}}\n")
+    let event = if site == "terminal" && category == "terminal" && matches!(code, 1 | 5) {
+        "disc_playback_end_v1"
+    } else { "disc_playback_failure_v1" };
+    format!("{{\"event\":\"{event}\",\"site\":\"{site}\",\"category\":\"{category}\",\"code\":{code},\"io_errno\":{errno}}}\n")
 }
 fn playback_failure_diagnostic(site: PlaybackFailureSite, detail: PlaybackFailureDetail<'_>) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
@@ -1448,6 +1474,14 @@ impl PlayerTrackLoader {
                 }
             };
 
+        self.load_remote_file(audio_item, format, file_id, None, position_ms).await
+    }
+
+    async fn load_remote_file(
+        &self, audio_item: AudioItem, format: AudioFileFormat,
+        file_id: crate::core::FileId, key: Option<crate::core::audio_key::AudioKey>, position_ms: u32,
+    ) -> Result<PlayerLoadedTrackData, LoadError> {
+        let track_id = SpotifyId::try_from(&audio_item.track_id).map_err(|_| LoadError::Unavailable)?;
         let bytes_per_second = self
             .stream_data_rate(format)
             .ok_or(LoadError::Unavailable)?;
@@ -1485,7 +1519,7 @@ impl PlayerTrackLoader {
             // without decryption. If the file was encrypted after all, the decoder will fail
             // parsing and bail out, so we should be safe from outputting ear-piercing noise.
             let (key, audio_key_unavailable) =
-                match self.session.audio_key().request(track_id, file_id).await {
+                match if let Some(key) = key { Ok(key) } else { self.session.audio_key().request(track_id, file_id).await } {
                     Ok(key) => (Some(key), false),
                     Err(e) => {
                         let unavailable = Self::is_audio_key_unavailable(&e);
@@ -2492,6 +2526,7 @@ impl PlayerInternal {
         play: bool,
         position_ms: u32,
         cancellation: Option<LoadCancellation>,
+        prepared: Option<PreparedAudio>,
     ) -> PlayerResult {
         let play_request_id =
             play_request_id_option.unwrap_or(self.play_request_id_generator.get());
@@ -2525,6 +2560,15 @@ impl PlayerInternal {
                 play_request_id,
                 start_playback: false,
                 loader: Box::pin(async { Err(LoadError::Cancelled) }.fuse()),
+            };
+            return Ok(());
+        }
+        if let Some(prepared) = prepared {
+            self.send_event(PlayerEvent::Loading {track_id: track_id.clone(), play_request_id, position_ms});
+            self.preload = PlayerPreload::None;
+            self.state = PlayerState::Loading {
+                track_id: track_id.clone(), play_request_id, start_playback: play,
+                loader: Box::pin(self.load_track(track_id, position_ms, cancellation, Some(prepared))),
             };
             return Ok(());
         }
@@ -2700,7 +2744,7 @@ impl PlayerInternal {
 
         // If we don't have a loader yet, create one from scratch.
         let loader = loader.unwrap_or_else(|| {
-            Box::pin(self.load_track(track_id.clone(), position_ms, cancellation))
+            Box::pin(self.load_track(track_id.clone(), position_ms, cancellation, None))
         });
 
         // Set ourselves to a loading state.
@@ -2757,7 +2801,7 @@ impl PlayerInternal {
 
         // schedule the preload of the current track if desired.
         if preload_track {
-            let loader = self.load_track(track_id.clone(), 0, None);
+            let loader = self.load_track(track_id.clone(), 0, None, None);
             self.preload = PlayerPreload::Loading {
                 track_id,
                 loader: Box::pin(loader),
@@ -2782,6 +2826,7 @@ impl PlayerInternal {
                 Some(play_request_id),
                 start_playback,
                 position_ms,
+                None,
                 None,
             );
         }
@@ -2848,7 +2893,8 @@ impl PlayerInternal {
                 play,
                 position_ms,
                 cancellation,
-            } => self.handle_command_load(track_id, None, play, position_ms, Some(cancellation))?,
+                prepared,
+            } => self.handle_command_load(track_id, None, play, position_ms, Some(cancellation), prepared)?,
 
             PlayerCommand::Preload { track_id } => self.handle_command_preload(track_id),
 
@@ -2954,7 +3000,7 @@ impl PlayerInternal {
                         loaded_track.stream_position_ms=0;track_id.clone()
                     },_=>{let _=completed.send(Err(()));return Ok(());},
                 };
-                let result=self.handle_command_load(track_id,None,true,0,None).map_err(|_|());
+                let result=self.handle_command_load(track_id,None,true,0,None,None).map_err(|_|());
                 let _=completed.send(result.and_then(|()|if self.state.is_playing(){Ok(())}else{Err(())}));
             }
 
@@ -2972,7 +3018,7 @@ impl PlayerInternal {
                     },
                     _=>{let _=completed.send(Err(()));return Ok(());},
                 };
-                let result=self.handle_command_load(track_id,None,true,0,None).map_err(|_|());
+                let result=self.handle_command_load(track_id,None,true,0,None,None).map_err(|_|());
                 let _=completed.send(result);
             }
 
@@ -3088,6 +3134,7 @@ impl PlayerInternal {
         spotify_uri: SpotifyUri,
         position_ms: u32,
         cancellation: Option<LoadCancellation>,
+        prepared: Option<PreparedAudio>,
     ) -> impl FusedFuture<Output = Result<PlayerLoadedTrackData, LoadError>> + Send + 'static {
         // This method creates a future that returns the loaded stream and associated info.
         // Ideally all work should be done using asynchronous code. However, seek() on the
@@ -3121,7 +3168,18 @@ impl PlayerInternal {
                 tokio::select! {biased;
                     _=token.cancelled()=>Err(LoadError::Cancelled),
                     _=result_tx.closed()=>Err(LoadError::Cancelled),
-                    data=loader.load_track(spotify_uri,position_ms)=>data,
+                    data=async {
+                        match prepared {
+                            Some(p) if p.item.track_id == spotify_uri
+                                && spotify_uri.to_uri().ok().as_deref() == Some(p.item.uri.as_str())
+                                && p.item.availability.is_ok()
+                                && AudioFiles::is_ogg_vorbis(p.format)
+                                && p.item.files.len() == 1 && p.item.files.get(&p.format) == Some(&p.file) =>
+                                loader.load_remote_file(p.item, p.format, p.file, Some(p.key), position_ms).await,
+                            Some(_) => Err(LoadError::Unavailable),
+                            None => loader.load_track(spotify_uri,position_ms).await,
+                        }
+                    }=>data,
                 }
             });
             let data = if token.is_cancelled() {
@@ -3512,6 +3570,35 @@ mod tests {
     use crate::core::{Error, SpotifyUri, audio_key::AudioKeyError};
 
     #[test]
+    fn prepared_load_keeps_source_asset_and_registers_cancellation_before_dispatch() {
+        let requested=SpotifyUri::from_uri("spotify:track:0000000000000000000001").unwrap();
+        let source=SpotifyUri::from_uri("spotify:track:0000000000000000000002").unwrap();
+        let format=super::AudioFileFormat::OGG_VORBIS_96;
+        let file=crate::core::FileId([2;20]);
+        let item=super::AudioItem {
+            track_id:source.clone(),uri:source.to_uri().unwrap(),
+            files:super::AudioFiles([(format,file)].into_iter().collect()),
+            name:"synthetic".into(),covers:vec![],language:vec![],duration_ms:1000,
+            is_explicit:false,availability:Ok(()),alternatives:None,
+            unique_fields:super::UniqueFields::Track {
+                artists:librespot_metadata::artist::ArtistsWithRole(vec![]),album:"synthetic".into(),
+                album_artists:vec![],popularity:0,number:1,disc_number:1,
+            },
+        };
+        let (sender,mut receiver)=tokio::sync::mpsc::unbounded_channel();
+        let player=super::Player {commands:Some(sender),thread_handle:None,
+            load_cancellations:std::sync::Arc::new(super::LoadCancellations::default())};
+        player.load_prepared(super::PreparedAudio {requested:requested.clone(),item,format,file,
+            key:crate::core::audio_key::AudioKey([7;16])});
+        player.stop();
+        let super::PlayerCommand::Load {cancellation,prepared:Some(p),track_id,..}=receiver.try_recv().unwrap() else {panic!("missing prepared load");};
+        assert!(cancellation.is_cancelled());assert_eq!(track_id,source);
+        assert_eq!(p.requested,requested);assert_eq!(p.item.track_id,source);
+        assert_eq!(p.format,format);assert_eq!(p.file,file);assert_eq!(p.key.0,[7;16]);
+        assert!(matches!(receiver.try_recv(),Ok(super::PlayerCommand::Stop)));
+    }
+
+    #[test]
     fn layout_diagnostic_keeps_trailing_byte_refusal() {
         let raw = include_bytes!("../../../fixtures/highpacket.ogg");
         let mut bytes = raw.to_vec();
@@ -3598,7 +3685,17 @@ mod tests {
 
 /// Pure preservation checks for the existing key-unavailable fallback classification.
 pub fn audio_key_fixture_checks() -> Result<u32, Error> {
-    let mut checks = 0;
+    for reason in [TerminalReason::DecoderExhausted, TerminalReason::ExplicitSkip,
+        TerminalReason::ReadFailure, TerminalReason::DecodeFailure, TerminalReason::SampleFailure,
+        TerminalReason::SinkFailure, TerminalReason::SinkStopFailure] {
+        let line = playback_failure_line(PlaybackFailureSite::Terminal, PlaybackFailureDetail::Terminal(reason));
+        let normal = matches!(reason, TerminalReason::DecoderExhausted | TerminalReason::ExplicitSkip);
+        if line.contains("disc_playback_end_v1") != normal || line.contains("disc_playback_failure_v1") == normal {
+            return Err(Error::internal("playback_end_fixture_failed"));
+        }
+    }
+
+    let mut checks = 7;
     for (error, expected) in [
         (AudioKeyError::AesKey.into(), true),
         (AudioKeyError::Refused(0).into(), true),

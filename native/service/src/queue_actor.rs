@@ -5,12 +5,13 @@ pub mod model;
 use catalog::queue_provider::QueueContext;
 
 pub struct QueueState {
-    pub enabled:bool,pub save_qualified:bool,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
+    pub enabled:bool,pub save_qualified:bool,pub skipped:u32,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
 }
 struct Owner {model:model::Queue,context:QueueContext,current:Row,saved:Option<bool>}
 impl QueueState {
-    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_qualified:false,epoch:0,owner:None,error:None}}
-    pub fn reset(&mut self) {self.owner=None;self.error=None;self.save_qualified=false;}
+    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_qualified:false,skipped:0,epoch:0,owner:None,error:None}}
+    pub fn reset(&mut self) {self.owner=None;self.error=None;self.save_qualified=false;self.skipped=0;}
+    pub fn user_action(&mut self) {self.skipped=0;if self.error==Some("track_unavailable"){self.error=None;}}
     pub fn disarm(&mut self) {if let Some(owner)=&mut self.owner{owner.model.disarm();}}
     pub fn failed(&mut self,error:&'static str) {if let Some(owner)=&mut self.owner{owner.model.failed();self.error=Some(error);}}
 }
@@ -30,7 +31,7 @@ pub fn reply(request:&Request,state:&State)->Value {
     let mut view=json!({"schema":1,"enabled":state.queue.enabled,"instance_id":state.instance,
         "epoch":0,"kind":"none","generation":0,"pending":false,"auto_enabled":false,
         "can_next":false,"can_previous":false,"error":state.queue.error,"current":null,
-        "saved":null,"shuffle":false,"repeat":"off"});
+        "saved":null,"shuffle":false,"repeat":"off","skipped":state.queue.skipped});
     if let Some(owner)=&state.queue.owner {
         let q=owner.model.view();
         let healthy=!q.failed&&!state.playback.failed&&!q.pending&&!state.control_queued
@@ -55,7 +56,7 @@ pub fn admit(request:&Request,state:&mut State,jobs:&mpsc::Sender<Job>)->std::re
     let direction=if request.command==Command::Next{model::Direction::Next}else{model::Direction::Previous};
     let ticket=next.manual(direction,playback(state.playback)).map_err(error)?;
     jobs.try_send(Job::QueueStep(ticket)).map_err(|_|"busy")?;
-    owner.model=next;state.busy=true;state.load_queued=true;state.work=WorkKind::Select;
+    owner.model=next;state.queue.user_action();state.busy=true;state.load_queued=true;state.work=WorkKind::Select;
     state.jobs=state.jobs.saturating_add(1);Ok(true)
 }
 // Settings and collection writes are fenced by PLAYBACK identity, never browser identity.
@@ -69,12 +70,12 @@ pub fn setting(request:&Request,state:&mut State,jobs:&mpsc::Sender<Job>)->std::
     owner.model.healthy(playback(state.playback)).map_err(error)?;
     if request.command==Command::Save {
         jobs.try_send(Job::Save{generation:state.playback.generation,uri:owner.model.current().into(),saved:request.saved.unwrap()}).map_err(|_|"busy")?;
-        owner.saved=None;state.queue.error=None;state.busy=true;state.work=WorkKind::Catalog;
+        owner.saved=None;state.queue.user_action();state.queue.error=None;state.busy=true;state.work=WorkKind::Catalog;
         state.jobs=state.jobs.saturating_add(1);return Ok(true);
     }
     let mut next=owner.model.clone();
     next.settings(playback(state.playback),request.on,request.mode).map_err(error)?;
-    owner.model=next;Ok(true)
+    owner.model=next;state.queue.user_action();Ok(true)
 }
 pub fn save_finished(state:&Shared,generation:u64,uri:&str,saved:bool,result:&Result<Operation<()>>) {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
@@ -126,6 +127,16 @@ pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::
 pub fn membership(state:&mut State,generation:u64,saved:Option<bool>) {
     if let Some(owner)=state.queue.owner.as_mut().filter(|o|o.model.view().playback_generation==generation){owner.saved=saved;}
 }
+// Called only for preflight track_unavailable, before any new Player generation.
+fn skip_unavailable(state:&Shared,fence:model::Ticket,next:&mut model::Queue,pending:model::Ticket,consecutive:&mut u8)->Result<model::Ticket> {
+    *consecutive+=1;
+    {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+        if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(fence).is_ok()){return Err(Failure::new("queue_stale",9));}
+        status.queue.skipped=status.queue.skipped.saturating_add(1);
+    }
+    if *consecutive>=5 {return Err(Failure::new("track_unavailable",14));}
+    next.skip_unavailable(pending).map_err(|_|Failure::new("track_unavailable",14))
+}
 pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shared,cancel:&mut Cancellation)->Result<()> {
     let (mut next,mut context,session)={
         let state=state.lock().unwrap_or_else(|e|e.into_inner());
@@ -139,40 +150,58 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
     if stopped.failed||stopped.sink_running||stopped.control_pending||stopped.load_pending||stopped.phase!="stopped" {
         return Err(Failure::new("resident_playback",9));
     }
-    if ticket.target==model::Target::FetchNext {
-        let batch=context.next_mode(&session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
-        next.provide(ticket,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
-        if batch.radio && !batch.rows.is_empty() {next.radio();}
-    }
-    let Some(uri)=next.target(ticket).map_err(|_|Failure::new("queue_stale",9))?.map(str::to_owned) else {
-        next.terminal(ticket).map_err(|_|Failure::new("queue_context",9))?;
+    let mut pending=ticket;
+    let mut consecutive=0;
+    loop {
+        if pending.target==model::Target::FetchNext {
+            let batch=context.next_mode(&session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
+            next.provide(pending,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
+            if batch.radio && !batch.rows.is_empty() {next.radio();}
+        }
+        let Some(uri)=next.target(pending).map_err(|_|Failure::new("queue_stale",9))?.map(str::to_owned) else {
+            if consecutive>0 {return Err(Failure::new("track_unavailable",14));}
+            next.terminal(pending).map_err(|_|Failure::new("queue_context",9))?;
+            let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
+            let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
+            owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
+            owner.model=next;owner.context=context;return Ok(());
+        };
+        let row=context.row(&uri).ok_or_else(||Failure::new("queue_context",9))?;
+        {let status=state.lock().unwrap_or_else(|e|e.into_inner());
+            if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(ticket).is_ok()){return Err(Failure::new("queue_stale",9));}
+        }
+        let saved=catalog::collection::contains(&session,&uri,cancel).await.ok();
+        match player.select(&uri,cancel).await {
+            Err(failure) if failure.phase=="track_unavailable" => {
+                // select returns this only before enqueue_load: no Player state to recover,
+                // no failure latch to clear, and no synthetic terminal evidence.
+                pending=skip_unavailable(state,ticket,&mut next,pending,&mut consecutive)?;
+                context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
+                continue;
+            },
+            Err(failure)=>return Err(failure),
+            Ok(())=>{},
+        }
+        let observed=player.handle().snapshot()?;
+        if observed.failed||observed.phase!="playing"||!observed.sink_running||observed.pcm_samples==0||observed.control_pending {
+            return Err(Failure::new("resident_playback",9));
+        }
+        next.started(pending,observed.generation).map_err(|_|Failure::new("queue_stale",9))?;
+        context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
         let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
         let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
         owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
-        owner.model=next;owner.context=context;return Ok(());
-    };
-    let row=context.row(&uri).ok_or_else(||Failure::new("queue_context",9))?;
-    let saved=catalog::collection::contains(&session,&uri,cancel).await.ok();
-    {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-        if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(ticket).is_ok()){return Err(Failure::new("queue_stale",9));}
-        status.artwork.selected(row.art,stopped.generation);
+        owner.model=next;owner.context=context;owner.current=row.clone().into();owner.saved=saved;
+        state.artwork.selected(row.art,stopped.generation);
+        state.queue.error=None;state.playback=observed;
+        return Ok(());
     }
-    player.select(&uri,cancel).await?;
-    let observed=player.handle().snapshot()?;
-    if observed.failed||observed.phase!="playing"||!observed.sink_running||observed.pcm_samples==0||observed.control_pending {
-        return Err(Failure::new("resident_playback",9));
-    }
-    next.started(ticket,observed.generation).map_err(|_|Failure::new("queue_stale",9))?;
-    context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
-    let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
-    let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
-    owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
-    owner.model=next;owner.context=context;owner.current=row.into();owner.saved=saved;state.queue.error=None;state.playback=observed;
-    Ok(())
 }
+
 pub fn finish(state:&Shared,result:&Result<Operation<()>>) {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.load_queued=false;
     match result {
+        Err(failure) if failure.phase=="track_unavailable"=>{state.queue.failed("track_unavailable");},
         Err(failure) if failure.phase.starts_with("queue_")||failure.phase.starts_with("library_")||failure.phase.starts_with("catalog_")=>{
             let radio=failure.phase=="queue_radio";
             state.queue.failed(if radio{"radio_unavailable"}else if failure.kind==8{"queue_limit"}else{"queue_unavailable"});

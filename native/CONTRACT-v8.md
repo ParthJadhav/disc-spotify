@@ -290,3 +290,84 @@ and acoustic playback remain for coordinator hardware acceptance.
 Final static, stripped MIPS32r2 artifact: `build/native/disc-resident-service`,
 11,881,412 bytes; SHA-256
 `717b286e1cf0794754a227d4c60caa0e9ab578480c2979577bbee9690f389335`.
+
+## v8.1 additive unavailable-track handling (N-11)
+
+`queue_status.queue.skipped` is a u32 count of unavailable queue occurrences
+skipped since the last admitted user mutation (including catalog navigation,
+selection, playback controls, save and settings). Reads and refused mutations
+do not reset it. It saturates at `4294967295`; successful natural progression
+keeps it. An empty/reset queue reports zero. The C parser accepts older replies
+without this field as zero. `queue.error:"track_unavailable"` means progression
+gave up, with automatic progression disarmed and no playback failure invented.
+A successful skip leaves `error:null`; a client can compare `skipped` for a toast.
+
+Natural progression, Next and Previous skip only a preflight-classified
+unavailable item, in the requested direction, including the first item returned
+by a new provider window or context-repeat restart. After **five consecutive
+unavailable items**, or reaching the end of the retained direction sooner, the
+queue stops with `track_unavailable`. A playable item resets the consecutive
+budget, not the public count. Repeat-track failure advances instead of retrying
+the same occurrence. Explicit `select`, including selecting row zero to start
+a context, still fails visibly; it never silently selects another queue row.
+There is no separate context-play command in v8.
+
+Only successful loads advance playback generation. The bounded skip transaction
+retains its original epoch/ticket fence until commit. Stop/Logout cancel and
+disarm it. Unavailable occurrences are removed from the staged window/history; they never
+become played history. A skipped item cannot create samples, a terminal, sink/helper ACKs,
+or completion evidence; natural progression still needs every preexisting
+completion predicate, consumed once. Transport, authentication, protocol,
+identity, decoder and sink failures are not classified as skippable. A decoder
+failure after a key was accepted remains a real playback failure.
+
+Before returning unavailable, the native preflight tries each distinct
+metadata-listed Ogg Vorbis file in **160, 96, 320 kbit/s** order. It then tries
+up to **three distinct direct alternative track IDs** from Spotify's original
+metadata `alternative` field, in provider order, each with the same three Ogg
+choices. There is no recursive traversal or guessed ID/file. Each source must
+pass its own identity, availability, country/catalogue, embargo and explicit
+content checks. At most **four metadata identities and twelve key requests**
+are examined, under one cancellable **30-second** preparation deadline. The AP
+key request itself has its existing 1.5-second response timeout. Timeouts and
+other transport/protocol errors abort without declaring the track unavailable.
+AAC/MP3/FLAC and other formats are never tried by this native fallback.
+
+A successful preflight hands the exact file, format, metadata and accepted key
+to the Player's existing cancellable loader; it cannot reselect the first file
+or repeat the AP key request. For a provider-declared alternative, the Player
+controller binds the **actual source** URI and metadata; the queue keeps the
+**requested occurrence** and its display/collection identity. Source metadata is
+not relabeled as the original track, and playback generation still comes only
+from an actual enqueued Player load. The chosen file is pinned as the sole file
+for TrackChanged validation. Existing decoder request binding and completion
+qualification remain in force.
+
+The provided device observation was `AesKeyError` (`0x0e`), sequence-matched by
+`core/src/audio_key.rs`, with the two-byte big-endian refusal code `1` (core
+Unavailable kind 14). The request contains a 20-byte file ID, 16-byte track ID,
+sequence and two zero bytes. This establishes that Spotify's access point
+refused the **track/file key request**; this codebase provides no authoritative
+meaning for refusal code 1. It does not establish a licensing, market, account
+or entitlement cause. No live metadata or alternative-key results for Liked
+#22 were collected during implementation, and no physical device was accessed.
+
+Fixed-field `disc_audio_alternative_v1` diagnostics record candidate identity
+ordinal (0 = original; 1..3 = provider-declared alternative), Ogg bitrate and
+`key_accepted`, `key_refused`, `key_error`, `metadata_restricted` or
+`no_supported_file`. Existing `qualification_audio_key_diagnostic` records the
+actual refusal code for each rejected key. Neither diagnostic includes private
+URIs, file IDs, keys, tokens or titles. These logs let hardware qualification
+report which legitimate alternatives Spotify actually offered and accepted.
+Normal terminal DecoderExhausted (code 1) and ExplicitSkip (code 5) diagnostics
+use `disc_playback_end_v1`; genuine failures retain `disc_playback_failure_v1`.
+
+N-11 offline validation: `DISC_SKIP_FETCH=1 scripts/test-native.sh` passed
+170 service tests, 3 trust tests, 2,489 helper checks, the Python volume check
+and 4 control tests. Vendored playback library: 12 tests passed (select the
+service package alongside playback to inherit vendored OpenSSL).
+`make -C ui/tests/spotify parser OUT=$PWD/build/t`: 219 checks passed.
+`DISC_SKIP_FETCH=1 scripts/build-native.sh`: static stripped MIPS32r2 build
+passed; `build/native/disc-resident-service` is 11,881,416 bytes, SHA-256
+`497f25ed632e1e6ab3101464913600043fdb8f3d0d4a871d0175e5b6dd321223`.
+These are offline source/build fixtures, not live Spotify or hardware acceptance.

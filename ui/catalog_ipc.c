@@ -155,15 +155,15 @@ static int art_reply(cat_client *c,const char *js,size_t length) {
     } else return -1;
     c->ok=true;c->accepted=false;c->error[0]=0;return 0;
 }
-/* queue_status: exactly {v,ok,accepted,error,queue}, never accepted. The view is the 12 legacy fields plus 3 optional v8 fields, for
+/* queue_status: exactly {v,ok,accepted,error,queue}, never accepted. The view is the 12 legacy fields plus optional v8 settings and skipped fields, for
  * the pinned INFO instance only. kind "none" carries zero epoch/generation, false flags and a null current. */
 static int queue_reply(cat_client *c,const char *js,size_t length) {
     static const char *const roots[]={"v","ok","accepted","error","queue"};
-    static const char *const names[]={"schema","enabled","instance_id","epoch","kind","generation","pending","auto_enabled","can_next","can_previous","error","current","saved","shuffle","repeat"};
+    const char *names[]={"schema","enabled","instance_id","epoch","kind","generation","pending","auto_enabled","can_next","can_previous","error","current","saved","shuffle","repeat","skipped"};
     static const char *const kinds[]={"none","playlist","album","liked","radio"};
-    static const char *const errors[]={"queue_unavailable","radio_unavailable","playback_failed","queue_limit","save_forbidden","save_unconfirmed","save_unavailable"};
+    static const char *const errors[]={"queue_unavailable","radio_unavailable","playback_failed","queue_limit","save_forbidden","save_unconfirmed","save_unavailable","track_unavailable"};
     static const char *const current[]={"title","artist","duration_ms"};
-    jsmn_parser parser; jsmntok_t tk[64]; int root[5],f[15],k[3]; uint32_t version,schema; bool ok,accepted; char error[48];
+    jsmn_parser parser; jsmntok_t tk[64]; int root[5],f[16],k[3]; uint32_t version,schema; bool ok,accepted; char error[48];
     cat_queue q; memset(&q,0,sizeof q);
     if(!length||length>=sizeof c->response) return -1;
     jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,64);
@@ -176,7 +176,10 @@ static int queue_reply(cat_client *c,const char *js,size_t length) {
     }
     bool settings=has_key(js,tk,nt,root[4],"saved")||has_key(js,tk,nt,root[4],"shuffle")||has_key(js,tk,nt,root[4],"repeat");
     if((c->shuffle_capable||c->repeat_capable||c->save_capable)&&!settings) return -1;
-    if(fields(js,tk,nt,root[4],names,settings?15:12,f)||number(js,&tk[f[0]],&schema)||schema!=1||boolean(js,&tk[f[1]],&q.enabled)
+    bool skipped=has_key(js,tk,nt,root[4],"skipped");
+    int count=settings?15:12;
+    if(skipped) names[count++]="skipped";
+    if(fields(js,tk,nt,root[4],names,count,f)||number(js,&tk[f[0]],&schema)||schema!=1||boolean(js,&tk[f[1]],&q.enabled)
        ||text(js,&tk[f[2]],q.instance,sizeof q.instance)||!instance_id(q.instance)||!c->native_pinned||strcmp(q.instance,c->native_instance)
        ||number64(js,&tk[f[3]],&q.epoch)||text(js,&tk[f[4]],q.kind,sizeof q.kind)||!member(q.kind,kinds,5)
        ||number64(js,&tk[f[5]],&q.generation)||boolean(js,&tk[f[6]],&q.pending)||boolean(js,&tk[f[7]],&q.auto_enabled)
@@ -200,7 +203,8 @@ static int queue_reply(cat_client *c,const char *js,size_t length) {
         else if(boolean(js,&tk[f[12]],&q.saved)) return -1; else q.has_saved=true;
         if((!q.has_current&&q.has_saved)||(!q.enabled&&(q.shuffle||q.repeat!=CAT_REPEAT_OFF))) return -1;
     }
-    if(!strcmp(q.kind,"none")&&(q.epoch||q.generation||q.pending||q.auto_enabled||q.can_next||q.can_previous||q.has_current||q.has_saved||q.shuffle||q.repeat!=CAT_REPEAT_OFF)) return -1;
+    if(skipped&&number(js,&tk[f[count-1]],&q.skipped)) return -1;
+    if(!strcmp(q.kind,"none")&&(q.skipped||q.epoch||q.generation||q.pending||q.auto_enabled||q.can_next||q.can_previous||q.has_current||q.has_saved||q.shuffle||q.repeat!=CAT_REPEAT_OFF)) return -1;
     q.present=true;c->queue=q;c->ok=true;c->accepted=false;c->error[0]=0;return 0;
 }
 int cat_parse(cat_client *c,const char *js,size_t length) {

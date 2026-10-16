@@ -52,6 +52,7 @@ typedef struct {
     cat_repeat repeat;
     char instance[33], kind[9], error[24], title[129], artist[97];
     uint64_t epoch, generation, duration_ms;
+    uint32_t skipped; /* unavailable items since the last admitted user action; legacy = 0 */
 } cat_queue;
 typedef struct {
     char phase[25], phone_url[257], step[9];
