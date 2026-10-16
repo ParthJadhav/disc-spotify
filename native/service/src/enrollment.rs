@@ -1879,6 +1879,7 @@ async fn worker_cycle(
                             && auth.payload.device_id == original.device_id
                             && auth.payload.client_id == original.client_id =>
                     {
+                        if let Some(c)=&context {c.mark_authenticated();}
                         budget = authenticated_budget(fixture);
                         counts
                             .lock()
@@ -1960,7 +1961,11 @@ async fn worker_cycle(
                 {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());c.expire_resume(&mut s);}
                 // Authentication has succeeded; only restore work spends this budget.
                 if !c.resume_attempt() {return Err(Failure::new("session_recovery",1));}
-                let mut observed=if let Some(observed)=c.fixture_restore(&state).await? {observed} else {
+                let mut observed=if let Some(observed)=c.fixture_restore(&state).await? {
+                    c.fixture_restore_boundary(false).await;
+                    if !c.restore_admitted(&mut state.lock().unwrap_or_else(|e|e.into_inner()),*stopping.borrow()) {return Err(Failure::new("session_recovery",1));}
+                    observed
+                } else {
                 crate::managed_audio::ensure_available().await?;
                 if !scratch_prepared {crate::service_config::prepare_scratch()?;scratch_prepared=true;}
                 let (uri,view)={let saved=c.resume.lock().unwrap_or_else(|e|e.into_inner());
@@ -1981,9 +1986,7 @@ async fn worker_cycle(
                             (s.active_session.clone().ok_or_else(||Failure::new("session_recovery",9))?,s.instance.clone(),s.generation)};
                         let prepared=playback::preflight_resident(&session,&uri,&mut cancel).await?;
                         {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
-                            c.expire_resume(&mut s);
-                            if s.mutations_closed||!s.grant_present||s.work!=WorkKind::Recovery||s.instance!=instance||s.generation!=generation||session.is_invalid()
-                                ||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
+                            if !c.restore_admitted(&mut s,*stopping.borrow())||s.instance!=instance||s.generation!=generation||session.is_invalid(){return Err(Failure::new("session_recovery",1));}
                             let position=epoch_recovery::restore_position(view);
                             p.load_restore(&uri,prepared,position,true)?;
                         }
@@ -1992,19 +1995,21 @@ async fn worker_cycle(
                 }
                 p.handle().snapshot()?
                 };
+                c.fixture_restore_boundary(true).await;
                 // Load paused first. Reconcile the latest fenced intent before
                 // publishing the queue; Pause can arrive during preflight/load
                 // or while the replacement is transitioning to playing.
                 loop {
                     let wait_for={
                         let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
-                        c.expire_resume(&mut s);
-                        if s.mutations_closed||!s.grant_present||s.work!=WorkKind::Recovery||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
+                        if !c.restore_admitted(&mut s,*stopping.borrow()){return Err(Failure::new("session_recovery",1));}
                         let mut resume=c.resume.lock().unwrap_or_else(|e|e.into_inner());
                         let saved=resume.saved.as_mut().ok_or_else(||Failure::new("session_recovery",1))?;
+                        let paused=saved.ready_phase()=="paused";
                         if observed.phase!=saved.view.phase {
-                            let paused=saved.view.phase=="paused";
-                            player.as_ref().ok_or_else(||Failure::new("session_recovery",9))?.restore_control(paused)?;
+                            if let Some(p)=player.as_ref() {p.restore_control(paused)?;}
+                            else if c.fixture.is_none() {return Err(Failure::new("session_recovery",9));}
+                            if !paused {saved.play_sent=true;}
                             Some(paused)
                         } else {
                             queue_actor::restored(&mut saved.queue,observed.generation)?;
@@ -2014,6 +2019,7 @@ async fn worker_cycle(
                         }
                     };
                     let Some(paused)=wait_for else {return Ok(());};
+                    if c.fixture_control().await {observed.phase=if paused {"paused"}else{"playing"};continue;}
                     let p=player.as_ref().unwrap();
                     let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
                     tokio::select! {biased;
@@ -2031,7 +2037,7 @@ async fn worker_cycle(
                 // the intent for that clean handoff; only global shutdown cancels.
                 c.observe_invalid(&state);
                 if c.resume_pending() && !*c.global_stop.borrow() && !c.logout() {
-                    if c.invalidating() {return Ok(());}
+                    if c.invalidating() {c.refund_resume_attempt();return Ok(());}
                     if !c.resume_exhausted() && epoch_recovery::restore_retryable(&error) {
                         c.mark_retry();return Ok(());
                     }
@@ -2144,6 +2150,7 @@ async fn worker_cycle(
             }
             match result {
                 Ok(auth) => {
+                    if let Some(c)=&context {c.mark_authenticated();}
                     counts
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -3777,7 +3784,8 @@ async fn supervise_epochs(counts: Counters, fixture: Option<Arc<Mutex<epoch_reco
         held=Some(context.take_held().ok_or_else(||Failure::new("session_recovery_handoff",13))?);
         carried_logout=context.logout();
         let resuming=context.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref().is_some_and(|s|s.attempts>0);
-        delay=if context.retry()||resuming {epoch_recovery::next_delay(delay)}else{Duration::from_secs(1)};
+        delay=if context.authenticated() {Duration::from_secs(1)}
+            else if context.retry()||resuming {epoch_recovery::next_delay(delay)}else{Duration::from_secs(1)};
     }
 }
 enum EpochOutcome {Shutdown,InvalidatedClean,SavedAuthTransient}

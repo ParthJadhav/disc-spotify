@@ -701,14 +701,22 @@ authentication and immediately before restore work. Retryable network authentica
 failures (client token/AP/Login5 connection failures, including DNS/no route;
 existing classified kinds 4/14) do not consume this budget. The saved intent and
 `reconnecting:true` survive those failures with the unchanged session retry/backoff
-policy (starting at 1 s, doubling to 30 s). Each authentication and load retains
+policy (starting at 1 s, doubling to 30 s). Successful authentication resets
+the next restore retry delay to 1 s; session loss during a restore refunds that
+load attempt and retains the original wall deadline. Each authentication and load retains
 its existing deadline. The whole resume is bounded to ten minutes of monotonic
 wall time from the first observed invalidation, across authentication, backoff,
 epoch changes and restore loads. Ten minutes allows a temporary router/AP restart
-while limiting delayed, unexpected playback. Exhaustion or expiry surfaces
+while retaining the track and position. If more than two minutes have elapsed
+from that invalidation when the replacement is ready to play, it restores PAUSED
+through the existing paused-load path: the user presses Play. At exactly two
+minutes or less, a playing intent resumes automatically. A paused intent stays
+paused. The ten-minute deadline still bounds authentication and paused restore. Exhaustion or expiry surfaces
 `playback_failed`, clears `reconnecting`, and disarms automatic resume. The existing
 250 ms epoch monitor enforces expiry even while authentication/backoff is pending;
-restore admission and publication also check the deadline. Session recovery keeps
+restore admission and publication also check the deadline. Once unpause has
+been sent, expiry no longer cancels that restore while playback confirmation is
+pending; Stop, Logout, session invalidation and normal operation bounds still apply. Session recovery keeps
 its independent unlimited retry policy
 for retryable authentication failures; playback exhaustion never blocks later
 Search or Select. Non-retryable authentication failures retain their existing
@@ -725,4 +733,10 @@ Player exists publishes a settled stopped view and resets the queue under the
 admission lock, allowing a fenced local hand-off even without a grant. A second session loss carries the same intent
 to the next attempt. Logout still owns credential erase;
 no cancellation bypasses Player/helper retirement or `mutations_closed` checks.
+Local playback and source-mode changes use the fenced hand-off Stop and run only
+after settled release; this disarms resume even during authentication. Bluetooth
+route changes still refuse while Spotify owns audio (up to the ten-minute resume
+deadline). The same BT route entry point is called by automatic polling as well
+as taps; making it issue Stop would let a background poll cancel recovery without
+a user request. A future explicit-route intent must separate those callers first.
 Diagnostics contain no media identities, metadata, account data or tokens.
