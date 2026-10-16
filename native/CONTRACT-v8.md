@@ -446,16 +446,20 @@ same visible collection; existing art epoch/generation fencing remains intact.
 Names and serialized reply/tokenizer limits are unchanged. Category labels have
 no artificial artwork; missing provider art stays absent.
 
-Endpoints (all **fixture only**, no live account or device exercised here):
-GET spclient `/searchview/km/v4/search/{form-encoded-query}` with
-`entityVersion=2,limit=20,imageSize=large,catalogue,country,username`; POST
-`/extended-metadata/v0/extended-metadata` with ARTIST_V4 / ALBUM_V4 / TRACK_V4;
-GET existing `/playlist/v2/playlist/{id}` for playlist contexts. Existing legacy
-Search still uses `/context-resolve/v1/spotify:search:{query}`. All use existing
-native Login5/client-token transport; no Web API development client ID or new
-scope is introduced. Search request and response shape references:
-[librespot-java SearchManager](https://github.com/librespot-org/librespot-java/blob/52a8c24215e5a9b921da8e7219c49937ec87ed88/lib/src/main/java/xyz/gianlu/librespot/core/SearchManager.java),
-[librespot-golang SearchResponse](https://github.com/librespot-org/librespot-golang/blob/31669e5a889fb671269fab6b87322b3159119f90/librespot/metadata/metadata.go).
+Endpoints: search is `POST https://api-partner.spotify.com/pathfinder/v2/query`,
+GraphQL `searchDesktop` persisted query (`limit=20`), with the session's Login5
+bearer and client-token. Four known query hashes are tried newest first; HTTP
+400/404/412 or a `PersistedQueryNotFound` error moves to the next, any other
+failure ends the search. Results come from `data.searchV2.{tracksV2,artists,
+albumsV2,playlists}.items` (tracks one level deeper at `item.data`); restricted,
+unavailable or malformed hits and null sections are skipped. The earlier spclient
+`/searchview/km/v4/search` answered HTTP 400 live on 2026-10-17 and was removed.
+Artist/album/track metadata: POST `/extended-metadata/v0/extended-metadata` with
+ARTIST_V4 / ALBUM_V4 / TRACK_V4; GET existing `/playlist/v2/playlist/{id}` for
+playlist contexts. Existing legacy Search still uses
+`/context-resolve/v1/spotify:search:{query}`. No Web API development client ID
+or new scope is introduced. Persisted-query hashes rotate (Spotify ships new web
+bundles); a release must refresh the list when all four stop answering.
 These sources/fixtures do not qualify current Spotify deployment compatibility.
 
 ### Recently played on this DISC
