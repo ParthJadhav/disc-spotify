@@ -38,4 +38,10 @@ setsid sh -c '
   echo $! > "$d/native.pid"; wait $!; echo $? > "$d/native.exit"' sh "$d" </dev/null >/dev/null 2>&1 &
 n=0; while [ ! -S /usr/data/disc-spotify/catalog.sock ]; do [ $n -lt 30 ] || { echo no_catalog_socket; tail -5 $d/native.stderr; exit 5; }; sleep 0.5; n=$((n+1)); done
 echo "started native pid=$(cat $d/native.pid) dir=$d"; free | sed -n 2p
+# the UI's receiver guard knows the helper by path: a UI bound to another run's helper sends local init when it next
+# leaves Spotify, tearing the receiver down mid-song. Redeploy the UI (deploy-ui.sh) after switching runs.
+for p in /proc/[0-9]*; do [ "$(readlink $p/exe 2>/dev/null)" = /usr/data/mq_ui ] || continue
+  h=$(tr "\0" "\n" < $p/environ | sed -n "s/^DISC_AUDIO_HELPER_PATH=//p")
+  [ -z "$h" ] || [ "$h" = "$d/disc-audio" ] || echo "WARNING: the UI is bound to helper $h, not $d/disc-audio: run tools/device/deploy-ui.sh"
+done
 REMOTE

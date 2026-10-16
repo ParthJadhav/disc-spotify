@@ -3186,8 +3186,9 @@ int main(int argc, char **argv){
                     } else if(horiz && dx>0 && adx>=g_swipe_thresh && dt<700 &&
                               sx < BACK_START_MAX_X){
                         fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",sx,dx,dy,dt); fflush(stderr);
-                        /* inside Library, step through its sub-views first */
-                        if(!(cur==SCR_LIBRARY && library_back())) screen_back();
+                        /* inside Library and Spotify, step through their sub-views first (Spotify: lyrics ->
+                         * Now Playing -> list -> its Home), exactly like their on-screen back arrows */
+                        if(!(cur==SCR_LIBRARY && library_back()) && !(cur==SCR_SPOTIFY && spotify_catalog_back())) screen_back();
                     }
                     }
                 }
