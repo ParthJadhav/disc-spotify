@@ -1,0 +1,153 @@
+//! Native actor integration. No second player/task; private queue/current metadata.
+use super::*;
+#[path="queue.rs"]
+pub mod model;
+use catalog::queue_provider::QueueContext;
+
+pub struct QueueState {
+    pub enabled:bool,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
+}
+struct Owner {model:model::Queue,context:QueueContext,current:Row}
+impl QueueState {
+    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),epoch:0,owner:None,error:None}}
+    pub fn reset(&mut self) {self.owner=None;self.error=None;}
+    pub fn disarm(&mut self) {if let Some(owner)=&mut self.owner{owner.model.disarm();}}
+    pub fn failed(&mut self,error:&'static str) {if let Some(owner)=&mut self.owner{owner.model.failed();self.error=Some(error);}}
+}
+fn playback(view:PlaybackView)->model::Playback {
+    use model::Phase;
+    model::Playback{generation:view.generation,phase:match view.phase {
+        "idle"=>Phase::Idle,"loading"=>Phase::Loading,"playing"=>Phase::Playing,"paused"=>Phase::Paused,
+        "stopped"=>Phase::Stopped,"ended"=>Phase::Ended,_=>Phase::Closed},failed:view.failed,
+        sink_running:view.sink_running,load_pending:view.load_pending,control_pending:view.control_pending}
+}
+fn error(error:model::Error)->&'static str {match error {
+    model::Error::Busy=>"busy",model::Error::Stale=>"stale_playback",model::Error::Failed=>"playback_failed",
+    model::Error::Overflow=>"queue_limit",_=>"queue_unavailable",
+}}
+pub fn reply(request:&Request,state:&State)->Value {
+    let result=request.validate();
+    let mut view=json!({"schema":1,"enabled":state.queue.enabled,"instance_id":state.instance,
+        "epoch":0,"kind":"none","generation":0,"pending":false,"auto_enabled":false,
+        "can_next":false,"can_previous":false,"error":state.queue.error,"current":null});
+    if let Some(owner)=&state.queue.owner {
+        let q=owner.model.view();
+        let healthy=!q.failed&&!state.playback.failed&&!q.pending&&!state.control_queued
+            &&!state.busy&&!state.playback.control_pending&&!state.playback.load_pending;
+        view["epoch"]=q.epoch.into();view["generation"]=q.playback_generation.into();
+        view["kind"]=match q.kind {model::Kind::Playlist=>"playlist",model::Kind::Album=>"album",model::Kind::Liked=>"liked",model::Kind::Radio=>"radio"}.into();
+        view["pending"]=q.pending.into();view["auto_enabled"]=q.auto_enabled.into();
+        view["can_next"]=(q.can_next&&healthy).into();view["can_previous"]=(q.can_previous&&healthy).into();
+        view["current"]=json!({"title":owner.current.title,"artist":owner.current.artist,"duration_ms":owner.current.duration_ms});
+    }
+    json!({"v":7,"ok":result.is_ok(),"accepted":false,"error":result.err(),"queue":if result.is_ok(){view}else{Value::Null}})
+}
+pub fn admit(request:&Request,state:&mut State,jobs:&mpsc::Sender<Job>)->std::result::Result<bool,&'static str> {
+    if !state.queue.enabled{return Err("queue_disabled");}
+    if request.instance_id.as_deref()!=Some(state.instance.as_str()){return Err("stale_instance");}
+    if request.generation!=Some(state.playback.generation){return Err("stale_playback");}
+    if !state.grant_present||!state.playback_enabled{return Err("playback_unqualified");}
+    if state.busy||state.control_queued||state.work!=WorkKind::None{return Err("busy");}
+    let owner=state.queue.owner.as_mut().ok_or("queue_unavailable")?;
+    let mut next=owner.model.clone();
+    let direction=if request.command==Command::Next{model::Direction::Next}else{model::Direction::Previous};
+    let ticket=next.manual(direction,playback(state.playback)).map_err(error)?;
+    jobs.try_send(Job::QueueStep(ticket)).map_err(|_|"busy")?;
+    owner.model=next;state.busy=true;state.load_queued=true;state.work=WorkKind::Select;
+    state.jobs=state.jobs.saturating_add(1);Ok(true)
+}
+pub fn natural(state:&Shared,inside_catalog:bool)->Option<model::Ticket> {
+    let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
+    if !state.queue.enabled||state.control_queued||state.mutations_closed||!state.grant_present
+        ||(if inside_catalog {state.work!=WorkKind::Catalog}else{state.busy||state.work!=WorkKind::None}) {return None;}
+    let completion=state.playback_handle.as_ref()?.completion_snapshot().ok()?;
+    let observed=playback(state.playback);
+    let owner=state.queue.owner.as_mut()?;
+    let ticket=owner.model.natural(observed,model::Completion{generation:completion.generation,
+        exhausted:completion.reason=="decoder_exhausted",terminal:completion.terminal_observed,
+        failed:completion.failed,sink_ack:completion.sink_stop_ack,helper_ack:completion.helper_stop_ack,
+        samples:completion.pcm_samples}).ok()?;
+    state.load_queued=true;
+    if !inside_catalog {state.busy=true;state.work=WorkKind::Select;}
+    Some(ticket)
+}
+pub fn rearm_selection_art(state:&mut State,index:u8,generation:u64)->Result<()> {
+    let pair=state.tracks.get(index as usize).ok_or_else(||Failure::new("queue_context",9))?.art;
+    state.artwork.selected(pair,generation);Ok(())
+}
+pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::Browser>,pager:Option<&catalog::paging::Pager>)->Result<()> {
+    if !state.queue.enabled{return Ok(());}
+    let selected=state.tracks.get(index as usize).cloned().ok_or_else(||Failure::new("queue_context",9))?;
+    let rows=state.tracks.iter().map(|r|catalog::CatalogRow{art:r.art,uri:r.uri.clone(),title:r.title.clone(),artist:r.artist.clone(),duration_ms:r.duration_ms}).collect::<Vec<_>>();
+    let (kind,context,items,chosen)=if let Some(browser)=browser {
+        let kind=match browser.view().view {"playlist"=>model::Kind::Playlist,"album"=>model::Kind::Album,_=>return Err(Failure::new("queue_context",9))};
+        (kind,QueueContext::library(browser,rows)?,state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
+    } else if state.paging_root==Some(catalog::paging::Root::Collection)||state.query.is_empty() {
+        (model::Kind::Liked,QueueContext::liked(pager,rows),state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
+    } else {
+        let row=catalog::CatalogRow{art:selected.art,uri:selected.uri.clone(),title:selected.title.clone(),artist:selected.artist.clone(),duration_ms:selected.duration_ms};
+        (model::Kind::Radio,QueueContext::radio(selected.uri.clone(),row)?,vec![selected.uri.clone()],0)
+    };
+    let epoch=state.queue.epoch.checked_add(1).ok_or_else(||Failure::new("queue_limit",8))?;
+    let model=model::Queue::new(epoch,kind,items,chosen,context.more(),state.playback.generation).map_err(|_|Failure::new("queue_context",9))?;
+    state.queue.epoch=epoch;state.queue.error=None;state.queue.owner=Some(Owner{model,context,current:selected});Ok(())
+}
+pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shared,cancel:&mut Cancellation)->Result<()> {
+    let (mut next,mut context,session)={
+        let state=state.lock().unwrap_or_else(|e|e.into_inner());
+        let owner=state.queue.owner.as_ref().ok_or_else(||Failure::new("queue_stale",9))?;
+        owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
+        (owner.model.clone(),owner.context.clone(),state.active_session.clone().ok_or_else(||Failure::new("queue_stale",9))?)
+    };
+    let player=player.ok_or_else(||Failure::new("resident_playback",9))?;
+    if ticket.stop_required {player.stop(cancel).await?;}
+    let stopped=player.handle().snapshot()?;
+    if stopped.failed||stopped.sink_running||stopped.control_pending||stopped.load_pending||stopped.phase!="stopped" {
+        return Err(Failure::new("resident_playback",9));
+    }
+    if ticket.target==model::Target::FetchNext {
+        let batch=context.next(&session,&next.recent(),cancel).await?;
+        next.provide(ticket,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
+        if batch.radio && !batch.rows.is_empty() {next.radio();}
+    }
+    let Some(uri)=next.target(ticket).map_err(|_|Failure::new("queue_stale",9))?.map(str::to_owned) else {
+        next.terminal(ticket).map_err(|_|Failure::new("queue_context",9))?;
+        let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
+        let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
+        owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
+        owner.model=next;owner.context=context;return Ok(());
+    };
+    let row=context.row(&uri).ok_or_else(||Failure::new("queue_context",9))?;
+    {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+        if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(ticket).is_ok()){return Err(Failure::new("queue_stale",9));}
+        status.artwork.selected(row.art,stopped.generation);
+    }
+    player.select(&uri,cancel).await?;
+    let observed=player.handle().snapshot()?;
+    if observed.failed||observed.phase!="playing"||!observed.sink_running||observed.pcm_samples==0||observed.control_pending {
+        return Err(Failure::new("resident_playback",9));
+    }
+    next.started(ticket,observed.generation).map_err(|_|Failure::new("queue_stale",9))?;
+    context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
+    let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
+    let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
+    owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
+    owner.model=next;owner.context=context;owner.current=row.into();state.queue.error=None;state.playback=observed;
+    Ok(())
+}
+pub fn finish(state:&Shared,result:&Result<Operation<()>>) {
+    let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.load_queued=false;
+    match result {
+        Err(failure) if failure.phase.starts_with("queue_")||failure.phase.starts_with("library_")||failure.phase.starts_with("catalog_")=>{
+            let radio=failure.phase=="queue_radio";
+            state.queue.failed(if radio{"radio_unavailable"}else if failure.kind==8{"queue_limit"}else{"queue_unavailable"});
+        },
+        Err(_)=>{state.playback_failed();},
+        Ok(Operation::Stopped|Operation::Logout)=>state.queue.disarm(),
+        Ok(Operation::Complete(()))=>{},
+    }
+}
+
+#[cfg(test)]
+#[path="queue_actor_tests.rs"]
+mod spotify_queue_tests;

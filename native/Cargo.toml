@@ -1,0 +1,21 @@
+[workspace]
+default-members = ["service", "third_party/disc-trust"]
+members = ["service", "third_party/librespot/audio", "third_party/librespot/playback", "third_party/librespot/core", "third_party/librespot/oauth", "third_party/librespot/metadata", "third_party/librespot/protocol", "third_party/disc-trust", "third_party/symphonia-format-ogg"]
+resolver = "2"
+
+[workspace.package]
+rust-version = "1.85"
+authors = ["Librespot Org"]
+license = "MIT"
+repository = "https://github.com/librespot-org/librespot"
+edition = "2024"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[patch.crates-io]
+symphonia-format-ogg = { path = "third_party/symphonia-format-ogg" }

@@ -25,4 +25,58 @@ box against the round glass (≥8 px touch clearance, ≥6 px text clearance, �
 
 ## Native player and audio helper
 
-See `native/README.md` and `helper/README.md`.
+```sh
+scripts/build-native.sh [OUT]    # default build/native/disc-resident-service
+scripts/build-helper.sh [OUT]    # default build/helper/disc-audio
+scripts/test-native.sh [OUT]     # default build/native-tests/tests.log
+```
+
+The build commands first run `cargo fetch --locked` with network access, including
+the pinned Rust standard-library dependencies, then compile with `--offline
+--locked --release` in a container with networking disabled. No registry vendor
+tree, frozen rlibs or prebuilt helper archive is needed. The helper's `build.rs`
+compiles its six C units. Output binaries, logs, Cargo targets and SHA256SUMS live
+under the selected output directory; nothing is installed on a device.
+
+The historical default builder is pinned by image ID
+`sha256:16305cc3fad13925f6cbc1ddf87e9fd4197102f30c3d72220a15baf16d9ebf2d`
+(the local `disc-devkit:phone-auth` image, Linux/arm64). This image ID is local;
+it is not a public registry download. For a fresh machine, build the public-source
+alternative (host fixture CI uses this Dockerfile too):
+
+```sh
+docker --context colima-disc-browser build -t disc-spotify-rust - < firmware/mips/Dockerfile.rust
+export DISC_BUILD_IMAGE=disc-spotify-rust
+# Only if the SDK volume has not already been populated; requires ample disk/time:
+scripts/build-softfloat-sdk.sh
+scripts/build-native.sh
+scripts/build-helper.sh
+scripts/test-native.sh
+```
+
+On Linux use `DOCKER_CONTEXT=default`. Scripts accept `DISC_BUILD_IMAGE`,
+`DISC_SDK_VOLUME` (default `disc-softfloat-sdk`), `DISC_CARGO_CACHE` (default
+`disc-spotify-cargo`, Docker registry-cache volume), and `DISC_SKIP_FETCH=1`
+(only after the cache is populated). Source and SDK mounts are read-only while
+compiling. The SDK creation command refuses to overwrite an installed SDK;
+choose a fresh volume to rebuild it. Its musl-cross-make commit and component
+versions are pinned in `firmware/mips/mcm-softfloat-config.mak`.
+
+Rust 1.96.1 rebuilds `std,panic_abort` for the committed JSON target with
+`RUSTC_BOOTSTRAP=1 -Z json-target-spec -Z build-std=std,panic_abort`. The
+`firmware/mips/use-gcc-unwind.py` step idempotently selects the real SDK
+`libgcc_eh.a` instead of LLVM libunwind in rust-src. The helper retains unwind
+panic semantics; the service uses abort. Link flags are `-C link-self-contained=no
+-C target-feature=+crt-static -C link-arg=-lgcc`. Build IDs/dates are fixed, and
+`/source` paths are remapped to `/disc-spotify`. Output is compared against the
+historical binaries in [native/REPRODUCIBILITY.md](../native/REPRODUCIBILITY.md);
+the public alternative image/SDK rebuild is not claimed byte-identical to that
+historical local toolchain.
+
+The host suite runs all service unit fixtures with the synthetic HTTP feature,
+the three trust-bundle tests, helper pure self-check and receiver-volume tests.
+Its container has networking disabled, zero capabilities and no-new-privileges,
+as required by the retained fixture host guards.
+`.github/workflows/native.yml` runs the same command on Linux; it has no firmware,
+account or hardware prerequisites. See [native/README.md](../native/README.md) and
+[helper/README.md](../helper/README.md) for architecture, CLI, IPC and provenance.

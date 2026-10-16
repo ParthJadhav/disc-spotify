@@ -1,0 +1,80 @@
+# Imported third-party changes
+
+The reference is each published **librespot 0.8.0** source package from crates.io
+(`https://static.crates.io/crates/librespot-<crate>/librespot-<crate>-0.8.0.crate`),
+plus **symphonia-format-ogg 0.5.5**. `upstream-changes.json` lists changed/added
+librespot files with upstream and imported SHA-256 values. These are retained
+research modifications, not a fresh reimplementation. Service source remains
+byte-for-byte identical to the deployed build input.
+
+## Librespot (MIT)
+
+Only audio, core, metadata, oauth, playback and protocol are needed. The librespot
+CLI, connect, discovery, examples and workspace tooling are omitted. Cargo paths
+and workspace inheritance now resolve inside this repository. Normal builds
+disable default audio backends and use native TLS, the owned DSCP sink and
+vendored OpenSSL. Disabled desktop backends and their optional manifest
+dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
+
+- **audio**: `body.rs`, `fetch/mod.rs`, `fetch/receive.rs` implement bounded body
+  streaming/queues, cooperative load cancellation and timeouts. `scratch.rs`
+  implements the private bounded spool, source/vault separation and startup
+  cleanup (the final shipping-startup overlay); `lib.rs` exports it.
+- **core authentication**: `authentication.rs` bounds pairing input and identifies
+  reusable credentials. `cache.rs` adds clone-shared memory-only credentials,
+  allowing the service's own vault to persist secrets. `diffie_hellman.rs`
+  validates the remote key. `audio_key.rs` checks exact reply lengths, preserves
+  refusal codes and provides synthetic packet checks without logging key bytes.
+- **core connections/TLS**: `config.rs`, `session.rs`, `http_client.rs`,
+  `dealer/{mod,manager}.rs` propagate the process-owned TLS connector. The HTTP
+  client/session also provide the nondefault `__offline-http-fixture` in-memory
+  backend; synthetic sessions cannot authenticate through AP connect.
+  `socket.rs` uses Hyper's async connector/all-address fallback with a bounded
+  deadline. `connection/mod.rs` moves setup inside the timeout and retains fixed
+  authentication diagnostic codes. `connection/handshake.rs` and
+  `connection/mod.rs` retain the fork's host-platform identification changes;
+  `login5.rs` adds a fixed numeric diagnostic. `dealer/mod.rs` and `mercury/mod.rs`
+  also retain borrow-only formatting cleanups.
+- **core assets/catalog**: `spclient.rs` and `spclient/audio_files.rs` add bounded,
+  validated modern AUDIO_FILES retrieval, playlist ranges and synthetic checks.
+- **metadata**: `audio/{file,item}.rs` validate asset identity, format and
+  restrictions before modern-file fallback; `playlist/list.rs` adds windowed
+  playlist parsing and checks.
+- **playback**: `player.rs` retains cancellable loads/joins, strict decoder
+  completion evidence, diagnostics/failure containment, and the final
+  native-playback-diagnostic overlay. `decoder/{mod,symphonia_decoder}.rs` retain
+  the native-envelope overlays: strict Ogg structural proof bound to request
+  identity and closed terminal failure codes. `audio_backend/mod.rs` adds
+  natural-EOF `finish` and seek `flush` hooks (final native-eos-finish overlay).
+  `convert.rs` adds scalar integer S16 conversion; `config.rs` retains the
+  normalization-report hook. PCM is sent through the service sink.
+- **protocol**: the exact cached `protocol-build.rs` enables collection2v2 and
+  audio-files extension generation, using the existing pure-Rust protobuf code
+  generator. No externally installed protoc is needed.
+- **oauth**: only manifest paths/workspace inheritance change; source is upstream.
+
+`core/build.rs` is upstream. Build scripts supply fixed `SOURCE_DATE_EPOCH` and
+`VERGEN_*` values instead of its random build ID and checkout/date defaults.
+
+## Symphonia Ogg (MPL-2.0)
+
+`src/{strict,demuxer,lib}.rs` are the final native-envelope overlay: bounded strict
+Ogg reader, page/CRC/sequence/continuation/granule/EOS checks and structural witness
+exports, alongside the existing tolerant demuxer. Other sources are unchanged.
+These modified MPL files and the license remain available in this source tree.
+
+## disc-trust and public CA roots
+
+`disc-trust` is the retained project-owned MIT crate, not upstream librespot. Only
+its Cargo workspace declarations were relocated. It builds an explicit native-TLS
+connector from the 121-root Mozilla/curl bundle dated 2026-09-25, disables built-in
+roots and requires TLS 1.2+. `certs/cacert-2026-09-25.pem` is byte-identical to the
+research input (188900 bytes, SHA-256
+`a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505`).
+Its header records Mozilla and curl provenance; Mozilla certificate data retains
+its MPL-2.0 terms. CA updates are deliberate source changes, not runtime overrides.
+
+The generated `tone.ogg` / `highpacket.ogg` decoder fixtures are retained at the
+relative paths expected by service/vendor fixture code. They contain synthetic
+test audio, no account captures. Registry crates are fetched by checksum and are
+not vendored here. See the root third-party notices for runtime/dependency terms.

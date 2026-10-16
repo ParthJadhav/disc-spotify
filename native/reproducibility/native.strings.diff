@@ -1,0 +1,1231 @@
+--- reference strings
++++ rebuilt strings
+@@ -207,8 +207,10 @@
+ $)$=$A$C$M$_$g$k$y$}$
+ $A,C,F,H,R,a,c,f,j,l,o,},
+ $Calculated Normalisation Factor for 
++$EBk%GBJ%IB)%KB
+ $Unable to solve hash cash challenge 
+ $Unknown client token response type: 
++$WBc$YBB$[B!$
+ $k7k9kCkFkYk
+ $send_close: Open => HalfClosedLocal(
+ % -> not sending explicit RST_STREAM (
+@@ -473,6 +475,7 @@
+ +/NNIxuZMzSgLvWpCz/UXeHPhJ/iGcJfitYgHuNztw==
+ +7lsq+KePRXBOy5nAliRn+/4Qh8st2j1da3Ptfb/EX3C8CSlrdP6oDyp+l3cpaDvRKS+1ujl5BOW
+ +BS5gLNdTaqX4fnkGMX41TiMJjz98iji7lpJiCzfeT2OnpA8vUFKOt1b9pq0zj8lMH8yfaIDlNDc
+++Ge$h'G$p'!$
+ +KIkBI3Y4WNeApI02phhXBxvWHZks/wCuPWdCg==
+ +LVvuOx39]O#2
+ +Mri/Tm3R7nrft8EI6/6nAYH6ftjk4BAtcZsCjEozgyfz7MjNYBBjWzEN3uBL4ChQEKF6dk4jeih
+@@ -685,15 +688,15 @@
+ /failed to set up alternative stack guard page: 
+ /load_hpack; TE header not set to trailers; val=
+ /nROacdrjGCT3sTHDN/hMq7MkztReJVni+49Vv4M0GkPGw/zJSZrM233bkf6c0Plfg6lZrEpfDKE
+-/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-1435d5a903ab5df1/out/audio_files_extension.rs
+-/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-1435d5a903ab5df1/out/clienttoken_http.rs
+-/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-1435d5a903ab5df1/out/context.rs
+-/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-1435d5a903ab5df1/out/context_page.rs
+-/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-1435d5a903ab5df1/out/context_track.rs
+-/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-1435d5a903ab5df1/out/metadata.rs
+-/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-1435d5a903ab5df1/out/restrictions.rs
+-/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-c5ec22281810b064/out/openssl-build/install/lib/engines-3
+-/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-c5ec22281810b064/out/openssl-build/install/lib/ossl-modules
++/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-b6483ea26952c90b/out/audio_files_extension.rs
++/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-b6483ea26952c90b/out/clienttoken_http.rs
++/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-b6483ea26952c90b/out/context.rs
++/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-b6483ea26952c90b/out/context_page.rs
++/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-b6483ea26952c90b/out/context_track.rs
++/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-b6483ea26952c90b/out/metadata.rs
++/out/target/mipsel-unknown-linux-musl/release/build/librespot-protocol-b6483ea26952c90b/out/restrictions.rs
++/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-dfb24d9739c0051e/out/openssl-build/install/lib/engines-3
++/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-dfb24d9739c0051e/out/openssl-build/install/lib/ossl-modules
+ /p1hvIbZv97Tujqxf36SNI7JAG7cmL3c7IAFrQI932XtCwP39xaEBDG6k5TY8hL4iuO/Qq+n1M0R
+ /playlist/v2/playlist/
+ /private/catalog.sockservice_configalias.sockclosing
+@@ -702,6 +705,340 @@
+ /proc/self/exeno /proc/self/exe available. Is /proc mounted?TMPDIR/dev/randomfailed to open /dev/randompoll("/dev/random") failedfailed to generate random datathe number of hardware threads is not known for the target platform/proc/self/maps/usr/lib/debug/.build-id/.debug/usr/lib/debugpath must be shorter than SUN_LENpaths must not contain interior null bytesfatal runtime error: the System allocator may not use TLS with destructors, aborting
+ /proc/self/fd/
+ /proc/self/task/%d/comm
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/addr2line-0.25.1/src/function.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/addr2line-0.25.1/src/line.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/addr2line-0.25.1/src/unit.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/atomic-waker-1.1.2/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/base64-0.22.1/src/encode.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/base64-0.22.1/src/engine/general_purpose/decode.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/base64-0.22.1/src/engine/general_purpose/decode_suffix.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/base64-0.22.1/src/engine/general_purpose/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/base64-0.22.1/src/engine/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/byteorder-1.5.0/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bytes-1.12.1/src/buf/chain.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bytes-1.12.1/src/buf/limit.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bytes-1.12.1/src/buf/take.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bytes-1.12.1/src/bytes.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bytes-1.12.1/src/bytes_mut.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/bytes-1.12.1/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/cipher-0.4.4/src/stream.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/data-encoding-2.11.1/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/encoding_rs-0.8.35/src/ascii.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/encoding_rs-0.8.35/src/data.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/encoding_rs-0.8.35/src/gb18030.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/encoding_rs-0.8.35/src/handles.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/encoding_rs-0.8.35/src/iso_2022_jp.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/encoding_rs-0.8.35/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/encoding_rs-0.8.35/src/utf_8.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/form_urlencoded-1.2.2/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-channel-0.3.34/src/mpsc/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-channel-0.3.34/src/mpsc/queue.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-channel-0.3.34/src/oneshot.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-core-0.3.34/src/task/__internal/atomic_waker.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/future/future/map.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/future/ready.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/future/select.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/future/try_future/try_flatten.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/lock/bilock.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/sink/feed.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/stream/futures_unordered/abort.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/stream/futures_unordered/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/futures-util-0.3.34/src/stream/stream/forward.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/getrandom-0.3.4/src/backends/use_file.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gimli-0.32.3/src/read/abbrev.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gimli-0.32.3/src/read/index.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gimli-0.32.3/src/read/line.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/governor-0.10.4/src/nanos.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/client.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/data.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/head.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/settings.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/stream_id.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/encoder.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/huffman/decode.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/table.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/go_away.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/peer.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/ping_pong.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/settings.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/buffer.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/counts.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/flow_control.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/stream.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.16.1/src/raw/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hashbrown-0.17.1/src/raw.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/header/map.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/header/value.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/method.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/uri/authority.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/uri/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/uri/path.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/uri/scheme.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-1.5.0/src/version.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-body-util-0.1.5/src/combinators/collect.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/http-body-util-0.1.5/src/util.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/httparse-1.10.1/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/httparse-1.10.1/src/simd/swar.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/client/conn/http1.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/client/conn/http2.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/client/dispatch.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/common/buf.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/common/io/compat.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/common/time.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/error.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/headers.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h1/conn.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h1/decode.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h1/encode.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h1/io.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h1/role.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h2/client.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h2/ping.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/proto/h2/upgrade.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-1.12.0/src/rt/io.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-proxy2-0.1.0/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-proxy2-0.1.0/src/rt.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-proxy2-0.1.0/src/tunnel.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-tls-0.6.0/src/client.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/dns.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/common/lazy.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/rt/tokio.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/service/oneshot.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/icu_collections-2.1.1/src/codepointtrie/cptrie.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/icu_normalizer-2.1.1/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/idna-1.1.0/src/punycode.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/idna-1.1.0/src/uts46.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/indexmap-2.14.2/src/inner.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/indexmap-2.14.2/src/inner/entry.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/indexmap-2.14.2/src/map.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/itoa-1.0.18/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/log-0.4.34/src/__private_api.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/miniz_oxide-0.8.9/src/inflate/core.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/miniz_oxide-0.8.9/src/inflate/output_buffer.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/mio-1.2.4/src/sys/unix/uds/listener.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/native-tls-0.2.18/src/imp/openssl.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/big_digit.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/bigint/shift.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/addition.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/convert.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/division.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/multiplication.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/shift.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-0.4.8/src/biguint/subtraction.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/algorithms/add.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/algorithms/div.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/algorithms/mac.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/algorithms/shl.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/algorithms/shr.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/algorithms/sub.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/biguint.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/num-bigint-dig-0.8.6/src/monty.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/imp_std.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/once_cell-1.21.4/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/base64.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/cipher_ctx.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/error.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/memcmp.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/ssl/bio.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/ssl/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/symm.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/x509/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-0.10.81/src/x509/verify.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/openssl-sys-0.9.117/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/parking_lot_core-0.9.12/src/parking_lot.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/percent-encoding-2.3.2/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/priority-queue-2.7.0/src/priority_queue/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/priority-queue-2.7.0/src/store.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/coded_input_stream/buf_read_iter.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/coded_input_stream/buf_read_or_reader.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/coded_input_stream/input_buf.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/coded_output_stream/buffer.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/coded_output_stream/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/misc.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/acc/v2/map.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/acc/v2/repeated.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/acc/v2/singular/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/dynamic/map.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/dynamic/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/dynamic/optional.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/dynamic/repeated.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/enums/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/field/index.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/field/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/file/building.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/file/generated.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/file/index.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/file/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/find_message_or_enum.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/map/generated.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/message/generated.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/message/is_initialized_is_always_true.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/message/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/name.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/oneof/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/protobuf_type_box.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/repeated/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/runtime_type_box.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/reflect/runtime_types.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/text_format/print.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/well_known_types/struct_.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-3.7.2/src/wire_format.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-json-mapping-3.7.2/src/base64.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-json-mapping-3.7.2/src/parse.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-json-mapping-3.7.2/src/print.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-json-mapping-3.7.2/src/rfc_3339.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/protobuf-support-3.7.2/src/lexer/lexer_impl.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quick-xml-0.38.4/src/escape.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quick-xml-0.38.4/src/events/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quick-xml-0.38.4/src/parser/element.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quick-xml-0.38.4/src/parser/pi.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quick-xml-0.38.4/src/reader/buffered_reader.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quick-xml-0.38.4/src/reader/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/quick-xml-0.38.4/src/reader/state.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rand-0.9.5/src/rngs/reseeding.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rand-0.9.5/src/rngs/thread.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rand_core-0.9.5/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rsa-0.9.10/src/algorithms/pad.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rsa-0.9.10/src/algorithms/pkcs1v15.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustc-demangle-0.1.27/src/legacy.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustc-demangle-0.1.27/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustc-demangle-0.1.27/src/v0.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/rustix-1.1.5/src/backend/libc/fs/syscalls.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_core-1.0.229/src/de/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.151/src/de.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.151/src/error.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.151/src/read.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.151/src/value/index.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde_json-1.0.151/src/value/ser.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/signal-hook-registry-1.4.8/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/signal-hook-registry-1.4.8/src/vec_map.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/slab-0.4.12/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/smallvec-1.16.2/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/spin-0.9.9/src/once.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-flac-0.5.5/src/decoder.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-flac-0.5.5/src/demuxer.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-flac-0.5.5/src/parser.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-flac-0.5.5/src/validate.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/decoder.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/demuxer.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/layer3/bitstream.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/layer3/codebooks.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/layer3/hybrid_synthesis.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/layer3/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/layer3/requantize.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/layer3/stereo.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-bundle-mp3-0.5.5/src/synthesis.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-codec-vorbis-0.5.5/src/codebook.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-codec-vorbis-0.5.5/src/common.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-codec-vorbis-0.5.5/src/dsp.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-codec-vorbis-0.5.5/src/floor.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-codec-vorbis-0.5.5/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-codec-vorbis-0.5.5/src/residue.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/audio.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/checksum/md5.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/dsp/fft.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/dsp/mdct/no_simd.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/formats.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/io/bit.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/io/buf_reader.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/io/media_source_stream.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/io/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/io/scoped_stream.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/probe.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-core-0.5.5/src/units.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-metadata-0.5.5/src/id3v2/frames.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-metadata-0.5.5/src/id3v2/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-metadata-0.5.5/src/id3v2/unsync.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-metadata-0.5.5/src/vorbis.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/symphonia-utils-xiph-0.5.5/src/flac/metadata.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/time-0.3.45/src/interop/offsetdatetime_systemtime.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/time-0.3.45/src/parsing/combinator/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/future/maybe_done.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/io/poll_evented.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/io/read_buf.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/io/util/write_all.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/loom/std/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/net/tcp/socket.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/net/tcp/stream.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/net/unix/listener.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/net/unix/stream.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/blocking/pool.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/blocking/schedule.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/blocking/shutdown.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/blocking/task.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/context.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/context/current.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/context/runtime.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/handle.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/io/driver.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/io/registration.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/io/scheduled_io.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/park.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/scheduler/current_thread/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/scheduler/defer.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/scheduler/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/scheduler/multi_thread/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/scheduler/multi_thread/park.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/scheduler/multi_thread/queue.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/scheduler/multi_thread/worker.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/signal/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/task/core.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/task/harness.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/task/list.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/task/state.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/time/entry.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/time/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/time/wheel/level.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/runtime/time/wheel/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/signal/ctrl_c.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/signal/mod.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/signal/registry.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/signal/unix.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/batch_semaphore.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/mpsc/bounded.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/mpsc/chan.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/mpsc/list.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/mpsc/unbounded.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/notify.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/oneshot.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/semaphore.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/sync/watch.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/task/join_set.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/task/yield_now.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/time/interval.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/time/sleep.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/util/bit.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/util/idle_notified_set.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/util/linked_list.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/util/sharded_list.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.53.2/src/util/wake_list.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-native-tls-0.3.1/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-util-0.7.19/src/codec/length_delimited.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-util-0.7.19/src/util/poll_buf.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-core-0.1.36/src/callsite.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tracing-core-0.1.36/src/dispatcher.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/url-2.5.8/src/host.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/url-2.5.8/src/lib.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/url-2.5.8/src/origin.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/url-2.5.8/src/parser.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/url-2.5.8/src/path_segments.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/uuid-1.26.1/src/builder.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/uuid-1.26.1/src/rng.rs
++/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/want-0.3.2/src/lib.rs
+ /root/.rustup/toolchains/1.96.1-aarch64-unknown-linux-gnu/lib/rustlib/src/rust/library/alloc/src/collections/btree/map.rs
+ /root/.rustup/toolchains/1.96.1-aarch64-unknown-linux-gnu/lib/rustlib/src/rust/library/alloc/src/collections/btree/map/entry.rs
+ /root/.rustup/toolchains/1.96.1-aarch64-unknown-linux-gnu/lib/rustlib/src/rust/library/alloc/src/collections/btree/navigate.rs
+@@ -806,368 +1143,6 @@
+ /root/.rustup/toolchains/1.96.1-aarch64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/thread/thread.rs
+ /root/.rustup/toolchains/1.96.1-aarch64-unknown-linux-gnu/lib/rustlib/src/rust/library/std/src/time.rs
+ /sGKe0uoe0ZLY7Bi9i0b2whxIdIA6GO9mif78DluXeo9pcmBqqNbIJhFXRbb/egQbeOc4OO9X4Ri
+-/source/stages/companion-pairing/trust/src/lib.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/apresolve.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/audio_key.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/cache.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/cdn_url.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/channel.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/connection/codec.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/connection/handshake.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/connection/mod.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/dealer/manager.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/file_id.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/http_client.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/login5.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/mercury/mod.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/proxytunnel.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/session.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/socket.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/spclient.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/spclient/audio_files.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/spotify_id.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/token.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/core/src/util.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/metadata/src/audio/file.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/metadata/src/audio/item.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/metadata/src/episode.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/metadata/src/lib.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/metadata/src/restriction.rs
+-/source/stages/native-enrollment-qualification/vendor/librespot/metadata/src/track.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/addr2line-0.25.1/src/function.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/addr2line-0.25.1/src/line.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/addr2line-0.25.1/src/unit.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/atomic-waker-1.1.2/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/base64-0.22.1/src/encode.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/base64-0.22.1/src/engine/general_purpose/decode.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/base64-0.22.1/src/engine/general_purpose/decode_suffix.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/base64-0.22.1/src/engine/general_purpose/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/base64-0.22.1/src/engine/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/byteorder-1.5.0/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/bytes-1.12.1/src/buf/chain.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/bytes-1.12.1/src/buf/limit.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/bytes-1.12.1/src/buf/take.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/bytes-1.12.1/src/bytes.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/bytes-1.12.1/src/bytes_mut.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/bytes-1.12.1/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/cipher-0.4.4/src/stream.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/data-encoding-2.11.1/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/encoding_rs-0.8.35/src/ascii.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/encoding_rs-0.8.35/src/data.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/encoding_rs-0.8.35/src/gb18030.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/encoding_rs-0.8.35/src/handles.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/encoding_rs-0.8.35/src/iso_2022_jp.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/encoding_rs-0.8.35/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/encoding_rs-0.8.35/src/utf_8.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/form_urlencoded-1.2.2/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-channel-0.3.34/src/mpsc/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-channel-0.3.34/src/mpsc/queue.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-channel-0.3.34/src/oneshot.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-core-0.3.34/src/task/__internal/atomic_waker.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/future/future/map.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/future/ready.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/future/select.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/future/try_future/try_flatten.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/lock/bilock.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/sink/feed.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/stream/futures_unordered/abort.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/stream/futures_unordered/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/futures-util-0.3.34/src/stream/stream/forward.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/getrandom-0.3.4/src/backends/use_file.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/gimli-0.32.3/src/read/abbrev.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/gimli-0.32.3/src/read/index.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/gimli-0.32.3/src/read/line.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/governor-0.10.4/src/nanos.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/client.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/data.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/head.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/settings.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/stream_id.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/encoder.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/huffman/decode.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/table.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/go_away.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/peer.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/ping_pong.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/settings.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/buffer.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/counts.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/flow_control.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/stream.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hashbrown-0.16.1/src/raw/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hashbrown-0.17.1/src/raw.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/header/map.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/header/value.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/method.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/uri/authority.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/uri/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/uri/path.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/uri/scheme.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-1.5.0/src/version.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-body-util-0.1.5/src/combinators/collect.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/http-body-util-0.1.5/src/util.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/httparse-1.10.1/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/httparse-1.10.1/src/simd/swar.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/client/conn/http1.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/client/conn/http2.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/client/dispatch.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/common/buf.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/common/io/compat.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/common/time.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/error.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/headers.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h1/conn.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h1/decode.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h1/encode.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h1/io.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h1/role.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h2/client.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h2/ping.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/proto/h2/upgrade.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-1.12.0/src/rt/io.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-proxy2-0.1.0/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-proxy2-0.1.0/src/rt.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-proxy2-0.1.0/src/tunnel.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-tls-0.6.0/src/client.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/dns.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/common/lazy.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/rt/tokio.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/service/oneshot.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/icu_collections-2.1.1/src/codepointtrie/cptrie.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/icu_normalizer-2.1.1/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/idna-1.1.0/src/punycode.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/idna-1.1.0/src/uts46.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/indexmap-2.14.2/src/inner.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/indexmap-2.14.2/src/inner/entry.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/indexmap-2.14.2/src/map.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/itoa-1.0.18/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/log-0.4.34/src/__private_api.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/miniz_oxide-0.8.9/src/inflate/core.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/miniz_oxide-0.8.9/src/inflate/output_buffer.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/mio-1.2.4/src/sys/unix/uds/listener.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/native-tls-0.2.18/src/imp/openssl.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/big_digit.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/bigint/shift.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/biguint/addition.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/biguint/convert.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/biguint/division.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/biguint/multiplication.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/biguint/shift.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-0.4.8/src/biguint/subtraction.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/algorithms/add.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/algorithms/div.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/algorithms/mac.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/algorithms/shl.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/algorithms/shr.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/algorithms/sub.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/biguint.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/num-bigint-dig-0.8.6/src/monty.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/once_cell-1.21.4/src/imp_std.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/once_cell-1.21.4/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/base64.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/cipher_ctx.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/error.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/memcmp.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/ssl/bio.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/ssl/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/symm.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/x509/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-0.10.81/src/x509/verify.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/openssl-sys-0.9.117/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/parking_lot_core-0.9.12/src/parking_lot.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/percent-encoding-2.3.2/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/priority-queue-2.7.0/src/priority_queue/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/priority-queue-2.7.0/src/store.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/coded_input_stream/buf_read_iter.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/coded_input_stream/buf_read_or_reader.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/coded_input_stream/input_buf.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/coded_output_stream/buffer.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/coded_output_stream/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/misc.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/acc/v2/map.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/acc/v2/repeated.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/acc/v2/singular/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/dynamic/map.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/dynamic/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/dynamic/optional.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/dynamic/repeated.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/enums/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/field/index.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/field/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/file/building.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/file/generated.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/file/index.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/file/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/find_message_or_enum.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/map/generated.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/message/generated.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/message/is_initialized_is_always_true.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/message/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/name.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/oneof/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/protobuf_type_box.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/repeated/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/runtime_type_box.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/reflect/runtime_types.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/text_format/print.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/well_known_types/struct_.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-3.7.2/src/wire_format.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-json-mapping-3.7.2/src/base64.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-json-mapping-3.7.2/src/parse.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-json-mapping-3.7.2/src/print.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-json-mapping-3.7.2/src/rfc_3339.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/protobuf-support-3.7.2/src/lexer/lexer_impl.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/quick-xml-0.38.4/src/escape.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/quick-xml-0.38.4/src/events/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/quick-xml-0.38.4/src/parser/element.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/quick-xml-0.38.4/src/parser/pi.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/quick-xml-0.38.4/src/reader/buffered_reader.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/quick-xml-0.38.4/src/reader/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/quick-xml-0.38.4/src/reader/state.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rand-0.9.5/src/rngs/reseeding.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rand-0.9.5/src/rngs/thread.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rand_core-0.9.5/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rsa-0.9.10/src/algorithms/pad.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rsa-0.9.10/src/algorithms/pkcs1v15.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rustc-demangle-0.1.27/src/legacy.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rustc-demangle-0.1.27/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rustc-demangle-0.1.27/src/v0.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/rustix-1.1.5/src/backend/libc/fs/syscalls.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/serde_core-1.0.229/src/de/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/serde_json-1.0.151/src/de.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/serde_json-1.0.151/src/error.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/serde_json-1.0.151/src/read.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/serde_json-1.0.151/src/value/index.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/serde_json-1.0.151/src/value/ser.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/signal-hook-registry-1.4.8/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/signal-hook-registry-1.4.8/src/vec_map.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/slab-0.4.12/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/smallvec-1.16.2/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/spin-0.9.9/src/once.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-flac-0.5.5/src/decoder.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-flac-0.5.5/src/demuxer.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-flac-0.5.5/src/parser.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-flac-0.5.5/src/validate.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/decoder.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/demuxer.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/layer3/bitstream.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/layer3/codebooks.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/layer3/hybrid_synthesis.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/layer3/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/layer3/requantize.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/layer3/stereo.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-bundle-mp3-0.5.5/src/synthesis.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-codec-vorbis-0.5.5/src/codebook.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-codec-vorbis-0.5.5/src/common.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-codec-vorbis-0.5.5/src/dsp.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-codec-vorbis-0.5.5/src/floor.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-codec-vorbis-0.5.5/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-codec-vorbis-0.5.5/src/residue.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/audio.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/checksum/md5.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/dsp/fft.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/dsp/mdct/no_simd.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/formats.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/io/bit.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/io/buf_reader.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/io/media_source_stream.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/io/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/io/scoped_stream.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/probe.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-core-0.5.5/src/units.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-metadata-0.5.5/src/id3v2/frames.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-metadata-0.5.5/src/id3v2/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-metadata-0.5.5/src/id3v2/unsync.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-metadata-0.5.5/src/vorbis.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/symphonia-utils-xiph-0.5.5/src/flac/metadata.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/time-0.3.45/src/interop/offsetdatetime_systemtime.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/time-0.3.45/src/parsing/combinator/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/future/maybe_done.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/io/poll_evented.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/io/read_buf.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/io/util/write_all.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/loom/std/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/net/tcp/socket.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/net/tcp/stream.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/net/unix/listener.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/net/unix/stream.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/blocking/pool.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/blocking/schedule.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/blocking/shutdown.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/blocking/task.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/context.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/context/current.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/context/runtime.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/handle.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/io/driver.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/io/registration.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/io/scheduled_io.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/park.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/scheduler/current_thread/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/scheduler/defer.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/scheduler/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/scheduler/multi_thread/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/scheduler/multi_thread/park.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/scheduler/multi_thread/queue.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/scheduler/multi_thread/worker.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/signal/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/task/core.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/task/harness.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/task/list.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/task/state.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/time/entry.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/time/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/time/wheel/level.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/runtime/time/wheel/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/signal/ctrl_c.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/signal/mod.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/signal/registry.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/signal/unix.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/batch_semaphore.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/mpsc/bounded.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/mpsc/chan.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/mpsc/list.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/mpsc/unbounded.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/notify.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/oneshot.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/semaphore.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/sync/watch.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/task/join_set.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/task/yield_now.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/time/interval.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/time/sleep.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/util/bit.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/util/idle_notified_set.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/util/linked_list.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/util/sharded_list.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-1.53.2/src/util/wake_list.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-native-tls-0.3.1/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-util-0.7.19/src/codec/length_delimited.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tokio-util-0.7.19/src/util/poll_buf.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tracing-core-0.1.36/src/callsite.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/tracing-core-0.1.36/src/dispatcher.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/url-2.5.8/src/host.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/url-2.5.8/src/lib.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/url-2.5.8/src/origin.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/url-2.5.8/src/parser.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/url-2.5.8/src/path_segments.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/uuid-1.26.1/src/builder.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/uuid-1.26.1/src/rng.rs
+-/source/stages/resident-pcm-fast-v1/vendor/registry/want-0.3.2/src/lib.rs
+ /tmp/disc-service-config-
+ /usr/local/bin:/bin:/usr/bin
+ /usr/local/ssl
+@@ -1185,7 +1160,7 @@
+ /zAdBgNVHQ4EFgQUqvyREBuHkV8Wub9PS5FeAByxMoAwDgYDVR0PAQH/BAQDAgEGMEkGA1UdHwRC
+ 0#0)070;0U0Y0[0g0q0y0}0
+ 0&060F0V0f0v0
+-00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899
++00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899(
+ 01 (default)
+ 010bcannot parse integer from empty stringinvalid digit found in stringnumber too large to fit in target typenumber too small to fit in target typenumber would be zero for non-zero type0xError
+ 0123456789.:abcdefABCDEF
+@@ -1403,7 +1378,6 @@
+ 7+ZtsH8tZ/3zbBt1RqPlShfppNcL
+ 7/tcZ4zJzFxrqZHmuULlIEub2pt7uZld2ZuAS9eEQCsn0+i6MLs+CRqnSZXvK0AkwpfHp+6bJe+o
+ 736GjOyxfi//qXGdGIRFBEFVbivqJn+7kAHjSxm65FSWRQmx1WyRRK2EE46ajA2ADDL24CejQjBA
+-75w$L G$d!!$
+ 7?7E7I7O7]7a7u7
+ 7EUOSh+1sbM2zQ6NMA4GA1UdDwEB/wQEAwIBhjANBgkqhkiG9w0BAQwFAAOCAgEANGd5sjrG5T33
+ 7IE+ajWOLrfn3q/5B03PMJ3qCQuZvWxX2hhKuHisOjmopkisLnLlvevxGs3npAOpPxG02C+JFvuU
+@@ -1518,7 +1492,6 @@
+ ; promised_id=
+ ; reclaimed=
+ ;!;#;-;9;E;S;Y;_;q;{;
+-;8e$t%G$|%!$
+ ;GOAWAY stream IDs shouldn't be higher; last_processed_id = 
+ <)<5<C<O<S<[<e<k<q<
+ <Empty Attributes>
+@@ -1571,6 +1544,7 @@
+ > with unspecified format
+ > without its audio key
+ >#>)>/>3>A>W>c>e>w>
++>Ee$(&G$0&!$
+ >connection error PROTOCOL_ERROR -- expected CONTINUATION, got 
+ >connection error PROTOCOL_ERROR -- failed HPACK decoding; err=
+ >stream error PROTOCOL_ERROR -- malformed header block; stream=
+@@ -2195,7 +2169,7 @@
+ CONN_CLOSE (APP) valid only in 0/1-RTT
+ CONN_CLOSE_APP
+ CONN_CLOSE_TRANSPORT
+-CPU architecturePreloading trackartist_with_roleis_podcast_shortMaybeExpiringUrlLengthLimitErrorUnsupportedCodecSymphoniaDecoderSetEventCallback>{u
++CPU architecturePreloading trackartist_with_roleis_podcast_shortMaybeExpiringUrlLengthLimitErrorUnsupportedCodecSymphoniaDecoderSetEventCallback+
+ CPUINFO: N/A
+ CPxrvrNQKlr9qEgYRtaQQJKQCoReaDH46+0N0x3GfZkYVVYnZS6NRcUk7M7jAgMBAAGjQjBAMA8G
+ CQYDVQQGEwJERTAeFw0yMTA0MjIwOTIxMTBaFw00MTA0MTcwOTIxMDlaMEwxLjAsBgNVBAMMJUF0
+@@ -2224,7 +2198,7 @@
+ CYyqOhNf6DR5UMEQGfnTKB7U0VEwKbOukGfWHwpjscWpxkIxYxeU72nLL/qMFH3EQxiJ2fAyQOaA
+ CZ61IygNnxS2PFOiTAZpffpskcYqSUXm7LcT4Tps
+ CZEJjxShFHR5PtbJFR2kWVki3PaKRT08EtY+XTIvAgMBAAGjgY4wgYswDwYDVR0TAQH/BAUwAwEB
+-Cache dir exceeds limit, removing least recently used files.librespot_core::cacheinternal error: entered unreachable codeInvalid chunk size line: missing size digitinvalid chunk size: overflowunexpected EOF during chunk size linechunk trailers bytes over limitInvalid chunk end LFInvalid chunk body CRInvalid chunk body LFInvalid chunk size LFtrailers_buf is NoneInvalid chunk size linear white spaceinvalid chunk extension contains newlinechunk extensions over limitchunk trailers count overflowInvalid trailer end LFInvalid chunk size line: Invalid Sizehttpsdns errorsize overflows MAX_SIZE
++Cache dir exceeds limit, removing least recently used files.librespot_core::cacheinternal error: entered unreachable codeInvalid chunk size line: missing size digitinvalid chunk size: overflowunexpected EOF during chunk size linechunk trailers bytes over limitInvalid chunk end LFInvalid chunk body CRInvalid chunk body LFInvalid chunk size LFtrailers_buf is NoneInvalid chunk size linear white spaceinvalid chunk extension contains newlinechunk extensions over limitchunk trailers count overflowInvalid trailer end LFInvalid chunk size line: Invalid Sizehttpsdns errorsize overflows MAX_SIZEa formatting trait implementation returned an error when the underlying stream did not
+ Calling OPENSSL_DIR_read("%s")
+ Camellia(128)
+ Camellia(256)
+@@ -2681,7 +2655,7 @@
+ ELF note is too shortInvalid ELF note nameszInvalid ELF note descszfailed to allocate read bufferfile descriptor did not correspond to a Unix socketfatal runtime error: assertion failed: key as usize != KEY_SENTVAL, aborting
+ ENCODER routines
+ ENCRYPTED PRIVATE KEY
+-ENGINESDIR: "/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-c5ec22281810b064/out/openssl-build/install/lib/engines-3"
++ENGINESDIR: "/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-dfb24d9739c0051e/out/openssl-build/install/lib/engines-3"
+ ENjwuSfr98t67wVylrXEj5ZzxOhWc5y8aVFjvO9nHEMaX3cZHxj4HCUp+UmZKbaSPaKDN7Egkaib
+ EOF on self-pipesignal too largesemaphore closed
+ EOtOghY6rCcMU/Gt1SSwawNQwS08Ft1ENCcadfsCAwEAAaNCMEAwHQYDVR0OBBYEFAqFqXdlBZh8
+@@ -2759,7 +2733,7 @@
+ EXTRACT_AND_EXPAND
+ EXTRACT_ONLY
+ EapobQk1OUAJ2vQJLDSle1mESSmXdMgHHkdt8s4cUCbjnj1AUz/3f5Z2EMVGpdAgS1D0NTsY9FVq
+-Early EOF from proxyMalformed response from proxyno reasonInvalid enum valuebinding client connectionPRI * HTTP/2.0
++Early EOF from proxyMalformed response from proxyno reasonInvalid enum valueoffset minuteoffset hourlinuxiosandroid
+ Econnection error PROTOCOL_ERROR -- failed to load GO_AWAY frame; err=
+ EdiPartyName
+ EdiPartyName:<unsupported>
+@@ -3176,15 +3150,14 @@
+ Invalid input length: 
+ Invalid last symbol 
+ Invalid library handle %p
+-Invalid paddingNoneSomekind    truePOSTHEADhttpdateetagfromhostlinkvaryGonenameBodyInitUserSizePortxn--alsecodedatafilelinenulllistJsonfor< -> shim as mut dyn  is boolchari128u128__ZNZeroenumunitsizeopusOggSflacfLaCISRC
++Invalid paddingNoneSomekind    truePOSTHEADhttpdateetagfromhostlinkvaryGonenameBodyInitUserSizePortxn--alsecodedatafilelinenulllistJsonfor< -> shim as mut dyn  is boolchari128u128__ZNZeroenumunitsizeflacfLaCopusOggSISRC
+ Invalid public key
+ Invalid recipient public key
+ Invalid seek
+ Invalid sender auth public key
+ Invalid symbol 
+ Invalid user agent <
+-InvalidBangMarkupUnclosedPIOrXmlDeclUnclosedCommentUnclosedDoctypeUnclosedCDataUnclosedTagID cannot be parsednot a valid Spotify IDMissingDeclVersionMissingDoctypeNameMissingEndTagUnmatchedEndTagfoundDoubleHyphenInCommentUnclosedReferenceExpectedEqExpectedValueUnquotedValueExpectedQuoteDuplicatedExpectingPingPendingPongUnknownPrefixInvalidXmlPrefixBindInvalidXmlnsPrefixBindInvalidPrefixForXmlInvalidPrefixForXmlnsCancelledInvalidArgumentAlreadyExistsUnauthenticatedResourceExhaustedFailedPreconditionAbortedOutOfRangeUnimplementedUnavailableOkErrInvalidUriPartsThe operation was cancelled by the callerUnknown errorClient specified an invalid argumentDeadline expired before operation could completeRequested entity was not foundAttempt to create entity that already existsPermission deniedNo valid authentication credentialsResource has been exhaustedInvalid stateOperation abortedOperation attempted past the valid rangeNot implementedInternal errorService unavailableUnrecoverable data loss or corruptionOperation must not be usedPoolDisabledCheckoutNoLongerWantedCheckedOutClosedValuedescription() is deprecated; use DisplayClientHelloAPLoginFailedAPResponseMessageClientResponsePlaintextClientResponseEncryptedHeaderbytes remaining on stream
+-InvalidLimitsInvalidGenerationUnknownLengthUnsupportedLayoutInvalidPageCrcMissingEosTruncatedPageContinuationMappingGranulePacketBoundResourceLimitIoCancelledassertion failed: prevShutting down player thread ...StrictOggMalformedPacketFixtureReadSampleDecodePassthroughDecoderMessageFieldinvalid channel indexTokenaccess_tokenexpires_intoken_typescopestimestampa Display implementation returned an error unexpectedlyNormalisationDatatrack_gain_dbtrack_peakalbum_gain_dbalbum_peakErrorchannel closedinconsistent in dropCdnUrlfile_idThe state wasn't changed by start_playback()PlayerInternal poll: Invalid PlayerStatePreloadPauseStopWithCompletionGeneratedSinkFixtureGeneratedDecoderFixtureGeneratedDecoderReuseFixtureGeneratedStrictOggFixtureGeneratedStrictOggReuseFixtureSetSessionAddEventSenderSetSinkEventCallbackEmitVolumeChangedEventSetAutoNormaliseAsAlbumEmitSessionDisconnectedEventEmitSessionConnectedEventEmitSessionClientChangedEventEmitFilterExplicitContentChangedEventEmitShuffleChangedEventEmitRepeatChangedEventEmitAutoPlayChangedEventRawSamplesStoppedLoadingplay_request_idPausedPlayingEndOfTrackInvaliderrorUnknownInvalidArgumentAlreadyExistsUnauthenticatedResourceExhaustedFailedPreconditionAbortedOutOfRangeUnimplementedUnavailableOkErrAlbumdescription() is deprecated; use Display
++InvalidIdnot a valid Spotify URIURI does not belong to SpotifyInvalidBangMarkupUnclosedPIOrXmlDeclUnclosedCommentUnclosedDoctypeUnclosedCDataUnclosedTagID cannot be parsednot a valid Spotify IDMissingDeclVersionMissingDoctypeNameMissingEndTagUnmatchedEndTagfoundDoubleHyphenInCommentUnclosedReferenceExpectedEqExpectedValueUnquotedValueExpectedQuoteDuplicatedUnknownPrefixInvalidXmlPrefixBindInvalidXmlnsPrefixBindInvalidPrefixForXmlInvalidPrefixForXmlnsExpectingPingPendingPongOkErrCancelledInvalidArgumentAlreadyExistsUnauthenticatedResourceExhaustedFailedPreconditionAbortedOutOfRangeUnimplementedUnavailableInvalidUriPartsThe operation was cancelled by the callerUnknown errorClient specified an invalid argumentDeadline expired before operation could completeRequested entity was not foundAttempt to create entity that already existsPermission deniedNo valid authentication credentialsResource has been exhaustedInvalid stateOperation abortedOperation attempted past the valid rangeNot implementedInternal errorService unavailableUnrecoverable data loss or corruptionOperation must not be usedPoolDisabledCheckoutNoLongerWantedCheckedOutClosedValuedescription() is deprecated; use DisplayClientHelloAPLoginFailedAPResponseMessageClientResponsePlaintextClientResponseEncryptedHeaderbytes remaining on stream
+ Invalidity Date
+ InzmEoA1yAYJFDVysjRxDUOu9cAwANbqmq77WIFL6BpnZgVqPtMfG6wN8BrTKdapvilVsYR59BFg
+ Is a directory
+@@ -3536,9 +3509,9 @@
+ MLAh+wwKZfqb94nMeQ==
+ MLl6IE9vDzhTyzMMEyuP1pq9KsgtsRx9S1HKR9FIJ3Jdh+vVReZIZZ2vUpC6W6IYZVcSn2i51BVr
+ MMM2SZ/g6Q8CRFA3lFV96p/2O7qUpUzpvD5RtOjKkjZUbVwlKNrdrRT90+7iIgXr0PK3aBLXWopB
+-MODULESDIR: "/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-c5ec22281810b064/out/openssl-build/install/lib/ossl-modules"
++MODULESDIR: "/out/target/mipsel-unknown-linux-musl/release/build/openssl-sys-dfb24d9739c0051e/out/openssl-build/install/lib/ossl-modules"
+ MOlqbLQjk2UEqxHzDh1TJElTHaE/nUiSEeJ9DU/1172iWD54nR4fK/4huxoTtrEoZP2wAgDHbICi
+-MPEG Audio Layer 3vorbisVorbisoggOGGogvogaogxogmspxvideo/oggaudio/oggapplication/oggFree Lossless Audio Codecaudio/flac
++MPEG Audio Layer 3vorbisVorbisFree Lossless Audio Codecaudio/flacoggOGGogvogaogxogmspxvideo/oggaudio/oggapplication/ogg 
+ MPlayerInternal::handle_command_load repeating the same track: invalid state: 
+ MQswCQYDVQQGEwJDTjElMCMGA1UEChMcVHJ1c3RBc2lhIFRlY2hub2xvZ2llcywgSW5jLjEiMCAG
+ MQswCQYDVQQGEwJFUzEnMCUGA1UEChMeQU5GIEF1dG9yaWRhZCBkZSBDZXJ0aWZpY2FjaW9uMRQw
+@@ -3570,6 +3543,7 @@
+ MV9kZXIuY3JsMA4GA1UdDwEB/wQEAwIBBjAXBgNVHREEEDAOgQxhY2N2QGFjY3YuZXMwDQYJKoZI
+ MZ4PbeiPT02jP/816t9JXkGPhvnxd3lLG7SjXi/7RgLQZhNeXoVPzthwiHvOAbWWl9fNff2C+MIk
+ Mask Algorithm: 
++MaybeExpiringUrlsassertion failed: prevInvalidLimitsInvalidGenerationUnknownLengthUnsupportedLayoutInvalidPageCrcMissingEosTruncatedPageContinuationMappingGranulePacketBoundResourceLimitIoCancelledMessageFieldShutting down player thread ...StrictOggMalformedPacketFixtureReadSampleDecodePassthroughDecoderinvalid channel indexTokenaccess_tokenexpires_intoken_typescopestimestampa Display implementation returned an error unexpectedlyNormalisationDatatrack_gain_dbtrack_peakalbum_gain_dbalbum_peakErrorchannel closedinconsistent in dropThe state wasn't changed by start_playback()PlayerInternal poll: Invalid PlayerStateCdnUrlfile_idPreloadPauseStopWithCompletionGeneratedSinkFixtureGeneratedDecoderFixtureGeneratedDecoderReuseFixtureGeneratedStrictOggFixtureGeneratedStrictOggReuseFixtureSetSessionAddEventSenderSetSinkEventCallbackEmitVolumeChangedEventSetAutoNormaliseAsAlbumEmitSessionDisconnectedEventEmitSessionConnectedEventEmitSessionClientChangedEventEmitFilterExplicitContentChangedEventEmitShuffleChangedEventEmitRepeatChangedEventEmitAutoPlayChangedEventRawSamplesStoppedLoadingplay_request_idPausedPlayingEndOfTrackInvaliderrorOkErrUnknownInvalidArgumentAlreadyExistsUnauthenticatedResourceExhaustedFailedPreconditionAbortedOutOfRangeUnimplementedUnavailableAlbumdescription() is deprecated; use Display
+ MbScyJCyZ/QYFpM6/EfY0XiWMR+6KwxfXZmtY4laJCB22N/9q06mIqqdXuYnin1oKaPnirjaEbsX
+ Mconnection error PROTOCOL_ERROR -- recv_reset: received frame on idle stream 
+ Md5mBPfAdOhx3v89WcyWJhKLhZVXGqtrdQtEPREoPHtht+KPZ0/l7DxMYIBpVzgeAVuNVejH38DM
+@@ -3620,6 +3594,7 @@
+ Mo7k+5Dck2TOrbRBR2Diz6fLHgIwN0GMZt9Ba9aDAEH9L1r3ULRn0SyocddDypwnJJGDSA3PzfdU
+ MoH1V6XKV0Jp6VwkYe/iMBhORJhVb3rCk9gZtt58R4oRTklH2yiUAguUSiz5EtBP6DF+bHq/pj+b
+ ModeRestrictions
++ModeRestrictionsRestriction.TypeAudioFile.Formatappears_on_groupdisallow_signalswrong value typeCountriesAllowed
+ Mon7FhY4futD4tN0SsJiCnMK3UmzV9KwCoWdcTzeo8vAMvMBOSBDGzXRU7Ox7sWTaYI+FrUoRqHe
+ Multihop attempted
+ MweR2Ds3OmMwBtHFIjYoYiMQ4EbMl6zWK11kJNXuHA7e+whadSr2Y23OC0K+0bpwHJwh5Q8xaRfX
+@@ -5540,6 +5515,7 @@
+ [![%[-[8[A[K[L[R[V[^[h[n[o[|[}[~[
+ ["]2OBIRCbEr
+ [3[5[8[A[R[V[^[`[g[k[m[r[t[v[{[~[
++[Ee$8&G$@&!$
+ [action:%d, state:%d]
+ [action:%d, state:%d] name=%s, value=%s
+ [action:%d, state:%d] only setting allowed
+@@ -5599,9 +5575,9 @@
+ `IaJa+aEa6a2a.aFa/aOa)a@a bh
+ `at` split index (is 
+ `gTryFromSliceErrorassertion failed: delta < isize::MAX as usize
++`gsymphonia_format_ogg::mappings::flacogg (opus): invalid packet type
+ `stream error PROTOCOL_ERROR -- recv_headers with END_STREAM: content-length is not zero; stream=
+ a Display implementation returned an error unexpectedlyError
+-a formatting trait implementation returned an error when the underlying stream did notthere is no such thing as an acquire storethere is no such thing as an acquire-release store
+ a null shared library handle was used
+ a spawned task panicked and the runtime is configured to shut down on unhandled panic--manage-audio-helper--simulation-discard--state-dir--vault-dir--scratch-dir
+ a!a%a(a,a@aIaKaMaOaRaVa^acaiaqavaxa
+@@ -5745,6 +5721,7 @@
+ ambiguous host or service
+ any2obj_set_ctx_params_decoder
+ anyExtendedKeyUsage
++ap.spotify.com:443dealer.spotify.com:443spclient.wg.spotify.com:443assertion failed: DEFAULT_MAX_FRAME_SIZE as usize <= val && val <= MAX_MAX_FRAME_SIZE as usizewrite returned zero, but non-zero bytes remainingflushing bufferHeaderValue::from_static with invalid bytesfilled must not become larger than initializedkeep-aliveHTTP/1.1 100 Continue
+ ap8lTwEpcOPlDOHqWnzcSbvBHiqB9RZLcpHIojG5qtr8nR/zXUACE/xOHAbKsxSQVBcZEhrxH9cM
+ app data in handshake
+ appearsOnGroup
+@@ -5820,7 +5797,6 @@
+ asn1_template_new
+ asn1_template_noexp_d2i
+ assertion `left 
+-assertion failed: DEFAULT_MAX_FRAME_SIZE as usize <= val && val <= MAX_MAX_FRAME_SIZE as usizewrite returned zero, but non-zero bytes remainingflushing bufferHeaderValue::from_static with invalid bytesfilled must not become larger than initializedkeep-aliveHTTP/1.1 100 Continue
+ assertion failed: b <= sizeof(ctx->buf)
+ assertion failed: b <= sizeof(ctx->final)
+ assertion failed: bl <= (int)sizeof(ctx->buf)
+@@ -5840,7 +5816,7 @@
+ assertion failed: mdsize <= EVP_MAX_MD_SIZE
+ assertion failed: niv >= 0 && niv <= EVP_MAX_IV_LENGTH
+ assertion failed: nkey <= EVP_MAX_KEY_LENGTH
+-assertion failed: num_modes <= 64symphonia_format_ogg::mappings::vorbisogg (vorbis): header packet signature invalidno entry found for keysymphonia_format_ogg::mappings::flacogg (opus): invalid packet type
++assertion failed: num_modes <= 64symphonia_format_ogg::mappings::vorbisogg (vorbis): header packet signature invalidno entry found for key
+ assertion failed: out_pos + 3 < out_slice.len()assertion failed: (source_pos + 3) & out_buf_size_mask < out_slice.len()assertion failed: out_pos + 1 < out_slice.len()assertion failed: (source_pos + 1) & out_buf_size_mask < out_slice.len()assertion failed: out_pos + 2 < out_slice.len()assertion failed: (source_pos + 2) & out_buf_size_mask < out_slice.len()
+ assertion failed: parts.len() >= 4assertion failed: buf.len() >= MAX_SIG_DIGITSNaNinf00.assertion failed: parts.len() >= 60e00E0assertion failed: buf.len() >= maxlenassertion failed: dec_bounds.0 <= dec_bounds.1 { , :  {
+ assertion failed: rc == 0
+@@ -5867,7 +5843,7 @@
+ attributeSyntax
+ audioPreview
+ audio_files_extension.proto
+-audio_key_fixture_failedaudio_files_fixture_failed.spotify.cominvalid urilibrespot_core::dealer::managerlibrespot_core::cdn_urlap.spotify.com:443dealer.spotify.com:443spclient.wg.spotify.com:443
++audio_key_fixture_failedaudio_files_fixture_failed.spotify.cominvalid urilibrespot_core::dealer::managerlibrespot_core::cdn_url
+ audio_preview
+ authority and issuer serial number mismatch
+ authority and subject key identifier mismatch
+@@ -6071,7 +6047,7 @@
+ buffer size is %d, should be %d
+ buffer too small
+ buildingName
+-built on: Mon Oct 12 08:40:47 2026 UTC
++built on: Fri Oct 16 00:00:00 2026 UTC
+ businessCategory
+ busyinfonextstopstepkindviewsizealsetruenullidlenonecasemodeportmipsrowsPOST/tmpsalt/a#b/a\bPATHLANG3599saveload
+ bwB2AGEAIAA0ADcAIABCAGEAcgBjAGUAbABvAG4AYQAgADAAOAAwADEANzAOBgNVHQ8BAf8EBAMC
+@@ -6251,7 +6227,7 @@
+ chacha20_set_ctx_params
+ chainCAstore
+ challengePassword
+-channels/scratchspclientplaylistlGFO1EKzdata_b64stopping/privatespotify:a
++channels/scratchspclientplaylistdata_b64stopping/privatespotify:a
+ characteristic-two-field
+ check invalid j value
+ check invalid q value
+@@ -6331,7 +6307,7 @@
+ classSignToolKC3
+ cleanup method function failed
+ cleartext track 2
+-client connection boundlinuxiosandroid
++client connection bound HTTP/1.1
+ client connection error: 
+ client error (
+ client finished
+@@ -6340,7 +6316,7 @@
+ client_sigalgs
+ clienthello tlsext
+ clm2q8KMZiYcdywmdjWLKKdpoPk79SPdhRB0yZADVpHnr7pH1BKXESLjokmUbOe3lEu6LaTaM4tM
+-closenew Login5Managerlibrespot::componentlibrespot_core::login5new MercuryManagerlibrespot_core::mercurylibrespot_core::sessionpremiumPlease support Spotify and your artists and sign up for a premium account.filter-explicit-content1Shutdown: Invalidating sessionnew Sessioninternal error: entered unreachable code: invalid Once statenew TokenProviderlibrespot_core::tokenlibrespot_core::channelsession was dropped and so should have this componentassertion failed: val <= frame::MAX_MAX_FRAME_SIZE as usizenew SpClientlibrespot_core::spclienttimestampnanosecondnew DealerManager
++closenew Login5Managerlibrespot::componentlibrespot_core::login5new MercuryManagerlibrespot_core::mercurylibrespot_core::sessionpremiumPlease support Spotify and your artists and sign up for a premium account.filter-explicit-content1Shutdown: Invalidating sessionnew Sessioninternal error: entered unreachable code: invalid Once statenew TokenProviderlibrespot_core::tokenlibrespot_core::channelsession was dropped and so should have this componentassertion failed: val <= frame::MAX_MAX_FRAME_SIZE as usizetimestampnanosecondnew SpClientlibrespot_core::spclientnew DealerManager
+ closing session
+ cmFueSAoQ2xhc3MgR29sZCkgRsWRdGFuw7pzw610dsOhbnkwHhcNMDgxMjExMTUwODIxWhcNMjgx
+ cmVTaWduIFJvb3QgQ0ExNTAeFw0yMDA0MDgwODMyNTZaFw00NTA0MDgwODMyNTZaMFExCzAJBgNV
+@@ -6381,6 +6357,7 @@
+ conflicting names
+ conn has zero-length CID
+ conn use only
++conn.ping_pongUsing a proxy for the TCP connectionlibrespot_core::socket/Proxy has no hostProxy has no portsending connection error to error channelhttp2 handshake complete, spawning background dispatcher taskhttp1 handshake complete, spawning background dispatcher taskwaiting for connection to be readyconnection is readyconnection channel closed, checking for connection errorerror channel closed, returning the vague ChannelClosed errormonthdayweekdayALPN upgraded to HTTP/2ALPN negotiated h2, updating poolauthority implies hosturi host is valid header valueConnection to AP established.librespot_core::connectionverifyExpires__token__ordinalminutesecondenvelope not droppedconnection was not readyinternal error: entered unreachable code: dispatch dropped without returning errorinvalid SETTINGS frameJoinHandle polled after completioninternal error: entered unreachable code: unexpected stagelibrespot_core::http_clientSpotify/124200290 Linux/0 (librespot)Connection is HTTP/1, but request requires HTTP/2Network unreachabletcp connect errorpool closed, canceling idle intervalidle interval checking for expiredpool empty, canceling idle interval
+ connect error
+ connect error for 
+ connect failure
+@@ -6993,7 +6970,7 @@
+ des-ede3-ofb
+ des_ede3_wrap_cipher
+ des_get_ctx_params
+-description() is deprecated; use Display
++description() is deprecated; use Display\M
+ dest is out of bounds
+ dest is out of boundscore (io): codebook is incompletecore (io): codebook overflowassertion failed: code_words.len() == code_lens.len()assertion failed: code_words.len() == values.len()core (io): zero length codewordOnce panickedassertion failed: edge.height == self.node.height - 1big_values overrun, malformed bitstreamsymphonia_bundle_mp3::layer3::requantizecount1 overrun, malformed bitstreaminternal error: entered unreachable code
+ destinationIndicator
+@@ -7556,7 +7533,7 @@
+ estream error PROTOCOL_ERROR -- cannot use :protocol if extended connect protocol is disabled; stream=
+ eterministic
+ eulumijWML3mG90Vr4TqnMfK9Q7q8l0ph49pczm+LiRvRSGsxdRpJQaDrXpIhRMsDQa4bHlW/KNn
+-event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:660h2::proto::streams::streamsmessage/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/settings.rs:224h2::frame::settings/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/settings.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:365h2::proto::streams::prioritizestream.id/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:1175h2::proto::streams::recv/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:1080event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:542h2::proto::streams::send/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:585event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:551event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:546event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:589event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:1751event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:933h2::frame::headers/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:946event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:960event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:961event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:936event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:962event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:963event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:964event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:965event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/client.rs:1320h2::client/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/client.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/client.rs:1325event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:235h2::codec::framed_read/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:253event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:264event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:273event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:281event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:244event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1706h2::server/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1750event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1721FramedWrite::flushh2::codec::framed_write/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:151queued_data_frameevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:161event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:172event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:146event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/window_update.rs:51h2::frame::window_update/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/window_update.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/ping.rs:88h2::frame::ping/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/ping.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/reset.rs:41/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/reset.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/go_away.rs:70h2::frame::go_away/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/go_away.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:158event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/settings.rs:152event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/settings.rs:218event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:330h2::hpack::decoderlenremaining/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:269tohpack::decodeevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:204remevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:213event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:226event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:235event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:247event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/decoder.rs:196hpack::encodeh2::hpack::encoder/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/hpack/encoder.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/peer.rs:80h2::proto::peer/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/peer.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/peer.rs:88event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/settings.rs:56h2::proto::settings/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/settings.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/settings.rs:77event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/settings.rs:95event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/settings.rs:134event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/settings.rs:159event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/ping_pong.rs:110h2::proto::ping_pong/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/ping_pong.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/ping_pong.rs:128event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/ping_pong.rs:120clear_queueevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:673framePrioritize::queue_frametry_reclaim_frameevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:129event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:525event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:539event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:908event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:912requestedeffectiveevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:608szevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:620try_assign_capacityevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:459event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:470availablehas_unavailableevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:432additionalwindowrecv_stream_window_updatestream.stateincassign_connection_capacityevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:94pop_frameevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:728event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:754eosevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:767event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:802updating stream flowupdating connection flowevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:872event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:882poppedsend_dataevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:197event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/prioritize.rs:178event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/flow_control.rs:124/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/flow_control.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/flow_control.rs:156event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/flow_control.rs:140event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/flow_control.rs:171event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:913event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:161event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:194event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:215event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:233event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:248event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:253event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:282event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:187event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:355event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:361event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:426event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:882event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:471event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:835event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:859event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:853event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:1022event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:586event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:621event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:608event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:509event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:1037event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:1040event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:801event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:443event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:539event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:139event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:669event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:681event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:706event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:716event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:725event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:732event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:753event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/recv.rs:673event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:217event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:246event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:273event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:233event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:476event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:133event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:88event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:92event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:535event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/send.rs:450event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:239h2::proto::streams::state/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:249event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:244event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:281event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:330event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:334event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:303event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:217event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:313event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:151event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:181event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:193event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:201event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/state.rs:165event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/stream.rs:289h2::proto::streams::stream/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/stream.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/stream.rs:333event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/stream.rs:315event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:685event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:713event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:692event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:481event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:531event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:539event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:501event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:847event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:864event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:857event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:750event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:957event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:616event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:644event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:632event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:564h2::proto::connection/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:575event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:579event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:586event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:590event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:599event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:612event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:616event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:620event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:571event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:541errorevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:550event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:492idreasoninitiatorevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:511event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:497event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:1094event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:300h2::proto::streams::store/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:315event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:325event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:303event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:260event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:275event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:285event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/store.rs:263FramedWrite::bufferevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:278event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:282event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:286event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:290event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:302event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_write.rs:229poll_readyConnectionevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:342event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/connection.rs:313event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/counts.rs:298h2::proto::streams::counts/source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/counts.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/counts.rs:320promised_idevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:1814event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:974event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:985event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/frame/headers.rs:980FramedRead::decode_frameoffsetevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:161event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:167frame.kindevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:269event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:286event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:155event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:290event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:301event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:305event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:316event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:323event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:333event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:365event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:381event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:385event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:392event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/proto/streams/streams.rs:1662FramedRead::poll_nextevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:430read.bytesevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:432event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/codec/framed_read.rs:423event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/client.rs:1484stateevent /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1681event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1695event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1717event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1735event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1740event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1745event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1753event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1763event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/server.rs:1690event /source/stages/resident-pcm-fast-v1/vendor/registry/h2-0.4.20/src/client.rs:1733ackpayloadGoAwayerror_codelast_stream_iddebug_dataHeadersstream_idflagsstream_depPROTOCOL_ERRORINTERNAL_ERRORFLOW_CONTROL_ERRORSTREAM_CLOSEDREFUSED_STREAMCANCELCOMPRESSION_ERRORCONNECT_ERRORENHANCE_YOUR_CALMINADEQUATE_SECURITYHTTP_1_1_REQUIREDReasonDequeindicesReservedLocalReservedRemotelocalremoteHalfClosedLocalClosedIndicesBadFrameSizeTooMuchPaddingInvalidSettingValueInvalidWindowUpdateValueInvalidPayloadLengthInvalidPayloadAckSettingsInvalidStreamIdHeaderListWayTooLargeInvalidDependencyIdHpackinactive streamunexpected frame typepayload too bigrelease capacity too bigstream ID overflowedmalformed headersrequest URI missing scheme and authoritypoll_reset after send_response is illegalsend_ping before received previous pongsending SETTINGS before received previous ACKsending PUSH_PROMISE to peer who disabled server pushinvalid informational status codeResetPushPromiseACKAwaitingHeadersStreamingQueueEND_STREAMPADDEDdependency_idweightis_exclusiveIoWindowUpdateContinuationUnknownFlowControlwindow_sizeOmittedRemainingref_countLibraryRemoteEndStreamErrorErrorAfterEndStreamScheduledLibraryReseta Display implementation returned an error unexpectedlyParseU64Errorinvalid stream ID -- MSB is setassertion failed: cnt <= self.limitStreamis_countednext_pending_sendis_pending_sendsend_flowrequested_send_capacitybuffered_send_datasend_taskpending_sendnext_pending_send_capacityis_pending_send_capacitysend_capacity_incnext_openis_pending_openis_pending_pushnext_pending_acceptis_pending_acceptrecv_flowin_flight_recv_datanext_window_updateis_pending_window_updatenext_reset_expirepending_recvis_recvrecv_taskpush_taskpending_push_promisescontent_lengthHeaderTableSizeEnablePushMaxConcurrentStreamsInitialWindowSizeMaxFrameSizeMaxHeaderListSizeEnableConnectProtocolInvalidRepresentationInvalidIntegerPrefixInvalidTableIndexInvalidHuffmanCodeInvalidUtf8InvalidStatusCodeInvalidPseudoheaderInvalidMaxDynamicSizeIntegerOverflowEND_HEADERSWindowmalformed headers: :protocol on non-CONNECT requestmalformed headers: :scheme in CONNECTmalformed headers: missing pathmalformed headers: missing path in extended CONNECTmalformed headers: :path in CONNECTmalformed headers: missing schememalformed headers: :status field on requestmalformed headers: missing methodOut of bounds accessKeyindexConnectionRefusedConnectionResetHostUnreachableNetworkUnreachableConnectionAbortedNotConnectedAddrInUseNetworkDownBrokenPipeAlreadyExistsWouldBlockNotADirectoryIsADirectoryDirectoryNotEmptyReadOnlyFilesystemFilesystemLoopStaleNetworkFileHandleInvalidInputInvalidDataWriteZeroStorageFullNotSeekableQuotaExceededFileTooLargeResourceBusyExecutableFileBusyCrossesDevicesTooManyLinksInvalidFilenameArgumentListTooLongInterruptedUnsupportedUnexpectedEofOutOfMemoryInProgressOtherUncategorizedUnexpectedEndOfStreamStringUnderflowSlabIndexOkErr
++event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:660h2::proto::streams::streamsmessage/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/settings.rs:224h2::frame::settings/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/settings.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:365h2::proto::streams::prioritizestream.id/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:1175h2::proto::streams::recv/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:1080event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:542h2::proto::streams::send/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:585event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:551event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:546event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:589event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:1751event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:933h2::frame::headers/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:946event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:960event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:961event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:936event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:962event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:963event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:964event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:965event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/client.rs:1320h2::client/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/client.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/client.rs:1325event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:235h2::codec::framed_read/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:253event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:264event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:273event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:281event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:244event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1706h2::server/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1750event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1721FramedWrite::flushh2::codec::framed_write/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:151queued_data_frameevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:161event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:172event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:146event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/window_update.rs:51h2::frame::window_update/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/window_update.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/ping.rs:88h2::frame::ping/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/ping.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/reset.rs:41/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/reset.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/go_away.rs:70h2::frame::go_away/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/go_away.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:158event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/settings.rs:152event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/settings.rs:218event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:330h2::hpack::decoderlenremaining/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:269tohpack::decodeevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:204remevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:213event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:226event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:235event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:247event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/decoder.rs:196hpack::encodeh2::hpack::encoder/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/hpack/encoder.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/peer.rs:80h2::proto::peer/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/peer.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/peer.rs:88event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/settings.rs:56h2::proto::settings/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/settings.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/settings.rs:77event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/settings.rs:95event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/settings.rs:134event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/settings.rs:159event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/ping_pong.rs:110h2::proto::ping_pong/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/ping_pong.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/ping_pong.rs:128event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/ping_pong.rs:120clear_queueevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:673framePrioritize::queue_frametry_reclaim_frameevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:129event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:525event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:539event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:908event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:912requestedeffectiveevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:608szevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:620try_assign_capacityevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:459event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:470availablehas_unavailableevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:432additionalwindowrecv_stream_window_updatestream.stateincassign_connection_capacityevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:94pop_frameevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:728event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:754eosevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:767event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:802updating stream flowupdating connection flowevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:872event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:882poppedsend_dataevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:197event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/prioritize.rs:178event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/flow_control.rs:124/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/flow_control.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/flow_control.rs:156event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/flow_control.rs:140event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/flow_control.rs:171event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:913event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:161event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:194event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:215event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:233event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:248event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:253event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:282event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:187event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:355event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:361event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:426event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:882event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:471event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:835event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:859event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:853event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:1022event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:586event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:621event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:608event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:509event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:1037event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:1040event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:801event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:443event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:539event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:139event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:669event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:681event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:706event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:716event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:725event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:732event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:753event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/recv.rs:673event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:217event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:246event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:273event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:233event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:476event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:133event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:88event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:92event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:535event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/send.rs:450event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:239h2::proto::streams::state/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:249event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:244event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:281event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:330event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:334event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:303event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:217event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:313event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:151event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:181event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:193event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:201event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/state.rs:165event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/stream.rs:289h2::proto::streams::stream/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/stream.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/stream.rs:333event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/stream.rs:315event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:685event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:713event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:692event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:481event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:531event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:539event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:501event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:847event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:864event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:857event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:750event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:957event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:616event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:644event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:632event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:564h2::proto::connection/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:575event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:579event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:586event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:590event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:599event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:612event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:616event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:620event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:571event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:541errorevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:550event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:492idreasoninitiatorevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:511event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:497event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:1094event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:300h2::proto::streams::store/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:315event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:325event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:303event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:260event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:275event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:285event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/store.rs:263FramedWrite::bufferevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:278event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:282event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:286event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:290event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:302event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_write.rs:229poll_readyConnectionevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:342event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/connection.rs:313event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/counts.rs:298h2::proto::streams::counts/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/counts.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/counts.rs:320promised_idevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:1814event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:974event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:985event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/frame/headers.rs:980FramedRead::decode_frameoffsetevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:161event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:167frame.kindevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:269event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:286event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:155event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:290event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:301event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:305event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:316event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:323event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:333event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:365event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:381event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:385event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:392event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/proto/streams/streams.rs:1662FramedRead::poll_nextevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:430read.bytesevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:432event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/codec/framed_read.rs:423event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/client.rs:1484stateevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1681event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1695event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1717event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1735event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1740event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1745event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1753event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1763event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/server.rs:1690event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/h2-0.4.20/src/client.rs:1733ackpayloadGoAwayerror_codelast_stream_iddebug_dataHeadersstream_idflagsstream_depPROTOCOL_ERRORINTERNAL_ERRORFLOW_CONTROL_ERRORSTREAM_CLOSEDREFUSED_STREAMCANCELCOMPRESSION_ERRORCONNECT_ERRORENHANCE_YOUR_CALMINADEQUATE_SECURITYHTTP_1_1_REQUIREDReasonDequeindicesReservedLocalReservedRemotelocalremoteHalfClosedLocalClosedIndicesBadFrameSizeTooMuchPaddingInvalidSettingValueInvalidWindowUpdateValueInvalidPayloadLengthInvalidPayloadAckSettingsInvalidStreamIdHeaderListWayTooLargeInvalidDependencyIdHpackinactive streamunexpected frame typepayload too bigrelease capacity too bigstream ID overflowedmalformed headersrequest URI missing scheme and authoritypoll_reset after send_response is illegalsend_ping before received previous pongsending SETTINGS before received previous ACKsending PUSH_PROMISE to peer who disabled server pushinvalid informational status codeResetPushPromiseACKAwaitingHeadersStreamingQueueEND_STREAMPADDEDdependency_idweightis_exclusiveIoWindowUpdateContinuationUnknownFlowControlwindow_sizeOmittedRemainingref_countLibraryRemoteEndStreamErrorErrorAfterEndStreamScheduledLibraryReseta Display implementation returned an error unexpectedlyParseU64Errorinvalid stream ID -- MSB is setassertion failed: cnt <= self.limitStreamis_countednext_pending_sendis_pending_sendsend_flowrequested_send_capacitybuffered_send_datasend_taskpending_sendnext_pending_send_capacityis_pending_send_capacitysend_capacity_incnext_openis_pending_openis_pending_pushnext_pending_acceptis_pending_acceptrecv_flowin_flight_recv_datanext_window_updateis_pending_window_updatenext_reset_expirepending_recvis_recvrecv_taskpush_taskpending_push_promisescontent_lengthHeaderTableSizeEnablePushMaxConcurrentStreamsInitialWindowSizeMaxFrameSizeMaxHeaderListSizeEnableConnectProtocolInvalidRepresentationInvalidIntegerPrefixInvalidTableIndexInvalidHuffmanCodeInvalidUtf8InvalidStatusCodeInvalidPseudoheaderInvalidMaxDynamicSizeIntegerOverflowEND_HEADERSWindowmalformed headers: :protocol on non-CONNECT requestmalformed headers: :scheme in CONNECTmalformed headers: missing pathmalformed headers: missing path in extended CONNECTmalformed headers: :path in CONNECTmalformed headers: missing schememalformed headers: :status field on requestmalformed headers: missing methodOut of bounds accessKeyindexConnectionRefusedConnectionResetHostUnreachableNetworkUnreachableConnectionAbortedNotConnectedAddrInUseNetworkDownBrokenPipeAlreadyExistsWouldBlockNotADirectoryIsADirectoryDirectoryNotEmptyReadOnlyFilesystemFilesystemLoopStaleNetworkFileHandleInvalidInputInvalidDataWriteZeroStorageFullNotSeekableQuotaExceededFileTooLargeResourceBusyExecutableFileBusyCrossesDevicesTooManyLinksInvalidFilenameArgumentListTooLongInterruptedUnsupportedUnexpectedEofOutOfMemoryInProgressOtherUncategorizedUnexpectedEndOfStreamStringUnderflowSlabIndexOkErr
+ evp_EncryptDecryptUpdate
+ evp_asym_cipher_from_algorithm
+ evp_cipher_asn1_to_param_ex
+@@ -7697,7 +7674,7 @@
+ failed to set parameter
+ failed to set pool
+ failed to sign
+-failed to spawn threadvault_credentialsfewer elements in arrayCannot start a runtime from within a runtime. This happens because a function (like `block_on`) attempted to block the current thread while the thread is being used to drive asynchronous tasks.internal error: entered unreachable codedrop Dispatchlibrespot_core::sessionurititleartistgrant_presentauthorizationphasegenerationqueryoffsettracks
++failed to spawn threadfewer elements in arrayvault_credentialsCannot start a runtime from within a runtime. This happens because a function (like `block_on`) attempted to block the current thread while the thread is being used to drive asynchronous tasks.internal error: entered unreachable codedrop Dispatchlibrespot_core::sessionurititleartistgrant_presentauthorizationphasegenerationqueryoffsettracks
+ failed to start assist thread
+ failed to start channel
+ failed to swap context
+@@ -7773,7 +7750,7 @@
+ fu/Z8VFRfS0myGlZYeCsargqNhEEelC9MoS+L9xy1dcdFkfkR2YgP/SWxa+OAXqlD3pk9Q0Yh9mu
+ full name must start with dot: 
+ functionality not supported
+-future still here when droppingcalled after completeRESPONSE_GRANTED_TOKEN_RESPONSERESPONSE_CHALLENGES_RESPONSEStreamCipherErrorMaybeExpiringUrlsDecoder packet was malformedGenerated decoder read failed
++future still here when droppingcalled after completeRESPONSE_GRANTED_TOKEN_RESPONSERESPONSE_CHALLENGES_RESPONSEStreamCipherErrorDecoder packet was malformedGenerated decoder read failed
+ fxf gfi_i8iNibiqi?iEiji9iBiWiYiziHiIi5ili3i=iei
+ fxzf7flHh4axpMCK+IKXgOqPyEpeKn2IaKcBYhSRJHpcnqMXfYqGITQYUBsQ3tA3SybHGWCA6TS9
+ fzzeSNuWU7c5d+Qa4scWhHaXWy+7GRWF+GmF9ZmnqfI0p6m2pgP8b4Y9VHx2BJtr+UBdADTHLpl1
+@@ -7995,7 +7972,7 @@
+ hvcNAQENBQADggIBAHGlDs7k6b8/ONWJWsQCYftMxRQXLYtPU2sQF/xlhMcQSZDe28cmk4gmb3DW
+ hxi4iii@ioiDiviXiAitiLi;iKi7i\iOiQi2iRi/i{i<iFkEkCkBkHkAk
+ hyiwi\ixikiTi~ini9iti=iYi0iai^i]i
+-hyper_util::client::legacy::connect::http::HttpInfoJoinHandle polled after completioninternal error: entered unreachable code: unexpected stagewsshttpsoverflow in Duration::new/slash is a valid pathscheme is validpath is valid uridomain is valid Uriinternal error: entered unreachable code: authority_form with relative uriauthority is validinvalid URL, scheme is not httpinvalid URL, host is missinginvalid URL, scheme is missingtcp open errortcp set_nonblocking errortcp bind interface errortcp set_mark errortcp bind local errorevent /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:553hyper_util::client::legacy::clientmessage/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:588event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:590event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:549event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:599event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:609event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:620event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:626event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:634event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:644event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:574event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:491/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:497event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:526event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:438event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:580hyper_util::client::legacy::connect::http/source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rsevent /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:263event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:381event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:292event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:659event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:786event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:793event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:789event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:805event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:821event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:809event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:185event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:267event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:304event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:314event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:349event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:381event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:396event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:400event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:409event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:352event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:743event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:222event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:685event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:918event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/client.rs:951event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:500event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:863event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:948event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:954event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:960event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/connect/http.rs:931event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:573event /source/stages/resident-pcm-fast-v1/vendor/registry/hyper-util-0.1.21/src/client/legacy/pool.rs:727[internal exception] blocking task ran twice.Ready polled after completionConnectErrorhyper_util::client::legacy::Errorrequest was canceledchecked out connection was closedChannelClosedConnectUserUnsupportedRequestMethodUserUnsupportedVersionUserAbsoluteUriRequiredSendRequestInvalidUriInvalidUriPartsdescription() is deprecated; use Display
++hyper_util::client::legacy::connect::http::HttpInfoJoinHandle polled after completioninternal error: entered unreachable code: unexpected stagewsshttpsoverflow in Duration::new/slash is a valid pathscheme is validpath is valid uridomain is valid Uriinternal error: entered unreachable code: authority_form with relative uriauthority is validinvalid URL, scheme is not httpinvalid URL, host is missinginvalid URL, scheme is missingtcp open errortcp set_nonblocking errortcp bind interface errortcp set_mark errortcp bind local errorevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:553hyper_util::client::legacy::clientmessage/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:588event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:590event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:549event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:599event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:609event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:620event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:626event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:634event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:644event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:574event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:491/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:497event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:526event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:438event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:580hyper_util::client::legacy::connect::http/root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rsevent /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:263event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:381event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:292event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:659event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:786event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:793event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:789event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:805event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:821event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:809event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:185event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:267event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:304event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:314event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:349event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:381event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:396event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:400event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:409event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:352event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:743event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:222event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:685event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:918event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/client.rs:951event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:500event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:863event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:948event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:954event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:960event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/connect/http.rs:931event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:573event /root/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hyper-util-0.1.21/src/client/legacy/pool.rs:727[internal exception] blocking task ran twice.Ready polled after completionConnectErrorhyper_util::client::legacy::Errorrequest was canceledchecked out connection was closedChannelClosedConnectUserUnsupportedRequestMethodUserUnsupportedVersionUserAbsoluteUriRequiredSendRequestInvalidUriInvalidUriPartsdescription() is deprecated; use Display
+ hzck5npgL7XTgwSqT0N1osGDsieYK7EOgLrAhV5Cud+xYJHT6xh+cHiudoO+cVrQkOPKwRYlZ0rw
+ i!i%i.i1i5i:i>i@iCiUiXi[i_iaidigilioirizi}i
+ i0b1AgMBAAGjgYMwgYAwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYE
+@@ -8889,7 +8866,7 @@
+ lgAJQayzE4aGKAczymvmdLm6AC2upArT9fHxD4q/c2dKg8dEe3jgr25sbwMpjjM5RcOO5LlXbKr8
+ librespot does not support 
+ librespot_core::cdn_urlClient token unavailable or expired, requesting new token.librespot_core::spclientlinuxLinuxNo client token response typeReceived a granted tokenReceived a hash cash challenge, solving...0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF
+-librespot_core::login5https://login5.spotify.com/v3/loginclient-tokenAudio key response timeoutlibrespot_core::audio_keyscratch/context-resolve/v1/autoplayVERGEN_IDEMPOTENT_OUTPUT0.8.0librespot_core::connection
++librespot_core::login5https://login5.spotify.com/v3/loginclient-tokenAudio key response timeoutlibrespot_core::audio_keyscratch/context-resolve/v1/autoplaydisc-source-import17921088000.8.0librespot_core::connection
+ librespot_metadataoverflow in Duration::newcalled `Result::unwrap()` on an `Err` valueHeaderValue::from_static with invalid bytesinternal error: entered unreachable code: strict seek requires strict demuxlibrespot_playback::decoder::symphonia_decoderassertion failed: n <= init_unfilled
+ librespot_playback::playerFalling back to default (non-track and non-album) normalisation data.assertion failed: self.capacity() >= n_samplesfailed to fill whole bufferfailed to spawn threadCannot start a runtime from within a runtime. This happens because a function (like `block_on`) attempted to block the current thread while the thread is being used to drive asynchronous tasks.failed to park threadCould not retrieve channel configurationCould not retrieve sample rate
+ lient-version
+@@ -9275,8 +9252,8 @@
+ nested asn1 string
+ nested too deep
+ network BIO I/O error
+-new ApResolverlibrespot_core::apresolvevalue already sentassertion failed: size <= proto::MAX_WINDOW_SIZEnew ChannelManagercallback sender not dropped before sendinterval assumes timeoutnot dropped0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZFastly-RateLimit-ResetRetry-After0.0.0.00Linuxlibrespot-VERGEN_IDEMPOTENT_OUTPUTspotifyalbumartistepisodelocalunknown`queue` and `sizes` should have the same keys.in_use was > 0, so the queue should have contained an item.payloadBearerinvalid RST_STREAM frameClientconnection closing after flushCONNECT is not allowed for HTTP/1.0
+-new AudioKeyManagerlibrespot_core::audio_keyassertion failed: Pin::new(&mut rx).poll(cx).is_pending()Arc counter overflowProtocol errorTry another access pointBad connection IDTravel restrictionPremium account requiredBad credentialsCould not validate credentialsAccount existsExtra verification requiredInvalid app keyApplication banned?&hm://hm1.2.52.442index not foundspotify:track:4cOdK2wGLETKBW3PvgPWqTspotify:track:SECRET-MARKERtype.googleapis.com/SECRET-MARKERspotify:track:0123456789ABCDEFGHIJKLhttp://ap.spotify.comhttps://ap.spotify.com:444https://spotify.comhttps://ap.spotify.com.evil.invalidhttps://u@ap.spotify.comhttps://ap.spotify.com/pathhttps://ap.spotify.com?x=1https://ap.spotify.com#xhttps://ap.spotify.com:443USproduct=0&country=US&salt=1audio_files_count_limitaudio_files_body_limit/extended-metadata/v0/extended-metadataproductcountryaudio_files_contractattempt to divide by zero234567010203040506070809101112SecretBlockStreamChunkStreamChunkResChannelErrorChannelAbortRequestKeyAesKeyAesKeyErrorImageCountryCodePongAckPauseProductInfoLegacyWelcomeLicenseVersionLoginAPWelcomeAuthFailureMercuryReqMercurySubMercuryUnsubMercuryEventTrackEndedTimeUnknownDataAllZerosPreferredLocaleUnknown0x0fUnknown0x10Unknown0x4fUnknown0xb6InvalidLengthVerificationFailedthe `Parsed` struct did not include enough information to construct the typea character literal was not validunexpected trailing characters; the end of input was expectedupgradeable client connection polled after upgradeupgradeable client connection missing after upgradea sequenceuriLoginFailedPacketTransportStatusCodeSpotifyUriunexpected EOF while tunnel writingunexpected EOF while tunnel readingHTTP/1.1 200HTTP/1.0 200must not poll after future is completeinvalid key lengthserver key verification failedpolled Feed after completionTryFlatten polled after completionMap must not be polled after it returned `Poll::Ready`struct Credentialsstruct ApResolveData }Unknowndrop Login5Managerdrop MercuryManagerPayloadReady polled after completionFromUtf8ErrorbyteserrorUNKNOWN_ERRORINVALID_CREDENTIALSBAD_REQUESTUNSUPPORTED_LOGIN_PROTOCOLTIMEOUTUNKNOWN_IDENTIFIERTOO_MANY_ATTEMPTSINVALID_PHONENUMBERTRY_AGAIN_LATERtransport returned no datadrop TokenProviderdrop SessionEmptyInvalidLiteralUnexpectedTrailingCharactersRecvErrorFaultyRequestCodeChallengeNoStoredCredentialsRetriesFailedOnlyForMobiledrop SpClientUnexpectedSignInvalidNumberpayload was malformeddrop DealerManagerconnection closedcalled after completeaudio cache location is not configureddrop ApResolverInsufficientInformationComponentRangeConnTask Future polled twiceinternal error: entered unreachable code: http2 cannot upgradeCode challenge is not supportedTried to acquire token without stored credentialsLogin via login5 is only allowed for android or iosAttributeNoDataExpectedEntrylast stream closed during poll, wake againUnexpectedFrameTypePayloadTooBigReleaseCapacityTooBigOverflowedStreamIdMissingUriSchemeAndAuthorityPollResetAfterSendResponseSendPingWhilePendingSendSettingsWhilePendingPeerDisabledServerPushInvalidInformationalStatusCodeTryFromIntErrorminimummaximumconditional_messageProtocolErrorTryAnotherAPBadConnectionIdTravelRestrictionPremiumAccountRequiredBadCredentialsCouldNotValidateCredentialsAccountExistsExtraVerificationRequiredInvalidAppKeyApplicationBannedno tokens availabledrop ChannelManagerAuthenticationErrorIoErrorNotConnectedTryFromParsedParseFromDescriptionKeepAliveClosedExpiredStorageUnresolvedexpected data but received noneUnrecognizedEntityUnterminatedEntityInvalidCharRefMercuryResponsestatus_codepolled after completefailed to write frame to transportSession is not connectedRefusedChannelTimeoutoverflow subtracting duration from dateFuture polled twiceresolved storage is not for CDNCommandUtf8Errorvalid_up_toerror_lenErrorMessagea Display implementation returned an error unexpectedlyToStrError_privErrorchannel errorFileIdGETSUBUNSUBinternal error: entered unreachable code: lazy state wrongalready calledsend stream capacity unexpectedly closedcannot poll Select twicechannel closedInvalidUriaudio key erroraudio key refusedother end of channel disconnectedunexpected audio key packetaudio key sequence not pendingaudio key response timeoutresulting value is out of rangebecause leap seconds are not supportedcallback receiver was disconnectedInvalidFormatInvalidRootdrop AudioKeyManagerOut of bounds accessInvalidIdnot a valid Spotify URIURI does not belong to Spotify
++new ApResolverlibrespot_core::apresolvevalue already sentassertion failed: size <= proto::MAX_WINDOW_SIZEnew ChannelManagercallback sender not dropped before sendinterval assumes timeoutnot dropped0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZFastly-RateLimit-ResetRetry-After0.0.0.00Linuxlibrespot-disc-source-importspotifyalbumartistepisodelocalunknown`queue` and `sizes` should have the same keys.in_use was > 0, so the queue should have contained an item.payloadBearerinvalid RST_STREAM frameClientconnection closing after flushCONNECT is not allowed for HTTP/1.0
++new AudioKeyManagerlibrespot_core::audio_keyassertion failed: Pin::new(&mut rx).poll(cx).is_pending()Arc counter overflowProtocol errorTry another access pointBad connection IDTravel restrictionPremium account requiredBad credentialsCould not validate credentialsAccount existsExtra verification requiredInvalid app keyApplication banned?&hm://hm1.2.52.442index not foundattempt to divide by zerospotify:track:4cOdK2wGLETKBW3PvgPWqTspotify:track:SECRET-MARKERtype.googleapis.com/SECRET-MARKERspotify:track:0123456789ABCDEFGHIJKLhttp://ap.spotify.comhttps://ap.spotify.com:444https://spotify.comhttps://ap.spotify.com.evil.invalidhttps://u@ap.spotify.comhttps://ap.spotify.com/pathhttps://ap.spotify.com?x=1https://ap.spotify.com#xhttps://ap.spotify.com:443USproduct=0&country=US&salt=1audio_files_count_limitaudio_files_body_limit/extended-metadata/v0/extended-metadataproductcountryaudio_files_contract234567010203040506070809101112SecretBlockStreamChunkStreamChunkResChannelErrorChannelAbortRequestKeyAesKeyAesKeyErrorImageCountryCodePongAckPauseProductInfoLegacyWelcomeLicenseVersionLoginAPWelcomeAuthFailureMercuryReqMercurySubMercuryUnsubMercuryEventTrackEndedTimeUnknownDataAllZerosPreferredLocaleUnknown0x0fUnknown0x10Unknown0x4fUnknown0xb6the `Parsed` struct did not include enough information to construct the typea character literal was not validunexpected trailing characters; the end of input was expectedInvalidLengthVerificationFailedupgradeable client connection polled after upgradeupgradeable client connection missing after upgradea sequenceuriLoginFailedPacketTransportStatusCodeSpotifyUriunexpected EOF while tunnel writingunexpected EOF while tunnel readingHTTP/1.1 200HTTP/1.0 200must not poll after future is completeinvalid key lengthserver key verification failedpolled Feed after completionTryFlatten polled after completionMap must not be polled after it returned `Poll::Ready`struct Credentialsstruct ApResolveData }Unknowndrop Login5Managerdrop MercuryManagerPayloadReady polled after completionFromUtf8ErrorbyteserrorUNKNOWN_ERRORINVALID_CREDENTIALSBAD_REQUESTUNSUPPORTED_LOGIN_PROTOCOLTIMEOUTUNKNOWN_IDENTIFIERTOO_MANY_ATTEMPTSINVALID_PHONENUMBERTRY_AGAIN_LATERtransport returned no datadrop TokenProviderdrop SessionInvalidLiteralUnexpectedTrailingCharactersEmptyRecvErrorUnexpectedSignInvalidNumberFaultyRequestCodeChallengeNoStoredCredentialsRetriesFailedOnlyForMobiledrop SpClientconnection closedpayload was malformeddrop DealerManagercalled after completeaudio cache location is not configureddrop ApResolverInsufficientInformationComponentRangeConnTask Future polled twiceinternal error: entered unreachable code: http2 cannot upgradelast stream closed during poll, wake againCode challenge is not supportedTried to acquire token without stored credentialsLogin via login5 is only allowed for android or iosAttributeNoDataExpectedEntryUnexpectedFrameTypePayloadTooBigReleaseCapacityTooBigOverflowedStreamIdMissingUriSchemeAndAuthorityPollResetAfterSendResponseSendPingWhilePendingSendSettingsWhilePendingPeerDisabledServerPushInvalidInformationalStatusCodeTryFromIntErrorminimummaximumconditional_messageProtocolErrorTryAnotherAPBadConnectionIdTravelRestrictionPremiumAccountRequiredBadCredentialsCouldNotValidateCredentialsAccountExistsExtraVerificationRequiredInvalidAppKeyApplicationBannedno tokens availabledrop ChannelManagerAuthenticationErrorIoErrorNotConnectedTryFromParsedParseFromDescriptionKeepAliveClosedUnrecognizedEntityUnterminatedEntityInvalidCharRefExpiredStorageUnresolvedexpected data but received nonepolled after completeMercuryResponsestatus_codefailed to write frame to transportoverflow subtracting duration from dateSession is not connectedRefusedChannelTimeoutFuture polled twiceresolved storage is not for CDNUtf8Errorvalid_up_toerror_lenCommanda Display implementation returned an error unexpectedlyErrorMessageToStrError_privErrorchannel errorFileIdinternal error: entered unreachable code: lazy state wrongalready calledsend stream capacity unexpectedly closedGETSUBUNSUBcannot poll Select twicechannel closedresulting value is out of rangeInvalidUriaudio key erroraudio key refusedother end of channel disconnectedunexpected audio key packetaudio key sequence not pendingaudio key response timeoutbecause leap seconds are not supportedcallback receiver was disconnectedInvalidFormatInvalidRootdrop AudioKeyManagerOut of bounds access
+ new Player [
+ new packet with old keys
+ new_connection_id
+@@ -9500,13 +9477,12 @@
+ odd number of chars
+ odd number of digits
+ oeOy3ZExqysdBP+lSgQ36YWkMyv94tZVNHwZpEpox7Ko07fKoZOI68GXvIz5HdkihCR0xwQ9aqkp
+-offset minuteoffset hourconn.ping_pongUsing a proxy for the TCP connectionlibrespot_core::socket/Proxy has no hostProxy has no portsending connection error to error channelhttp2 handshake complete, spawning background dispatcher taskhttp1 handshake complete, spawning background dispatcher taskwaiting for connection to be readyconnection is readyconnection channel closed, checking for connection errorerror channel closed, returning the vague ChannelClosed errormonthdayweekdayALPN upgraded to HTTP/2ALPN negotiated h2, updating poolauthority implies hosturi host is valid header valueConnection to AP established.librespot_core::connectionverifyExpires__token__ordinalminutesecondenvelope not droppedconnection was not readyinternal error: entered unreachable code: dispatch dropped without returning errorinvalid SETTINGS frameJoinHandle polled after completioninternal error: entered unreachable code: unexpected stagelibrespot_core::http_clientSpotify/124200290 Linux/0 (librespot)Connection is HTTP/1, but request requires HTTP/2Network unreachabletcp connect errorpool closed, canceling idle intervalidle interval checking for expiredpool empty, canceling idle interval
+ ofjSxxR3W5A2B4GbPgb6Ul5jxaYA/qXpUhtStZI5cgMJYr2wYBZupt0lwgNm3fME0UDiTouG9G/l
+ ogg (flac): flac packet type 
+ ogg (vorbis): packet type 
+-ogg: crc mismatchassertion failed: edge.height == self.node.height - 1ogg: invalid flag bits setogg: invalid ogg versionogg: missing ogg stream markervorbisbuffer underrunout of boundsassertion failed: src.len() == dst.len()assertion failed: self.pages.header().is_first_pagestarting new physical streamsymphonia_format_ogg::demuxer
+-ogg: strict invalid audio timingogg (vorbis): invalid floor typeogg: page is not marked as firstullrue}"{,: HTTP/1.1
+-ogg: strict page sequencesymphonia_format_ogg::logicaldetected stream page non-monotonicityexpected a continuation pageunexpected continuation page, ignoring pageunexpected continuation page, ignoring incomplete first packetogg: strict packet boundogg: strict invalid granuleogg: strict header orderogg: strict invalid setupogg: strict unknown packetogg: strict packet continuationfailed to make end bound packet parserend page already foundfailed to make start bound packet parserstart page already foundogg: packet buffer would exceed max sizemid > lenogg pages are <= 65025 bytesDISC_TERMINAL_DIAGNOSTIC1assertion failed: edge.height == self.height - 1media source stream is chained, bisecting end of physical streamsymphonia_format_ogg::physicalogg (flac): frame header reserved bit is not set to 1ogg (flac): frame sequence number is not validogg (flac): frame sequence number exceeds 31-bitsogg: sample sequence number is not validogg (flac): block size not allowed to be greater than 65535ogg (flac): block size set to reserved valueogg (flac): computed frame header CRC does not match expected CRCogg (flac): sample sequence number exceeds 36-bitsogg (flac): header is not synchronizedogg (vorbis): setup header framing flag unsetogg (vorbis): invalid mapping typeinternal error: entered unreachable codeogg (vorbis): invalid codeword lookup typeogg (vorbis): invalid codebookogg (vorbis): invalid codebook syncassertion failed: value.pow(u32::from(dimensions)) <= entriesassertion failed: (value + 1).pow(u32::from(dimensions)) > entriesogg (vorbis): reserved mapping bits non-zeroogg (vorbis): invalid time domain tranformogg (vorbis): invalid transform type for modeogg (vorbis): invalid window type for modeopus packet emptysymphonia_format_ogg::mappings::opus
++ogg: crc mismatchassertion failed: edge.height == self.node.height - 1ogg: invalid flag bits setogg: invalid ogg versionogg: missing ogg stream markerbuffer underrunout of boundsvorbisassertion failed: src.len() == dst.len()mid > lenassertion failed: self.pages.header().is_first_pagestarting new physical streamsymphonia_format_ogg::demuxer
++ogg: strict invalid audio timingogg (vorbis): invalid floor typeogg: page is not marked as firstullrue}"{,:binding client connectionPRI * HTTP/2.0
++ogg: strict page sequencesymphonia_format_ogg::logicaldetected stream page non-monotonicityexpected a continuation pageunexpected continuation page, ignoring pageunexpected continuation page, ignoring incomplete first packetogg: strict packet boundogg: strict invalid granuleogg: strict header orderogg: strict invalid setupogg: strict unknown packetogg: strict packet continuationfailed to make end bound packet parserend page already foundfailed to make start bound packet parserstart page already foundogg: packet buffer would exceed max sizeogg pages are <= 65025 bytesDISC_TERMINAL_DIAGNOSTIC1assertion failed: edge.height == self.height - 1media source stream is chained, bisecting end of physical streamsymphonia_format_ogg::physicalogg (flac): frame header reserved bit is not set to 1ogg (flac): frame sequence number is not validogg (flac): frame sequence number exceeds 31-bitsogg: sample sequence number is not validogg (flac): block size not allowed to be greater than 65535ogg (flac): block size set to reserved valueogg (flac): computed frame header CRC does not match expected CRCogg (flac): sample sequence number exceeds 36-bitsogg (flac): header is not synchronizedogg (vorbis): setup header framing flag unsetogg (vorbis): invalid mapping typeinternal error: entered unreachable codeogg (vorbis): invalid codeword lookup typeogg (vorbis): invalid codebookogg (vorbis): invalid codebook syncassertion failed: value.pow(u32::from(dimensions)) <= entriesassertion failed: (value + 1).pow(u32::from(dimensions)) > entriesogg (vorbis): reserved mapping bits non-zeroogg (vorbis): invalid time domain tranformogg (vorbis): invalid transform type for modeogg (vorbis): invalid window type for modeopus packet emptysymphonia_format_ogg::mappings::opus
+ oi2SBBtQwXu4PhvJVgSLL1KbralW6cH/ralYhzC2gfeXRfwZVzsrb+RH9JlF/h3x+JejiB03HFyP
+ oid_module_init
+ ol57plzy9yLxkA2T26pEUWbMfXYD62qoKjgZl3YNa4ph+bz27nb9cCvdKTz4Ch5bQhyLVi9VGxyh
+@@ -10718,7 +10694,6 @@
+ r|`$a$b$c$d$e$f$g$h$i$t$u$v$w$x$y$z${$|$}$p!q!r!s!t!u!v!w!x!y!6N?N
+ s ap traffic
+ s hs traffic
+-s!ModeRestrictionsRestriction.TypeAudioFile.Formatappears_on_groupdisallow_signalswrong value typeCountriesAllowed
+ s"s$s's(s,s1s2s5s:s;s=sCsMsPsRsVsXs]s^s_s`sfsgsiskslsnsosqswsys|s
+ s"s9s%s,s8s1sPsMsWs`slsos~s
+ s#s&s-s/s2s5s:s@sNsQsSsXsasnsps
+@@ -10822,6 +10797,37 @@
+ server canceled connection
+ server finished
+ serverhello tlsext
++service/src/account.rs
++service/src/artwork.rs
++service/src/audio_transport.rs
++service/src/catalog.rs
++service/src/catalog_paging.rs
++service/src/completion_fixtures.rs
++service/src/ended_stop_fixtures.rs
++service/src/enrollment.rs
++service/src/entropy_fixtures.rs
++service/src/flow.rs
++service/src/library_browser.rs
++service/src/library_probe.rs
++service/src/main.rs
++service/src/managed_audio.rs
++service/src/managed_audio_recovery.rs
++service/src/metadata_wire.rs
++service/src/native_player.rs
++service/src/paging_fixtures.rs
++service/src/persistence.rs
++service/src/playback.rs
++service/src/queue.rs
++service/src/queue_actor.rs
++service/src/queue_provider.rs
++service/src/recovery_fixtures.rs
++service/src/resident_player.rs
++service/src/service.rs
++service/src/service_config.rs
++service/src/session_recovery.rs
++service/src/startup.rs
++service/src/strict_ogg_fixtures.rs
++service/src/vault.rs
+ serviceLocator
+ session id context uninitialized
+ session_id_context
+@@ -11145,35 +11151,6 @@
+ spotify:track:<
+ spotify:track:SECRET-MARKERtype.googleapis.com/SECRET-MARKERhttp://ap.spotify.comhttps://ap.spotify.com:444https://spotify.comhttps://ap.spotify.com.evil.invalidhttps://u@ap.spotify.comhttps://ap.spotify.com/pathhttps://ap.spotify.com?x=1https://ap.spotify.com#xhttps://ap.spotify.com:443USproduct=0&country=US&salt=1SECRET-MARKERfile_id":type.googleapishttps/helper_unavailabletransport_startoutput_lockpaced_startnot_foundpermission_deniedconnection_refusedconnection_abortednot_connectedbroken_pipealready_existswould_blockinvalid_inputinvalid_datainterruptedunsupportedunexpected_eofout_of_memoryotherother_kind
+ spotify:user:
+-src/account.rs
+-src/artwork.rs
+-src/audio_transport.rs
+-src/catalog.rs
+-src/catalog_paging.rs
+-src/completion_fixtures.rs
+-src/ended_stop_fixtures.rs
+-src/enrollment.rs
+-src/entropy_fixtures.rs
+-src/library_browser.rs
+-src/library_probe.rs
+-src/managed_audio.rs
+-src/managed_audio_recovery.rs
+-src/metadata_wire.rs
+-src/native_player.rs
+-src/paging_fixtures.rs
+-src/persistence.rs
+-src/playback.rs
+-src/queue.rs
+-src/queue_actor.rs
+-src/queue_provider.rs
+-src/recovery_fixtures.rs
+-src/resident_player.rs
+-src/service.rs
+-src/service_config.rs
+-src/session_recovery.rs
+-src/startup.rs
+-src/strict_ogg_fixtures.rs
+-src/vault.rs
+ srp_generate_client_master_secret
+ srp_generate_server_master_secret
+ srp_username
+@@ -11567,8 +11544,54 @@
+ the meth_data stack is corrupt
+ there are no property definitions with decoder %s
+ there are no property definitions with encoder %s
++there is no such thing as an acquire storethere is no such thing as an acquire-release store
+ there is no such thing as an acquire storethere is no such thing as an acquire-release store00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899
+ there must be one signer
++third_party/disc-trust/src/lib.rs
++third_party/librespot/audio/src/body.rs
++third_party/librespot/audio/src/decrypt.rs
++third_party/librespot/audio/src/fetch/mod.rs
++third_party/librespot/audio/src/fetch/receive.rs
++third_party/librespot/audio/src/range_set.rs
++third_party/librespot/core/src/apresolve.rs
++third_party/librespot/core/src/audio_key.rs
++third_party/librespot/core/src/cache.rs
++third_party/librespot/core/src/cdn_url.rs
++third_party/librespot/core/src/channel.rs
++third_party/librespot/core/src/connection/codec.rs
++third_party/librespot/core/src/connection/handshake.rs
++third_party/librespot/core/src/connection/mod.rs
++third_party/librespot/core/src/dealer/manager.rs
++third_party/librespot/core/src/file_id.rs
++third_party/librespot/core/src/http_client.rs
++third_party/librespot/core/src/login5.rs
++third_party/librespot/core/src/mercury/mod.rs
++third_party/librespot/core/src/proxytunnel.rs
++third_party/librespot/core/src/session.rs
++third_party/librespot/core/src/socket.rs
++third_party/librespot/core/src/spclient.rs
++third_party/librespot/core/src/spclient/audio_files.rs
++third_party/librespot/core/src/spotify_id.rs
++third_party/librespot/core/src/token.rs
++third_party/librespot/core/src/util.rs
++third_party/librespot/metadata/src/audio/file.rs
++third_party/librespot/metadata/src/audio/item.rs
++third_party/librespot/metadata/src/episode.rs
++third_party/librespot/metadata/src/lib.rs
++third_party/librespot/metadata/src/restriction.rs
++third_party/librespot/metadata/src/track.rs
++third_party/librespot/playback/src/convert.rs
++third_party/librespot/playback/src/decoder/symphonia_decoder.rs
++third_party/librespot/playback/src/local_file.rs
++third_party/librespot/playback/src/player.rs
++third_party/symphonia-format-ogg/src/demuxer.rs
++third_party/symphonia-format-ogg/src/logical.rs
++third_party/symphonia-format-ogg/src/mappings/flac.rs
++third_party/symphonia-format-ogg/src/mappings/opus.rs
++third_party/symphonia-format-ogg/src/mappings/vorbis.rs
++third_party/symphonia-format-ogg/src/page.rs
++third_party/symphonia-format-ogg/src/physical.rs
++third_party/symphonia-format-ogg/src/strict.rs
+ thread panicked while processing panic. aborting.
+ ticket_appdata
+ tij2VZ9Zmni/UAaHqn9JdsBWLUEpVviYnhimNVvYFZeCXg/IdTQ+x4IRdiXNv5hE
+@@ -11913,7 +11936,6 @@
+ u/v-v1v=v3v<v5v2v0v
+ u1OJD7OAUN5F7kR/q5R4ZJjT9ijdh9hwZXT7DrkT66cPYakylszeu+1jTBi7qUD3oFRuIIhxdRjq
+ u4cnYiWB39yhL/btp/96j1EuMPikAdKFOV8BmZZvWltwGUb+hmA+rYAQCd05JS9Yf7vSdPD3Rh9G
+-u6e$4$G$<$!$
+ uDrNozZffPc8dz7kUK2o59JZDCaOMDtuCCrCp1rIAjEAmeMM56PDr9NJLkaCI2ZdyQAUEv049OGY
+ uF++P96hyk0g1CXohClTt7GIH//62pCfCqktQT+x8Rgp7hZZLDRJGqgG16iI0gNyejLi6mhNbiyW
+ uIAeqcwRpTzyFrNHnfzSgCHEy9BHcEGhyoMZCCxt8l13nIoUE9Q2HJLw5QY33KbmkJs4j1xrG0aG
+@@ -12233,26 +12255,9 @@
+ var bad value
+ variable expansion too long
+ variable has no value
+-variant identifiera sequencequalification_sink_not_startedqualification_sample_limitqualification_pcm_invalidqualification_pcm_required[internal exception] blocking task ran twice.polled `Forward` after completionstruct Requeststruct Reportstruct DeviceAuthorizationstruct OAuthErrorstruct OwnedTokensstruct Profilestruct Contextstruct ContextTrackstruct Pagestruct Encodedstruct Inputan array of length 5overflow when subtracting durationsassertion failed: self.state.load(SeqCst).is_null()overflow when multiplying duration by scalarcalled after completeRESPONSE_GRANTED_TOKEN_RESPONSERESPONSE_CHALLENGES_RESPONSEAUTHENTICATION_USER_PASSAUTHENTICATION_STORED_SPOTIFY_CREDENTIALSAUTHENTICATION_STORED_FACEBOOK_CREDENTIALSAUTHENTICATION_SPOTIFY_TOKENAUTHENTICATION_FACEBOOK_TOKENConnection to server closed.Sending PongMessageFieldTokenscopestimestampspecial_fieldsContextPageurlrestrictionsa Display implementation returned an error unexpectedlyBasicDynamicErrorgenerated_fixedMaybeDone polled after value takennumber of read bytes exceeds limitExpectingPingPendingPongIoSyntaxIllFormedInvalidAttrEscapeNamespaceCancelledUnknownInvalidArgumentAlreadyExistsUnauthenticatedResourceExhaustedFailedPreconditionAbortedOutOfRangeUnimplementedUnavailableTrackSelectedListContentAutoplayContextRequestfailed to write whole buffer
++variant identifiera sequencequalification_sink_not_startedqualification_sample_limitqualification_pcm_invalidqualification_pcm_required[internal exception] blocking task ran twice.polled `Forward` after completionstruct Requeststruct Reportstruct DeviceAuthorizationstruct OAuthErrorstruct OwnedTokensstruct Profilestruct Contextstruct ContextTrackstruct Pagestruct Encodedstruct Inputan array of length 5overflow when subtracting durationsassertion failed: self.state.load(SeqCst).is_null()overflow when multiplying duration by scalarcalled after completeRESPONSE_GRANTED_TOKEN_RESPONSERESPONSE_CHALLENGES_RESPONSEAUTHENTICATION_USER_PASSAUTHENTICATION_STORED_SPOTIFY_CREDENTIALSAUTHENTICATION_STORED_FACEBOOK_CREDENTIALSAUTHENTICATION_SPOTIFY_TOKENAUTHENTICATION_FACEBOOK_TOKENConnection to server closed.Sending PongMessageFieldspecial_fieldsContextPageurlrestrictionsTokenscopestimestampa Display implementation returned an error unexpectedlyBasicDynamicErrorgenerated_fixedMaybeDone polled after value takennumber of read bytes exceeds limitExpectingPingPendingPongIoSyntaxIllFormedInvalidAttrEscapeNamespaceCancelledUnknownInvalidArgumentAlreadyExistsUnauthenticatedResourceExhaustedFailedPreconditionAbortedOutOfRangeUnimplementedUnavailableTrackSelectedListContentAutoplayContextRequestfailed to write whole buffer
+ vc2RpHJqnKIbGKBv7FD0fUDCqDDPvXPIEysQEx6Lmqg6lHPTGGkKSv/BAQP/eX+1SH977ugpbzZM
+ veWv0BIb5Ylrc5tvJQJLkIKvQMKtuppgJFqBTQUYo+IzeXoLH5Pt7DlK9RME7I10nYEKqG/odv6L
+-vendor/audio/src/body.rs
+-vendor/audio/src/decrypt.rs
+-vendor/audio/src/fetch/mod.rs
+-vendor/audio/src/fetch/receive.rs
+-vendor/audio/src/range_set.rs
+-vendor/playback/src/convert.rs
+-vendor/playback/src/decoder/symphonia_decoder.rs
+-vendor/playback/src/local_file.rs
+-vendor/playback/src/player.rs
+-vendor/symphonia-format-ogg/src/demuxer.rs
+-vendor/symphonia-format-ogg/src/logical.rs
+-vendor/symphonia-format-ogg/src/mappings/flac.rs
+-vendor/symphonia-format-ogg/src/mappings/opus.rs
+-vendor/symphonia-format-ogg/src/mappings/vorbis.rs
+-vendor/symphonia-format-ogg/src/page.rs
+-vendor/symphonia-format-ogg/src/physical.rs
+-vendor/symphonia-format-ogg/src/strict.rs
+ verification: decoded md5  = 
+ verification: expected md5 = 
+ verifyCAfile
+@@ -12394,6 +12399,7 @@
+ x?z<z@z=z7z;z
+ xBzndFlY7wyJz4sfdZMaBBSSSFCp61cpABbjNhzI+L/wM9VBD8TMPN3pM0MBkRArHtG5Xc0yGYuP
+ xDHO2zTlJQNgJXtxmOTAGytfdELSS8VZCAeHvsXDf+eW2eHcKJfWjwXj9ZtOyh1QRwVTsMo554Wg
++xEe$H&G$P&!$
+ xGds8AgDelWAf0ZOlqf0Hj7h9tgJ4TNkK2PXMl6f+cB7D3hvl7yTmvmcEpB4eoCHFddydJxVdHix
+ xJNDd2ZhwLnoQdeXeGADbkpyrqXRfboQnoZsG4q5WTP468SQvvG5
+ xQGjhdByPq1zqwubdQxtRbeOlKyWN7Wg0I8VRw7j6IPdj/3vQQF3zCepYoUz8jcI73HPdwbeyBkd

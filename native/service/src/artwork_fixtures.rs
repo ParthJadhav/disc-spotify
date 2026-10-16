@@ -1,0 +1,161 @@
+//! Enrollment admission only. Synthetic metadata; no HTTP, account, socket or audio.
+use super::*;
+use librespot_protocol::metadata::{Image, ImageGroup, image::Size};
+fn pair() -> catalog::artwork::ImagePair {
+    catalog::artwork::ImagePair::from_group(Some(&ImageGroup {
+        image: vec![Image {
+            file_id: Some(vec![1; 20]),
+            size: Some(protobuf::EnumOrUnknown::new(Size::SMALL)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    }))
+}
+fn state() -> State {
+    let mut s = State::new("a".repeat(32), 7);
+    s.artwork = catalog::artwork::Engine::new(true);
+    s.grant_present = true;
+    s.busy = false;
+    s.phase = "ready";
+    s
+}
+fn request(instance: &str, generation: u64) -> catalog::artwork::Request {
+    catalog::artwork::parse(&serde_json::to_vec(&json!({"v":7,"command":"art_get","instance_id":instance,"generation":generation,"art_epoch":1,"image_id":"b".repeat(32),"size":64,"offset":0,"request_id":0})).unwrap()).unwrap().unwrap()
+}
+fn info(enabled: bool) -> Value {
+    let mut state = state();
+    state.artwork = catalog::artwork::Engine::new(enabled);
+    let shared = Arc::new(Mutex::new(state));
+    let (jobs, mut rx) = mpsc::channel(1);
+    let (controls, _) = mpsc::channel(1);
+    let (cancel, _) = watch::channel(None);
+    let response = dispatch(
+        serde_json::from_value(json!({"v":7,"command":"info"})).unwrap(),
+        &shared,
+        &jobs,
+        &controls,
+        &cancel,
+        &Arc::new(Mutex::new(Stats::default())),
+    );
+    assert!(rx.try_recv().is_err());
+    response
+}
+#[test]
+fn disabled_art_preserves_exact_four_field_legacy_info() {
+    assert_eq!(
+        info(false),
+        json!({"v":7,"ok":true,"accepted":false,"error":null,
+        "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
+        "backend":"native","instance_id":"a".repeat(32)}})
+    );
+}
+#[test]
+fn enabled_art_adds_only_its_capability_to_legacy_info() {
+    let response = info(true);
+    assert_eq!(response["info"].as_object().unwrap().len(), 5);
+    let mut expected = info(false);
+    expected["info"]["capabilities"] = json!({"art":1});
+    assert_eq!(response, expected);
+}
+#[test]
+fn malformed_art_rpc_has_closed_reply_without_account_state() {
+    let shared = Arc::new(Mutex::new(state()));
+    let response = artwork_reply(Err("invalid_request"), &shared);
+    assert_eq!(
+        response,
+        json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","art":null})
+    );
+    assert!(response.get("state").is_none());
+}
+#[test]
+fn art_rpc_refuses_stale_bindings_and_absent_session_before_download() {
+    let shared = Arc::new(Mutex::new(state()));
+    assert_eq!(
+        artwork_reply(Ok(request(&"f".repeat(32), 7)), &shared)["error"],
+        "stale_instance"
+    );
+    assert_eq!(
+        artwork_reply(Ok(request(&"a".repeat(32), 6)), &shared)["error"],
+        "stale_catalog"
+    );
+    assert_eq!(
+        artwork_reply(Ok(request(&"a".repeat(32), 7)), &shared)["error"],
+        "art_unavailable"
+    );
+    assert_eq!(shared.lock().unwrap().generation, 7);
+}
+#[test]
+fn legacy_rows_stay_unchanged_and_private_images_are_never_serialized() {
+    let row = Row {
+        art: pair(),
+        uri: "synthetic-uri".into(),
+        title: "Synthetic".into(),
+        artist: "Fixture".into(),
+        duration_ms: Some(100),
+    };
+    assert_eq!(
+        serde_json::to_value(&row).unwrap(),
+        json!({"uri":"synthetic-uri","title":"Synthetic","artist":"Fixture"})
+    );
+    let mut s = state();
+    s.tracks.push(row);
+    s.library_art = vec![pair()];
+    s.context_art = pair();
+    let serialized = serde_json::to_value(&s).unwrap();
+    for key in ["artwork", "library_art", "context_art"] {
+        assert!(serialized.get(key).is_none());
+    }
+    assert!(reply(&mut s, Ok(false))["state"].get("art").is_none());
+}
+#[test]
+fn manifest_uses_context_kind_and_clear_shutdown_retire_art() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    // Session construction establishes local memory only; no connect/auth/request is called.
+    let mut s = state();
+    s.active_session = Some(librespot_core::Session::new(
+        librespot_core::config::SessionConfig::default(),
+        None,
+    ));
+    s.tracks.push(Row {
+        art: pair(),
+        uri: String::new(),
+        title: String::new(),
+        artist: String::new(),
+        duration_ms: None,
+    });
+    let first = artwork_manifest(&mut s).unwrap();
+    assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+    s.library = Some(catalog::library_browser::View {
+        view: "albums",
+        title: "Albums".into(),
+        entries: Vec::new(),
+        can_previous: false,
+        can_back: false,
+        scanning: false,
+    });
+    assert!(
+        artwork_manifest(&mut s).unwrap()["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    s.library_art = vec![pair()];
+    s.context_art = pair();
+    let context = artwork_manifest(&mut s).unwrap();
+    assert_eq!(context["rows"][0]["index"], 0);
+    assert!(!context["context"].is_null());
+    let playback = serde_json::to_value(&s.playback).unwrap();
+    let epoch = s.artwork.epoch();
+    s.clear();
+    assert!(s.library_art.is_empty());
+    assert!(artwork_manifest(&mut s).unwrap()["context"].is_null());
+    assert_eq!(s.generation, 8);
+    assert_eq!(serde_json::to_value(&s.playback).unwrap(), playback);
+    s.fence_shutdown();
+    assert!(s.artwork.epoch() > epoch);
+    assert!(artwork_manifest(&mut s).is_none());
+}

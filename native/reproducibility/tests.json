@@ -1,0 +1,28 @@
+{
+  "command": "scripts/test-native.sh",
+  "platform": "linux/arm64",
+  "image": "sha256:16305cc3fad13925f6cbc1ddf87e9fd4197102f30c3d72220a15baf16d9ebf2d",
+  "service": {
+    "passed": 139,
+    "failed": 0,
+    "queue_subset": 27
+  },
+  "trust": {
+    "passed": 3,
+    "failed": 0
+  },
+  "helper_self_check": {
+    "passed": true,
+    "checks": 2489,
+    "crypto": false,
+    "network": false
+  },
+  "volume": {
+    "rust_passed": 4,
+    "python_passed": 1,
+    "failed": 0
+  },
+  "physical_device_accessed": false,
+  "also_passed_image": "sha256:20c937a567a959f8a1d9e46a6aa7bcd3942ce3f98897438af99d58f79e0e58a7",
+  "public_image_recipe": "firmware/mips/Dockerfile.rust"
+}

@@ -15,5 +15,8 @@ __pycache__/
 *.img
 vault/
 credentials*
+# Public protobuf schema, not account credentials.
+!native/third_party/librespot/protocol/proto/spotify/login5/v3/credentials/
+!native/third_party/librespot/protocol/proto/spotify/login5/v3/credentials/credentials.proto
 *.pem.key
 /captures/

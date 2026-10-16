@@ -1,0 +1,682 @@
+//! Bounded, non-audio Spotify artwork. No provider identifiers are serialized.
+use bytes::Bytes;
+use http_body_util::{BodyExt, Limited};
+use librespot_core::Session;
+use librespot_protocol::metadata::{ImageGroup, image::Size};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
+use tokio::{task::JoinHandle, time::Instant};
+
+const CACHE_LIMIT: usize = 384 * 1024;
+const CHUNK: usize = 3072;
+const TEMPLATE: &str = "https://i.scdn.co/image/{file_id}";
+type ArtResult<T> = std::result::Result<T, &'static str>;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImagePair {
+    small: Option<[u8; 20]>,
+    default: Option<[u8; 20]>,
+}
+impl ImagePair {
+    pub fn from_group(group: Option<&ImageGroup>) -> Self {
+        let mut pair = Self::default();
+        let mut conflict = [false; 2];
+        let Some(group) = group else { return pair };
+        if group.image.len() > 16 {
+            return pair;
+        }
+        for image in &group.image {
+            let slot = match image.size.as_ref().and_then(|s| s.enum_value().ok()) {
+                Some(Size::SMALL) => Some((0, 64)),
+                Some(Size::DEFAULT) => Some((1, 300)),
+                None if image.size.is_none()
+                    && image.width == Some(64)
+                    && image.height == Some(64) =>
+                {
+                    Some((0, 64))
+                }
+                None if image.size.is_none()
+                    && image.width == Some(300)
+                    && image.height == Some(300) =>
+                {
+                    Some((1, 300))
+                }
+                _ => None,
+            };
+            let Some((index, side)) = slot else { continue };
+            if image.width.is_some_and(|w| w != side) || image.height.is_some_and(|h| h != side) {
+                continue;
+            }
+            let Some(raw) = image.file_id.as_deref() else {
+                continue;
+            };
+            let Ok(id) = <[u8; 20]>::try_from(raw) else {
+                continue;
+            };
+            if id == [0; 20] {
+                continue;
+            }
+            let target = if index == 0 {
+                &mut pair.small
+            } else {
+                &mut pair.default
+            };
+            if target.is_some_and(|old| old != id) {
+                conflict[index] = true;
+            }
+            *target = Some(id);
+        }
+        if conflict[0] {
+            pair.small = None;
+        }
+        if conflict[1] {
+            pair.default = None;
+        }
+        pair
+    }
+    fn file(self, size: u16) -> Option<[u8; 20]> {
+        match size {
+            64 => self.small,
+            300 => self.default,
+            _ => None,
+        }
+    }
+    fn empty(self) -> bool {
+        self.small.is_none() && self.default.is_none()
+    }
+}
+fn cap(size: u16) -> ArtResult<usize> {
+    match size {
+        64 => Ok(32768),
+        300 => Ok(98304),
+        _ => Err("invalid_request"),
+    }
+}
+fn hex(raw: &[u8]) -> String {
+    raw.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn hex32(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn non_null<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Command {
+    ArtGet,
+    ArtCancel,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    v: u8,
+    command: Command,
+    pub instance_id: String,
+    pub generation: u64,
+    pub art_epoch: u64,
+    #[serde(default, deserialize_with = "non_null")]
+    image_id: Option<String>,
+    #[serde(default, deserialize_with = "non_null")]
+    size: Option<u16>,
+    #[serde(default, deserialize_with = "non_null")]
+    offset: Option<u32>,
+    request_id: u64,
+}
+impl Request {
+    fn validate(&self) -> ArtResult<()> {
+        if self.v != 7 || !hex32(&self.instance_id) {
+            return Err("invalid_request");
+        }
+        match self.command {
+            Command::ArtGet
+                if self.image_id.as_deref().is_some_and(hex32)
+                    && self.size.is_some_and(|s| cap(s).is_ok())
+                    && self
+                        .offset
+                        .is_some_and(|o| o as usize % CHUNK == 0 && o < 98304)
+                    && (self.offset == Some(0) || self.request_id > 0) =>
+            {
+                Ok(())
+            }
+            Command::ArtCancel
+                if self.image_id.is_none()
+                    && self.size.is_none()
+                    && self.offset.is_none()
+                    && self.request_id > 0 =>
+            {
+                Ok(())
+            }
+            _ => Err("invalid_request"),
+        }
+    }
+}
+pub fn parse(raw: &[u8]) -> Option<ArtResult<Request>> {
+    if raw.len() > 511 {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(raw).ok()?;
+    if !matches!(
+        value.get("command").and_then(Value::as_str),
+        Some("art_get" | "art_cancel")
+    ) {
+        return None;
+    }
+    Some(
+        serde_json::from_slice::<Request>(raw)
+            .map_err(|_| "invalid_request")
+            .and_then(|r| {
+                r.validate()?;
+                Ok(r)
+            }),
+    )
+}
+pub fn envelope(result: ArtResult<Value>) -> Value {
+    match result {
+        Ok(value) => json!({"v":7,"ok":true,"accepted":false,"error":null,"art":value}),
+        Err(error) => json!({"v":7,"ok":false,"accepted":false,"error":error,"art":null}),
+    }
+}
+#[derive(Clone)]
+struct Reference {
+    pair: ImagePair,
+    id: String,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    file: [u8; 20],
+    size: u16,
+}
+struct Cached {
+    key: Key,
+    body: Bytes,
+}
+struct Transfer {
+    id: u64,
+    key: Key,
+    handle: String,
+    body: Option<Bytes>,
+    error: Option<&'static str>,
+    touched: Instant,
+}
+struct Download {
+    transfer: u64,
+    epoch: u64,
+    generation: u64,
+    task: JoinHandle<ArtResult<Bytes>>,
+}
+#[derive(Clone, Copy)]
+struct Selected {
+    pair: ImagePair,
+    before: u64,
+    bound: Option<u64>,
+}
+pub struct Engine {
+    pub enabled: bool,
+    epoch: u64,
+    generation: u64,
+    next: u64,
+    refs: Vec<Reference>,
+    cache: VecDeque<Cached>,
+    transfer: Option<Transfer>,
+    download: Option<Download>,
+    selected: Option<Selected>,
+}
+impl Engine {
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            epoch: 1,
+            generation: 0,
+            next: 0,
+            refs: Vec::new(),
+            cache: VecDeque::new(),
+            transfer: None,
+            download: None,
+            selected: None,
+        }
+    }
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+    pub fn reset(&mut self) {
+        self.cancel();
+        self.refs.clear();
+        self.cache.clear();
+        self.selected = None;
+        if let Some(next) = self.epoch.checked_add(1) {
+            self.epoch = next;
+        } else {
+            self.enabled = false;
+        }
+    }
+    pub fn navigate(&mut self, generation: u64) {
+        if generation != self.generation {
+            self.cancel();
+            self.refs.clear();
+            self.generation = generation;
+        }
+    }
+    pub fn selected(&mut self, pair: ImagePair, before: u64) {
+        self.selected = (!pair.empty()).then_some(Selected {
+            pair,
+            before,
+            bound: None,
+        });
+    }
+    pub fn cancel(&mut self) {
+        if let Some(job) = &self.download {
+            job.task.abort();
+        }
+        self.transfer = None;
+    }
+    pub fn take_shutdown(&mut self) -> Option<JoinHandle<ArtResult<Bytes>>> {
+        self.reset();
+        self.download.take().map(|job| job.task)
+    }
+    fn cached_bytes(&self) -> usize {
+        self.cache.iter().map(|c| c.body.len()).sum()
+    }
+    fn reserve(&mut self, want: usize) -> ArtResult<()> {
+        if want > CACHE_LIMIT {
+            return Err("art_limit");
+        }
+        while self.cached_bytes() + want > CACHE_LIMIT {
+            self.cache.pop_front().ok_or("art_limit")?;
+        }
+        Ok(())
+    }
+    fn reap(&mut self) {
+        if !self.download.as_ref().is_some_and(|d| d.task.is_finished()) {
+            return;
+        }
+        let mut job = self.download.take().unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        let result = match Pin::new(&mut job.task).poll(&mut cx) {
+            Poll::Ready(value) => value,
+            Poll::Pending => {
+                self.download = Some(job);
+                return;
+            }
+        };
+        let current = job.epoch == self.epoch
+            && job.generation == self.generation
+            && self.transfer.as_ref().is_some_and(|t| t.id == job.transfer);
+        if !current {
+            return;
+        }
+        match result {
+            Ok(Ok(body)) => {
+                let transfer = self.transfer.as_mut().unwrap();
+                // Capacity was reserved before download; no other insertion occurs meanwhile.
+                if self.cache.iter().map(|c| c.body.len()).sum::<usize>() + body.len() > CACHE_LIMIT
+                {
+                    transfer.error = Some("art_limit");
+                    return;
+                }
+                self.cache.push_back(Cached {
+                    key: transfer.key,
+                    body: body.clone(),
+                });
+                transfer.body = Some(body);
+            }
+            Ok(Err(error)) => self.transfer.as_mut().unwrap().error = Some(error),
+            Err(_) => self.transfer.as_mut().unwrap().error = Some("art_unavailable"),
+        }
+    }
+    fn reference(&mut self, pair: ImagePair) -> Option<Reference> {
+        if pair.empty() {
+            return None;
+        }
+        if let Some(found) = self.refs.iter().find(|r| r.pair == pair) {
+            return Some(found.clone());
+        }
+        if self.refs.len() >= 7 {
+            return None;
+        }
+        let mut random = [0; 16];
+        openssl::rand::rand_bytes(&mut random).ok()?;
+        let id = hex(&random);
+        if self.refs.iter().any(|r| r.id == id) {
+            return None;
+        }
+        let value = Reference { pair, id };
+        self.refs.push(value.clone());
+        Some(value)
+    }
+    fn view(reference: &Reference) -> Value {
+        json!({"image_id":reference.id,"small":reference.pair.small.is_some(),"default":reference.pair.default.is_some()})
+    }
+    pub fn manifest(
+        &mut self,
+        generation: u64,
+        rows: &[ImagePair],
+        context: ImagePair,
+        playback_generation: u64,
+        active: bool,
+        failed: bool,
+    ) -> Value {
+        self.navigate(generation);
+        self.reap();
+        if self
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.touched.elapsed() >= Duration::from_secs(10))
+        {
+            self.cancel();
+        }
+        let now = match self.selected.as_mut() {
+            Some(s) if !failed => {
+                if s.bound.is_none() && playback_generation != s.before && active {
+                    s.bound = Some(playback_generation);
+                }
+                if s.bound == Some(playback_generation) && active {
+                    Some(s.pair)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if failed
+            || self.selected.as_ref().is_some_and(|s| {
+                s.bound.is_some() && (s.bound != Some(playback_generation) || !active)
+            })
+        {
+            self.selected = None;
+        }
+        let mut allowed = rows.iter().take(5).copied().collect::<Vec<_>>();
+        allowed.push(context);
+        if let Some(p) = now {
+            allowed.push(p);
+        }
+        self.refs.retain(|r| allowed.contains(&r.pair));
+        if self
+            .transfer
+            .as_ref()
+            .is_some_and(|t| !self.refs.iter().any(|r| r.id == t.handle))
+        {
+            self.cancel();
+        }
+        let mut output = Vec::new();
+        for (index, pair) in rows.iter().take(5).enumerate() {
+            if let Some(r) = self.reference(*pair) {
+                let mut v = Self::view(&r);
+                v["index"] = json!(index);
+                output.push(v);
+            }
+        }
+        let context = self.reference(context).map(|r| Self::view(&r));
+        let now = now.and_then(|p| self.reference(p)).map(|r| {
+            let mut v = Self::view(&r);
+            v["playback_generation"] = json!(playback_generation);
+            v
+        });
+        json!({"epoch":self.epoch,"rows":output,"context":context,"now":now})
+    }
+    pub fn request(&mut self, request: &Request, session: Option<&Session>) -> ArtResult<Value> {
+        request.validate()?;
+        self.reap();
+        if !self.enabled {
+            return Err("art_unavailable");
+        }
+        if request.art_epoch != self.epoch {
+            return Err("stale_art");
+        }
+        if request.generation != self.generation {
+            return Err("stale_catalog");
+        }
+        if request.command == Command::ArtCancel {
+            if self
+                .transfer
+                .as_ref()
+                .is_none_or(|t| t.id != request.request_id)
+            {
+                return Err("stale_art");
+            }
+            self.cancel();
+            return Ok(json!({"state":"unavailable"}));
+        }
+        let handle = request.image_id.as_deref().unwrap();
+        let size = request.size.unwrap();
+        let offset = request.offset.unwrap() as usize;
+        let file = self
+            .refs
+            .iter()
+            .find(|r| r.id == handle)
+            .and_then(|r| r.pair.file(size))
+            .ok_or("art_unavailable")?;
+        let key = Key { file, size };
+        if self
+            .transfer
+            .as_ref()
+            .is_some_and(|t| t.touched.elapsed() >= Duration::from_secs(10))
+        {
+            self.cancel();
+        }
+        if let Some(transfer) = &self.transfer {
+            if transfer.handle != handle || transfer.key != key {
+                return Err("busy");
+            }
+            if request.request_id != 0 && request.request_id != transfer.id {
+                return Err("stale_art");
+            }
+        } else {
+            if offset != 0 || request.request_id != 0 {
+                return Err("stale_art");
+            }
+            if self.download.is_some() {
+                return Err("busy");
+            }
+            let id = self.next.checked_add(1).ok_or("art_limit")?;
+            self.next = id;
+            let cached = self
+                .cache
+                .iter()
+                .position(|entry| entry.key == key)
+                .and_then(|index| self.cache.remove(index));
+            let body = if let Some(cached) = cached {
+                let body = cached.body.clone();
+                self.cache.push_back(cached);
+                Some(body)
+            } else {
+                None
+            };
+            if body.is_none() {
+                self.reserve(cap(size)?)?;
+                let session = session
+                    .filter(|s| !s.is_invalid())
+                    .ok_or("art_unavailable")?
+                    .clone();
+                let runtime =
+                    tokio::runtime::Handle::try_current().map_err(|_| "art_unavailable")?;
+                let task = runtime.spawn(fetch(session, key));
+                self.download = Some(Download {
+                    transfer: id,
+                    epoch: self.epoch,
+                    generation: self.generation,
+                    task,
+                });
+            }
+            self.transfer = Some(Transfer {
+                id,
+                key,
+                handle: handle.into(),
+                body,
+                error: None,
+                touched: Instant::now(),
+            });
+        }
+        let transfer = self.transfer.as_mut().unwrap();
+        transfer.touched = Instant::now();
+        if let Some(error) = transfer.error {
+            return Err(error);
+        }
+        let Some(body) = &transfer.body else {
+            return Ok(json!({"state":"pending","request_id":transfer.id}));
+        };
+        if offset >= body.len() {
+            return Err("invalid_request");
+        }
+        let end = (offset + CHUNK).min(body.len());
+        let reply = json!({"state":"ready","request_id":transfer.id,"image_id":transfer.handle,"size":size,
+            "total_bytes":body.len(),"offset":offset,"data_b64":openssl::base64::encode_block(&body[offset..end]),"eof":end==body.len()});
+        if end == body.len() {
+            self.transfer = None;
+        }
+        Ok(reply)
+    }
+}
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+fn image_url(template: Option<&str>, file: &[u8; 20]) -> ArtResult<String> {
+    if template.unwrap_or(TEMPLATE) != TEMPLATE {
+        return Err("art_unavailable");
+    }
+    Ok(TEMPLATE.replace("{file_id}", &hex(file)))
+}
+fn image_request(template: Option<&str>, key: Key) -> ArtResult<hyper::Request<Bytes>> {
+    let url = image_url(template, &key.file)?;
+    hyper::Request::builder()
+        .method("GET")
+        .uri(url)
+        .header("Accept", "image/jpeg,image/png")
+        .header("Accept-Encoding", "identity")
+        .body(Bytes::new())
+        .map_err(|_| "art_unavailable")
+}
+fn dimensions(body: &[u8]) -> Option<(u16, u16)> {
+    if body.starts_with(b"\x89PNG\r\n\x1a\n") {
+        if body.len() < 33 || body[8..12] != 13u32.to_be_bytes() || &body[12..16] != b"IHDR" {
+            return None;
+        }
+        return Some((
+            u16::try_from(u32::from_be_bytes(body[16..20].try_into().ok()?)).ok()?,
+            u16::try_from(u32::from_be_bytes(body[20..24].try_into().ok()?)).ok()?,
+        ));
+    }
+    if !body.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut at = 2;
+    while at + 4 <= body.len() {
+        if body[at] != 0xff {
+            return None;
+        }
+        while at < body.len() && body[at] == 0xff {
+            at += 1;
+        }
+        let marker = *body.get(at)?;
+        at += 1;
+        if matches!(marker, 0 | 0xd8 | 0xd9 | 0xda) {
+            return None;
+        }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let length = u16::from_be_bytes(body.get(at..at + 2)?.try_into().ok()?) as usize;
+        if length < 2 || at + length > body.len() {
+            return None;
+        }
+        if matches!(marker, 0xc0 | 0xc1 | 0xc2) {
+            if length < 8 {
+                return None;
+            }
+            return Some((
+                u16::from_be_bytes(body[at + 5..at + 7].try_into().ok()?),
+                u16::from_be_bytes(body[at + 3..at + 5].try_into().ok()?),
+            ));
+        }
+        at += length;
+    }
+    None
+}
+fn check_image(body: &[u8], size: u16, content_type: &str) -> ArtResult<()> {
+    if body.is_empty() || body.len() > cap(size)? {
+        return Err("art_limit");
+    }
+    let mime = content_type.split(';').next().unwrap_or("").trim();
+    if !(mime == "image/jpeg" && body.starts_with(&[0xff, 0xd8])
+        || mime == "image/png" && body.starts_with(b"\x89PNG\r\n\x1a\n"))
+    {
+        return Err("art_unavailable");
+    }
+    if dimensions(body) != Some((size, size)) {
+        return Err("art_unavailable");
+    }
+    Ok(())
+}
+async fn fetch(session: Session, key: Key) -> ArtResult<Bytes> {
+    let work = async {
+        if session.is_invalid() {
+            return Err("art_unavailable");
+        }
+        let template = session.get_user_attribute("image-url");
+        let request = image_request(template.as_deref(), key)?;
+        let response = session
+            .http_client()
+            .request_fut(request)
+            .map_err(|_| "art_unavailable")?
+            .await
+            .map_err(|_| "art_unavailable")?;
+        if response.status() != hyper::StatusCode::OK {
+            return Err("art_unavailable");
+        }
+        if response
+            .headers()
+            .get("content-encoding")
+            .is_some_and(|h| h.as_bytes() != b"identity")
+        {
+            return Err("art_unavailable");
+        }
+        let limit = cap(key.size)?;
+        if let Some(length) = response.headers().get("content-length") {
+            let length = length
+                .to_str()
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .ok_or("art_unavailable")?;
+            if length == 0 || length > limit {
+                return Err("art_limit");
+            }
+        }
+        let mime = response
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .filter(|s| s.len() <= 80)
+            .ok_or("art_unavailable")?
+            .to_owned();
+        let body = Limited::new(response.into_body(), limit)
+            .collect()
+            .await
+            .map_err(|_| "art_limit")?
+            .to_bytes();
+        check_image(&body, key.size, &mime)?;
+        if session.is_invalid() {
+            return Err("art_unavailable");
+        }
+        Ok(body)
+    };
+    tokio::time::timeout(Duration::from_secs(5), work)
+        .await
+        .map_err(|_| "art_unavailable")?
+}
+#[cfg(test)]
+#[path = "artwork_tests.rs"]
+mod tests;

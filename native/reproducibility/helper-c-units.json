@@ -1,0 +1,78 @@
+{
+  "units": [
+    {
+      "unit": "alac352.o",
+      "text_identical": true,
+      "reference_text": {
+        "bytes": 208,
+        "sha256": "af5bc28c656d08fda26d0dfd68cca791761098f0b863f32a295be3996ead1b7e"
+      },
+      "rebuilt_text": {
+        "bytes": 208,
+        "sha256": "af5bc28c656d08fda26d0dfd68cca791761098f0b863f32a295be3996ead1b7e"
+      }
+    },
+    {
+      "unit": "alac_tail.o",
+      "text_identical": true,
+      "reference_text": {
+        "bytes": 320,
+        "sha256": "1d11790bf4887e5bd3f3d9b2e4726bbc53e4080830a524e96724be1268321e30"
+      },
+      "rebuilt_text": {
+        "bytes": 320,
+        "sha256": "1d11790bf4887e5bd3f3d9b2e4726bbc53e4080830a524e96724be1268321e30"
+      }
+    },
+    {
+      "unit": "pcm_packetizer.o",
+      "text_identical": true,
+      "reference_text": {
+        "bytes": 1200,
+        "sha256": "b4c593d816dd103677d76f75004cf6fc788ef88d7b7c05500faf5a109aea3898"
+      },
+      "rebuilt_text": {
+        "bytes": 1200,
+        "sha256": "b4c593d816dd103677d76f75004cf6fc788ef88d7b7c05500faf5a109aea3898"
+      }
+    },
+    {
+      "unit": "rtp_audio.o",
+      "text_identical": true,
+      "reference_text": {
+        "bytes": 336,
+        "sha256": "9ed6ce072418ce8e84cf39aa5ac218396a251adcd27c7f9b8065f4fc35046c5c"
+      },
+      "rebuilt_text": {
+        "bytes": 336,
+        "sha256": "9ed6ce072418ce8e84cf39aa5ac218396a251adcd27c7f9b8065f4fc35046c5c"
+      }
+    },
+    {
+      "unit": "rtsp_parser.o",
+      "text_identical": true,
+      "reference_text": {
+        "bytes": 1888,
+        "sha256": "afec01fe16d19864d0e71f740fe3ffef660dfbb4e3e419c1e0be9babfaee9bc6"
+      },
+      "rebuilt_text": {
+        "bytes": 1888,
+        "sha256": "afec01fe16d19864d0e71f740fe3ffef660dfbb4e3e419c1e0be9babfaee9bc6"
+      }
+    },
+    {
+      "unit": "transport_value.o",
+      "text_identical": true,
+      "reference_text": {
+        "bytes": 2496,
+        "sha256": "8e91e6e4950d1644c2d8fa2780503a0b82990585c32a36dafeccf0d3ad5cb408"
+      },
+      "rebuilt_text": {
+        "bytes": 2496,
+        "sha256": "8e91e6e4950d1644c2d8fa2780503a0b82990585c32a36dafeccf0d3ad5cb408"
+      }
+    }
+  ],
+  "all_text_identical": true,
+  "artifact_executed": false
+}

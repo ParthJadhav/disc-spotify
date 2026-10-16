@@ -1,5 +1,21 @@
 # Source and license boundaries
 
+## Production native/helper import (2026-10-16)
+
+`native/third_party/librespot` contains the six compiled librespot 0.8.0 crates
+under MIT, with their license and original source notices. The modified files
+and upstream comparison hashes are documented in `native/third_party/PATCHES.md`.
+`native/third_party/symphonia-format-ogg` is modified MPL-2.0 source with its full
+license. The Mozilla/curl CA data retains its MPL-2.0 provenance. `disc-trust`
+and the service are MIT. `helper/` retains GPL-3.0-or-later bridge/control/C notices
+and `helper/COPYING`; OpenSSL remains Apache-2.0. Each Cargo.lock pins the other
+registry dependencies, whose upstream notices accompany crates.io sources.
+The receiver PEM is a derived **public** key; no FiiO executable, private key,
+account state or firmware payload is included. Historical research paths below
+describe that archive and are not additional build inputs for this repository.
+
+## Historical research notices
+
 The analysis-only browser prototype retains the official WPE WebKit 2.50.5
 archive and selected source files with their upstream notices. A separate,
 checksum-verified WPE 2.54.1 archive is retained for current-release analysis;
