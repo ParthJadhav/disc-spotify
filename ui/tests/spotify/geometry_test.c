@@ -1352,6 +1352,36 @@ static void v8_flows(void) {
     cat_state there = play; there.playback.position_ms = 113000; qpoll(&there, &qp, false);
     CHECK(!strcmp(text(now_time), "1:53 / 3:45") && !seek_hold_until, "v8.3: native's position takes over once it arrives");
     qpoll(&play, &qp, false);
+    /* lyrics (v8.3): the microphone opens them; native's lines, the sung one centred and bright, the credit shown */
+    CHECK(shown(lyrics_button), "v8.3: a microphone beside the title");
+    while(cat_busy(&client)) { if(client.command == CAT_QUEUE_STATUS) { fake_queue = qp; respond(1, true, false, NULL, NULL); } else respond(1, true, false, NULL, &play); }
+    before = sent_count; click(lyrics_button);
+    CHECK(view == VIEW_LYRICS && sent[before] == CAT_LYRICS && sent_offset[before] == 0 && sent_generation[before] == 41, "v8.3: lyrics asked for playback 41 from line 0");
+    cat_lyrics *ly = &client.lyrics; memset(ly, 0, sizeof *ly); ly->present = true; ly->generation = 41; ly->phase = CAT_LYRICS_LOADING;
+    snprintf(ly->instance, sizeof ly->instance, "%s", client.native_instance);
+    respond(1, true, false, NULL, NULL); scene("V14-lyrics-loading");
+    CHECK(shown(lyr_state) && !strcmp(text(lyr_state), "Loading lyrics..."), "v8.3: loading says so");
+    fake_now += 900; before = sent_count; tick(NULL); if(cat_busy(&client) && client.command == CAT_STATUS) { respond(1, true, false, NULL, &play); }
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = qp; respond(1, true, false, NULL, NULL); }
+    CHECK(count_sent(CAT_LYRICS, before) == 1, "v8.3: a loading answer is polled again");
+    ly->phase = CAT_LYRICS_AVAILABLE; ly->synced = true; ly->offset = 0; ly->total = 3; ly->count = 3; ly->has_more = false;
+    snprintf(ly->provider, sizeof ly->provider, "Musixmatch");
+    const char *words[3] = { "The first line of a synthetic song", "The second line, sung now", "A third line that comes later" };
+    uint64_t starts[3] = { 0, 80000, 90000 };
+    for(int i = 0; i < 3; i++) { ly->lines[i].has_start = true; ly->lines[i].start_ms = starts[i]; snprintf(ly->lines[i].text, sizeof ly->lines[i].text, "%s", words[i]); }
+    if(!(cat_busy(&client) && client.command == CAT_LYRICS)) { fake_now += 900; tick(NULL); }
+    respond(1, true, false, NULL, NULL); render(); scene("V15-lyrics");
+    CHECK(!shown(lyr_state) && shown(lyr_list) && shown(lyr_labels[2]) && !shown(lyr_labels[3]) && !strcmp(text(lyr_credit), "Lyrics by Musixmatch"),
+          "v8.3: three lines with the provider credit");
+    CHECK(lv_color_to_u32(lv_obj_get_style_text_color(lyr_labels[1], 0)) == lv_color_to_u32(sp(SP_TEXT))
+          && lv_color_to_u32(lv_obj_get_style_text_color(lyr_labels[0], 0)) == lv_color_to_u32(sp(SP_TEXT2)), "v8.3: the sung line (1:23 -> line 2) is bright");
+    while(cat_busy(&client)) { if(client.command == CAT_QUEUE_STATUS) { fake_queue = qp; respond(1, true, false, NULL, NULL); } else respond(1, true, false, NULL, &play); }
+    before = sent_count; lv_obj_send_event(lyr_labels[2], LV_EVENT_SHORT_CLICKED, NULL);
+    CHECK(sent[before] == CAT_SEEK && sent_offset[before] == 90000, "v8.3: tapping a synced line seeks to it");
+    respond(1, true, true, NULL, &play); if(cat_busy(&client)) { fake_queue = qp; respond(1, true, false, NULL, NULL); }
+    lyr.phase = CAT_LYRICS_UNAVAILABLE; render(); scene("V16-lyrics-none");
+    CHECK(!strcmp(text(lyr_state), "No lyrics for this song") && !shown(lyr_credit), "v8.3: no lyrics says so, no credit");
+    CHECK(spotify_catalog_back() && view == VIEW_PLAYING, "v8.3: Back returns to Now Playing");
     /* shuffle and repeat: native's state, one fenced setting at a time, settled by a fresh view */
     CHECK(shown(shuffle_button) && shown(repeat_button) && !shown(shuffle_dot) && !shown(repeat_dot), "v8: shuffle/repeat offered, both off");
     before = sent_count; click(shuffle_button);

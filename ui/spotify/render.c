@@ -330,6 +330,7 @@ static void render_playing(bool np) {
     hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
     render_progress(failed||hold);   /* no new track's length under the held old title */
     render_settings(failed);
+    hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
@@ -349,6 +350,7 @@ static void render(void) {
     /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
      * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
     if(open_grace&&(now_showable()||now>=open_grace)) open_grace=0;
+    if(view==VIEW_LYRICS&&!now_showable()) view=VIEW_PLAYING;   /* nothing to sing along to: fall back the same way */
     if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
     hidden(auth_panel,!(auth||offline));
     hidden(playback_label,!recovery);hidden(recovery_stop,!recovery);hidden(recovery_signout,!recovery);
@@ -388,13 +390,14 @@ static void render(void) {
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
     label_text(playback_label,playback_text());
 
-    bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING;
+    bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING, lyr_view=body&&view==VIEW_LYRICS;
     bool showable=now_showable();
-    hidden(back_button,np);hidden(header_logo,np||auth||offline);   /* sign-in/offline screens carry their own large logo */
+    hidden(back_button,np||lyr_view);hidden(header_logo,np||lyr_view||auth||offline);   /* sign-in/offline screens carry their own large logo */
     hidden(list,!in_list);fades_update();
     render_home(home_view,showable);
     render_list(in_list);
     render_playing(np);
+    render_lyrics(lyr_view);
     hidden(pill,!in_list||!showable||sheet!=SHEET_NONE);
     label_text(pill_text,sw.active?"Switching...":playback_failed()?"Couldn't play":named()?named_title():playback_text());
     lv_obj_set_style_text_color(pill_text,sp(playback_failed()?SP_DANGER:SP_TEXT),0);

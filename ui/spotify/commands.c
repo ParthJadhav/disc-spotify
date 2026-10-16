@@ -17,6 +17,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
+        command==CAT_LYRICS?cat_begin_lyrics(&client,socket_path(),client.native_instance,generation,offset,now):
         command==CAT_SEEK?cat_begin_seek(&client,socket_path(),client.native_instance,generation,offset,now):
         command==CAT_SAVE?cat_begin_save(&client,socket_path(),client.native_instance,generation,index!=0,now):
         command==CAT_SHUFFLE?cat_begin_shuffle(&client,socket_path(),client.native_instance,generation,index!=0,now):
@@ -138,8 +139,16 @@ static void tick(lv_timer_t *unused) {
             release_step(command,result);   /* a lost queue read cancels a release (ambiguity holds); a disarmed view may settle it */
             queue_settle(now);setting_settle(now);
             if(result>0) skip_notice();
+            if(result>0&&!cat_busy(&client)) lyrics_request(now);
             if(result>0&&!cat_busy(&client)) shuffle_after_step(now);
             lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();return;
+        }
+        if(command==CAT_LYRICS) {   /* a read-only side view, like queue_status */
+            if(result<0) valid=false;
+            lyrics_take(result,now);
+            lv_timer_set_period(timer,visible?500:1000);render();
+            if(!cat_busy(&client)) lyrics_request(now);
+            return;
         }
         if(command==CAT_PAIRING) {
             bool matches=result>0&&client.ok&&client.pairing.valid&&awaiting_code()
@@ -206,6 +215,7 @@ static void tick(lv_timer_t *unused) {
         else if(visible) reload_once();
         /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native */
         if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||setting||control)) begin(CAT_QUEUE_STATUS,NULL,0,0,0);
+        if(!cat_busy(&client)) lyrics_request(now);
     } else if(now-last_poll>=(visible||rel.active?500u:1000u)) { last_poll=now;begin(CAT_STATUS,NULL,0,0,0); }
     else if(shown_code[0]) render();
 }
@@ -469,6 +479,7 @@ bool spotify_catalog_back(void) {
     if(keyboard_close()) return true;   /* the keyboard first: closing it searches nothing */
     if(sheet!=SHEET_NONE) { sheet=sheet==SHEET_CONFIRM&&!recovering()?SHEET_ACCOUNT:SHEET_NONE;render();return true; }
     if(valid&&!client.state.grant_present) return false;   /* sign-in and recovery have no sub-views */
+    if(view==VIEW_LYRICS) { view=VIEW_PLAYING;render();return true; }   /* lyrics sit on top of Now Playing */
     if(view==VIEW_PLAYING) { view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;render();return true; }
     if(view==VIEW_LIST) {
         cancel_switch(NULL);

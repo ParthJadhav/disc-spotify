@@ -309,6 +309,9 @@ static void build_playing(lv_obj_t *root) {
     like_button=transport(now_panel,292,title_y-8,40,"\xEF\x82\x8A",TF(ICON_28),setting_control,(void*)(uintptr_t)CAT_SAVE,"spotify.queue.like");
     like_glyph=lv_obj_get_child(like_button,0);   /* FA f08a outline heart; f004 solid when liked */
     hidden(like_button,true);
+    /* Lyrics: the microphone left of the title, mirroring the heart */
+    lyrics_button=transport(now_panel,28,title_y-8,40,"\xEF\x84\xB0",TF(ICON_20),open_lyrics,NULL,"spotify.lyrics.open");   /* FA f130 microphone */
+    hidden(lyrics_button,true);
     /* elapsed / length under the transport row, only while both are known */
     now_time=caption(now_panel,130,322,100,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");hidden(now_time,true);
     now_back=outline(now_panel,116,266,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");

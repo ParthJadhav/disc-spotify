@@ -55,7 +55,7 @@ static const lv_font_t *ui_face(int px) { return theme_font_base(sp_px(px,false)
 static const lv_font_t *user_face(int px) { return ui_text_font(sp_px(px,true)); }
 
 /* Views the header Back walks through: Home -> list (and library context) -> Now Playing. */
-typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING } spotify_view;
+typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING, VIEW_LYRICS } spotify_view;
 typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS, ROOT_RECENT } list_root;
 typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM } sheet_state;
 
@@ -81,7 +81,13 @@ static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE
 static lv_obj_t *pill, *pill_text, *fade_top, *fade_bottom;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
-static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph;
+static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button;
+/* lyrics.c (included last): the view, its fetches and its construction */
+static void render_lyrics(bool on);
+static void lyrics_take(int result,uint64_t now);
+static void lyrics_request(uint64_t now);
+static void open_lyrics(lv_event_t *event);
+static void build_lyrics(lv_obj_t *root);
 /* sheets, sign-in */
 static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *confirm_signout;
 static lv_obj_t *recovery_stop, *recovery_signout;
@@ -381,6 +387,7 @@ static bool playback_failed(void) {
 #include "spotify/render.c"
 #include "spotify/commands.c"
 #include "spotify/build.c"
+#include "spotify/lyrics.c"
 #include "spotify_keyboard.c"
 /* A theme's styling pass (kit_pass, before every redraw) restyles what it classifies: the white Search field is a
  * KIT_ROW to it and a flat-list theme clears its fill, a pixel theme swaps every face. The Spotify screen styles
@@ -407,6 +414,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     build_home(panel);
     build_list(panel);
     build_playing(panel);
+    build_lyrics(panel);
     build_auth(panel);
     build_header(panel);
     build_sheets(panel);
