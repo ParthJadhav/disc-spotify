@@ -32,6 +32,24 @@ Built with **LVGL 9.2.2** (software renderer) on a static-musl mipsel toolchain.
 | Bundled third-party | `sqlite3.c` (public domain), `jsmn.h` (MIT), `md5.c` (public domain), `font_*.c` (generated glyph data) |
 | Dev/diagnostic tools | `fbshot.c`, and other small on-device helpers (not part of the shipped UI) |
 
+## Spotify screen: Search and Recently played
+The Spotify screen (`spotify_catalog.c` and its parts in `spotify/`) talks to the native catalog service
+over `catalog_ipc.c`; the wire contract is [`native/CONTRACT-v8.md`](../native/CONTRACT-v8.md). Two Home
+entries depend on what the service advertises in INFO:
+
+- **Search.** With `search_categories`, a search opens four rows: Top tracks, Artists, Albums and Playlists
+  (each the first 20 results). An artist opens on Top tracks and Albums; albums and playlists open on the
+  usual cover/Play/Shuffle header. Back steps out one level at a time, to the search field and then Home.
+  Without the capability the screen keeps the track-only search.
+- **Recently played.** With `recent`, Home shows a fourth tile. It lists up to 32 songs started on this DISC
+  since the Spotify service last started or signed in, newest first. It is not your Spotify listening history.
+  A song opens on its own page with Play.
+
+Rows, loading, errors (the last good list stays with Try again) and Back work the same way in every list.
+Host tests: `make -C ui/tests/spotify all OUT=<empty dir>` renders every view at the three font sizes against
+the round glass (frames and touch points land in `OUT`; `points-v82-<font>.json` has the four-tile Home and
+category rows).
+
 ## Build
 Requires:
 - A static **mipsel-linux-musl** cross toolchain built for the stock firmware's float ABI: **MIPS32r2, FP64,
