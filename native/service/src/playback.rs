@@ -250,16 +250,18 @@ impl Sink for CountSink {
     }
 }
 
+pub(super) const PREFERRED_BITRATE: Bitrate = Bitrate::Bitrate320;
+
 pub(super) fn select_file(item: &AudioItem) -> Option<FileId> {
-    // Exactly the frozen Player's Bitrate160 ordering; reject regional relinking below.
+    // Match the pinned Player's Bitrate320 ordering for identity observation.
     [
+        AudioFileFormat::OGG_VORBIS_320,
+        AudioFileFormat::MP3_320,
+        AudioFileFormat::MP3_256,
         AudioFileFormat::OGG_VORBIS_160,
         AudioFileFormat::MP3_160,
         AudioFileFormat::OGG_VORBIS_96,
         AudioFileFormat::MP3_96,
-        AudioFileFormat::MP3_256,
-        AudioFileFormat::OGG_VORBIS_320,
-        AudioFileFormat::MP3_320,
     ]
     .iter()
     .find_map(|format| item.files.get(format).copied())
@@ -331,7 +333,7 @@ pub(super) async fn probe_resident(
 // Three Ogg bitrates per identity; only direct provider-declared alternatives, no recursion.
 const MAX_ALTERNATIVES: usize = 3;
 const OGG_FORMATS: [AudioFileFormat; 3] = [
-    AudioFileFormat::OGG_VORBIS_160, AudioFileFormat::OGG_VORBIS_96, AudioFileFormat::OGG_VORBIS_320,
+    AudioFileFormat::OGG_VORBIS_320, AudioFileFormat::OGG_VORBIS_160, AudioFileFormat::OGG_VORBIS_96,
 ];
 fn ogg_files(item: &AudioItem) -> Vec<(AudioFileFormat, FileId)> {
     let mut files = Vec::new();
@@ -350,13 +352,15 @@ fn unavailable_metadata(error: &librespot_core::Error) -> bool {
 }
 fn track_unavailable() -> Failure { Failure::new("track_unavailable", 14) }
 
-// Both live requests and offline fixtures use this resolver. Key refusals advance to
-// the next asset; transport/protocol/identity errors abort and are never skipped.
-async fn prepare_audio<M, MF, K, KF>(uri: &str, mut metadata: M, mut key: K)
+// Both live requests and offline fixtures use this resolver. Key refusals and
+// explicit per-file size refusals advance to the next asset. Transport,
+// protocol, filesystem and identity errors abort and are never skipped.
+async fn prepare_audio<M, MF, K, KF, A, AF>(uri: &str, mut metadata: M, mut key: K, mut admits: A)
     -> Result<librespot_playback::player::PreparedAudio>
 where
     M: FnMut(SpotifyUri) -> MF, MF: std::future::Future<Output=std::result::Result<AudioItem, librespot_core::Error>>,
     K: FnMut(SpotifyId, FileId) -> KF, KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
+    A: FnMut(FileId) -> AF, AF: std::future::Future<Output=std::result::Result<bool, librespot_core::Error>>,
 {
     let expected = SpotifyUri::from_uri(uri).map_err(|_| Failure::new("metadata", 3))?;
     let original = match metadata(expected.clone()).await {
@@ -374,6 +378,7 @@ where
             if matches!(alt, SpotifyUri::Track { .. }) && !identities.contains(alt) { identities.push(alt.clone()); }
         }
     }
+    let mut file_limit_refused = false;
     for (identity_index, identity) in identities.into_iter().enumerate() {
         let source = if identity_index == 0 { original.clone() } else {
             match metadata(identity.clone()).await {
@@ -407,29 +412,51 @@ where
                 "format":match format { AudioFileFormat::OGG_VORBIS_160=>160, AudioFileFormat::OGG_VORBIS_96=>96, _=>320 },
                 "outcome":outcome}));
             match result {
-                Ok(key) => {
+                Ok(mut key) => {
+                    // The key spans an async size probe. Clear it on rejection,
+                    // probe failure and cancellation as well as normal success.
+                    let protected_key = zeroize::Zeroizing::new(key.0);
+                    key.0.zeroize();
+                    if !admits(file).await.map_err(|_| Failure::new("scratch_probe", 9))? {
+                        file_limit_refused = true;
+                        println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1",
+                            "identity":identity_index,"outcome":"scratch_file_limit_refused",
+                            "format":match format { AudioFileFormat::OGG_VORBIS_160=>160,
+                                AudioFileFormat::OGG_VORBIS_96=>96, _=>320 }}));
+                        continue;
+                    }
                     // Keep the source's real identity, availability and duration. The
                     // controller binds that source; the queue retains the requested row.
                     let mut item = source.clone();
                     item.files.clear(); item.files.insert(format, file);
-                    return Ok(librespot_playback::player::PreparedAudio {requested:expected, item, format, file, key});
+                    return Ok(librespot_playback::player::PreparedAudio {requested:expected, item, format, file,
+                        key:librespot_core::audio_key::AudioKey(*protected_key)});
                 },
                 Err(e) if outcome == "key_refused" => { audio_key_failure(e); },
                 Err(e) => return Err(audio_key_failure(e)),
             }
         }
     }
-    Err(track_unavailable())
+    // File limits are a device condition, not a permanently unplayable catalog row.
+    if file_limit_refused { Err(Failure::new("scratch", 9)) } else { Err(track_unavailable()) }
 }
 
 pub(super) async fn preflight_resident(
     session: &Session, uri: &str, cancellation: &mut Cancellation,
 ) -> Result<librespot_playback::player::PreparedAudio> {
     if !crate::catalog::valid_track(uri) { return Err(Failure::new("metadata", 3)); }
-    // Includes all metadata/key requests, not a fresh timeout per alternative.
+    // Includes all metadata/key/size requests, not a fresh timeout per alternative.
     bounded("track_prepare", 30, prepare_audio(uri,
         |id| AudioItem::get_file(session, id),
-        |id, file| async move { session.audio_key().request(id, file).await }), cancellation).await
+        |id, file| async move { session.audio_key().request(id, file).await },
+        |file| async move {
+            let bytes = librespot_audio::AudioFile::probe_size(session, file).await?;
+            // The ended track can retain its spool until this prepared Load
+            // replaces it. Checking current free space/reservations here would
+            // falsely reject a next track which fits after that retirement.
+            librespot_audio::scratch::audio_file_size_fits(bytes as u64)
+                .map_err(librespot_core::Error::from)
+        }), cancellation).await
 }
 
 async fn probe_track(
@@ -486,7 +513,7 @@ async fn probe_track(
     let sink_state = state.clone();
     let player = Player::new(
         PlayerConfig {
-            bitrate: Bitrate::Bitrate160,
+            bitrate: PREFERRED_BITRATE,
             gapless: false,
             normalisation: false,
             passthrough: false,
@@ -902,6 +929,7 @@ mod unplayable_tests {
     use librespot_core::audio_key::{AudioKey,AudioKeyError};
     use librespot_metadata::{artist::ArtistsWithRole,track::Tracks,availability::UnavailabilityReason};
     use std::{cell::RefCell,future::ready};
+    fn capacity_ok(_:FileId)->std::future::Ready<std::result::Result<bool,librespot_core::Error>> { ready(Ok(true)) }
     fn uri(n:u32)->SpotifyUri {SpotifyUri::from_uri(&format!("spotify:track:{n:022}")).unwrap()}
     fn item(n:u32,files:&[(AudioFileFormat,u8)]) -> AudioItem {
         let track_id=uri(n);
@@ -920,7 +948,7 @@ mod unplayable_tests {
         let p=prepare_audio(&original.uri,|_|ready(Ok(original.clone())),|track,file| {
             assert_eq!(track,SpotifyId::try_from(&uri(1)).unwrap());keys.borrow_mut().push(file);
             ready(if file==FileId([1;20]){Err(AudioKeyError::Refused(1).into())}else{Ok(AudioKey([7;16]))})
-        }).await.ok().unwrap();
+        },capacity_ok).await.ok().unwrap();
         assert_eq!(*keys.borrow(),vec![FileId([1;20]),FileId([2;20])]);
         assert_eq!(p.item.track_id,uri(1));assert_eq!(p.item.uri,original.uri);
         assert_eq!(p.format,AudioFileFormat::OGG_VORBIS_96);assert_eq!(p.file,FileId([2;20]));
@@ -936,7 +964,7 @@ mod unplayable_tests {
             alternative.alternatives=Some(Tracks(vec![uri(9)])); // no recursive relinks
             let seen=RefCell::new(vec![]);
             let p=prepare_audio(&original.uri,|id| {seen.borrow_mut().push(id.clone());ready(Ok(if id==uri(1){original.clone()}else{alternative.clone()}))},
-                |track,file|ready(if track==SpotifyId::try_from(&uri(2)).unwrap()&&file==FileId([2;20]){Ok(AudioKey([7;16]))}else{Err(AudioKeyError::Refused(1).into())})).await.ok().unwrap();
+                |track,file|ready(if track==SpotifyId::try_from(&uri(2)).unwrap()&&file==FileId([2;20]){Ok(AudioKey([7;16]))}else{Err(AudioKeyError::Refused(1).into())}),capacity_ok).await.ok().unwrap();
             assert_eq!(*seen.borrow(),vec![uri(1),uri(2)]);assert_eq!(p.requested,uri(1));assert_eq!(p.item.track_id,uri(2));
             assert_eq!(p.file,FileId([2;20]));assert!(p.item.availability.is_ok());
         }
@@ -949,7 +977,7 @@ mod unplayable_tests {
             let mut a=original.clone();a.uri=id.to_uri().unwrap();a.track_id=id;
             a.files=AudioFiles(OGG_FORMATS.into_iter().enumerate().map(|(i,f)|(f,FileId([i as u8;20]))).collect());
             a.files.insert(AudioFileFormat::AAC_160,FileId([8;20]));ready(Ok(a))},
-            |_,file| {keys.borrow_mut().push(file);ready(Err(AudioKeyError::Refused(1).into()))}).await;
+            |_,file| {keys.borrow_mut().push(file);ready(Err(AudioKeyError::Refused(1).into()))},capacity_ok).await;
         assert_eq!(result.err().unwrap().phase,"track_unavailable");
         assert_eq!(*seen.borrow(),vec![uri(1),uri(2),uri(3),uri(4)]);assert_eq!(keys.borrow().len(),12);
         assert!(!keys.borrow().contains(&FileId([8;20])));
@@ -958,14 +986,14 @@ mod unplayable_tests {
     async fn restrictions_empty_files_and_bad_identities_do_not_become_playback_evidence() {
         for mut a in [item(1,&[]),item(1,&[(AudioFileFormat::AAC_160,1)]),item(1,&[(AudioFileFormat::OGG_VORBIS_160,1)])] {
             if !a.files.is_empty()&&a.files.contains_key(&AudioFileFormat::OGG_VORBIS_160){a.availability=Err(UnavailabilityReason::Embargo);}
-            let result=prepare_audio(&a.uri,|_|ready(Ok(a.clone())),|_,_|{panic!("no key request expected");#[allow(unreachable_code)] ready(Ok(AudioKey([0;16])))}).await;
+            let result=prepare_audio(&a.uri,|_|ready(Ok(a.clone())),|_,_|{panic!("no key request expected");#[allow(unreachable_code)] ready(Ok(AudioKey([0;16])))},capacity_ok).await;
             assert_eq!(result.err().unwrap().phase,"track_unavailable");
         }
         let mut a=item(1,&[]);a.alternatives=Some(Tracks(vec![uri(2)]));
-        let result=prepare_audio(&a.uri,|_|ready(Ok(a.clone())),|_,_|ready(Ok(AudioKey([0;16])))).await;
+        let result=prepare_audio(&a.uri,|_|ready(Ok(a.clone())),|_,_|ready(Ok(AudioKey([0;16]))),capacity_ok).await;
         assert_eq!(result.err().unwrap().phase,"metadata");
         let wrong=item(2,&[]);
-        let result=prepare_audio(&a.uri,|_|ready(Ok(wrong.clone())),|_,_|ready(Ok(AudioKey([0;16])))).await;
+        let result=prepare_audio(&a.uri,|_|ready(Ok(wrong.clone())),|_,_|ready(Ok(AudioKey([0;16]))),capacity_ok).await;
         assert_eq!(result.err().unwrap().phase,"metadata");
     }
     #[tokio::test]
@@ -973,7 +1001,7 @@ mod unplayable_tests {
         for error in [AudioKeyError::Timeout,AudioKeyError::Channel,AudioKeyError::Packet(14)] {
             let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,2)]);
             let mut error=Some(error);let calls=RefCell::new(0);
-            let result=prepare_audio(&a.uri,|_|ready(Ok(a.clone())),|_,_| { *calls.borrow_mut()+=1;ready(Err(error.take().unwrap().into())) }).await;
+            let result=prepare_audio(&a.uri,|_|ready(Ok(a.clone())),|_,_| { *calls.borrow_mut()+=1;ready(Err(error.take().unwrap().into())) },capacity_ok).await;
             assert_eq!(result.err().unwrap().phase,"audio_key");assert_eq!(*calls.borrow(),1);
         }
     }
@@ -984,6 +1012,73 @@ mod unplayable_tests {
     #[test]
     fn same_file_id_is_not_retried_as_another_bitrate() {
         let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,1),(AudioFileFormat::OGG_VORBIS_320,2)]);
-        assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_160,FileId([1;20])),(AudioFileFormat::OGG_VORBIS_320,FileId([2;20]))]);
+        assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_320,FileId([2;20])),(AudioFileFormat::OGG_VORBIS_160,FileId([1;20]))]);
+    }
+
+    #[tokio::test]
+    async fn highest_quality_is_requested_first_with_lower_quality_on_key_refusal() {
+        for refuse_high in [false, true] {
+            let original = item(1, &[(AudioFileFormat::OGG_VORBIS_96, 1),
+                (AudioFileFormat::OGG_VORBIS_160, 2), (AudioFileFormat::OGG_VORBIS_320, 3)]);
+            assert_eq!(select_file(&original), Some(FileId([3; 20])));
+            let calls = RefCell::new(vec![]);
+            let p = prepare_audio(&original.uri, |_| ready(Ok(original.clone())), |_, file| {
+                calls.borrow_mut().push(file);
+                ready(if refuse_high && file == FileId([3; 20]) {
+                    Err(AudioKeyError::Refused(1).into())
+                } else { Ok(AudioKey([7; 16])) })
+            },capacity_ok).await.ok().unwrap();
+            assert_eq!(p.file, FileId([if refuse_high { 2 } else { 3 }; 20]));
+            assert_eq!(calls.borrow().len(), if refuse_high { 2 } else { 1 });
+            assert_eq!(select_file(&p.item), Some(p.file));
+        }
+    }
+
+    #[tokio::test]
+    async fn oversized_high_quality_falls_back_before_pinning_file_and_key() {
+        let original = item(1, &[(AudioFileFormat::OGG_VORBIS_320,3),
+            (AudioFileFormat::OGG_VORBIS_160,2),(AudioFileFormat::OGG_VORBIS_96,1)]);
+        let probes = RefCell::new(vec![]);
+        let prepared = prepare_audio(&original.uri, |_| ready(Ok(original.clone())),
+            |_,file| ready(Ok(AudioKey([file.0[0];16]))), |file| {
+                probes.borrow_mut().push(file);
+                // Simulate validated sizes: 40 MiB at 320, 20 MiB at 160.
+                let bytes = if file.0[0] == 3 { 40 } else { 20 } * 1024 * 1024;
+                ready(Ok(bytes <= 32 * 1024 * 1024))
+            }).await.ok().unwrap();
+        assert_eq!(*probes.borrow(), vec![FileId([3;20]),FileId([2;20])]);
+        assert_eq!(prepared.file,FileId([2;20]));
+        assert_eq!(prepared.format,AudioFileFormat::OGG_VORBIS_160);
+        assert_eq!(prepared.key.0,[2;16]);
+        assert_eq!(select_file(&prepared.item),Some(prepared.file));
+        assert_eq!(prepared.item.files.len(),1);
+    }
+
+    #[tokio::test]
+    async fn all_qualities_oversized_is_a_device_failure_not_an_unplayable_queue_skip() {
+        let original = item(1, &[(AudioFileFormat::OGG_VORBIS_320,3),
+            (AudioFileFormat::OGG_VORBIS_160,2),(AudioFileFormat::OGG_VORBIS_96,1)]);
+        let probes = RefCell::new(0);
+        let result = prepare_audio(&original.uri, |_| ready(Ok(original.clone())),
+            |_,_| ready(Ok(AudioKey([7;16]))), |_| {
+                *probes.borrow_mut() += 1; ready(Ok(false))
+            }).await;
+        assert_eq!(result.err().unwrap().phase,"scratch");
+        assert_eq!(*probes.borrow(),3);
+    }
+
+    #[tokio::test]
+    async fn failed_size_or_filesystem_probe_never_causes_quality_fallback() {
+        let original = item(1, &[(AudioFileFormat::OGG_VORBIS_320,3),(AudioFileFormat::OGG_VORBIS_160,2)]);
+        for error in [librespot_core::Error::data_loss("bad range"),
+            librespot_core::Error::deadline_exceeded("headers stalled"),
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()] {
+            let keys = RefCell::new(0); let mut error = Some(error);
+            let result = prepare_audio(&original.uri, |_| ready(Ok(original.clone())),
+                |_,_| { *keys.borrow_mut() += 1; ready(Ok(AudioKey([7;16]))) },
+                |_| ready(Err(error.take().unwrap()))).await;
+            assert_eq!(result.err().unwrap().phase,"scratch_probe");
+            assert_eq!(*keys.borrow(),1);
+        }
     }
 }

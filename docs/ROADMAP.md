@@ -5,14 +5,27 @@ done after it was seen working on a real DISC (screenshots/taps over SSH, or a p
 
 ## Where we are
 
-Working on a real DISC today (UI build-7, native `6102d875`, helper `1803d1aa`, all run from RAM, not yet in firmware):
+Verified on the real DISC through native `497f25ed`, helper `92b337d8` and the current circular UI
+(`db24c538`; app updates during this boot, no new firmware flashed):
 sign-in once with a phone (spotify.com/pair), saved login across service restarts, Liked Songs, Albums, Playlists,
 Search, artwork, Play/Pause/Next/Previous, automatic progression, audible output on 3.5 mm, hand-off to and from the
-local player.
+local player. Now Playing, round Search keyboard, scrolling lists, album/playlist headers,
+like/shuffle/repeat, and skipping unavailable queue items have device evidence in
+[DEVICE-LOG.md](DEVICE-LOG.md). Acoustic confirmation belongs to the specific builds listed there.
 
-Not yet shippable: the build only exists as hand-deployed RAM binaries; the firmware image does not contain the
-fixed startup; the installer bundles FiiO firmware (not redistributable) and only runs on one Mac; and the UI has
-rough edges listed below.
+Current priority: [intermittent playback stutter and 320 kbps quality](https://github.com/ParthJadhav/disc-spotify/issues/33).
+The candidate `3c8ecbeb` accepts 320 kbps and passes Pause/Resume/natural progression,
+but a post-resume trace still has packet gaps up to 154 ms with high I/O wait.
+The shipping flash spool performs blocking writes on the single-thread async
+runtime. Write isolation, bounded pacing recovery and size-aware 320 → 160 → 96
+selection now pass host tests and produce MIPS candidate `afb90c54`; the next
+step is a controlled device comparison when Debug SSH is restored. Search
+categories/artist navigation and device-session Recent are in draft PR #34;
+keep that work separate from audio comparisons.
+
+Not yet shippable: reproducible-build scripts, firmware layering, portable installer work and signed updates
+now exist in the repository, but release installation/cold boot, recovery/update hardware acceptance,
+storage headroom, licensing and remaining player/UI gaps still need closure. Host tests do not close these gates.
 
 ## Milestone 1: a UI people enjoy (beta on our own device)
 
@@ -42,6 +55,7 @@ rough edges listed below.
 | N-8 | Robustness: Wi-Fi drop/reconnect, token refresh, sleep/wake, helper restart. |
 | N-9 | Recently played / Home shelf. |
 | N-10 | Bluetooth headphone output (stock A2DP) while Spotify plays. Investigate. |
+| N-13 | Intermittent stutter and high-quality streaming. Bounded pacing recovery and 320 kbps preference under device test; retain listening acceptance. [Research and measurements](research/audio-stability-quality.md). |
 
 ## Milestone 3: firmware anyone can install
 

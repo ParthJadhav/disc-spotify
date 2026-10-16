@@ -35,6 +35,41 @@ enum ReceivedData {
 const ONE_SECOND: Duration = Duration::from_secs(1);
 const DOWNLOAD_STATUS_POISON_MSG: &str = "audio download status mutex should not be poisoned";
 
+async fn write_file_data<W>(
+    mut output: W,
+    data: PartialFileData,
+    shared: &AudioFileShared,
+) -> Result<(W, bool), Error>
+where
+    W: Seek + Write + Send + 'static,
+{
+    shared.cancellation.check()?;
+    let received_range = Range::new(data.offset, data.data.len());
+    let cancel = shared.cancellation.clone();
+    // The fetch loop awaits one write before accepting another queued chunk.
+    // Do not race this await against cancellation: a filesystem call already
+    // running cannot be interrupted. Ordinary Runtime Drop also waits for its
+    // blocking pool, including a write whose fetch future is dropped at shutdown.
+    let output = tokio::task::spawn_blocking(move || -> std::io::Result<W> {
+        cancel.check_io()?;
+        output.seek(SeekFrom::Start(data.offset as u64))?;
+        output.write_all(data.data.as_ref())?;
+        Ok(output)
+    })
+    .await
+    .map_err(|_| Error::internal("audio spool write worker failed"))??;
+
+    let mut status = shared
+        .download_status
+        .lock()
+        .expect(DOWNLOAD_STATUS_POISON_MSG);
+    shared.cancellation.check()?;
+    status.downloaded.add_range(&received_range);
+    shared.cond.notify_all();
+    let full = status.downloaded.contained_length_from_value(0) >= shared.file_size;
+    Ok((output, full))
+}
+
 async fn receive_data(
     shared: Arc<AudioFileShared>,
     file_data_tx: mpsc::Sender<ReceivedData>,
@@ -318,7 +353,7 @@ impl AudioFileFetch {
         Ok(())
     }
 
-    fn handle_file_data(&mut self, data: ReceivedData) -> Result<ControlFlow, Error> {
+    async fn handle_file_data(&mut self, data: ReceivedData) -> Result<ControlFlow, Error> {
         self.shared.cancellation.check()?;
         match data {
             ReceivedData::Throughput(mut throughput) => {
@@ -400,28 +435,9 @@ impl AudioFileFetch {
                 self.shared.set_ping_time(ping_time);
             }
             ReceivedData::Data(data) => {
-                match self.output.as_mut() {
-                    Some(output) => {
-                        output.seek(SeekFrom::Start(data.offset as u64))?;
-                        output.write_all(data.data.as_ref())?;
-                    }
-                    None => return Err(AudioFileError::Output.into()),
-                }
-
-                let received_range = Range::new(data.offset, data.data.len());
-
-                let full = {
-                    let mut download_status = self
-                        .shared
-                        .download_status
-                        .lock()
-                        .expect(DOWNLOAD_STATUS_POISON_MSG);
-                    download_status.downloaded.add_range(&received_range);
-                    self.shared.cond.notify_all();
-
-                    download_status.downloaded.contained_length_from_value(0)
-                        >= self.shared.file_size
-                };
+                let output = self.output.take().ok_or(AudioFileError::Output)?;
+                let (output, full) = write_file_data(output, data, &self.shared).await?;
+                self.output = Some(output);
 
                 if full {
                     self.finish()?;
@@ -525,7 +541,7 @@ pub(super) async fn audio_file_fetch(
             data = file_data_rx.recv() => {
                 match data {
                     Some(data) => {
-                        if fetch.handle_file_data(data)? == ControlFlow::Break {
+                        if fetch.handle_file_data(data).await? == ControlFlow::Break {
                             break;
                         }
                     }
@@ -566,4 +582,154 @@ pub(super) async fn audio_file_fetch(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod blocking_write_tests {
+    use super::*;
+    use super::super::{AudioFileDownloadStatus, LoadCancellation};
+    use std::{
+        io::{self, Cursor},
+        sync::{Condvar, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering}, mpsc as blocking_mpsc},
+    };
+    use tokio::sync::Semaphore;
+
+    struct StalledWriter {
+        bytes: Cursor<Vec<u8>>,
+        entered: Option<oneshot::Sender<()>>,
+        release: blocking_mpsc::Receiver<()>,
+        fail: bool,
+        dropped: Arc<AtomicBool>,
+    }
+    impl Seek for StalledWriter {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.bytes.seek(position)
+        }
+    }
+    impl Write for StalledWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if let Some(entered) = self.entered.take() {
+                let _ = entered.send(());
+                self.release.recv_timeout(Duration::from_secs(5))
+                    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?;
+            }
+            if self.fail { return Err(io::Error::from(io::ErrorKind::WriteZero)); }
+            self.bytes.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+    impl Drop for StalledWriter {
+        fn drop(&mut self) { self.dropped.store(true, Ordering::Release); }
+    }
+    struct Gate {
+        entered: oneshot::Receiver<()>,
+        release: blocking_mpsc::Sender<()>,
+        dropped: Arc<AtomicBool>,
+    }
+    fn writer(fail: bool) -> (StalledWriter, Gate) {
+        let (entered_tx, entered) = oneshot::channel();
+        let (release, release_rx) = blocking_mpsc::channel();
+        let dropped = Arc::new(AtomicBool::new(false));
+        (StalledWriter { bytes: Cursor::new(vec![0; 8]), entered: Some(entered_tx),
+            release: release_rx, fail, dropped: dropped.clone() },
+            Gate { entered, release, dropped })
+    }
+    fn shared() -> Arc<AudioFileShared> {
+        let shared = Arc::new(AudioFileShared {
+            cancellation: LoadCancellation::new(),
+            cdn_url: "SYNTHETIC-NO-NETWORK".into(),
+            file_size: 8,
+            bytes_per_second: 8,
+            cond: Condvar::new(),
+            download_status: Mutex::new(AudioFileDownloadStatus {
+                requested: RangeSet::new(), downloaded: RangeSet::new(),
+            }),
+            download_streaming: AtomicBool::new(false),
+            download_slots: Semaphore::new(1),
+            ping_time_ms: AtomicUsize::new(0),
+            read_position: AtomicUsize::new(0),
+            throughput: AtomicUsize::new(0),
+        });
+        shared.cancellation.register(&shared);
+        shared
+    }
+    fn chunk() -> PartialFileData {
+        PartialFileData { offset: 0, data: Bytes::from_static(b"abcdefgh") }
+    }
+    fn visible(shared: &AudioFileShared) -> bool {
+        shared.download_status.lock().unwrap().downloaded.contains(0)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn stalled_write_yields_runtime_and_publishes_only_after_success() {
+        let shared = shared();
+        let (writer, gate) = writer(false);
+        let writing = shared.clone();
+        let task = tokio::spawn(async move { write_file_data(writer, chunk(), &writing).await });
+        tokio::time::timeout(Duration::from_secs(2), gate.entered).await.unwrap().unwrap();
+        let progressed = tokio::spawn(async { 7 }).await.unwrap();
+        let completed_early = task.is_finished();
+        let visible_early = visible(&shared);
+        gate.release.send(()).unwrap();
+        let (writer, full) = task.await.unwrap().unwrap();
+        assert_eq!(progressed, 7);
+        assert!(!completed_early && !visible_early);
+        assert!(full && visible(&shared));
+        assert_eq!(writer.bytes.get_ref(), b"abcdefgh");
+        drop(writer);
+        assert!(gate.dropped.load(Ordering::Acquire));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn cancellation_and_write_error_wait_for_worker_without_publication() {
+        for cancel in [true, false] {
+            let shared = shared();
+            let (writer, gate) = writer(!cancel);
+            let writing = shared.clone();
+            let task = tokio::spawn(async move { write_file_data(writer, chunk(), &writing).await });
+            tokio::time::timeout(Duration::from_secs(2), gate.entered).await.unwrap().unwrap();
+            if cancel { shared.cancellation.cancel(); }
+            tokio::task::yield_now().await;
+            let completed_early = task.is_finished();
+            let visible_early = visible(&shared);
+            gate.release.send(()).unwrap();
+            let error = task.await.unwrap().err().expect("write must fail or cancel");
+            assert!(!completed_early && !visible_early && !visible(&shared));
+            assert!(gate.dropped.load(Ordering::Acquire));
+            if cancel {
+                assert!(matches!(error.error.downcast_ref::<AudioFileError>(), Some(AudioFileError::Cancelled)));
+            } else {
+                assert_eq!(error.error.downcast_ref::<io::Error>().unwrap().kind(), io::ErrorKind::WriteZero);
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_runtime_drop_waits_for_its_stalled_blocking_writer() {
+        let shared = shared();
+        let writing = shared.clone();
+        let (writer, gate) = writer(false);
+        let (dropping_tx, dropping_rx) = blocking_mpsc::channel();
+        let (stopped_tx, stopped_rx) = blocking_mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async move {
+                // Match Session::spawn: the fetch task's handle is not retained.
+                tokio::spawn(async move { write_file_data(writer, chunk(), &writing).await });
+                gate.entered.await.unwrap();
+            });
+            dropping_tx.send(()).unwrap();
+            drop(runtime);
+            stopped_tx.send(()).unwrap();
+        });
+        dropping_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        // The gate, not elapsed write time, controls the outstanding syscall model.
+        let stopped_early = stopped_rx.recv_timeout(Duration::from_millis(50)).is_ok();
+        gate.release.send(()).unwrap();
+        owner.join().unwrap();
+        assert!(!stopped_early);
+        stopped_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(gate.dropped.load(Ordering::Acquire));
+        assert!(!visible(&shared));
+    }
 }

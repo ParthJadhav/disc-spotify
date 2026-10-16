@@ -56,6 +56,17 @@ Feature flags are enabled only by the exact value `1`:
 - `DISC_PLAYBACK_DIAGNOSTIC`: fixed-field playback/helper diagnostic observations.
 - `DISC_LIBRARY_PROBE`: opt-in diagnostic library probe command.
 
+Playback prefers Spotify's 320 kbps Ogg Vorbis asset. If Spotify refuses that
+asset's audio key, or its validated size exceeds the configured per-file scratch
+limit, preparation tries 160 then 96 kbps and pins the accepted file/key.
+Network, malformed-response and filesystem errors do not silently reduce quality.
+Aggregate reservations and free space are checked when allocating the spool;
+they are not tested prematurely against a previous track awaiting retirement.
+The helper transports
+44.1 kHz, 16-bit stereo PCM in ALAC framing. This is not lossless Spotify or a
+high-resolution output claim. See [audio stability and quality](../docs/research/audio-stability-quality.md)
+for measurements and remaining listening qualification.
+
 `offline-native-catalog-test` is a Cargo feature used only for synthetic in-memory
 HTTP fixtures; shipping builds omit it. Normal service use requires Wi-Fi and a
 Spotify Premium account. Build/test commands require neither an account nor a device.

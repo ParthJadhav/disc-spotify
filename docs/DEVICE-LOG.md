@@ -5,6 +5,15 @@ Short record of what was checked on a real DISC, newest first. Screenshots stay 
 
 ## 2026-10-16
 
+Native `3c8ecbeb` audio-quality candidate (RAM app update, helper `92b337d8`, UI
+`db24c538` unchanged): saved sign-in and accepted 320 kbps asset confirmed.
+Pause/Resume and natural progression worked at the protocol/PCM level. A first
+44 s RTP sample had one 34.99 ms gap; after Pause/Resume a second had 26 gaps
+over 30 ms, four over 100 ms, maximum 154.37 ms, with elevated I/O wait. No
+UDP/capture drops or process-memory growth explained it. **N-13 remains open;
+stutter is not fixed or listening-verified.** See
+[measurements and next experiment](research/audio-stability-quality.md).
+
 | What | Build | Result |
 |---|---|---|
 | Repo-built player + helper replace the research binaries (RAM, `tools/device/run-native.sh repo-1`) | native `eeb0f5bd`, helper `648217af` (main `215769f`) | PASS. Saved sign-in restored without pairing; Liked list with artwork; Select → Playing gen 2, PCM 454,656 samples in ~5.1 s (real time); helper start phase 6 (includes the receiver-volume ACK); stock PCM RUNNING. Pause froze PCM at 2,703,488; Resume advanced; Next → gen 3 Playing. Audibility not listened to (user away). |
