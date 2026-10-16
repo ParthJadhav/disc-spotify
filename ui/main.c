@@ -29,6 +29,7 @@
 #include "screens.h"
 #include "spotify.h"
 #include "spotify_catalog.h"
+#include "spotify_keyboard.h"
 #include "local_handoff.h"
 #include "local_handoff.c"   /* joins this translation unit: the pinned Makefile is not edited */
 #include "modes.h"
@@ -3068,8 +3069,8 @@ int main(int argc, char **argv){
         if(g_touch){
             lv_indev_state_t ts = lv_indev_get_state(g_touch);
             lv_point_t p; lv_indev_get_point(g_touch, &p);
-            if(kbinput_active()){
-                /* the modal keyboard owns all touch - don't run nav gestures */
+            if(kbinput_active() || spotify_keyboard_active()){
+                /* a modal keyboard (stock or Spotify search) owns all touch - don't run nav gestures */
             } else if(ts==LV_INDEV_STATE_PRESSED && prev_ts==LV_INDEV_STATE_RELEASED){
                 /* press edge: start of a potential swipe */
                 last_activity = lv_tick_get();
@@ -3281,7 +3282,7 @@ int main(int argc, char **argv){
                 if(screen_current() == SCR_SAVER) screen_back();
             }
         }
-        if(kbinput_active()) last_activity = lv_tick_get();
+        if(kbinput_active() || spotify_keyboard_active()) last_activity = lv_tick_get();
         power_tick(last_activity, playing);   /* AFTER all input is consumed (a pending touch must win the race): SD-safe shutdown, diskOS idle power-off, temperature notice */
         int in_saver = (screen_current()==SCR_SAVER);
         /* a manual Sleep request ends the moment the panel is woken (we leave SCR_SAVER) */

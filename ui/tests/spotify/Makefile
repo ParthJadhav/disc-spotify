@@ -17,7 +17,7 @@ LVGL_OBJS := $(patsubst $(UI)/%.c,$(OUT)/obj/%.o,$(LVGL_SRCS))
 run: $(OUT)/geometry_test
 	cd $(OUT) && ./geometry_test
 
-$(OUT)/geometry_test: $(HERE)/geometry_test.c $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS)
+$(OUT)/geometry_test: $(HERE)/geometry_test.c $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/spotify_keyboard.c $(OVL)/spotify_keyboard.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS)
 	@$(CC) $(CFLAGS) -o $@ $(HERE)/geometry_test.c $(LVGL_OBJS) -lm
 
 $(OUT)/obj/%.o: $(UI)/%.c $(HERE)/lv_conf.h
@@ -85,7 +85,7 @@ $(OUT)/artdec-base: $(UP)/diskos_artdec.c
 theme: $(OUT)/theme_pass_test
 	cd $(OUT) && ./theme_pass_test
 
-$(OUT)/theme_pass_test: $(HERE)/theme_pass_test.c $(OVL)/spotify_catalog.c $(OVL)/spotify_art.h $(OVL)/catalog_ipc.h $(UI)/theme_kit.c $(LVGL_OBJS)
+$(OUT)/theme_pass_test: $(HERE)/theme_pass_test.c $(OVL)/spotify_catalog.c $(OVL)/spotify_keyboard.c $(OVL)/spotify_keyboard.h $(OVL)/spotify_art.h $(OVL)/catalog_ipc.h $(UI)/theme_kit.c $(LVGL_OBJS)
 	@$(CC) $(CFLAGS) -o $@ $(HERE)/theme_pass_test.c $(UI)/theme_kit.c $(LVGL_OBJS) -lm
 # Static: every local/output/source entry point gates on Spotify ownership before its first stock side effect.
 gates:
