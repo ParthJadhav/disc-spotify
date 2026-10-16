@@ -1,0 +1,377 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Spotify screen part: commands: requests, replies, gestures, navigation.
+ * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
+/* ---------------- commands ---------------- */
+static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index) {
+    /* hidden: the status loop and playback controls (Home, Quick Settings, local hand-off) only */
+    if(!visible&&command!=CAT_STATUS&&command!=CAT_INFO&&command!=CAT_PAUSE&&command!=CAT_RESUME&&command!=CAT_STOP
+       &&command!=CAT_QUEUE_STATUS&&command!=CAT_QUEUE_NEXT&&command!=CAT_QUEUE_PREVIOUS) return;
+    if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())) cat_cancel(&client); else return; }
+    if(command==CAT_STATUS&&!client.native_pinned) command=CAT_INFO;
+    uint64_t now=sp_now_ms();
+    int started=(command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP)?
+        cat_begin_playback(&client,socket_path(),command,client.native_instance,generation,now):
+        (command==CAT_AUTHORIZE||command==CAT_CANCEL_AUTH||command==CAT_PAIRING)?
+        cat_begin_authorization(&client,socket_path(),command,client.native_instance,command==CAT_AUTHORIZE?0:client.state.authorization.id,now):
+        library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
+        (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
+        cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
+        cat_begin(&client,socket_path(),command,text,offset,generation,index,now);
+    if(started) {
+        ownership_step(-1,now);release_cancel("Spotify isn't responding. Try again");   /* no exchange happened: ambiguous */
+        valid=false;control_wait=CAT_STATUS;clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
+        if(command==CAT_LOGOUT) logout_pending=false;
+        if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
+        if(!poll_command(command)) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":"Spotify unavailable. Try again");
+    } else lv_timer_set_period(timer,20);
+    render();
+}
+/* one next/previous, fenced by instance and the current playback generation; settled by native's own views */
+static bool queue_send(cat_command command) {
+    const cat_playback *p=&client.state.playback;
+    queue_wait=command;queue_wait_generation=p->generation;queue_wait_deadline=sp_now_ms()+15000;
+    begin(command,NULL,0,queue_wait_generation,0);
+    if(!(cat_busy(&client)&&client.command==command)) { queue_wait=CAT_STATUS;render();return false; }
+    return true;
+}
+/* settled: native moved to another generation, or shows nothing pending for the one we left, or failed */
+static void queue_settle(uint64_t now) {
+    if(queue_wait==CAT_STATUS||(cat_busy(&client)&&client.command==queue_wait)) return;
+    const cat_queue *q=queue_view();const cat_playback *p=&client.state.playback;
+    if(!valid||playback_failed()||now>=queue_wait_deadline) { queue_wait=CAT_STATUS;return; }
+    if(!q||q->pending) return;
+    /* moved on, or native answered the step authoritatively for the same generation: an error or no queue left */
+    if((p->generation!=queue_wait_generation&&q->generation==p->generation)||q->error[0]||!strcmp(q->kind,"none")) queue_wait=CAT_STATUS;
+}
+/* The row this UI last selected, so a failed track can be retried from Now Playing with one tap. Only while that
+ * exact window is still the current page (same root, catalog generation, offset, instance and track URI): a retry is
+ * the same explicit row Select a list tap would send, never a replay of anything else. */
+static struct { bool set; list_root root; uint64_t generation; uint32_t offset; unsigned index; char uri[37], instance[33]; } last_pick;
+static int retry_index(void) {
+    const cat_state *s=&client.state;
+    /* now_known: the failing playback is the one this pick started, not a later queue item */
+    if(!now_known||!last_pick.set||last_pick.root!=root_kind||last_pick.generation!=s->generation||last_pick.offset!=s->offset
+       ||last_pick.index>=s->count||strcmp(last_pick.uri,s->tracks[last_pick.index].uri)||strcmp(last_pick.instance,client.native_instance)) return -1;
+    return can_select()?(int)last_pick.index:-1;
+}
+static void retry_playing(lv_event_t *event) {
+    if(!clicked(event)) return;
+    int index=retry_index();
+    if(index<0) { spotify_catalog_back();return; }
+    select_row((unsigned)index);
+}
+static void start_select(unsigned index) {
+    const cat_track *track=&client.state.tracks[index];
+    last_pick.set=true;last_pick.root=root_kind;last_pick.generation=client.state.generation;last_pick.offset=client.state.offset;last_pick.index=index;
+    snprintf(last_pick.uri,sizeof last_pick.uri,"%s",track->uri);snprintf(last_pick.instance,sizeof last_pick.instance,"%s",client.native_instance);
+    release_cancel("Local play canceled");
+    forget_now();
+    snprintf(now_track,sizeof now_track,"%s",track->title[0]?track->title:"Untitled");
+    snprintf(now_by,sizeof now_by,"%s",track->artist);
+    snprintf(now_instance,sizeof now_instance,"%s",client.native_instance);
+    now_from=root_kind==ROOT_SEARCH?"Search":root_kind==ROOT_ALBUMS?"Album":
+        root_kind==ROOT_PLAYLISTS?"Playlist":"Liked Songs";
+    now_before=client.state.playback.generation;now_known=true;
+    begin(CAT_SELECT,NULL,0,client.state.generation,index);
+    if(cat_busy(&client)&&client.command==CAT_SELECT) { playing_return=VIEW_LIST;view=VIEW_PLAYING;render(); }
+    else forget_now();
+}
+/* After a reply: continue a pending switch only on a settled Stop (sink off, nothing pending) with
+ * every fence intact; otherwise cancel. Returns true when the one Select should be sent now. */
+static bool switch_step(cat_command command,int result,bool stop_settled) {
+    if(!sw.active) return false;
+    if(command==CAT_STOP) {
+        if(result<0||!client.ok||!client.accepted) { cancel_switch("Couldn't switch tracks");return false; }
+        sw.acked=true;
+    } else if(result<0) { cancel_switch("Couldn't switch tracks");return false; }   /* no answer is never a go */
+    if(!switch_fenced()) { cancel_switch(playback_failed()?NULL:"Track list changed. Tap the song again");return false; }
+    if(!sw.acked) return false;
+    if(stop_settled) return true;
+    if(control_wait!=CAT_STOP) cancel_switch("Couldn't switch tracks");   /* the Stop ended some other way */
+    return false;
+}
+static void library_action(cat_command command,unsigned index);
+/* once per opened list and native instance, only when the screen shows nothing for it and nothing is pending */
+static void reload_once(void) {
+    if(!nothing_loaded||view!=VIEW_LIST||sheet!=SHEET_NONE||sw.active||!can_act()||client.state.error[0]||list_refusal[0]
+       ||(reloaded_serial==list_serial&&!strcmp(reloaded_instance,client.native_instance))) return;
+    if(root_kind==ROOT_SEARCH&&!query[0]) return;
+    reloaded_serial=list_serial;snprintf(reloaded_instance,sizeof reloaded_instance,"%s",client.native_instance);
+    if(root_kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
+    else if(root_kind==ROOT_SEARCH) begin(CAT_SEARCH,query,0,0,0);
+    else library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS,0);
+}
+static void tick(lv_timer_t *unused) {
+    (void)unused;uint64_t now=sp_now_ms();
+    if(art_job.active) { art_collect();if(!art_job.active) render(); }
+    if(rel.active&&now>=rel.deadline) { release_cancel("Couldn't stop Spotify. Try again");render(); }   /* e.g. a queue that never disarms */
+    if(control_wait!=CAT_STATUS&&now>=control_deadline) { control_wait=CAT_STATUS;valid=false;cancel_switch("Couldn't switch tracks");release_cancel("Couldn't stop Spotify. Try again");render(); }
+    local_pause_step(now);
+    if(shown_code[0]&&now>=code_deadline) { clear_code();render(); }
+    if(cat_busy(&client)) {
+        bool was_recovering=recovering();
+        cat_command command=client.command;int result=cat_step(&client,now);if(!result) return;
+        if(result<0) ownership_step(result,now);
+        if(command==CAT_INFO) {
+            if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel("Spotify restarted. Try again");
+            if(result>0&&strcmp(pinned_instance,client.native_instance)) {   /* a different native: no earlier failure applies */
+                memset(art_failed,0,sizeof art_failed);art_failed_next=0;
+                snprintf(pinned_instance,sizeof pinned_instance,"%s",client.native_instance);
+            }
+            if(result>0&&!client.queue_capable) queue_hold_latch=false;
+            valid=false;control_wait=queue_wait=CAT_STATUS;logout_pending=false;clear_page();clear_code();code_fetched=false;code_attempt=0;code_deadline=0;code_instance[0]=0;last_poll=now;
+            cancel_switch(NULL);render();
+            if(result>0) begin(CAT_STATUS,NULL,0,0,0);else lv_timer_set_period(timer,500);
+            return;
+        }
+        if(command==CAT_QUEUE_STATUS) {   /* a read-only side view: never the catalog state, ownership verdict or a toast */
+            if(result<0) valid=false;
+            /* a successful view joins the retained verdict (armed progression is Spotify's audio); a failed read never clears it */
+            else if(valid&&client.ok) { if(queue_view()) { queue_reads++;queue_hold_latch=queue_holds(); } ownership_step(result,now); }
+            release_step(command,result);   /* a lost queue read cancels a release (ambiguity holds); a disarmed view may settle it */
+            queue_settle(now);
+            lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();return;
+        }
+        if(command==CAT_PAIRING) {
+            bool matches=result>0&&client.ok&&client.pairing.valid&&awaiting_code()
+                &&client.pairing.authorization_id==client.state.authorization.id&&!strcmp(client.pairing.instance,client.native_instance);
+            if(matches&&client.request_started<=UINT64_MAX-client.pairing.remaining_ms) {
+                uint64_t candidate=client.request_started+client.pairing.remaining_ms;
+                if(!code_deadline||candidate<code_deadline) code_deadline=candidate;
+                if(now<code_deadline) {
+                    const char *code=client.pairing.user_code;size_t length=strlen(code),used=0;
+                    for(size_t i=0;i<length;i++) { if(i==16) shown_code[used++]='\n';shown_code[used++]=code[i]; }
+                    shown_code[used]=0;
+                    lv_obj_set_style_text_font(auth_code,length>12?user_face(14):user_face(20),0);
+                    lv_label_set_text_static(auth_code,shown_code);
+                } else clear_code();
+            } else clear_code();
+            cat_clear_pairing(&client);code_fetched=true;
+            if(result<0) valid=false;
+            last_poll=now;lv_timer_set_period(timer,100);render();return;
+        }
+        valid=result>0;
+        if(valid&&recovering()&&!was_recovering) { control_wait=CAT_STATUS;control_generation=control_deadline=0;clear_page();clear_code();code_fetched=false; }
+        if(!valid||!client.state.grant_present||client.state.busy||(client.state.error[0]&&!retained_window())) clear_page();
+        else page_visible=true;
+        bool control=command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP;
+        bool stop_settled=control_wait==CAT_STOP&&result>0&&client.ok&&!client.state.playback.failed&&control_confirmed()
+            &&!client.state.load_queued&&!client.state.busy;
+        /* A refusal clears the pending gesture. The authoritative response state
+         * is rendered below; a subsequent user tap uses its current generation. */
+        if(control_wait!=CAT_STATUS&&(result<0||!client.ok||client.state.playback.failed||control_confirmed())) control_wait=CAT_STATUS;
+        if(control&&result>0&&client.ok&&!client.accepted) control_wait=CAT_STATUS;
+        if(library_command(command)&&result>0) {
+            if(client.ok&&client.accepted) list_refusal[0]=0;
+            else snprintf(list_refusal,sizeof list_refusal,"%s",client.error[0]?client.error:"library_unavailable");
+        }
+        if(command==CAT_SELECT&&now_known) {
+            /* refused: nothing started, so nothing is playing under this name. Unconfirmed (no
+             * reply): keep the name only until status shows no load for it. */
+            if(result>0&&(!client.ok||!client.accepted)) { forget_now();if(view==VIEW_PLAYING) view=playing_return; }
+            else now_accepted=true;
+        }
+        if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
+        bool queue_command=command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS;
+        if(queue_command&&(result<0||!client.ok||!client.accepted)) queue_wait=CAT_STATUS;   /* refused or unanswered: nothing queued */
+        queue_settle(now);
+        update_now();
+        if(result>0) ownership_step(result,now);
+        release_step(command,result);
+        bool fire=switch_step(command,result,stop_settled);
+        if(!valid) { clear_code();code_fetched=false; }
+        else update_deadline(now);
+        if(valid&&!client.state.busy) logout_pending=false;
+        if(result<0&&command!=CAT_STATUS) ui_toast(command==CAT_SELECT?"Selection unconfirmed":"Request did not respond");
+        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(message(client.error));
+        last_poll=now;lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();
+        if(fire) {
+            unsigned index=sw.index;memset(&sw,0,sizeof sw);
+            if(can_select()) start_select(index); else ui_toast("Couldn't switch tracks");
+            return;
+        }
+        if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
+        else if(visible) reload_once();
+        /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native */
+        if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||control)) begin(CAT_QUEUE_STATUS,NULL,0,0,0);
+    } else if(now-last_poll>=(visible||rel.active?500u:1000u)) { last_poll=now;begin(CAT_STATUS,NULL,0,0,0); }
+    else if(shown_code[0]) render();
+}
+static void open_list(list_root kind) {
+    cancel_switch(NULL);list_serial++;
+    root_kind=kind;view=VIEW_LIST;pending_title[0]=0;list_refusal[0]=0;last_library=CAT_STATUS;peek=-1;
+    lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
+}
+static void library_action(cat_command command,unsigned index) {
+    const cat_state *s=&client.state;
+    pending_title[0]=0;
+    if(command==CAT_LIBRARY_OPEN&&index<s->library.entry_count) snprintf(pending_title,sizeof pending_title,"%s",s->library.entries[index].title);
+    last_library=command;last_library_index=index;
+    begin(command,NULL,0,s->generation,index);
+}
+static void on_query(const char *value) {
+    if(!value||!can_act()) return;
+    if(strlen(value)>96) { ui_toast("Use a shorter search"); return; }
+    keyboard_remember(value);
+    snprintf(query,sizeof query,"%s",value); lv_label_set_text(query_label,query);
+    clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    open_list(ROOT_SEARCH);
+    begin(CAT_SEARCH,query,0,0,0);
+}
+static bool clicked(lv_event_t *event) {
+    return lv_event_get_code(event)==LV_EVENT_CLICKED&&!lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED);
+}
+static void logout(lv_event_t *event) {
+    if(!clicked(event)||sheet!=SHEET_CONFIRM||!can_logout()) return;
+    sheet=SHEET_NONE;cancel_switch(NULL);art_forget();release_cancel("Signing out of Spotify");local_pause_cancel(NULL);
+    logout_pending=true;
+    clear_page();
+    begin(CAT_LOGOUT,NULL,0,0,0);
+}
+static void open_account(lv_event_t *event) {
+    if(!clicked(event)||!can_logout()) return;
+    sheet=SHEET_ACCOUNT;render();
+}
+static void ask_logout(lv_event_t *event) {
+    if(!clicked(event)||!can_logout()) return;
+    sheet=SHEET_CONFIRM;render();
+}
+static void close_sheet(lv_event_t *event) {
+    if(lv_event_get_code(event)!=LV_EVENT_CLICKED) return;
+    sheet=SHEET_NONE;render();
+}
+/* Home starts a new search (the recent ones show while the field is empty); the results' query row edits this one */
+static void edit(lv_event_t *event) {
+    if(clicked(event)&&visible&&can_act()) keyboard_open(lv_event_get_current_target(event)==query_row?query:"",on_query);
+}
+static void browse(lv_event_t *event) {
+    list_root kind=(list_root)(uintptr_t)lv_event_get_user_data(event);
+    if(!clicked(event)||!can_act()) return;
+    clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    open_list(kind);
+    if(kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
+    else library_action(kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS,0);
+}
+static void library_retry(void) {
+    const cat_state *s=&client.state;const cat_library *l=library();
+    cat_command root=root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS;
+    /* a changed library needs its root again; otherwise repeat what failed, if this window still allows it */
+    if(strcmp(s->error,"library_changed")&&family_ok()&&l->present) {
+        if(last_library==CAT_LIBRARY_OPEN&&containers()&&last_library_index<l->entry_count) { library_action(CAT_LIBRARY_OPEN,last_library_index);return; }
+        if(last_library==CAT_LIBRARY_NEXT&&s->has_more) { library_action(CAT_LIBRARY_NEXT,0);return; }
+        if(last_library==CAT_LIBRARY_PREVIOUS&&l->can_previous) { library_action(CAT_LIBRARY_PREVIOUS,0);return; }
+        if(last_library==CAT_LIBRARY_BACK&&l->can_back) { library_action(CAT_LIBRARY_BACK,0);return; }
+    }
+    library_action(root,0);
+}
+static void retry_list(lv_event_t *event) {
+    if(!clicked(event)||!can_act()) return;
+    cancel_switch(NULL);
+    if(library_root()) { clear_page();library_retry();return; }
+    clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    if(root_kind==ROOT_SEARCH&&query[0]) begin(CAT_SEARCH,query,0,0,0); else { root_kind=ROOT_LIKED;begin(CAT_SAVED_TRACKS,NULL,0,0,0); }
+}
+static void card_button(lv_event_t *event) {
+    if(!clicked(event)) return;
+    if(!strcmp(lv_label_get_text(state_button_label),"Continue")) {
+        if(can_page(true)) library_action(CAT_LIBRARY_NEXT,0);
+        return;
+    }
+    retry_list(event);
+}
+static void begin_switch(unsigned index) {
+    const cat_state *s=&client.state;
+    memset(&sw,0,sizeof sw);
+    sw.active=true;sw.index=index;sw.offset=s->offset;sw.root=root_kind;sw.catalog_generation=s->generation;
+    sw.playback_generation=s->playback.generation;
+    snprintf(sw.instance,sizeof sw.instance,"%s",client.native_instance);snprintf(sw.uri,sizeof sw.uri,"%s",s->tracks[index].uri);
+    control_wait=CAT_STOP;control_generation=s->playback.generation;control_deadline=sp_now_ms()+15000;
+    begin(CAT_STOP,NULL,0,control_generation,0);
+    if(!(cat_busy(&client)&&client.command==CAT_STOP)) { memset(&sw,0,sizeof sw);control_wait=CAT_STATUS; }
+    render();
+}
+static void row_tap(lv_event_t *event) {
+    unsigned index=(unsigned)(uintptr_t)lv_event_get_user_data(event);
+    if(lv_event_get_code(event)!=LV_EVENT_SHORT_CLICKED||index>=5) return;
+    bool current=gesture_current(&row_gestures[index]);
+    if(!current||lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED)) return;
+    if(containers()) { if(can_open(index)) library_action(CAT_LIBRARY_OPEN,index);return; }
+    if(index>=client.state.count) return;
+    if(can_select()) select_row(index);
+    else if(can_switch()) begin_switch(index);
+}
+/* hold a row to read its whole title: only that row scrolls, and the release does not select */
+static void row_peek(lv_event_t *event) {
+    if(lv_event_get_code(event)!=LV_EVENT_LONG_PRESSED) return;
+    peek=(int)(uintptr_t)lv_event_get_user_data(event);render();
+}
+static void page_turn(lv_event_t *event) {
+    bool forward=(bool)(uintptr_t)lv_event_get_user_data(event);
+    if(lv_event_get_code(event)!=LV_EVENT_CLICKED) return;
+    bool current=gesture_current(&page_gestures[forward?1:0]);
+    if(!current||!can_page(forward)||lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED)) return;
+    cancel_switch(NULL);
+    if(library_root()) { library_action(forward?CAT_LIBRARY_NEXT:CAT_LIBRARY_PREVIOUS,0);return; }
+    const cat_state *s=&client.state;
+    uint32_t offset=forward?s->offset+5:s->offset-5;
+    begin(s->query[0]?CAT_SEARCH:CAT_SAVED_TRACKS,s->query[0]?s->query:NULL,offset,s->generation,0);
+}
+static void authorize(lv_event_t *event) {
+    if(!clicked(event)||!can_enroll()) return;
+    clear_code();code_fetched=false;begin(CAT_AUTHORIZE,NULL,0,0,0);
+}
+static void cancel_authorization(lv_event_t *event) {
+    if(!clicked(event)||!can_cancel_auth()) return;
+    clear_code();code_fetched=true;begin(CAT_CANCEL_AUTH,NULL,0,0,0);
+}
+static void playback_control(lv_event_t *event) {
+    cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);
+    if(!clicked(event)||!can_control(command)) return;
+    cancel_switch(NULL);
+    control_wait=command;control_generation=client.state.playback.generation;control_deadline=sp_now_ms()+15000;
+    begin(command,NULL,0,control_generation,0);
+}
+static void queue_control(lv_event_t *event) {
+    cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);
+    if(!clicked(event)||!can_queue(command)) return;
+    cancel_switch(NULL);
+    queue_send(command);
+}
+static void card_toggle_cb(lv_event_t *event) {
+    if(!clicked(event)) return;
+    cat_command command=!strcmp(client.state.playback.phase,"paused")?CAT_RESUME:CAT_PAUSE;
+    if(!can_control(command)) return;
+    control_wait=command;control_generation=client.state.playback.generation;control_deadline=sp_now_ms()+15000;
+    begin(command,NULL,0,control_generation,0);
+}
+static void open_playing(lv_event_t *event) {
+    if(lv_event_get_code(event)!=LV_EVENT_CLICKED||!now_showable()||view==VIEW_PLAYING) return;
+    cancel_switch(NULL);
+    for(unsigned k=0;k<ART_FAILED;k++) if(art_failed[k].now) art_failed[k].used=false;   /* an explicit reopen may ask again */
+    playing_return=view;view=VIEW_PLAYING;render();
+}
+static void leave_playing(lv_event_t *event) {
+    if(lv_event_get_code(event)==LV_EVENT_CLICKED) spotify_catalog_back();
+}
+static void header_back(lv_event_t *event) {
+    if(lv_event_get_code(event)==LV_EVENT_CLICKED&&!spotify_catalog_back()) screen_back();
+}
+bool spotify_catalog_back(void) {
+    if(!panel) return false;
+    if(keyboard_close()) return true;   /* the keyboard first: closing it searches nothing */
+    if(sheet!=SHEET_NONE) { sheet=sheet==SHEET_CONFIRM&&!recovering()?SHEET_ACCOUNT:SHEET_NONE;render();return true; }
+    if(valid&&!client.state.grant_present) return false;   /* sign-in and recovery have no sub-views */
+    if(view==VIEW_PLAYING) { view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;render();return true; }
+    if(view==VIEW_LIST) {
+        cancel_switch(NULL);
+        const cat_library *l=library();
+        /* inside an album or playlist, Back restores the parent window (native: no network request) */
+        if(library_root()&&family_ok()&&l->present&&l->can_back&&can_act()&&page_current()) { library_action(CAT_LIBRARY_BACK,0);return true; }
+        view=VIEW_HOME;peek=-1;lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;
+    }
+    return false;
+}
+lv_obj_t *spotify_scroller(void) {
+    return list&&visible&&sheet==SHEET_NONE&&!spotify_keyboard_active()&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN)?list:NULL;
+}
+

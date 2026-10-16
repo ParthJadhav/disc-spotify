@@ -1,0 +1,189 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Spotify screen part: shared playback ownership: Home, Quick Settings, local hand-off.
+ * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
+/* ---------------- shared playback ownership (Home, Quick Settings, local hand-off) ----------------
+ * This screen's one catalog client is the only native owner: its status loop keeps running while the screen is
+ * hidden (slower), so Home can show and control what native actually plays. Nothing is claimed from an accepted
+ * command alone: "playing" is native's own phase with its sink running. While native cannot be reached the last
+ * verdict holds (no stock command may act on audio Spotify might still hold) until a VALID status from native
+ * positively shows it released. A missing, refused or failing socket proves nothing about the old Player/helper,
+ * so no amount of time releases it; a UI that starts fresh (no verdict yet) leaves local playback alone.
+ * A failed native playback is held too: its sink/load/control flags may be stale until native's own cleanup
+ * (an explicit Spotify retry) or a new idle Player shows the path free. */
+static bool owner_seen, home_spotify;
+/* local hand-off: one Stop for a retained local intent, completed only by a settled same-generation stop */
+static struct { bool active, acked; uint64_t serial, generation, deadline, ack_reads; char instance[33]; } rel;
+static uint64_t queue_reads;   /* successful queue views read so far: a release needs one read after its Stop ACK */
+static uint64_t rel_serials;
+/* Spotify Select while local music plays: one pause, then the Select once local playback is observed stopped */
+static struct { bool active; unsigned index; uint64_t catalog_generation, deadline; uint32_t offset; char instance[33], uri[37]; list_root root; } lp;
+static bool audio_held(void) {
+    const cat_state *s=&client.state;const cat_playback *p=&s->playback;
+    if(playback_failed()) return true;   /* failed / unjoined Player: uncertain until native shows it cleaned up */
+    /* output flags are the Player's, not the account's: a grant change is not retirement */
+    return s->load_queued||p->load_pending||p->control_pending||p->sink_running
+        ||!strcmp(p->phase,"loading")||!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused");
+}
+bool spotify_owns_audio(void) {
+    if(rel.active||sw.active||control_wait!=CAT_STATUS||queue_wait!=CAT_STATUS||(cat_busy(&client)&&client.command==CAT_SELECT)) return true;
+    return valid?audio_held()||queue_holds()||queue_hold_latch:owner_seen;
+}
+bool spotify_home_source(void) { return spotify_owns_audio()||home_spotify; }
+bool spotify_home_playing(void) {
+    const cat_playback *p=&client.state.playback;
+    return valid&&!strcmp(p->phase,"playing")&&p->sink_running;
+}
+void spotify_note_local_play(void) { if(!spotify_owns_audio()) home_spotify=false; }
+static void release_cancel(const char *why) {
+    if(!rel.active) return;
+    uint64_t serial=rel.serial;memset(&rel,0,sizeof rel);
+    ui_local_intent_cancel(serial,why);
+}
+static void local_pause_cancel(const char *why) { if(!lp.active) return;memset(&lp,0,sizeof lp);if(why) ui_toast(why); }
+/* after every reply: only a valid status changes the verdict; a failed exchange keeps the last one */
+static void ownership_step(int result,uint64_t now) {
+    (void)now;
+    if(result>0&&valid) owner_seen=audio_held()||queue_holds()||queue_hold_latch;
+    if(owner_seen) home_spotify=true;
+    if(result>0&&valid&&!client.state.grant_present&&!owner_seen) home_spotify=false;
+}
+static bool release_fenced(void) {
+    return valid&&client.native_pinned&&!strcmp(rel.instance,client.native_instance)&&client.state.grant_present&&!logout_pending;
+}
+/* the stop the intent waits for: acknowledged, same playback generation, stopped or idle, sink off, nothing
+ * pending or failed. The Stop ACK alone is never enough. */
+static bool release_settled(void) {
+    const cat_state *s=&client.state;const cat_playback *p=&s->playback;
+    return rel.acked&&p->generation==rel.generation&&(!strcmp(p->phase,"stopped")||!strcmp(p->phase,"idle"))
+        &&!p->sink_running&&!p->load_pending&&!p->control_pending&&!s->busy&&!s->load_queued&&!playback_failed()
+        /* a queue-capable native also shows, in a view read after the ACK, that nothing can start audio again */
+        &&(!client.queue_capable||(queue_reads>rel.ack_reads&&queue_view()&&!queue_holds()));
+}
+static void release_step(cat_command command,int result) {
+    if(!rel.active) return;
+    if(command==CAT_STOP) {
+        if(result<0||!client.ok||!client.accepted) { release_cancel("Couldn't stop Spotify. Try again");return; }
+        rel.acked=true;rel.ack_reads=queue_reads;
+    } else if(result<0) { release_cancel("Spotify didn't answer. Try again");return; }
+    if(!release_fenced()) { release_cancel("Spotify changed. Try again");return; }
+    if(playback_failed()) { release_cancel("Playback failed; retry Spotify");return; }
+    if(client.state.playback.generation!=rel.generation) { release_cancel("Spotify started something else. Try again");return; }
+    if(release_settled()) {
+        uint64_t serial=rel.serial;memset(&rel,0,sizeof rel);
+        owner_seen=false;home_spotify=false;
+        ui_local_intent_ready(serial);
+    }
+}
+uint64_t spotify_release_begin(void) {
+    if(rel.active) return rel.serial;
+    if(!valid||!client.native_pinned) { ui_toast("Spotify isn't responding. Try again");return 0; }
+    if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return 0; }   /* native Stop refuses a failed Player */
+    if(!can_control(CAT_STOP)) { ui_toast("Spotify is busy. Try again");return 0; }
+    cancel_switch(NULL);local_pause_cancel(NULL);
+    memset(&rel,0,sizeof rel);
+    rel.active=true;rel.serial=++rel_serials;rel.generation=client.state.playback.generation;rel.deadline=sp_now_ms()+15000;
+    snprintf(rel.instance,sizeof rel.instance,"%s",client.native_instance);
+    control_wait=CAT_STOP;control_generation=rel.generation;control_deadline=rel.deadline;
+    begin(CAT_STOP,NULL,0,control_generation,0);
+    if(!(cat_busy(&client)&&client.command==CAT_STOP)) { memset(&rel,0,sizeof rel);control_wait=CAT_STATUS;return 0; }
+    return rel.serial;
+}
+/* Home / Quick Settings play-pause while Spotify is the source; next/prev/seek have no Spotify meaning here */
+int spotify_transport(int which) {
+    if(!spotify_home_source()) return SPOTIFY_TRANSPORT_LOCAL;
+    if(which!=SPOTIFY_TOGGLE) {
+        cat_command command=which==SPOTIFY_NEXT?CAT_QUEUE_NEXT:CAT_QUEUE_PREVIOUS;
+        if(!queue_view()) { ui_toast("Not available for Spotify");return -1; }
+        if(rel.active) { ui_toast("Stopping Spotify...");return -1; }
+        if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return -1; }
+        if(!can_queue(command)) {
+            const cat_queue *q=queue_now();
+            ui_toast(!q?"Not available for Spotify":q->pending||queue_wait!=CAT_STATUS||control_wait!=CAT_STATUS?"Please wait"
+                :command==CAT_QUEUE_NEXT?"No next track":"No previous track");
+            return -1;
+        }
+        return queue_send(command)?1:-1;
+    }
+    if(!valid) { ui_toast(spotify_owns_audio()?"Spotify isn't responding":"Spotify unavailable");return -1; }
+    if(rel.active) { ui_toast("Stopping Spotify...");return -1; }
+    const cat_playback *p=&client.state.playback;
+    cat_command command=!strcmp(p->phase,"paused")?CAT_RESUME:CAT_PAUSE;
+    if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return -1; }
+    if(!spotify_owns_audio()) { ui_toast("Choose a song in Spotify");return -1; }
+    if(!can_control(command)) { ui_toast(control_wait!=CAT_STATUS||p->control_pending?"Please wait":"Spotify is starting");return -1; }
+    control_wait=command;control_generation=p->generation;control_deadline=sp_now_ms()+15000;
+    begin(command,NULL,0,control_generation,0);
+    if(!(cat_busy(&client)&&client.command==command)) { control_wait=CAT_STATUS;return -1; }
+    return 1;
+}
+/* What plays: native's queue current for this generation, else the row this UI selected (private RAM only) */
+static bool named(void) { return queue_now()||now_known; }
+static const char *named_title(void) { const cat_queue *q=queue_now();return q?(q->title[0]?q->title:"Untitled"):now_track; }
+static const char *named_artist(void) { const cat_queue *q=queue_now();return q?q->artist:now_by; }
+/* Home's card: the named track, else native's state words; never invented */
+static char pub_title[129], pub_artist[97];
+static bool pub_shown, pub_playing;
+static void publish_home(void) {
+    bool source=spotify_home_source();
+    if(!source) {
+        if(pub_shown) { pub_shown=false;pub_title[0]=pub_artist[0]=0;ui_stock_now_playing_resync(); }
+        return;
+    }
+    const char *title=named()?named_title():"Spotify";
+    const char *artist;
+    const char *state=playback_text();
+    bool plain=!strcmp(state,"Playing")||!strcmp(state,"Paused");
+    if(!valid) artist=spotify_owns_audio()?"Spotify isn't responding":"Spotify";
+    else if(rel.active) artist="Stopping Spotify...";
+    else artist=named()&&plain?named_artist():state;
+    bool playing=spotify_home_playing();
+    if(pub_shown&&playing==pub_playing&&!strcmp(title,pub_title)&&!strcmp(artist,pub_artist)) return;
+    bool first=!pub_shown;
+    pub_shown=true;pub_playing=playing;
+    snprintf(pub_title,sizeof pub_title,"%s",title);snprintf(pub_artist,sizeof pub_artist,"%s",artist);
+    home_set_now_playing(pub_title,pub_artist,sp(SP_GREEN),playing);
+    if(first) { home_set_art_src(NULL);home_set_backdrop(NULL); }
+    quicksettings_refresh(playing);
+}
+void spotify_open_now_playing(void) {
+    if(!panel) return;
+    sheet=SHEET_NONE;
+    /* showing the screen re-pins native (valid=false until the next STATUS), so even an open that is showable now
+     * keeps Now Playing through that first round trip */
+    if(now_showable()||!valid||!client.native_pinned||(client.queue_capable&&!queue_view())) { playing_return=VIEW_HOME;view=VIEW_PLAYING;open_grace=sp_now_ms()+4000; }
+    screen_show(SCR_SPOTIFY);
+    render();
+}
+/* Spotify Select while local music plays: pause it once (the stock toggle, as ui_route_bt does), then Select
+ * only after local playback is OBSERVED stopped, with the tap's fences intact. Never a mode change from here:
+ * native's helper takes the receiver itself at START when its connection is refused. */
+static bool local_pause_fenced(void) {
+    const cat_state *s=&client.state;
+    return valid&&visible&&client.native_pinned&&!strcmp(lp.instance,client.native_instance)&&s->generation==lp.catalog_generation
+        &&s->offset==lp.offset&&view==VIEW_LIST&&root_kind==lp.root&&sheet==SHEET_NONE&&family_ok()&&!containers()
+        &&lp.index<s->count&&!strcmp(s->tracks[lp.index].uri,lp.uri);
+}
+static void start_select(unsigned index);
+static void local_pause_step(uint64_t now) {
+    if(!lp.active) return;
+    if(!local_pause_fenced()) { local_pause_cancel("Track list changed. Tap the song again");return; }
+    if(ui_local_audio_playing()) {
+        if(now>=lp.deadline) local_pause_cancel("Couldn't pause local music");
+        return;
+    }
+    unsigned index=lp.index;memset(&lp,0,sizeof lp);
+    if(can_select()) start_select(index); else ui_toast("Couldn't start Spotify. Tap the song again");
+}
+static void select_row(unsigned index) {
+    if(!ui_spotify_source_ok()) { ui_toast("Return DISC to local playback first");return; }
+    if(!ui_local_audio_playing()) { start_select(index);return; }
+    if(lp.active) return;
+    if(ui_local_pause()<0) { ui_toast("Couldn't pause local music");return; }
+    const cat_state *s=&client.state;
+    memset(&lp,0,sizeof lp);
+    lp.active=true;lp.index=index;lp.catalog_generation=s->generation;lp.offset=s->offset;lp.root=root_kind;lp.deadline=sp_now_ms()+4000;
+    snprintf(lp.instance,sizeof lp.instance,"%s",client.native_instance);snprintf(lp.uri,sizeof lp.uri,"%s",s->tracks[index].uri);
+    ui_toast("Pausing local music...");
+    if(timer) lv_timer_set_period(timer,100);
+}
+

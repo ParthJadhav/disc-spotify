@@ -1,0 +1,293 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Spotify screen part: rendering: every view from the current client state.
+ * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
+/* ---------------- rendering ---------------- */
+static void set_range(char *out,size_t cap,const char *prefix,unsigned count) {
+    const cat_state *s=&client.state;
+    if(count) snprintf(out,cap,"%s%" PRIu64 "-%" PRIu64,prefix,(uint64_t)s->offset+1,(uint64_t)s->offset+count);
+    else if(cap) out[0]=0;
+}
+static const char *loading_text(void) {
+    cat_command c=catalog_request()?client.command:CAT_STATUS;
+    if(c==CAT_SEARCH||(c==CAT_STATUS&&root_kind==ROOT_SEARCH)) return "Searching...";
+    if(c==CAT_SAVED_TRACKS||(c==CAT_STATUS&&root_kind==ROOT_LIKED)) return "Loading liked songs...";
+    if(c==CAT_LIBRARY_OPEN||last_library==CAT_LIBRARY_OPEN) return root_kind==ROOT_ALBUMS?"Opening album...":"Opening playlist...";
+    if(c==CAT_LIBRARY_NEXT||last_library==CAT_LIBRARY_NEXT) return "Loading more...";
+    if(c==CAT_LIBRARY_BACK||last_library==CAT_LIBRARY_BACK) return "Going back...";
+    return root_kind==ROOT_ALBUMS?"Loading albums...":"Loading playlists...";
+}
+static bool list_loading(void) {
+    const cat_state *s=&client.state;
+    return catalog_request()||(s->busy&&(!strcmp(s->phase,"searching")||!strcmp(s->phase,"library_loading")));
+}
+typedef enum { CARD_NONE, CARD_RETRY, CARD_CONTINUE } card_action;
+/* "Nothing loaded yet": the open list has no window of its own (e.g. a fresh sign-in epoch after idle wake).
+ * The list asks native for its root once by itself, read-only: never a Select, control or replayed action. */
+static bool nothing_loaded;
+static uint64_t list_serial, reloaded_serial;
+static char reloaded_instance[33];
+/* The list's single answer when it has no rows to show: loading, error, empty, still scanning. */
+static bool list_card(const char **text,card_action *action) {
+    const cat_state *s=&client.state;const cat_library *l=library();*action=CARD_NONE;nothing_loaded=false;
+    if(!valid) { *text=cat_busy(&client)?"Connecting to Spotify...":"Spotify isn't responding.\nRetrying automatically";return true; }
+    if(list_loading()) { *text=loading_text();return true; }
+    if(s->busy&&!strcmp(s->phase,"signing_out")) { *text="Signing out...";return true; }
+    if(retained_window()) return false;                     /* rows stay, the error sits above them */
+    if(s->error[0]) {
+        *text=message(s->error);
+        if(strcmp(s->error,"playback_failed")&&strcmp(s->error,"library_limit")) *action=CARD_RETRY;
+        return true;
+    }
+    if(library_root()&&list_refusal[0]&&!family_ok()) { *text=message(list_refusal);*action=strcmp(list_refusal,"invalid_request")?CARD_RETRY:CARD_NONE;return true; }
+    if(!family_ok()) {
+        if(s->busy||s->load_queued) { *text="Please wait";return true; }
+        *text="Nothing loaded yet";*action=CARD_RETRY;nothing_loaded=true;return true;
+    }
+    unsigned rows_here=containers()?l->entry_count:s->count;
+    if(rows_here) return false;
+    if(l->present&&l->scanning) { *text="Still scanning your library";*action=CARD_CONTINUE;return true; }
+    if(l->present&&s->offset) { *text="End of list";return true; }   /* the end of this scan, not an empty library */
+    if(l->present) {
+        *text=!strcmp(l->view,"albums")?"No saved albums yet.\nAlbums you save in Spotify\nshow up here":
+              !strcmp(l->view,"playlists")?"No playlists yet":
+              !strcmp(l->view,"album")?"No playable songs\non this album":"This playlist is empty";
+        return true;
+    }
+    if(!strcmp(s->phase,"ready")) { *text=root_kind==ROOT_LIKED?"No liked songs yet":"No songs found.\nTry another search";return true; }
+    if(s->busy||s->load_queued) { *text="Please wait";return true; }
+    *text="Nothing loaded yet";*action=CARD_RETRY;nothing_loaded=true;return true;
+}
+static void render_rows(bool listing) {
+    const cat_state *s=&client.state;const cat_library *l=library();
+    bool box=containers();
+    unsigned count=listing?(box?l->entry_count:s->count):0;
+    bool selectable=can_select(), switchable=can_switch();
+    for(unsigned i=0;i<5;i++) {
+        bool present=i<count;
+        hidden(rows[i],!present);
+        art_show(row_images[i],row_glyphs[i],present?art_find_row(i):NULL);
+        if(!present) continue;
+        const char *title,*sub;
+        if(box) {
+            const cat_entry *e=&l->entries[i];
+            title=e->title[0]?e->title:(!strcmp(l->view,"albums")?"Untitled album":"Untitled playlist");
+            sub=e->artist[0]?e->artist:(!strcmp(l->view,"albums")?"Album":"Playlist");
+            enabled(rows[i],can_open(i));
+        } else {
+            title=s->tracks[i].title[0]?s->tracks[i].title:"Untitled";
+            sub=sw.active&&sw.index==i?"Starting...":s->tracks[i].artist;
+            enabled(rows[i],selectable||switchable);
+        }
+        label_text(titles[i],title);label_text(subtitles[i],sub);
+        label_text(row_glyphs[i],box?(!strcmp(l->view,"albums")?LV_SYMBOL_IMAGE:LV_SYMBOL_LIST):LV_SYMBOL_AUDIO);
+        hidden(chevrons[i],!box);
+        lv_obj_set_width(titles[i],box?COL_W-60-34:COL_W-60-12);lv_obj_set_width(subtitles[i],box?COL_W-60-34:COL_W-60-12);
+        long_mode(titles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+        long_mode(subtitles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+    }
+}
+static void render_list(bool in_list) {
+    const cat_state *s=&client.state;const cat_library *l=library();
+    if(valid&&page_visible&&(!rendered||rendered_generation!=s->generation)) {
+        memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);peek=-1;
+        lv_obj_scroll_to_y(list,0,LV_ANIM_OFF); rendered_generation=s->generation; rendered=true;
+    }
+    bool search=in_list&&root_kind==ROOT_SEARCH;
+    hidden(query_row,!search);enabled(query_row,can_act());
+    hidden(list_head,!in_list||search);
+    const char *card_text=NULL;card_action action=CARD_NONE;
+    bool card=in_list&&list_card(&card_text,&action);
+    hidden(state_card,!card);
+    if(card) {
+        label_text(state_label,card_text);
+        hidden(state_button,action==CARD_NONE);
+        label_text(state_button_label,action==CARD_CONTINUE?"Continue":"Try again");
+        enabled(state_button,action!=CARD_NONE&&can_act()&&(action!=CARD_CONTINUE||can_page(true)));
+    }
+    bool listing=in_list&&!card&&page_visible&&family_ok();
+    bool box=containers();
+    unsigned count=listing?(box?l->entry_count:s->count):0;
+    render_rows(listing);
+    /* a note under the title: a kept window's error, or why rows cannot be chosen right now */
+    const char *note=NULL;
+    if(listing&&retained_window()) note=!strcmp(s->error,"playback_failed")?"Couldn't play. Tap a song to try again":message(s->error);
+    else if(listing&&count&&!box&&!can_select()&&!can_switch()&&!sw.active) {
+        if(playback_failed()) note="Playback unavailable right now";
+        else if(s->playback.load_pending||s->load_queued||!strcmp(s->playback.phase,"loading")) note="Wait for the track to start";
+    }
+    hidden(note_label,!note);if(note) label_text(note_label,note);
+    hidden(retry_row,!(listing&&retained_window()&&strcmp(s->error,"library_limit")&&strcmp(s->error,"playback_failed")));
+    enabled(retry_row,can_act());
+    bool lib=library_root();
+    bool show_previous=lib?(in_list&&!list_loading()&&valid&&family_ok()&&l->present&&l->can_previous&&(listing||card)):(listing&&s->paging_qualified&&s->offset>=5);
+    hidden(previous,!show_previous);enabled(previous,can_page(false));
+    bool show_next=listing&&count&&(lib?s->has_more:(s->paging_qualified&&s->has_more));
+    hidden(next,!show_next);enabled(next,can_page(true));
+    hidden(footer_label,!(listing&&count&&!s->has_more));
+    if(listing&&count) label_text(footer_label,lib||s->paging_qualified?"End of list":"Showing the first 5");
+    char range[64]="";
+    if(search) { set_range(range,sizeof range,"",listing?count:0);label_text(range_label,range); }
+    else if(in_list) {
+        const char *title="Liked Songs",*prefix="Songs ";
+        bool context=l->present&&family_ok()&&!box;
+        if(root_kind==ROOT_ALBUMS) { title="Albums";prefix="Saved albums "; }
+        if(root_kind==ROOT_PLAYLISTS) { title="Playlists";prefix="Your playlists "; }
+        if(context) { title=l->title[0]?l->title:(!strcmp(l->view,"album")?"Album":"Playlist");prefix=!strcmp(l->view,"album")?"Album songs ":"Playlist songs "; }
+        if(lib&&list_loading()&&pending_title[0]) title=pending_title;   /* the album being opened, not the root still on file */
+        label_text(head_title,title);
+        long_mode(head_title,context||pending_title[0]?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+        set_range(range,sizeof range,prefix,listing?count:0);
+        if(!range[0]) snprintf(range,sizeof range,"%s",context?(!strcmp(l->view,"album")?"Album":"Playlist"):"");
+        label_text(head_sub,range);
+    }
+}
+static void render_home(bool home_view,bool showable) {
+    const cat_state *s=&client.state;
+    hidden(home,!home_view);
+    art_show(card_image,card_note,home_view&&showable?art_find_now():NULL);
+    if(!home_view) return;
+    bool action=can_act();
+    enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
+    enabled(home_account,can_logout());
+    hidden(home_card,!showable);hidden(home_idle,showable);
+    bool paused=!strcmp(s->playback.phase,"paused");
+    bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);
+    hidden(card_toggle,!toggle);
+    label_text(card_glyph,paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
+    enabled(card_toggle,paused?can_control(CAT_RESUME):can_control(CAT_PAUSE));
+    if(showable) {
+        bool active=playback_active(&s->playback)&&!playback_failed();
+        label_text(card_title,named()?named_title():playback_failed()?"Couldn't play this track":active?"Playing on DISC":playback_text());
+        label_text(card_artist,named()?(sw.active||!active?playback_text():named_artist()):active?"Track details unavailable":"");
+    }
+    const char *note="Pick a song to start";
+    if(logout_pending||(s->busy&&!strcmp(s->phase,"signing_out"))) note="Signing out...";
+    else if(!valid) note="Reconnecting...";
+    else if(catalog_request()||s->busy) note="Please wait";
+    label_text(idle_note,note);
+}
+/* Progress from native's own counters: the queue view's duration for this playback generation and the PCM samples
+ * native has handed to the sink for it (44.1 kHz stereo, interleaved). The sink runs slightly ahead of the ear, so this
+ * is a display estimate, never a seek position. Hidden whenever either side is unknown. */
+#define SP_PCM_RATE 88200u
+static void clock_text(char *out,size_t size,uint64_t ms) {
+    unsigned s=(unsigned)(ms/1000);snprintf(out,size,"%u:%02u",s/60,s%60);
+}
+static void render_progress(bool failed) {
+    const cat_playback *p=&client.state.playback;const cat_queue *q=queue_now();
+    bool known=!failed&&q&&q->has_duration&&q->duration_ms>=1000&&(playback_active(p)||!strcmp(p->phase,"paused"));
+    hidden(now_ring,!known);hidden(now_time,!known);
+    if(!known) return;
+    uint64_t at=p->pcm_samples*1000u/SP_PCM_RATE;if(at>q->duration_ms) at=q->duration_ms;
+    lv_arc_set_value(now_ring,(int32_t)(at*1000u/q->duration_ms));
+    char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,q->duration_ms);
+    snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
+}
+static void render_playing(bool np) {
+    const cat_state *s=&client.state;const cat_playback *p=&s->playback;
+    hidden(now_panel,!np);
+    art_show(now_image,now_glyph,np?art_find_now():NULL);
+    if(!np) return;
+    bool failed=playback_failed(), active=playback_active(p)&&!failed;
+    label_text(now_collapse_label,source_label());
+    label_text(now_title,named()?named_title():failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
+    label_text(now_artist,named()?named_artist():active?"Track details unavailable":"");
+    const char *state=named()||active?playback_text():"";
+    const cat_queue *q=queue_view();
+    if(queue_wait!=CAT_STATUS||(q&&q->pending)) state=queue_wait==CAT_QUEUE_PREVIOUS?"Going back...":"Skipping...";
+    else if(q&&q->error[0]&&(!strcmp(state,"Playing")||!strcmp(state,"Paused")||!strcmp(state,"Stopped")||!strcmp(state,"Track ended")||!state[0]))
+        state=queue_message(q->error);
+    bool plain=!strcmp(state,"Playing")||!strcmp(state,"Paused")||!state[0];
+    label_text(now_state,state);
+    lv_obj_set_style_text_color(now_state,sp(failed?SP_DANGER:SP_GREEN),0);   /* a failure never reads as Spotify green */
+    hidden(now_state,plain);hidden(now_artist,!plain);
+    bool paused=!strcmp(p->phase,"paused");
+    /* queue layout (N2): previous/next flank play/pause. Like Spotify there is no Stop on this surface: a local play
+     * already ends Spotify with one fenced Stop (local hand-off), and the collapse header returns to the list. A native
+     * without the queue keeps the legacy Stop / Play / List row. */
+    bool queue=client.queue_capable&&!failed;
+    /* between tracks with progression armed nothing can be paused, yet native may start audio by itself: the centre
+     * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
+    bool gap=queue&&queue_holds()&&!playback_active(p)&&!paused;
+    if(gap) { lv_obj_set_pos(stop_button,150,258);lv_obj_set_size(stop_button,60,60);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
+    else { lv_obj_set_pos(stop_button,88,264);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
+    hidden(prev_button,!queue);hidden(next_button,!queue);
+    enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
+    hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
+    render_progress(failed);
+    /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
+    bool retry=failed&&retry_index()>=0;
+    hidden(now_retry,!retry);hidden(now_back,!failed||retry);
+    hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
+    enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
+}
+static void render(void) {
+    const cat_state *s=&client.state;
+    uint64_t now=sp_now_ms();
+    if(valid) { ever_valid=true;invalid_since=0; } else if(!invalid_since) invalid_since=now?now:1;
+    /* a brief poll miss keeps the last screen (actions disabled); a lasting one says so */
+    bool offline=!valid&&(!ever_valid||now-invalid_since>=2000);
+    bool auth=valid&&!s->grant_present;
+    bool recovery=recovering();
+    bool body=!auth&&!offline;
+    if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery) sheet=SHEET_NONE;   /* already signed out */
+    /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
+     * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
+    if(open_grace&&(now_showable()||now>=open_grace)) open_grace=0;
+    if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
+    hidden(auth_panel,!(auth||offline));
+    hidden(playback_label,!recovery);hidden(recovery_stop,!recovery);hidden(recovery_signout,!recovery);
+    enabled(recovery_stop,can_control(CAT_STOP));enabled(recovery_signout,can_logout());
+    if(auth||offline) {
+        const char *title="Restoring Spotify", *hint="Opening the sign-in saved\non this DISC";
+        if(offline) { title=cat_busy(&client)?"Connecting to Spotify":"Spotify isn't responding";hint=cat_busy(&client)?"Using the sign-in saved\non this DISC":"Retrying automatically"; }
+        else if(recovery) { title="Reconnecting Spotify";hint="Saved sign-in will retry\nautomatically"; }
+        else if(!strcmp(s->phase,"signed_out")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
+        else if(!strcmp(s->phase,"requesting_code")) { title="Getting a sign-in code...";hint="Please wait"; }
+        else if(!strcmp(s->phase,"awaiting_user")) {
+            title=s->authorization.cancelable?"Pair your Spotify account":"Ending sign-in...";
+            hint=s->authorization.cancelable?"On your phone or computer,\nopen the link below":"Please wait";
+        } else if(!strcmp(s->phase,"authenticating")) { title=s->authorization.cancelable?"Signing in...":"Ending sign-in...";hint="Please wait"; }
+        else if(!strcmp(s->phase,"saving")) { title="Saving sign-in...";hint="Please wait"; }
+        else if(!strcmp(s->phase,"canceled")) { title="Sign-in canceled";hint="Start again when you're ready"; }
+        else if(!strcmp(s->phase,"expired")) { title="Sign-in code expired";hint="Get a new code to try again"; }
+        else if(!strcmp(s->phase,"denied")) { title="Sign-in declined";hint="Start again when you're ready"; }
+        else if(!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->error,"vault_failed")) { title="Saved sign-in needs recovery";hint="Restart Spotify to check\nsaved sign-in"; }
+        else if(s->error[0]) { title="Sign-in unavailable";hint="Try again when you're ready"; }
+        else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
+        label_text(auth_title,title);label_text(auth_hint,hint);
+    }
+    bool display_code=visible&&auth&&awaiting_code()&&shown_code[0]&&code_deadline>now;
+    if(!display_code&&shown_code[0]) clear_code();
+    hidden(auth_code_box,!display_code);hidden(auth_time,!display_code);
+    if(display_code) {
+        uint64_t seconds=(code_deadline-now)/1000;char remaining[48];
+        snprintf(remaining,sizeof remaining,"Expires in %u:%02u",(unsigned)(seconds/60),(unsigned)(seconds%60));label_text(auth_time,remaining);
+        /* shown the way people type it: no scheme, no www. (the native URL is unchanged on the wire) */
+        const char *url=client.state.authorization.phone_url;
+        if(!strncmp(url,"https://",8)) url+=8; else if(!strncmp(url,"http://",7)) url+=7;
+        if(!strncmp(url,"www.",4)) url+=4;
+        label_text(auth_hint,url);
+    }
+    hidden(sign_in,!auth||!can_enroll());enabled(sign_in,can_enroll());
+    hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
+    label_text(playback_label,playback_text());
+
+    bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING;
+    bool showable=now_showable();
+    hidden(back_button,np);hidden(header_logo,np||auth||offline);   /* sign-in/offline screens carry their own large logo */
+    hidden(list,!in_list);fades_update();
+    render_home(home_view,showable);
+    render_list(in_list);
+    render_playing(np);
+    hidden(pill,!in_list||!showable||sheet!=SHEET_NONE);
+    label_text(pill_text,sw.active?"Switching...":named()?named_title():playback_text());
+
+    hidden(sheet_panel,sheet==SHEET_NONE);hidden(sheet_account,sheet!=SHEET_ACCOUNT);hidden(sheet_confirm,sheet!=SHEET_CONFIRM);
+    if(sheet!=SHEET_NONE) lv_obj_move_foreground(sheet_panel);
+    enabled(account_signout,can_logout());enabled(confirm_signout,can_logout());
+    art_in_list=in_list;art_np=np;art_home=home_view&&showable;art_schedule();
+    publish_home();
+    if(spotify_keyboard_active()) { if(auth) keyboard_close(); else keyboard_sync(); }   /* signed out under it: nothing to search */
+}
+
