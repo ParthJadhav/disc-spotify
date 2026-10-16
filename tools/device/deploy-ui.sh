@@ -21,7 +21,7 @@ read -r UI_PID UI_START UI_COMM OLD_SHA WATCH_PID WATCH_START HELPER_SHA ART_SHA
 NEW_SHA=$(shasum -a 256 "$BIN" | cut -d' ' -f1)
 echo "ui pid=$UI_PID start=$UI_START comm=$UI_COMM old=${OLD_SHA:0:8} new=${NEW_SHA:0:8} watcher=$WATCH_PID"
 # the running UI's own bindings (what the hot-replace check compares against), from its environment
-read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/environ; h=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); a=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); echo \${h:--} \$([ -n \"\$h\" ] && sha256sum \$h | cut -d' ' -f1 || echo -) \${a:--} \$([ -n \"\$a\" ] && sha256sum \$a | cut -d' ' -f1 || echo -)")
+read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/environ; h=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); a=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); [ -f \"\$h\" ] || h=; [ -f \"\$a\" ] || a=; echo \${h:--} \$([ -n \"\$h\" ] && sha256sum \$h | cut -d' ' -f1 || echo -) \${a:--} \$([ -n \"\$a\" ] && sha256sum \$a | cut -d' ' -f1 || echo -)")
 OLD_ENV=()
 [ "$OLD_HELPER" != - ] && OLD_ENV+=(--old-audio-helper "$OLD_HELPER" --old-audio-helper-sha256 "$OLD_HELPER_SHA")
 [ "$OLD_ART" != - ] && OLD_ENV+=(--old-art-decoder "$OLD_ART" --old-art-decoder-sha256 "$OLD_ART_SHA")
