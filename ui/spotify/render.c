@@ -254,9 +254,18 @@ static void render_playing(bool np) {
     art_show(now_image,now_glyph,np?art_find_now():NULL);
     if(!np) return;
     bool failed=playback_failed(), active=playback_active(p)&&!failed;
-    label_text(now_collapse_label,source_label());
-    label_text(now_title,named()?named_title():failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
-    label_text(now_artist,named()?named_artist():active?"Track details unavailable":"");
+    /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
+     * screen until native names the next one, instead of flashing a generic title and source */
+    const cat_queue *qv=queue_view();
+    bool moving=!failed&&(queue_wait!=CAT_STATUS||(qv&&qv->pending)||p->load_pending||!strcmp(p->phase,"loading"));
+    if(named()&&!failed) {
+        snprintf(held_title,sizeof held_title,"%s",named_title());snprintf(held_artist,sizeof held_artist,"%s",named_artist());
+        snprintf(held_source,sizeof held_source,"%s",source_label());
+    } else if(!moving) held_title[0]=held_artist[0]=held_source[0]=0;
+    bool hold=!named()&&moving&&held_title[0];
+    label_text(now_collapse_label,hold?held_source:source_label());
+    label_text(now_title,named()?named_title():hold?held_title:failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
+    label_text(now_artist,named()?named_artist():hold?held_artist:active?"Track details unavailable":"");
     const char *state=named()||active?playback_text():"";
     const cat_queue *q=queue_view();
     if(queue_wait!=CAT_STATUS||(q&&q->pending)) state=queue_wait==CAT_QUEUE_PREVIOUS?"Going back...":"Skipping...";
@@ -276,7 +285,8 @@ static void render_playing(bool np) {
     bool queue=client.queue_capable&&!failed;
     /* between tracks with progression armed nothing can be paused, yet native may start audio by itself: the centre
      * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
-    bool gap=queue&&queue_holds()&&!playback_active(p)&&!paused;
+    /* not while a step is already under way (the user's next/previous, or native's own skip): that is not a pause */
+    bool gap=queue&&queue_holds()&&!playback_active(p)&&!paused&&queue_wait==CAT_STATUS&&!(qv&&qv->pending);
     if(gap) { lv_obj_set_pos(stop_button,150,258);lv_obj_set_size(stop_button,60,60);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
     else { lv_obj_set_pos(stop_button,88,264);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
     hidden(prev_button,!queue);hidden(next_button,!queue);

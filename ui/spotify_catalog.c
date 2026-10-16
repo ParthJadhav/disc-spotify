@@ -137,6 +137,7 @@ static catalog_gesture row_gestures[CAT_PAGE_MAX], page_gestures[2];
 /* rows per window: what INFO advertised (v8 page), or the legacy 5 */
 static unsigned page_rows(void) { return client.page_size&&client.page_size<=CAT_PAGE_MAX?client.page_size:5; }
 static uint64_t auto_paged_generation;   /* the window whose end already asked for the next one (commands.c) */
+static char held_title[129], held_artist[97], held_source[32];   /* Now Playing's last named track, kept across a step */
 static bool user_scroll;   /* the current list scroll began under a finger */
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
 static void clear_page(void) {

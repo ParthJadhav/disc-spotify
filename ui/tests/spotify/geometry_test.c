@@ -1389,6 +1389,17 @@ static void v8_flows(void) {
     CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Skipped an unavailable song"), "v8: a skip is announced once (%s)", last_toast);
     qpoll(&alb_play, &sk, false); CHECK(toasts == t0 + 1, "v8: not repeated for the same count");
     sk.skipped = 3; qpoll(&alb_play, &sk, false); CHECK(toasts == t0 + 2 && !strcmp(last_toast, "Skipped 2 unavailable songs"), "v8: more skips counted");
+    /* a Next in flight: native stops the old player and names nothing yet; Now Playing keeps the last track, no Stop */
+    view = VIEW_PLAYING; render();
+    cat_queue named_q = aq; named_q.skipped = 3; qpoll(&alb_play, &named_q, false);
+    CHECK(!strcmp(text(now_title), "Album Track"), "v8: named before the step");
+    click(next_button); respond(1, true, true, NULL, &alb_play);
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = named_q; fake_queue.pending = true; respond(1, true, false, NULL, NULL); }
+    cat_state between = alb_play; playback(&between, "loading", 78, false); between.playback.load_pending = true;
+    cat_queue moving = qview("album", 77, NULL, false, true, true, true); moving.skipped = 3;
+    qpoll(&between, &moving, false); scene("V8-step-in-flight");
+    CHECK(!strcmp(text(now_title), "Album Track") && !strcmp(text(now_collapse_label), "Album") && !shown(stop_button),
+          "v8: the last track stays during the step and no Stop appears (title '%s', source '%s')", text(now_title), text(now_collapse_label));
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
