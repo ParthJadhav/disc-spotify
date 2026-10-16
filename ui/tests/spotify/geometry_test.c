@@ -83,11 +83,12 @@ static int art_frees;
 void spotify_art_free(uint8_t *pixels) { if(pixels) art_frees++; free(pixels); }
 lv_color_t theme_color(theme_color_role_t role) { (void)role; return lv_color_hex(0x808080); }
 lv_color_t theme_color_from_rgb(uint32_t rgb) { return lv_color_hex(rgb & 0xFFFFFFu); }   /* theme.c, verbatim */
-static struct { const char *name; lv_obj_t *obj; } actions[128];
+static struct { const char *name; lv_obj_t *obj; } actions[256];
 static int action_count;
 void ui_on(lv_obj_t *obj, lv_event_cb_t cb, lv_event_code_t code, void *data, const char *action, ui_tier_t tier) {
     (void)tier;
-    if(action_count < 128) { actions[action_count].name = action; actions[action_count].obj = obj; action_count++; }
+    CHECK(action_count < 256, "action registry full: %s would go unaudited", action);
+    if(action_count < 256) { actions[action_count].name = action; actions[action_count].obj = obj; action_count++; }
     lv_obj_add_event_cb(obj, cb, code, data);
 }
 static const char *action_of(const lv_obj_t *obj) {
@@ -96,8 +97,10 @@ static const char *action_of(const lv_obj_t *obj) {
 }
 static int toasts; static char last_toast[96];
 void ui_toast(const char *msg) { toasts++; snprintf(last_toast, sizeof last_toast, "%s", msg); }
-static int keyboards, screen_backs;
-void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) { (void)title; (void)initial; (void)cb; keyboards++; }
+static int screen_backs;
+void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) {   /* the stock keyboard: Spotify never opens it */
+    (void)title; (void)initial; (void)cb; CHECK(false, "the stock kbinput keyboard was opened");
+}
 void screen_back(void) { screen_backs++; }
 static uint64_t fake_now = 1000000;
 static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap;
@@ -117,8 +120,10 @@ static int record(cat_client *c, cat_command command, uint32_t offset, uint64_t 
     if(sent_count < SENT_MAX) { sent[sent_count] = command; sent_offset[sent_count] = offset; sent_generation[sent_count] = generation; sent_index[sent_count] = index; sent_count++; }
     c->command = command; c->fd = 7; c->request_started = fake_now; return 0;
 }
+static char sent_query[128];   /* the text of the last CAT_SEARCH */
 int cat_begin(cat_client *c, const char *path, cat_command command, const char *query, uint32_t offset, uint64_t generation, unsigned index, uint64_t now) {
-    (void)path; (void)query; (void)now; return record(c, command, offset, generation, index);
+    (void)path; (void)now; if(command == CAT_SEARCH) snprintf(sent_query, sizeof sent_query, "%s", query ? query : "");
+    return record(c, command, offset, generation, index);
 }
 int cat_begin_playback(cat_client *c, const char *path, cat_command command, const char *instance, uint64_t generation, uint64_t now) {
     (void)path; (void)instance; (void)now; return record(c, command, 0, generation, 0);
@@ -253,7 +258,7 @@ static bool visible_area(lv_obj_t *o, lv_area_t *out) {
     }
     return true;
 }
-static double worst_touch = 1e9, worst_text = 1e9; static int smallest_target = 1000;
+static double worst_touch = 1e9, worst_text = 1e9; static int smallest_target = 1000, smallest_key = 1000;
 static bool under_sheet(lv_obj_t *o) {
     if(sheet == SHEET_NONE) return false;
     for(; o; o = lv_obj_get_parent(o)) if(o == sheet_panel) return false;
@@ -269,8 +274,17 @@ static void audit(const char *scene, lv_obj_t *o) {
         CHECK(c >= 8.0, "%s: touch target %s at %d,%d..%d,%d clears the glass by %.1f px (< 8)", scene, act, a.x1, a.y1, a.x2, a.y2, c);
         lv_area_t full; lv_obj_get_coords(o, &full);
         int w = lv_area_get_width(&full), h = lv_area_get_height(&full), m = w < h ? w : h;
-        if(m < smallest_target) smallest_target = m;
-        CHECK(m >= 36, "%s: touch target %s is %dx%d (< 36 px)", scene, act, w, h);
+        if(!strcmp(act, "spotify.keyboard.key")) {
+            /* A letter/digit key: 10 x 36 px cannot fit 8 px inside the glass (the widest 40 px band leaves 341 px), so
+             * a character key is a 40 px tall cell of its row's pitch, >= 34 wide, tiled with no gap between cells
+             * (keyboard_flows checks the tiling) and a >= 30 px visible keycap inside its border. */
+            int cap = w - 2 * lv_obj_get_style_border_width(o, 0);
+            if(w < smallest_key) smallest_key = w;
+            CHECK(w >= 34 && h >= 40 && cap >= 30, "%s: key %s is %dx%d, keycap %d (< 34x40, 30)", scene, act, w, h, cap);
+        } else {
+            if(m < smallest_target) smallest_target = m;
+            CHECK(m >= 36, "%s: touch target %s is %dx%d (< 36 px)", scene, act, w, h);
+        }
         CHECK(!lv_obj_has_state(o, LV_STATE_DISABLED) || lv_obj_get_style_opa(o, LV_STATE_DISABLED) < LV_OPA_COVER,
               "%s: %s disabled without a visible disabled style", scene, act);
     }
@@ -404,9 +418,49 @@ static void home_flows(void) {
     respond(1, true, true, NULL, &s);
     status(&s);
 }
+/* ---------------- the round search keyboard ---------------- */
+/* the key showing c, flipping to the other page when this one does not have it */
+static lv_obj_t *key_of(char c) {
+    for(int page = 0; page < 2; page++) {
+        for(unsigned i = 0; i < KB_KEYS; i++) if(kb_char(i) == c && !strcmp(lv_label_get_text(kb_key_labels[i]), (char[]){ c, 0 })) return kb_keys[i];
+        click(kb_page);
+    }
+    return NULL;
+}
+static void type(const char *s) {
+    for(; *s; s++) {
+        lv_obj_t *key = *s == ' ' ? kb_space : key_of(*s);
+        CHECK(key, "a key types '%c'", *s); if(key) click(key);
+    }
+}
 static void search_flows(void) {
-    click(home_search); CHECK(keyboards > 0, "Search opens the keyboard");
-    on_query("fixture query");
+    CHECK(!kb_recent[0][0], "sign-out forgot the recent searches");
+    CHECK(!spotify_keyboard_active(), "keyboard down");
+    click(home_search);
+    CHECK(spotify_keyboard_active() && !kb_value[0] && !shown(kb_chips[0]) && !strcmp(text(kb_text), "Search songs"), "Search opens the round keyboard, empty, no recents yet");
+    CHECK(lv_obj_has_state(kb_search, LV_STATE_DISABLED) && shown(kb_close), "nothing typed: Search disabled, Close offered");
+    CHECK(spotify_scroller() == NULL, "no rim scroll target while the keyboard is up");
+    scene("K1-keyboard-empty");
+    /* the keys tile each row: no dead gap between two cells, every cell 40 px tall */
+    for(unsigned i = 1; i < KB_KEYS; i++) if(kb_row(i) == kb_row(i - 1))
+        CHECK(lv_obj_get_x(kb_keys[i]) == lv_obj_get_x(kb_keys[i - 1]) + lv_obj_get_width(kb_keys[i - 1]) && lv_obj_get_height(kb_keys[i]) == 40, "key %u tiles its row", i);
+    CHECK(lv_obj_get_x(kb_backspace) == lv_obj_get_x(kb_keys[25]) + lv_obj_get_width(kb_keys[25]) && lv_obj_get_x(kb_space) == lv_obj_get_x(kb_page) + lv_obj_get_width(kb_page)
+          && lv_obj_get_x(kb_search) == lv_obj_get_x(kb_space) + lv_obj_get_width(kb_space), "Backspace and the action row tile too");
+    CHECK(lv_obj_get_y(kb_keys[0]) + 40 == lv_obj_get_y(kb_keys[10]) && lv_obj_get_y(kb_keys[10]) + 40 == lv_obj_get_y(kb_keys[19])
+          && lv_obj_get_y(kb_keys[19]) + 40 == lv_obj_get_y(kb_search) && lv_obj_get_y(kb_backspace) == lv_obj_get_y(kb_keys[19]), "the rows stack with no gap");
+    int before = sent_count;
+    type("fixture quer");
+    click(kb_backspace); click(kb_backspace); type("er");
+    CHECK(!strcmp(kb_value, "fixture quer") && !strcmp(text(kb_text), "fixture quer"), "typing builds the query, Backspace removes one character (got \"%s\")", kb_value);
+    lv_obj_t *y = key_of('y'); click(y);
+    lv_obj_add_state(y, LV_STATE_PRESSED);   /* the frame shows the finger still on 'y' */
+    CHECK(lv_color_to_u32(lv_obj_get_style_bg_color(y, LV_PART_MAIN)) == lv_color_to_u32(lv_color_hex(SP_PRESSED)), "a pressed key shows #3E3E3E");
+    scene("K2-keyboard-typing");
+    lv_obj_remove_state(y, LV_STATE_PRESSED);
+    CHECK(sent_count == before && !lv_obj_has_state(kb_search, LV_STATE_DISABLED), "typing sends nothing; Search ready");
+    click(kb_search);
+    CHECK(!spotify_keyboard_active() && sent_count == before + 1 && sent[before] == CAT_SEARCH && !strcmp(sent_query, "fixture query"), "Search sends exactly one CAT_SEARCH with the query");
+    CHECK(!strcmp(kb_recent[0], "fixture query") && !kb_value[0], "the search is remembered; the typed text is not kept");
     CHECK(view == VIEW_LIST && root_kind == ROOT_SEARCH && sent[sent_count - 1] == CAT_SEARCH, "query searches");
     scene("S0-search-loading");
     CHECK(shown(state_card) && !strcmp(text(state_label), "Searching...") && !shown(state_button), "explicit search loading");
@@ -419,6 +473,83 @@ static void search_flows(void) {
     scene("S2-search-results");
     CHECK(shown(rows[0]) && !strcmp(text(range_label), "1-5") && !shown(list_head), "search results with range");
     spotify_catalog_back(); CHECK(view == VIEW_HOME, "Back from a list returns Home");
+}
+/* one search typed from Home, answered, and Back to Home */
+static void search_from_home(const char *q) {
+    click(home_search); type(q); click(kb_search);
+    cat_state r = base_state(); with_tracks(&r, 5, 0, true, q); respond(1, true, true, NULL, &r); status(&r);
+    spotify_catalog_back();
+}
+static void keyboard_flows(void) {
+    cat_state s = base_state(); with_tracks(&s, 5, 0, true, "fixture query"); status(&s);
+    CHECK(view == VIEW_HOME && !spotify_keyboard_active(), "at Home");
+    /* Close and Back search nothing */
+    int before = sent_count;
+    click(home_search); type("abc"); click(kb_close);
+    CHECK(!spotify_keyboard_active() && sent_count == before && view == VIEW_HOME, "Close searches nothing");
+    click(home_search);
+    CHECK(!kb_value[0] && shown(kb_chips[0]) && !shown(kb_chips[1]) && !strcmp(text(kb_chip_labels[0]), "fixture query"), "reopened empty; the last search is a recent chip");
+    type("x"); CHECK(!shown(kb_chips[0]), "recents hide while typing");
+    CHECK(spotify_catalog_back() && !spotify_keyboard_active() && view == VIEW_HOME && sent_count == before, "Back closes the keyboard first and searches nothing");
+    /* three recents; a repeat in another case moves to the front instead of taking a slot */
+    search_from_home("daft punk");
+    search_from_home("a very long recent search with many words");
+    search_from_home("fixture query");
+    CHECK(!strcmp(kb_recent[0], "fixture query") && !strcmp(kb_recent[1], "a very long recent search with many words") && !strcmp(kb_recent[2], "daft punk"),
+          "recents newest first, a repeat moved up (%s | %s | %s)", kb_recent[0], kb_recent[1], kb_recent[2]);
+    keyboard_remember("FIXTURE QUERY"); keyboard_remember("fixture query");
+    CHECK(!strcmp(kb_recent[2], "daft punk"), "a repeat in another case does not take a slot");
+    click(home_search);
+    scene("K3-keyboard-recents");
+    lv_area_t first, last; lv_obj_get_coords(kb_chips[0], &first); lv_obj_get_coords(kb_chips[2], &last);
+    CHECK(shown(kb_chips[2]) && first.x1 >= 24 && last.x2 < 336 && lv_obj_get_height(kb_chips[0]) == 36, "three chips inside the band");
+    before = sent_count; click(kb_chips[2]);
+    CHECK(!spotify_keyboard_active() && sent_count == before + 1 && sent[before] == CAT_SEARCH && !strcmp(sent_query, "daft punk") && !strcmp(kb_recent[0], "daft punk"),
+          "a recent chip searches it directly, once, and moves to the front");
+    cat_state r = base_state(); with_tracks(&r, 5, 0, true, "daft punk"); respond(1, true, true, NULL, &r); status(&r);
+    /* the results' query row edits the current query; the screen keeps no rim scroll under the keyboard */
+    CHECK(spotify_scroller() == list, "results scroll");
+    click(query_row);
+    CHECK(spotify_keyboard_active() && !strcmp(kb_value, "daft punk") && spotify_scroller() == NULL, "the query row opens the keyboard on the current query");
+    /* digits and symbols */
+    click(kb_backspace); lv_obj_send_event(kb_backspace, LV_EVENT_LONG_PRESSED, NULL);
+    CHECK(!kb_value[0], "holding Backspace clears the field");
+    click(kb_page);
+    CHECK(kb_symbol_page && !strcmp(text(kb_key_labels[0]), "1") && !strcmp(text(kb_page_label), "abc"), "123 shows digits and symbols");
+    type("2024");
+    scene("K4-keyboard-symbols");
+    click(kb_page); CHECK(!kb_symbol_page && !strcmp(text(kb_key_labels[0]), "q"), "abc returns to letters");
+    type(" hits & co. ");
+    CHECK(!strcmp(kb_value, "2024 hits & co. "), "letters, digits and symbols mix (got \"%s\")", kb_value);
+    before = sent_count; click(kb_search);
+    CHECK(sent_count == before + 1 && !strcmp(sent_query, "2024 hits & co."), "Search trims the trailing space");
+    respond(1, true, true, NULL, &r); status(&r);
+    /* the 96-byte cap and a long query keeping its end in view */
+    click(query_row); lv_obj_send_event(kb_backspace, LV_EVENT_LONG_PRESSED, NULL);
+    for(int i = 0; i < 12; i++) type("abcdefghij");
+    CHECK(strlen(kb_value) == 96, "the field stops at 96 bytes (got %zu)", strlen(kb_value));
+    const char *shown_text = text(kb_text); size_t n = strlen(shown_text);
+    CHECK(!strncmp(shown_text, "...", 3) && n > 6 && !strcmp(shown_text + n - 6, kb_value + 90) && lv_obj_get_x(kb_caret) + 2 <= KB_FIELD_W - 16,
+          "a long query shows its end behind \"...\" with the caret after it (\"%s\")", shown_text);
+    scene("K5-keyboard-long");
+    before = sent_count; click(kb_search);
+    CHECK(sent_count == before + 1 && strlen(sent_query) == 96, "a 96-byte query searches");
+    respond(1, true, true, NULL, &r); status(&r);
+    char longer[98]; memset(longer, 'a', 97); longer[97] = 0; before = sent_count; toasts = 0;
+    on_query(longer); CHECK(sent_count == before && toasts == 1 && !strcmp(last_toast, "Use a shorter search"), "on_query still refuses 97 bytes");
+    /* UTF-8: Backspace removes a whole character of a query passed in */
+    keyboard_open("caf\xC3\xA9", on_query); click(kb_backspace);
+    CHECK(!strcmp(kb_value, "caf"), "Backspace removes a whole UTF-8 character");
+    /* the screen hiding, or a sign-out under it, closes it without a search */
+    before = sent_count; spotify_catalog_visibility(false);
+    CHECK(!spotify_keyboard_active() && count_sent(CAT_SEARCH, before) == 0, "hiding the screen closes the keyboard");
+    spotify_catalog_visibility(true); respond(1, true, false, NULL, &r);
+    CHECK(valid && view == VIEW_LIST, "shown again on the results");
+    click(query_row); CHECK(spotify_keyboard_active(), "up again");
+    cat_state out = r; out.grant_present = false; snprintf(out.phase, sizeof out.phase, "signed_out"); snprintf(out.authorization.phase, sizeof out.authorization.phase, "idle");
+    before = sent_count; status(&out);
+    CHECK(!spotify_keyboard_active() && count_sent(CAT_SEARCH, before) == 0, "signed out under the keyboard: it closes, nothing searched");
+    status(&r); spotify_catalog_back(); CHECK(view == VIEW_HOME, "Home again");
 }
 static void liked_flows(void) {
     click(home_liked);
@@ -1340,6 +1471,7 @@ static void pass(void) {
     sign_in_flows();
     home_flows();
     search_flows();
+    keyboard_flows();
     liked_flows();
     playing_flows();
     switch_flows();
@@ -1361,6 +1493,12 @@ static void pass(void) {
         click(home_account); point(f, "account_signout", account_signout, &first); point(f, "account_close", lv_obj_get_child(sheet_account, 4), &first);
         click(account_signout); point(f, "signout_cancel", lv_obj_get_child(sheet_confirm, 2), &first); point(f, "signout_confirm", confirm_signout, &first);
         sheet = SHEET_NONE; render();
+        keyboard_remember("fixture query"); click(home_search);
+        point(f, "kb_close", kb_close, &first); point(f, "kb_recent0", kb_chips[0], &first);
+        point(f, "kb_q", kb_keys[0], &first); point(f, "kb_p", kb_keys[9], &first); point(f, "kb_a", kb_keys[10], &first); point(f, "kb_l", kb_keys[18], &first);
+        point(f, "kb_z", kb_keys[19], &first); point(f, "kb_m", kb_keys[25], &first); point(f, "kb_backspace", kb_backspace, &first);
+        point(f, "kb_page", kb_page, &first); point(f, "kb_space", kb_space, &first); type("a"); point(f, "kb_search", kb_search, &first);
+        keyboard_close(); render();
         click(home_liked); respond(1, true, true, NULL, &s); status(&s);
         for(unsigned i = 0; i < 3; i++) { char n[16]; snprintf(n, sizeof n, "row%u", i); point(f, n, rows[i], &first); }
         lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF); point(f, "show_more_scrolled_end", next, &first); lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF);
@@ -1382,8 +1520,8 @@ int main(void) {
     screen = lv_screen_active();
     mkdir("frames", 0700);
     for(font_size_setting = 0; font_size_setting <= 2; font_size_setting++) pass();
-    printf("scenes %d, checks %d, failures %d; worst touch clearance %.1f px, worst text clearance %.1f px, smallest target %d px\n",
-           scenes, checks, failures, worst_touch, worst_text, smallest_target);
+    printf("scenes %d, checks %d, failures %d; worst touch clearance %.1f px, worst text clearance %.1f px, smallest target %d px, smallest key cell %d x 40 px\n",
+           scenes, checks, failures, worst_touch, worst_text, smallest_target, smallest_key);
     printf(failures ? "FAIL\n" : "PASS\n");
     return failures ? 1 : 0;
 }

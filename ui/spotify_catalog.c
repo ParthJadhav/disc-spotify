@@ -8,6 +8,7 @@
 #include "theme_kit.h"
 #include "spotify_art.h"
 #include "spotify_brand_icon.h"
+#include "spotify_keyboard.h"
 #include <stdio.h>
 #include <inttypes.h>
 #include <stdlib.h>
@@ -85,6 +86,13 @@ static void release_cancel(const char *why);
 static bool queue_holds(void);
 static bool queue_hold_latch;   /* set/cleared only by a fresh queue view; see queue_holds() */
 static void render(void);
+/* the round search keyboard (spotify_keyboard.c, #included below the construction helpers) */
+static void keyboard_build(lv_obj_t *root);
+static void keyboard_open(const char *initial,void (*done)(const char *value));
+static bool keyboard_close(void);
+static void keyboard_sync(void);
+static void keyboard_remember(const char *value);
+static void keyboard_forget(void);
 static char query[97];
 static uint64_t last_poll, rendered_generation, invalid_since;
 static bool visible, valid, rendered, ever_valid;
@@ -1127,6 +1135,7 @@ static void render(void) {
     enabled(account_signout,can_logout());enabled(confirm_signout,can_logout());
     art_in_list=in_list;art_np=np;art_home=home_view&&showable;art_schedule();
     publish_home();
+    if(spotify_keyboard_active()) { if(auth) keyboard_close(); else keyboard_sync(); }   /* signed out under it: nothing to search */
 }
 
 /* ---------------- commands ---------------- */
@@ -1299,7 +1308,7 @@ static void tick(lv_timer_t *unused) {
             if(result>0&&(!client.ok||!client.accepted)) { forget_now();if(view==VIEW_PLAYING) view=playing_return; }
             else now_accepted=true;
         }
-        if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();sheet=SHEET_NONE;view=VIEW_HOME; }
+        if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
         bool queue_command=command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS;
         if(queue_command&&(result<0||!client.ok||!client.accepted)) queue_wait=CAT_STATUS;   /* refused or unanswered: nothing queued */
         queue_settle(now);
@@ -1340,6 +1349,7 @@ static void library_action(cat_command command,unsigned index) {
 static void on_query(const char *value) {
     if(!value||!can_act()) return;
     if(strlen(value)>96) { ui_toast("Use a shorter search"); return; }
+    keyboard_remember(value);
     snprintf(query,sizeof query,"%s",value); lv_label_set_text(query_label,query);
     clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
     open_list(ROOT_SEARCH);
@@ -1367,8 +1377,9 @@ static void close_sheet(lv_event_t *event) {
     if(lv_event_get_code(event)!=LV_EVENT_CLICKED) return;
     sheet=SHEET_NONE;render();
 }
+/* Home starts a new search (the recent ones show while the field is empty); the results' query row edits this one */
 static void edit(lv_event_t *event) {
-    if(clicked(event)&&visible&&can_act()) kbinput_open("Search Spotify",query,on_query);
+    if(clicked(event)&&visible&&can_act()) keyboard_open(lv_event_get_current_target(event)==query_row?query:"",on_query);
 }
 static void browse(lv_event_t *event) {
     list_root kind=(list_root)(uintptr_t)lv_event_get_user_data(event);
@@ -1484,6 +1495,7 @@ static void header_back(lv_event_t *event) {
 }
 bool spotify_catalog_back(void) {
     if(!panel) return false;
+    if(keyboard_close()) return true;   /* the keyboard first: closing it searches nothing */
     if(sheet!=SHEET_NONE) { sheet=sheet==SHEET_CONFIRM&&!recovering()?SHEET_ACCOUNT:SHEET_NONE;render();return true; }
     if(valid&&!client.state.grant_present) return false;   /* sign-in and recovery have no sub-views */
     if(view==VIEW_PLAYING) { view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;render();return true; }
@@ -1497,7 +1509,7 @@ bool spotify_catalog_back(void) {
     return false;
 }
 lv_obj_t *spotify_scroller(void) {
-    return list&&visible&&sheet==SHEET_NONE&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN)?list:NULL;
+    return list&&visible&&sheet==SHEET_NONE&&!spotify_keyboard_active()&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)&&!lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN)?list:NULL;
 }
 
 /* ---------------- construction ---------------- */
@@ -1827,6 +1839,7 @@ static void build_sheets(lv_obj_t *root) {
     lv_obj_set_style_text_color(lv_obj_get_child(confirm_signout,0),sp(SP_INK),0);
     hidden(sheet_panel,true);
 }
+#include "spotify_keyboard.c"
 /* A theme's styling pass (kit_pass, before every redraw) restyles what it classifies: the white Search field is a
  * KIT_ROW to it and a flat-list theme clears its fill, a pixel theme swaps every face. The Spotify screen styles
  * itself, so the root and every descendant are marked kept; the tree is complete after construction (art images
@@ -1855,6 +1868,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     build_auth(panel);
     build_header(panel);
     build_sheets(panel);
+    keyboard_build(panel);
     owner_seen=home_spotify=pub_shown=false;pinned_instance[0]=0;memset(&rel,0,sizeof rel);memset(&lp,0,sizeof lp);
     /* the one status loop starts now and never pauses: hidden, it polls every second */
     last_poll=0;timer=lv_timer_create(tick,1000,NULL); render();
@@ -1867,7 +1881,7 @@ void spotify_catalog_visibility(bool value) {
      * a visible list) but keeps the status loop, a playback control in flight and a local hand-off: their
      * completion is observed from native, not from the screen. */
     if(!value) {
-        art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);clear_page();clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;
+        keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);clear_page();clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;
         if(cat_busy(&client)&&client.command==CAT_PAIRING) cat_cancel(&client);
         lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);lv_timer_set_period(timer,1000);
     }
