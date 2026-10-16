@@ -2,6 +2,7 @@
 /* Spotify screen part: construction: the LVGL tree of every view.
  * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
 /* ---------------- construction ---------------- */
+static lv_obj_t *transport(lv_obj_t *parent,int x,int y,int size,const char *symbol,const lv_font_t *font,lv_event_cb_t cb,void *data,const char *action);
 static lv_obj_t *button(lv_obj_t *root,int x,int y,int width,int height,const char *caption,lv_event_cb_t cb,void *data,const char *action) {
     lv_obj_t *object=lv_button_create(root); lv_obj_remove_style_all(object);
     lv_obj_set_pos(object,x,y); lv_obj_set_size(object,width,height); lv_obj_clear_flag(object,LV_OBJ_FLAG_SCROLLABLE);
@@ -139,10 +140,13 @@ static void build_home(lv_obj_t *root) {
     lv_obj_set_style_radius(card_toggle,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(card_toggle,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(card_toggle,LV_OPA_COVER,LV_STATE_PRESSED);
     card_glyph=glyph(card_toggle,LV_SYMBOL_PAUSE,ui_face(20),SP_TEXT);
-    home_account=outline(home,126,308,108,36,NULL,open_account,NULL,"spotify.account.open");
-    lv_obj_set_ext_click_area(home_account,4);
-    lv_obj_t *account=lv_label_create(home_account);lv_label_set_text(account,"Account");
-    lv_obj_set_style_text_font(account,user_face(14),0);lv_obj_set_style_text_color(account,sp(SP_TEXT2),0);lv_obj_center(account);
+    /* the bottom of the circle is narrow: two round icon buttons, Recently played (clock) and Account (gear) */
+    home_recent=transport(home,134,306,44,"\xEF\x80\x97",TF(ICON_20),browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");   /* FA f017 clock */
+    lv_obj_set_style_bg_opa(home_recent,LV_OPA_COVER,0);lv_obj_set_style_bg_color(home_recent,sp(SP_SURFACE),0);
+    lv_obj_set_style_text_color(lv_obj_get_child(home_recent,0),sp(SP_TEXT2),0);
+    home_account=transport(home,182,306,44,LV_SYMBOL_SETTINGS,ui_face(20),open_account,NULL,"spotify.account.open");
+    lv_obj_set_style_bg_opa(home_account,LV_OPA_COVER,0);lv_obj_set_style_bg_color(home_account,sp(SP_SURFACE),0);
+    lv_obj_set_style_text_color(lv_obj_get_child(home_account,0),sp(SP_TEXT2),0);
 }
 static lv_obj_t *page_button(const char *text,bool forward,const char *action,int width) {
     lv_obj_t *object=button(list,0,0,width,forward?48:PAGE_H,text,page_turn,(void*)(uintptr_t)forward,action);

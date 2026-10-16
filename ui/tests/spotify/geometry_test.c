@@ -1468,11 +1468,21 @@ static void v82_flows(void) {
     CHECK(!containers() && shown(rows[0]) && !lv_obj_has_state(rows[0], LV_STATE_DISABLED) && !shown(chevrons[0]), "v8.2: top tracks are selectable songs");
     before = sent_count; CHECK(spotify_catalog_back() && sent[before] == CAT_LIBRARY_BACK, "v8.2: Back walks the stack through native");
     respond(1, true, true, NULL, &artist); vstatus(&artist);
+    /* Recently played (v8.2, this DISC's session): the clock on Home opens it; entries open into one playable track */
+    view = VIEW_HOME; render(); scene("H4-home-recent");
+    CHECK(shown(home_recent) && shown(home_account) && lv_obj_get_x(home_account) == 182, "v8.2: Home offers Recently played beside Account");
+    before = sent_count; click(home_recent);
+    CHECK(sent[before] == CAT_LIBRARY_RECENT && root_kind == ROOT_RECENT && view == VIEW_LIST, "v8.2: the clock opens Recently played");
+    cat_state recent = artist; lib_window(&recent, "recent", "Recently played on this DISC", 2, "track", false);
+    respond(1, true, true, NULL, &recent); vstatus(&recent); scene("V12-recent");
+    CHECK(!strcmp(text(head_title), "Recently played") && shown(rows[1]) && shown(chevrons[0]), "v8.2: recent entries listed");
+    before = sent_count; click(rows[0]); CHECK(sent[before] == CAT_LIBRARY_OPEN, "v8.2: a recent entry opens");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
     fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
+    status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_account) == 158, "legacy: no Recently played, Account centred");
 }
 static void queue_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE;

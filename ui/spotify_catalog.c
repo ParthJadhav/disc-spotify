@@ -56,7 +56,7 @@ static const lv_font_t *user_face(int px) { return ui_text_font(sp_px(px,true));
 
 /* Views the header Back walks through: Home -> list (and library context) -> Now Playing. */
 typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING } spotify_view;
-typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS } list_root;
+typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS, ROOT_RECENT } list_root;
 typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM } sheet_state;
 
 static cat_client client;
@@ -69,7 +69,7 @@ static uint64_t control_generation, control_deadline;
 static lv_timer_t *timer;
 static lv_obj_t *panel, *back_button, *header_logo;
 /* Home */
-static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_account;
+static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_account, *home_recent;
 static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph, *card_note, *card_image, *home_idle, *idle_title, *idle_note;
 /* list column */
 static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *range_label, *note_label;
@@ -216,7 +216,7 @@ static const cat_library *library(void) { return &client.state.library; }
 /* search_lib: this Search runs on native's categorized search (v8.2 search_categories), so it browses like the
  * library (categories, artists, albums, playlists, Back), not the legacy track-only window */
 static bool search_lib;
-static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS||(root_kind==ROOT_SEARCH&&search_lib); }
+static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS||root_kind==ROOT_RECENT||(root_kind==ROOT_SEARCH&&search_lib); }
 static bool containers(void) { return cat_library_is_container(library()); }
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
@@ -229,6 +229,7 @@ static bool family_ok(void) {
     }
     if(root_kind==ROOT_SEARCH) return !l->present&&s->query[0];
     if(!l->present) return false;
+    if(root_kind==ROOT_RECENT) return !strcmp(l->view,"recent")||!strcmp(l->view,"track");
     return root_kind==ROOT_ALBUMS?(!strcmp(l->view,"albums")||!strcmp(l->view,"album")):(!strcmp(l->view,"playlists")||!strcmp(l->view,"playlist"));
 }
 static bool library_error(void) {

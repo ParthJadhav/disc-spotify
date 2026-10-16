@@ -14,6 +14,8 @@ static const char *loading_text(void) {
     if(c==CAT_LIBRARY_OPEN||last_library==CAT_LIBRARY_OPEN) return root_kind==ROOT_ALBUMS?"Opening album...":"Opening playlist...";
     if(c==CAT_LIBRARY_NEXT||last_library==CAT_LIBRARY_NEXT) return "Loading more...";
     if(c==CAT_LIBRARY_BACK||last_library==CAT_LIBRARY_BACK) return "Going back...";
+    if(root_kind==ROOT_RECENT) return "Loading recently played...";
+    if(root_kind==ROOT_SEARCH) return "Searching...";
     return root_kind==ROOT_ALBUMS?"Loading albums...":"Loading playlists...";
 }
 static bool list_loading(void) {
@@ -179,6 +181,7 @@ static void render_list(bool in_list) {
         bool context=l->present&&family_ok()&&!box;
         if(root_kind==ROOT_ALBUMS) { title="Albums";prefix="Saved albums "; }
         if(root_kind==ROOT_PLAYLISTS) { title="Playlists";prefix="Your playlists "; }
+        if(root_kind==ROOT_RECENT) { title="Recently played";prefix="On this DISC "; }
         if(context) { title=l->title[0]?l->title:(!strcmp(l->view,"album")?"Album":"Playlist");prefix=!strcmp(l->view,"album")?"Album songs ":"Playlist songs "; }
         if(root_kind==ROOT_SEARCH&&search_lib&&l->present) {   /* categorized search: name the category or artist */
             const char *v=l->view;
@@ -201,6 +204,9 @@ static void render_home(bool home_view,bool showable) {
     bool action=can_act();
     enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
     enabled(home_account,can_logout());
+    /* Recently played only from a native that keeps it; alone, the Account gear is centred */
+    hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
+    lv_obj_set_x(home_account,client.recent_capable?182:158);
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");
     bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);

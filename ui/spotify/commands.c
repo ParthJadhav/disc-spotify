@@ -105,7 +105,7 @@ static void reload_once(void) {
     reloaded_serial=list_serial;snprintf(reloaded_instance,sizeof reloaded_instance,"%s",client.native_instance);
     if(root_kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
     else if(root_kind==ROOT_SEARCH) search_begin();
-    else library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS,0);
+    else library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:root_kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS,0);
 }
 static void tick(lv_timer_t *unused) {
     (void)unused;uint64_t now=sp_now_ms();
@@ -267,11 +267,11 @@ static void browse(lv_event_t *event) {
     clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
     open_list(kind);
     if(kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
-    else library_action(kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS,0);
+    else library_action(kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS,0);
 }
 static void library_retry(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
-    cat_command root=root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS;
+    cat_command root=root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:root_kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS;
     if(root_kind==ROOT_SEARCH) { search_begin();return; }
     /* a changed library needs its root again; otherwise repeat what failed, if this window still allows it */
     if(strcmp(s->error,"library_changed")&&family_ok()&&l->present) {
