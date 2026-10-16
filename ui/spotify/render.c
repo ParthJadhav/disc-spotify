@@ -311,7 +311,7 @@ static void render_playing(bool np) {
     } else if(!moving) held_title[0]=held_artist[0]=held_source[0]=0;
     bool hold=!named()&&moving&&held_title[0];
     label_text(now_collapse_label,hold?held_source:source_label());
-    label_text(now_title,named()?named_title():hold?held_title:s->reconnecting?"Spotify":failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
+    label_text(now_title,named()?named_title():hold?held_title:s->reconnecting?"":failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
     label_text(now_artist,named()?named_artist():hold?held_artist:active?"Track details unavailable":"");
     const char *state=s->reconnecting||named()||active?playback_text():"";
     const cat_queue *q=queue_view();
@@ -333,12 +333,12 @@ static void render_playing(bool np) {
     /* between tracks with progression armed nothing can be paused, yet native may start audio by itself: the centre
      * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
     /* not while a step is already under way (the user's next/previous, or native's own skip): that is not a pause */
-    bool gap=s->reconnecting||(queue&&queue_holds()&&!playback_active(p)&&!paused&&queue_wait==CAT_STATUS&&!(qv&&qv->pending));
+    bool gap=!s->reconnecting&&(queue&&queue_holds()&&!playback_active(p)&&!paused&&queue_wait==CAT_STATUS&&!(qv&&qv->pending));
     if(gap) { lv_obj_set_pos(stop_button,150,258);lv_obj_set_size(stop_button,60,60);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
     else { lv_obj_set_pos(stop_button,88,264);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
-    hidden(prev_button,!queue);hidden(next_button,!queue);
+    hidden(prev_button,!queue||s->reconnecting);hidden(next_button,!queue||s->reconnecting);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
-    hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
+    hidden(stop_button,failed||(queue&&!gap&&!s->reconnecting));hidden(now_list,failed||queue);
     render_progress(failed||hold);   /* no new track's length under the held old title */
     render_settings(failed);
     /* the end fades only while the title is too long and scrolls */
@@ -349,7 +349,7 @@ static void render_playing(bool np) {
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
-    hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
+    hidden(pause_button,failed||(!s->reconnecting&&paused)||gap);hidden(resume_button,failed||s->reconnecting||!paused||gap);
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
 static void render(void) {
@@ -420,6 +420,7 @@ static void render(void) {
     hidden(pill_note,s->reconnecting);
     lv_obj_set_width(pill_text,s->reconnecting?126:102);
     lv_obj_align(pill_text,LV_ALIGN_LEFT_MID,s->reconnecting?12:36,0);
+    lv_obj_set_style_text_align(pill_text,s->reconnecting?LV_TEXT_ALIGN_CENTER:LV_TEXT_ALIGN_LEFT,0);
     label_text(pill_text,s->reconnecting?"Reconnecting...":sw.active?"Switching...":playback_failed()?"Couldn't play":named()?named_title():playback_text());
     lv_obj_set_style_text_color(pill_text,sp(s->reconnecting?SP_GREEN:playback_failed()?SP_DANGER:SP_TEXT),0);
     lv_obj_set_style_text_color(pill_note,sp(playback_failed()?SP_DANGER:SP_GREEN),0);

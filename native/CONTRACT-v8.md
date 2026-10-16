@@ -681,7 +681,8 @@ replacement. Existing playback phases and output ownership flags retain their
 meaning; the flag does not certify a running sink or a completed join. Updated
 clients show “Reconnecting…” on Now Playing and the mini-player, within the
 existing circular 360×360 layout. Strict older parsers need this additive field
-and capability added, as with the earlier v8.x extensions.
+and capability added, as with the earlier v8.x extensions. Older UI builds reject
+INFO containing the unknown `wifi_resume` capability: native and UI must ship together.
 
 Only settled playing or paused playback with a known private queue/current track
 is eligible. Native retains its bounded queue window, provider context, settings
@@ -695,8 +696,20 @@ Paused recovery loads paused without starting the sink.
 A resume gets at most three session/load attempts with the existing exponential
 session backoff (1 s, 2 s, 4 s); each authentication and load remains bounded by
 its existing deadline. Exhaustion surfaces `playback_failed`, with automatic
-resume disarmed. Existing non-playback saved-session retry policy is unchanged.
+resume disarmed. Session recovery keeps its independent unlimited retry policy
+for retryable authentication failures; playback exhaustion never blocks later
+Search or Select. Non-retryable authentication failures retain their existing
+fatal handling. Non-network load errors (including unavailable tracks and stale
+queues) fail playback without replacing a healthy session.
 An accepted fenced Stop, Logout, or service shutdown cancels the retained intent,
-including during authentication/backoff/load. Logout still owns credential erase;
+including during authentication/backoff/load. Pause is also admitted during
+reconnecting with the current instance/playback generation: it changes the saved
+intent to paused, including during a restore load. The centre button offers Pause;
+Stop remains available. Resume and other playback/catalog mutations remain busy
+until recovery settles; Resume can then start the paused track normally. During
+recovery, Stop also accepts the saved intent's playback generation in the current
+instance if STATUS already exposed the replacement Load generation. Other commands
+keep their usual generation fences. A second session loss carries the same intent
+to the next attempt. Logout still owns credential erase;
 no cancellation bypasses Player/helper retirement or `mutations_closed` checks.
 Diagnostics contain no media identities, metadata, account data or tokens.

@@ -21,7 +21,7 @@ fn erase_generated()->Result<()> {
     if !vault.load(CLIENT,None,None).map_err(|_|fail())?.as_ref().is_some_and(fixture_valid){return Err(fail());}
     vault.remove().map_err(|_|fail())
 }
-async fn request(value:Value)->Result<Value> {
+pub(super) async fn request(value:Value)->Result<Value> {
     let exchange=async {
         let mut socket=UnixStream::connect(crate::service_config::catalog_socket()).await.map_err(|_|fail())?;
         let mut bytes=serde_json::to_vec(&value).map_err(|_|fail())?;bytes.push(b'\n');

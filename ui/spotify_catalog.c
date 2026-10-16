@@ -237,7 +237,7 @@ static bool can_logout(void) {
 }
 static bool can_control(cat_command command) {
     const cat_playback *p=&client.state.playback;
-    if(command==CAT_STOP&&recovering()) return can_recovery_interrupt()&&control_wait==CAT_STATUS;
+    if((command==CAT_STOP||(command==CAT_PAUSE&&client.state.reconnecting))&&recovering()) return can_recovery_interrupt()&&control_wait==CAT_STATUS;
     if(!can_interrupt()||p->failed||p->join_complete) return false;
     if(command!=CAT_STOP&&catalog_request()) return false;
     if(command==CAT_PAUSE) return !p->load_pending&&!strcmp(p->phase,"playing")&&p->sink_running;

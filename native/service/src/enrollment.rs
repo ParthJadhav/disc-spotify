@@ -119,7 +119,7 @@ struct State {
     paging_enabled: bool,
     playback: PlaybackView,
     #[serde(skip)]
-    last_active: Option<PlaybackView>,
+    last_active: Option<(PlaybackView, queue_actor::QueueState)>,
     #[serde(skip_serializing_if="std::ops::Not::not")]
     reconnecting: bool,
     #[serde(skip)]
@@ -223,7 +223,9 @@ impl State {
         // Dispatch holds this same mutex until both queue admission and Logout
         // intent recording are complete. Reads remain available while owners join.
         self.mutations_closed = true;
-        if let Some(c)=&self.recovery_context {c.request_stop();}
+        if let Some(c)=&self.recovery_context {
+            if *c.global_stop.borrow() || (!c.invalidating() && !c.retry()) {c.request_stop();}
+        }
         self.reconnecting=false;self.last_active=None;
         self.native_next_link_body_validated = false;
         self.catalog_geometry = None;
@@ -281,7 +283,8 @@ impl State {
         if let Some(handle) = &self.playback_handle {
             match handle.snapshot() {
                 Ok(view) => {
-                    if queue_actor::resumable(self,view).is_some() {self.last_active=Some(view);}
+                    if queue_actor::resumable(self,view).is_some() {self.last_active=Some((view,self.queue.clone()));}
+                    else if !view.failed {self.last_active=None;}
                     self.playback = view;
                 },
                 Err(_) => self.playback.failed = true,
@@ -811,13 +814,21 @@ fn dispatch(
             if request.instance_id.as_deref() != Some(state.instance.as_str()) {
                 return Err("stale_instance");
             }
-            if !matches!(request.command, Command::Stop | Command::Logout) {
+            if !matches!(request.command, Command::Pause | Command::Stop | Command::Logout) {
                 return Err("busy");
             }
-            if request.generation != Some(state.playback.generation) {
+            let context = state.recovery_context.as_ref().ok_or("recovery_required")?;
+            // STATUS may already expose the replacement Load generation. Both
+            // identities refer to this one retained intent, within this instance.
+            let saved_generation=context.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref().map(|s|s.view.generation);
+            if request.generation != Some(state.playback.generation)
+                && !(request.command==Command::Stop && request.generation.is_some() && request.generation==saved_generation) {
                 return Err("stale_playback");
             }
-            let context = state.recovery_context.as_ref().ok_or("recovery_required")?;
+            if request.command==Command::Pause {
+                let changed=context.pause_resume()?;
+                return Ok(changed);
+            }
             return if request.command == Command::Logout {
                 Ok(context.request_logout())
             } else {
@@ -1789,6 +1800,9 @@ async fn worker_cycle(
                     let context=context.as_ref().ok_or_else(||Failure::new("session_recovery",13))?;
                     if context.backoff().await.is_err() { retry_payload=Some(original); return Ok(()); }
                 }
+                if let Some(c)=context.as_ref().filter(|c|c.resume_exhausted()) {
+                    c.fail_resume(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
+                }
                 let auth = if let Some(context)=&context {
                     context.authenticate(&original,&mut cancel).await
                 } else if fixture {
@@ -1826,13 +1840,12 @@ async fn worker_cycle(
                     return Ok(());
                 }
                 if context.as_ref().is_some_and(|c|c.logout()) { retry_payload=Some(original); return Ok(()); }
-                match auth {
-                    Err(ref error) if context.as_ref().is_some_and(|c|c.resume_pending()&&(c.resume_exhausted()||!epoch_recovery::retryable(error))) => {
-                        let c=context.as_ref().unwrap();c.request_stop();
-                        let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
-                        s.reconnecting=false;s.busy=false;s.work=WorkKind::None;
-                        s.phase="error";s.error=Some("playback_failed");s.playback_failed();
+                if let Err(error)=&auth {
+                    if let Some(c)=context.as_ref().filter(|c|c.resume_pending()&&(c.resume_exhausted()||!epoch_recovery::retryable(error))) {
+                        c.fail_resume(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
                     }
+                }
+                match auth {
                     Err(error) if context.is_some() && epoch_recovery::retryable(&error) => {
                         context.as_ref().unwrap().mark_retry();
                         epoch_recovery::recovering(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
@@ -1922,6 +1935,7 @@ async fn worker_cycle(
         if c.resume_pending() && owner.is_some() {
             {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());s.busy=true;s.work=WorkKind::Recovery;}
             let restored:Result<()> = async {
+                let mut observed=if let Some(observed)=c.fixture_restore(&state).await? {observed} else {
                 crate::managed_audio::ensure_available().await?;
                 if !scratch_prepared {crate::service_config::prepare_scratch()?;scratch_prepared=true;}
                 let (uri,view)={let saved=c.resume.lock().unwrap_or_else(|e|e.into_inner());
@@ -1945,23 +1959,49 @@ async fn worker_cycle(
                             if s.mutations_closed||!s.grant_present||s.work!=WorkKind::Recovery||s.instance!=instance||s.generation!=generation||session.is_invalid()
                                 ||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
                             let position=view.position_ms.min(view.duration_ms.map_or(u32::MAX,|d|d.saturating_sub(1)) as u64) as u32;
-                            p.load_restore(&uri,prepared,position,view.phase=="paused")?;
+                            p.load_restore(&uri,prepared,position,true)?;
                         }
-                        p.wait_restore(view.phase=="paused",&mut cancel).await
+                        p.wait_restore(true,&mut cancel).await
                     }=>result?,
                 }
-                let observed=p.handle().snapshot()?;
-                let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
-                if s.mutations_closed||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
-                let mut resume=c.resume.lock().unwrap_or_else(|e|e.into_inner());
-                let mut saved=resume.saved.take().ok_or_else(||Failure::new("session_recovery",1))?;
-                queue_actor::restored(&mut saved.queue,observed.generation)?;
-                s.queue=saved.queue;s.playback=observed;s.last_active=Some(observed);s.reconnecting=false;
-                s.busy=false;s.work=WorkKind::None;Ok(())
+                p.handle().snapshot()?
+                };
+                // Load paused first. Reconcile the latest fenced intent before
+                // publishing the queue; Pause can arrive during preflight/load
+                // or while the replacement is transitioning to playing.
+                loop {
+                    let wait_for={
+                        let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
+                        if s.mutations_closed||!s.grant_present||s.work!=WorkKind::Recovery||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
+                        let mut resume=c.resume.lock().unwrap_or_else(|e|e.into_inner());
+                        let saved=resume.saved.as_mut().ok_or_else(||Failure::new("session_recovery",1))?;
+                        if observed.phase!=saved.view.phase {
+                            let paused=saved.view.phase=="paused";
+                            player.as_ref().ok_or_else(||Failure::new("session_recovery",9))?.restore_control(paused)?;
+                            Some(paused)
+                        } else {
+                            queue_actor::restored(&mut saved.queue,observed.generation)?;
+                            let saved=resume.saved.take().unwrap();
+                            s.queue=saved.queue;s.playback=observed;s.last_active=Some((observed,s.queue.clone()));s.reconnecting=false;
+                            s.busy=false;s.work=WorkKind::None;None
+                        }
+                    };
+                    let Some(paused)=wait_for else {return Ok(());};
+                    let p=player.as_ref().unwrap();
+                    let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
+                    p.wait_restore(paused,&mut cancel).await?;
+                    observed=p.handle().snapshot()?;
+                }
             }.await;
-            if restored.is_err() {
-                if c.resume_pending() && !c.resume_exhausted() && !*stopping.borrow() {
-                    c.mark_retry();return Ok(());
+            if let Err(error)=restored {
+                // A second AP loss has already requested local shutdown. Keep
+                // the intent for that clean handoff; only global shutdown cancels.
+                c.observe_invalid(&state);
+                if c.resume_pending() && !*c.global_stop.borrow() && !c.logout() {
+                    if c.invalidating() {return Ok(());}
+                    if !c.resume_exhausted() && epoch_recovery::restore_retryable(&error) {
+                        c.mark_retry();return Ok(());
+                    }
                 }
                 // Cancellation still joins/stops the installed owner before returning to commands.
                 let closed=if let Some(p)=player.as_mut(){p.close().await?;Some(p.handle().snapshot()?)}else{None};
@@ -1969,7 +2009,7 @@ async fn worker_cycle(
                 let mut s=state.lock().unwrap_or_else(|e|e.into_inner());s.playback_handle=None;
                 if let Some(view)=closed {s.playback=view;}
                 s.busy=false;s.work=WorkKind::None;s.reconnecting=false;
-                if c.resume_pending(){c.request_stop();s.playback_failed();}
+                if c.resume_pending(){c.fail_resume(&mut s);}
                 else {s.playback.phase="stopped";s.playback.sink_running=false;s.playback.control_pending=false;s.playback.load_pending=false;s.queue.reset();}
                 drop(s);
                 if c.logout() {return Ok(());}
@@ -3723,7 +3763,10 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
             s.playback=saved.view;s.playback.sink_running=false;s.playback.control_pending=false;
             s.queue=saved.queue.clone();s.reconnecting=true;
         }
+        if let Some(failed)=context.resume.lock().unwrap_or_else(|e|e.into_inner()).failed {s.playback=failed;}
     }
+    #[cfg(test)]
+    if let Some(f)=&context.fixture {f.lock().unwrap().epoch_states.push(state.clone());}
     let socket=SocketOwner::bind()?;
     let (sender,receiver)=mpsc::channel(1);let (control_sender,control_receiver)=mpsc::channel(1);
     let (cancel,control)=watch::channel(None);
@@ -3766,6 +3809,7 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
                     Ok(_) => {},
                     Err(_) => {
                         transport_failure=Some(Failure::new("enrollment",13));accepting=false;
+                        context.request_stop();
                         state.lock().unwrap_or_else(|e|e.into_inner()).fence_shutdown();
                         context.fixture_shutdown_fenced();
                         context.local_stop.send_replace(true);

@@ -1806,14 +1806,22 @@ static void wifi_resume_flows(void) {
     cat_state s=base_state();s.reconnecting=true;s.grant_present=false;s.busy=true;
     snprintf(s.phase,sizeof s.phase,"recovering");snprintf(s.authorization.phase,sizeof s.authorization.phase,"idle");
     playback(&s,"paused",4,false);status(&s);sheet=SHEET_NONE;view=VIEW_PLAYING;render();
+    held_title[0]=0;render();
+    CHECK(!text(now_title)[0],"unnamed reconnect leaves the track title blank");
+    CHECK(shown(pause_button)&&!lv_obj_has_state(pause_button,LV_STATE_DISABLED),"reconnecting admits Pause in the centre");
     scene("N8-wifi-reconnecting");
     CHECK(shown(now_panel)&&!shown(auth_panel)&&!strcmp(playback_text(),"Reconnecting..."),"recovery stays on Now Playing");
     CHECK(spotify_owns_audio()&&!spotify_home_playing(),"resume intent keeps ownership without claiming playing");
     CHECK(shown(stop_button)&&!lv_obj_has_state(stop_button,LV_STATE_DISABLED),"reconnecting keeps a fenced Stop available");
+    int before=sent_count;click(pause_button);
+    CHECK(sent[before]==CAT_PAUSE&&sent_generation[before]==4,"recovery Pause carries the current playback fence");
+    respond(1,true,true,NULL,&s);
+    CHECK(control_wait==CAT_STATUS&&!lv_obj_has_state(stop_button,LV_STATE_DISABLED),"accepted recovery Pause leaves Stop available during the outage");
     playback(&s,"closed",4,false);s.playback.failed=true;status(&s);view=VIEW_PLAYING;render();
     CHECK(shown(now_state)&&!strcmp(text(now_state),"Reconnecting..."),"joined or failed old owner still shows reconnecting");
     view=VIEW_LIST;render();scene("L8-wifi-reconnecting");
     CHECK(shown(pill)&&!strcmp(text(pill_text),"Reconnecting..."),"mini-player shows reconnecting");
+    CHECK(lv_obj_get_style_text_align(pill_text,0)==LV_TEXT_ALIGN_CENTER,"reconnecting text is centred inside the pill label");
     CHECK(lv_text_get_width(text(pill_text),(uint32_t)strlen(text(pill_text)),lv_obj_get_style_text_font(pill_text,0),0)<=lv_obj_get_width(pill_text),"reconnecting fits the mini-player at every font size");
 }
 static void pass(void) {

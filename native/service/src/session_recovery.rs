@@ -17,6 +17,14 @@ struct Intent {
 }
 #[derive(Default)]
 pub(super) struct Fixture {
+    #[cfg(test)]
+    pub epoch_states:Vec<Shared>,
+    #[cfg(test)]
+    pub restore_calls:u32,
+    #[cfg(test)]
+    pub restore_faults:std::collections::VecDeque<&'static str>,
+    #[cfg(test)]
+    pub restore_gate:Option<tokio::sync::oneshot::Receiver<()>>,
     pub skip_player: bool,
     pub auto_players_constructed: u32,
     pub paging: bool,
@@ -56,7 +64,7 @@ pub(super) struct Resume {
     pub attempts: u8,
 }
 #[derive(Default)]
-pub(super) struct ResumeState {pub saved:Option<Resume>,pub canceled:bool}
+pub(super) struct ResumeState {pub saved:Option<Resume>,pub canceled:bool,pub failed:Option<super::PlaybackView>}
 pub(super) struct Context {
     pub resume: Arc<Mutex<ResumeState>>,
     intent: Mutex<Intent>,
@@ -82,7 +90,11 @@ impl Context {
     }
     pub fn request_stop(&self) {
         self.intent.lock().unwrap_or_else(|e|e.into_inner()).stop=true;
-        let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());resume.saved=None;resume.canceled=true;
+        let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());resume.saved=None;resume.canceled=true;resume.failed=None;
+    }
+    pub fn fail_resume(&self,state:&mut State) {
+        self.request_stop();state.playback_failed();state.reconnecting=false;
+        self.resume.lock().unwrap_or_else(|e|e.into_inner()).failed=Some(state.playback);
     }
     pub fn resume_pending(&self)->bool {self.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.is_some()}
     pub fn resume_attempt(&self)->bool {
@@ -90,8 +102,32 @@ impl Context {
         if let Some(saved)=&mut resume.saved {if saved.attempts>=3 {return false;}saved.attempts+=1;}
         true
     }
+    pub fn pause_resume(&self)->std::result::Result<bool,&'static str> {
+        let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());
+        let saved=resume.saved.as_mut().ok_or("playback_state")?;
+        let changed=saved.view.phase!="paused";saved.view.phase="paused";Ok(changed)
+    }
     pub fn resume_exhausted(&self)->bool {
         self.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref().is_some_and(|s|s.attempts>=3)
+    }
+    // Unit tests replace only the network/load boundary; epoch supervision,
+    // credential ownership, command admission and queue publication stay real.
+    pub async fn fixture_restore(&self, _state:&Shared)->Result<Option<super::PlaybackView>> {
+        #[cfg(test)]
+        if let Some(f)=&self.fixture {
+            let (fault,gate)={let mut f=f.lock().unwrap();f.restore_calls+=1;(f.restore_faults.pop_front(),f.restore_gate.take())};
+            if let Some(gate)=gate {let _=gate.await;}
+            if fault==Some("invalid") {
+                _state.lock().unwrap().active_session.as_ref().unwrap().shutdown();
+                self.observe_invalid(_state);
+                return Err(Failure::new("session_recovery",1));
+            }
+            if let Some(phase)=fault {return Err(Failure::new(phase,if phase=="metadata" {3}else{14}));}
+            let resume=self.resume.lock().unwrap();
+            let saved=resume.saved.as_ref().ok_or_else(||Failure::new("session_recovery",1))?;
+            return Ok(Some(super::PlaybackView{generation:saved.view.generation+1,..saved.view}));
+        }
+        Ok(None)
     }
     pub fn fixture_logout_cutover(&self) {
         if let Some(fixture)=&self.fixture {
@@ -144,14 +180,11 @@ impl Context {
         {
             let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());
             if resume.saved.is_none() && !resume.canceled {
-                let view=s.playback_handle.as_ref().and_then(|h|h.snapshot().ok())
-                    .filter(|v|matches!(v.phase,"playing"|"paused")&&!v.failed)
-                    .or_else(||if s.playback.failed {s.last_active.filter(|v|v.generation==s.playback.generation)}else{Some(s.playback)});
-                if let Some(view)=view {
-                    if super::queue_actor::resumable(&s,view).is_some() {
-                        resume.saved=Some(Resume{queue:s.queue.clone(),view,attempts:0});
-                    }
-                }
+                let view=s.playback_handle.as_ref().and_then(|h|h.snapshot().ok()).unwrap_or(s.playback);
+                let candidate=if super::queue_actor::resumable(&s,view).is_some() {Some((view,s.queue.clone()))}
+                    else if view.failed {s.last_active.as_ref().filter(|(v,_)|v.generation==view.generation && !s.control_queued).cloned()}
+                    else {None};
+                if let Some((view,queue))=candidate {resume.saved=Some(Resume{queue,view,attempts:0});}
             }
         }
         s.active_session=None;recovering(&mut s);self.local_stop.send_replace(true);true
@@ -171,9 +204,8 @@ impl Context {
         }
     }
     pub async fn authenticate(&self, original: &Payload, cancel: &mut crate::Cancellation) -> Result<Authenticated> {
-        // The bound lives at the shared authentication entry point so an AP
-        // loss during restore cannot admit a fourth session attempt.
-        if !self.resume_attempt() {return Err(Failure::new("session_recovery",9));}
+        // Session recovery is unlimited. Only playback restoration is bounded.
+        self.resume_attempt();
         // Never move the only reusable credential out of retained original Payload.
         let credentials=crate::persistence::OwnedCredentials::new(original.credentials.clone());
         if let Some(f)=&self.fixture {
@@ -207,6 +239,10 @@ pub(super) fn recovering(s: &mut State) {
 pub(super) fn retryable(error: &Failure) -> bool {
     error.saved_auth_retry && matches!(error.kind,4|14) && matches!(error.phase,"client_token"|"access_point"|"login5"|"enrollment_auth")
 }
+pub(super) fn restore_retryable(error:&Failure)->bool {
+    matches!(error.phase,"metadata"|"audio_key"|"audio_file"|"playback"|"track_prepare"|"resident_playback"|"session_recovery")
+        && matches!(error.kind,4|14)
+}
 pub(super) fn next_delay(previous: Duration) -> Duration {
     if previous.is_zero() {Duration::from_secs(1)}else{previous.saturating_mul(2).min(Duration::from_secs(30))}
 }
@@ -239,7 +275,7 @@ mod wifi_resume_tests {
         }
     }
     #[tokio::test(flavor="current_thread")]
-    async fn wifi_transient_authentication_gives_up_after_three_attempts() {
+    async fn wifi_authentication_is_not_limited_by_playback_attempts() {
         let(s,mut c,_global)=fixture(false);let f=Arc::new(Mutex::new(Fixture{transient_failures:10,..Default::default()}));
         c.fixture=Some(f.clone());assert!(c.observe_invalid(&s));
         for attempt in 1..=3 {
@@ -249,8 +285,8 @@ mod wifi_resume_tests {
         }
         let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
         assert!(c.authenticate(&fixture_payload(),&mut cancel).await.is_err());
-        assert_eq!(f.lock().unwrap().attempts,3);
-        c.request_stop();let mut s=s.lock().unwrap();s.playback_failed();
+        assert_eq!(f.lock().unwrap().attempts,4);
+        let mut s=s.lock().unwrap();c.fail_resume(&mut s);
         assert!(s.playback.failed);assert_eq!(s.playback.phase,"failed");assert!(!c.resume_pending());
     }
     #[tokio::test(flavor="current_thread")]
@@ -269,7 +305,8 @@ mod wifi_resume_tests {
             let reply=send(&"a".repeat(32),7);assert_eq!(reply["accepted"],true);assert!(!c.resume_pending());
             assert!(c.resume.lock().unwrap().canceled);
         }
-        let(s,c,_global)=fixture(false);assert!(c.observe_invalid(&s));let c=Arc::new(c);
+        let(s,c,global)=fixture(false);assert!(c.observe_invalid(&s));let c=Arc::new(c);
+        global.send_replace(true);
         s.lock().unwrap().recovery_context=Some(c.clone());s.lock().unwrap().fence_shutdown();
         assert!(!c.resume_pending());assert!(!c.observe_invalid(&s));
     }
@@ -280,4 +317,174 @@ mod wifi_resume_tests {
             assert!(c.observe_invalid(&s));assert!(!c.resume_pending());
         }
     }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_pause_and_stop_keep_instance_generation_and_shutdown_fences() {
+        let(s,c,_global)=fixture(false);assert!(c.observe_invalid(&s));let c=Arc::new(c);
+        s.lock().unwrap().recovery_context=Some(c.clone());
+        let(jobs,_)=tokio::sync::mpsc::channel(1);let(controls,_)=tokio::sync::mpsc::channel(1);let(cancel,_)=watch::channel(None);
+        let stats=Arc::new(Mutex::new(Stats::default()));
+        let send=|command:&str,instance:&str,generation:u64| {
+            let req:Request=serde_json::from_value(serde_json::json!({"v":8,"command":command,"instance_id":instance,"generation":generation})).unwrap();
+            dispatch(req,&s,&jobs,&controls,&cancel,&stats)
+        };
+        assert_eq!(send("pause",&"b".repeat(32),7)["error"],"stale_instance");
+        assert_eq!(send("pause",&"a".repeat(32),6)["error"],"stale_playback");
+        assert_eq!(send("pause",&"a".repeat(32),7)["accepted"],true);
+        assert_eq!(c.resume.lock().unwrap().saved.as_ref().unwrap().view.phase,"paused");
+        s.lock().unwrap().playback.generation=8;
+        assert_eq!(send("pause",&"a".repeat(32),7)["error"],"stale_playback");
+        assert_eq!(send("stop",&"a".repeat(32),7)["accepted"],true);
+        assert!(!c.resume_pending());
+        s.lock().unwrap().mutations_closed=true;
+        assert_eq!(send("stop",&"a".repeat(32),8)["error"],"busy");
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_player_failure_and_session_invalidation_in_either_order() {
+        for player_first in [false,true] {
+            let(s,c,_global)=fixture(false);
+            if player_first {
+                let mut state=s.lock().unwrap();
+                state.last_active=Some((state.playback,state.queue.clone()));
+                state.playback.failed=true;state.playback.phase="failed";
+                state.queue.failed("playback_failed");
+            }
+            assert!(c.observe_invalid(&s));
+            let mut resume=c.resume.lock().unwrap();let saved=resume.saved.as_mut().unwrap();
+            assert_eq!(saved.view.position_ms,12345);
+            assert!(queue_actor::restored(&mut saved.queue,8).is_ok());
+        }
+    }
+    #[test]
+    fn wifi_restore_only_retries_network_failures() {
+        for (phase,kind,retry) in [("queue_stale",9,false),("track_unavailable",14,false),("metadata",3,false),
+            ("metadata",14,true),("audio_key",4,true),("track_prepare",4,true),("resident_playback",9,false)] {
+            assert_eq!(restore_retryable(&Failure::new(phase,kind)),retry);
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls() {
+        // Settings are process-wide. Run the integration driver in an isolated
+        // test process so the rest of the native suite retains its own policy.
+        if std::env::var_os("DISC_WIFI_TEST_CHILD").is_none() {
+            let result=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls","--nocapture"])
+                .env("DISC_WIFI_TEST_CHILD","1").output().unwrap();
+            assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let root=std::env::temp_dir().join(format!("disc-wifi-{}",std::process::id()));
+        for path in [root.clone(),root.join("vault"),root.join("scratch")] {
+            std::fs::create_dir(&path).unwrap();std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let config=crate::service_config::Settings{state_dir:root.clone(),vault_dir:root.join("vault"),scratch_dir:root.join("scratch"),
+            catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),
+            manage_audio_helper:false,discard_audio:true,persistent:true};
+        assert!(crate::service_config::install(config).is_ok());
+        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","network","exhausted","auth_refusal"] {
+            eprintln!("Wi-Fi regression case: {case}");
+            let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();
+            assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
+            let f=Arc::new(Mutex::new(Fixture{skip_player:true,paging:true,..Default::default()}));
+            let (global_tx,global)=watch::channel(false);
+            let counts=Arc::new(Mutex::new(Stats::default()));
+            let service=super::super::supervise_epochs(counts,Some(f.clone()),global);tokio::pin!(service);
+            let driver=async {
+                async fn until(mut predicate:impl FnMut()->bool) {
+                    let end=tokio::time::Instant::now()+Duration::from_secs(25);
+                    while !predicate() {assert!(tokio::time::Instant::now()<end,"fixture timed out");tokio::time::sleep(Duration::from_millis(5)).await;}
+                }
+                let current=||f.lock().unwrap().epoch_states.last().cloned();
+                until(||current().is_some_and(|s|s.lock().unwrap().grant_present)).await;
+                let initial=current().unwrap();
+                {
+                    let mut s=initial.lock().unwrap();s.queue.enabled=true;
+                    s.playback=PlaybackView{phase:if case=="paused" {"paused"}else{"playing"},generation:7,position_ms:12345,..Default::default()};
+                    s.tracks.push(super::super::Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
+                    assert!(queue_actor::seed(&mut s,0,None,None).is_ok());
+                }
+                let (gate_tx,gate_rx)=tokio::sync::oneshot::channel();
+                {
+                    let mut fixture=f.lock().unwrap();fixture.restore_gate=Some(gate_rx);
+                    match case {
+                        "invalid"=>fixture.restore_faults.push_back("invalid"),
+                        "metadata"|"track_unavailable"=>fixture.restore_faults.push_back(case),
+                        "network"=>fixture.restore_faults.push_back("audio_key"),
+                        "exhausted"=>fixture.transient_failures=3,
+                        "auth_refusal"=>fixture.refuse=true,
+                        _=>{},
+                    }
+                }
+                initial.lock().unwrap().active_session.as_ref().unwrap().shutdown();
+                until(||f.lock().unwrap().epoch_states.len()>1).await;
+                let second=current().unwrap();
+                {
+                    let s=second.lock().unwrap();assert!(s.reconnecting,"{case}: intent lost at epoch fence");
+                    assert_eq!(queue_actor::resume_uri(&s.queue),Some("spotify:track:0000000000000000000001"));
+                    assert_eq!(s.playback.position_ms,12345);
+                }
+                if case=="auth_refusal" {return;}
+                if case!="exhausted" {
+                    until(||f.lock().unwrap().restore_calls>0).await;
+                    if matches!(case,"pause_load"|"stop_load"|"logout_load") {
+                        let (id,generation)={let s=current().unwrap();let s=s.lock().unwrap();(s.instance.clone(),s.playback.generation)};
+                        let command=match case {"pause_load"=>"pause","stop_load"=>"stop",_=>"logout"};
+                        let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":command,"instance_id":id,"generation":generation})).await.ok().unwrap();
+                        assert_eq!(response["accepted"],true);
+                    }
+                }
+                let _=gate_tx.send(());
+                until(||current().is_some_and(|s|{let s=s.lock().unwrap();
+                    if case=="logout_load" {s.phase=="signed_out"}
+                    else {s.grant_present&&!s.busy&&!s.recovery_context.as_ref().unwrap().resume_pending()}
+                })).await;
+                let latest=current().unwrap();
+                {
+                    let s=latest.lock().unwrap();
+                    match case {
+                        "stop_load"=>assert_eq!(s.playback.phase,"stopped"),
+                        "logout_load"=>assert_eq!(s.phase,"signed_out"),
+                        "metadata"|"track_unavailable"|"exhausted"=>assert!(s.playback.failed),
+                        _=>{assert_eq!(s.playback.phase,if matches!(case,"paused"|"pause_load") {"paused"}else{"playing"});
+                            assert_eq!(s.playback.position_ms,12345);assert!(s.playback.generation>7);assert!(queue_actor::resume_uri(&s.queue).is_some());},
+                    }
+                }
+                let fixture=f.lock().unwrap();
+                assert_eq!(fixture.restore_calls,match case {"exhausted"=>0,"invalid"|"network"=>2,_=>1});
+                if matches!(case,"metadata"|"track_unavailable") {assert_eq!(fixture.attempts,2);}
+                if case=="exhausted" {assert_eq!(fixture.attempts,5);}
+                drop(fixture);
+                if case=="exhausted" {
+                    let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":"search","query":"synthetic","offset":0})).await.ok().unwrap();
+                    assert_eq!(response["accepted"],true);
+                    until(||{let s=latest.lock().unwrap();!s.busy&&!s.tracks.is_empty()}).await;
+                    let generation=latest.lock().unwrap().generation;
+                    let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":"select","generation":generation,"index":0})).await.ok().unwrap();
+                    assert_eq!(response["accepted"],true);
+                    until(||f.lock().unwrap().paging_selected.is_some()).await;
+                    // The existing paging Select fixture intentionally waits
+                    // for an explicit control; retire it before global shutdown.
+                    let (id,generation)={let s=latest.lock().unwrap();(s.instance.clone(),s.playback.generation)};
+                    let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":"logout","instance_id":id,"generation":generation})).await.ok().unwrap();
+                    assert_eq!(response["accepted"],true);
+                    until(||latest.lock().unwrap().phase=="signed_out").await;
+                }
+            };
+            tokio::pin!(driver);
+            tokio::select! {
+                _=&mut driver=>{},
+                result=&mut service=>panic!("{case}: service exited early, phase={:?}",result.err().map(|e|e.phase)),
+            }
+            if case=="auth_refusal" {
+                let result=service.await;assert!(result.is_err_and(|e|e.kind==16));
+                assert!(!current_resume_pending(&f));
+            } else {global_tx.send_replace(true);assert!(tokio::time::timeout(Duration::from_secs(5),service).await.expect("epoch shutdown timed out").is_ok(),"{case}");}
+            f.lock().unwrap().epoch_states.clear();
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    fn current_resume_pending(f:&Arc<Mutex<Fixture>>)->bool {
+        let state=f.lock().unwrap().epoch_states.last().unwrap().clone();
+        let state=state.lock().unwrap();state.recovery_context.as_ref().unwrap().resume_pending()
+    }
+
 }

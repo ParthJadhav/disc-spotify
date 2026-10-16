@@ -644,6 +644,9 @@ impl ResidentPlayer {
         let source=prepared.item.uri.clone();
         self.enqueue_restore(&source,Some(prepared.file),Some(prepared),position_ms,paused)
     }
+    pub fn restore_control(&self,paused:bool)->Result<()> {
+        self.enqueue_control(if paused {"pause"}else{"resume"})
+    }
     pub async fn wait_restore(&self,paused:bool,cancel:&mut Cancellation)->Result<()> {
         self.handle.wait_for(if paused {"paused"}else{"playing"},45,cancel).await
     }
