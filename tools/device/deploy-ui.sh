@@ -20,13 +20,20 @@ read -r UI_PID UI_START UI_COMM OLD_SHA WATCH_PID WATCH_START HELPER_SHA ART_SHA
   echo $u $us $uc $(sha256sum /usr/data/mq_ui | cut -d" " -f1) $w $ws $(sha256sum '"$HELPER"' | cut -d" " -f1) $(sha256sum '"$RUN"'/diskos-artdec | cut -d" " -f1)')
 NEW_SHA=$(shasum -a 256 "$BIN" | cut -d' ' -f1)
 echo "ui pid=$UI_PID start=$UI_START comm=$UI_COMM old=${OLD_SHA:0:8} new=${NEW_SHA:0:8} watcher=$WATCH_PID"
+# A UI started against an earlier dev run may name a helper whose /tmp/disc-dev/LABEL directory is gone. The
+# hot-replace check needs that binding to exist: stand a copy of the current helper there for the swap, then remove it.
+RESTORED=$(ssh_ "h=\$(tr '\0' '\n' < /proc/$UI_PID/environ | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); case \"\$h\" in /tmp/disc-dev/*/disc-audio) [ -e \"\$h\" ] || { umask 077; mkdir -p \"\${h%/disc-audio}\" && cp '$HELPER' \"\$h\" && echo \"\${h%/disc-audio}\"; };; esac")
+[ -n "$RESTORED" ] && echo "restored old helper binding for the swap: $RESTORED"
 # the running UI's own bindings (what the hot-replace check compares against), from its environment
 read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/environ; h=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); a=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); [ -f \"\$h\" ] || h=; [ -f \"\$a\" ] || a=; echo \${h:--} \$([ -n \"\$h\" ] && sha256sum \$h | cut -d' ' -f1 || echo -) \${a:--} \$([ -n \"\$a\" ] && sha256sum \$a | cut -d' ' -f1 || echo -)")
 OLD_ENV=()
 [ "$OLD_HELPER" != - ] && OLD_ENV+=(--old-audio-helper "$OLD_HELPER" --old-audio-helper-sha256 "$OLD_HELPER_SHA")
 [ "$OLD_ART" != - ] && OLD_ENV+=(--old-art-decoder "$OLD_ART" --old-art-decoder-sha256 "$OLD_ART_SHA")
-exec python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$CTL" --stage "/usr/data/.disc-ui-hotreplace-$LABEL" \
+status=0
+python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$CTL" --stage "/usr/data/.disc-ui-hotreplace-$LABEL" \
   --sha256 "$NEW_SHA" --old-sha "$OLD_SHA" --ui-comm "$UI_COMM" --ui-pid "$UI_PID" --ui-start "$UI_START" \
   --watcher-pid "$WATCH_PID" --watcher-start "$WATCH_START" --binary "$BIN" \
   --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$RUN/diskos-artdec" --art-decoder-sha256 "$ART_SHA" \
-  ${OLD_ENV[@]+"${OLD_ENV[@]}"} --execute
+  ${OLD_ENV[@]+"${OLD_ENV[@]}"} --execute || status=$?
+[ -n "$RESTORED" ] && ssh_ "rm -rf '$RESTORED'"
+exit $status
