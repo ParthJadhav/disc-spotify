@@ -1,4 +1,4 @@
-//! Five-row native library browser. Private cursors/URIs never enter diagnostics.
+//! Bounded native library and discovery browser. Private cursors/URIs never enter diagnostics.
 //! UI: PHYSICALLY CIRCULAR 360x360 DISPLAY, NOT SQUARE.
 use super::{
     CatalogRow, MAX_BODY, ROWS, RequestMedia, Stats, base, hydrate, metadata_body, request_media,
@@ -13,7 +13,7 @@ use librespot_protocol::{
         BatchedEntityRequest, BatchedExtensionResponse, EntityRequest, ExtensionQuery,
     },
     extension_kind::ExtensionKind,
-    metadata::Album,
+    metadata::{Album, Artist},
     playlist4_external::SelectedListContent,
 };
 use protobuf::{EnumOrUnknown, Message, MessageFull};
@@ -41,10 +41,12 @@ fn limit() -> Failure {
     Failure::new("library_limit", 8)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
     Playlists,
     Albums,
+    Search(String),
+    Recent,
     Open(u8),
     Next,
     Previous,
@@ -57,6 +59,12 @@ enum Kind {
     Albums,
     Playlist,
     Album,
+    Search,
+    Tracks,
+    Artists,
+    Artist,
+    Recent,
+    Track,
 }
 impl Kind {
     fn name(self) -> &'static str {
@@ -65,10 +73,16 @@ impl Kind {
             Self::Albums => "albums",
             Self::Playlist => "playlist",
             Self::Album => "album",
+            Self::Search => "search",
+            Self::Tracks => "tracks",
+            Self::Artists => "artists",
+            Self::Artist => "artist",
+            Self::Recent => "recent",
+            Self::Track => "track",
         }
     }
     fn containers(self) -> bool {
-        matches!(self, Self::Playlists | Self::Albums)
+        matches!(self, Self::Playlists | Self::Albums | Self::Search | Self::Artists | Self::Artist | Self::Recent)
     }
 }
 
@@ -86,6 +100,11 @@ pub struct View {
     pub can_previous: bool,
     pub can_back: bool,
     pub scanning: bool,
+}
+impl View {
+    pub fn is_container(&self) -> bool {
+        matches!(self.view, "playlists" | "albums" | "search" | "artists" | "artist" | "recent")
+    }
 }
 #[derive(Clone)]
 struct Entry {
@@ -135,6 +154,8 @@ struct Frame {
     page: usize,
     next: Cursor,
     rows: Vec<Entry>,
+    inline: Option<Vec<Entry>>,
+    sections: Vec<(Kind, Vec<Entry>)>,
 }
 impl Frame {
     fn new(kind: Kind, uri: String, title: String) -> Self {
@@ -147,6 +168,8 @@ impl Frame {
             page: 0,
             next: Cursor::default(),
             rows: Vec::new(),
+            inline: None,
+            sections: Vec::new(),
         }
     }
     fn more(&self) -> bool {
@@ -156,14 +179,14 @@ impl Frame {
 #[derive(Clone)]
 pub struct Browser {
     username: Zeroizing<String>,
-    parent: Option<Frame>,
+    parents: Vec<Frame>,
     current: Frame,
 }
 impl Browser {
     // Queue owns only the current cursor, never the UI root/back history.
     pub fn queue_snapshot(&self)->Result<(Self,String)> {
         if self.current.kind.containers(){return Err(fail(9));}
-        let mut copy=self.clone();copy.parent=None;
+        let mut copy=Self {username:self.username.clone(),parents:Vec::new(),current:self.current.clone()};
         let cursor=copy.current.history.get(copy.current.page).cloned().ok_or_else(||fail(9))?;
         copy.current.history=vec![cursor];copy.current.page=0;
         let origin=copy.current.uri.clone();Ok((copy,origin))
@@ -178,21 +201,22 @@ impl Browser {
                 frame
                     .rows
                     .iter()
-                    .map(|row| EntryView {
+                    .enumerate().map(|(index, row)| EntryView {
                         title: row.title.clone(),
                         artist: row.artist.clone(),
-                        kind: if frame.kind == Kind::Albums {
-                            "album"
-                        } else {
-                            "playlist"
-                        },
+                        kind: if !frame.sections.is_empty() {
+                            frame.sections[index].0.name()
+                        } else if frame.kind == Kind::Recent { "track" }
+                        else if frame.kind == Kind::Artists { "artist" }
+                        else if frame.kind == Kind::Albums { "album" }
+                        else { "playlist" },
                     })
                     .collect()
             } else {
                 Vec::new()
             },
             can_previous: frame.page > 0,
-            can_back: self.parent.is_some(),
+            can_back: !self.parents.is_empty(),
             scanning: frame.rows.is_empty() && frame.more(),
         }
     }
@@ -486,6 +510,7 @@ enum Target<'a> {
     Playlist(&'a str, u32),
     Collection,
     Metadata,
+    Search(&'a str),
 }
 fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> Result<Url> {
     let mut url = base(raw, "library_browser")?;
@@ -514,6 +539,13 @@ fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> 
                 .append_pair("length", &ROWS.to_string());
         }
         Target::Collection => url.set_path("/collection/v2/paging"),
+        Target::Search(query) => {
+            url.set_path(&format!("/searchview/km/v4/search/{}", super::component(query)));
+            url.query_pairs_mut().append_pair("entityVersion", "2")
+                .append_pair("limit", &ROWS.to_string()).append_pair("imageSize", "large")
+                .append_pair("catalogue", "").append_pair("country", country)
+                .append_pair("username", username);
+        }
         Target::Metadata => {
             if country.len() > 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
                 return Err(fail(9));
@@ -551,6 +583,7 @@ async fn fetch(
     budget.used += 1;
     let media = if matches!(target, Target::Collection) {
         RequestMedia::Collection
+    } else if matches!(target, Target::Search(_)) { RequestMedia::Json
     } else {
         RequestMedia::Protobuf
     };
@@ -599,7 +632,28 @@ async fn load_frame(
         cursor.sync = frame.next.sync.clone();
     }
     let mut rows = Vec::new();
-    if frame.kind == Kind::Album {
+    if frame.kind == Kind::Search {
+        let body = fetch(session, username, Target::Search(&frame.uri), None, budget).await?;
+        frame.sections = search_sections(&body)?;
+        frame.rows = section_rows(&frame.sections);
+        frame.next.terminal = true;
+        return Ok(());
+    } else if frame.kind == Kind::Artist {
+        let body = fetch(session, username, Target::Metadata, Some(artist_request(&frame.uri)?), budget).await?;
+        let artist = artist_metadata(&body, &frame.uri)?;
+        frame.title = title(artist.name.as_deref().unwrap_or_default(), "Artist");
+        frame.art = super::artwork::ImagePair::from_group(artist.portrait_group.as_ref());
+        frame.sections = artist_sections(&artist, &session.country())?;
+        frame.rows = section_rows(&frame.sections);
+        frame.next.terminal = true;
+        return Ok(());
+    } else if let Some(inline) = &frame.inline {
+        let start = cursor.offset as usize;
+        if start > inline.len() { return Err(changed()); }
+        rows = inline.iter().skip(start).take(ROWS).cloned().collect();
+        cursor.offset += rows.len() as u32;
+        cursor.terminal = cursor.offset as usize == inline.len();
+    } else if frame.kind == Kind::Album {
         let uris = vec![frame.uri.clone()];
         let body = fetch(
             session,
@@ -722,6 +776,11 @@ async fn load_frame(
 }
 
 fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(Browser, bool)> {
+    if let Action::Search(query) = &action {
+        if query.trim().is_empty() || query.len() > 96 || query.chars().any(char::is_control) { return Err(fail(3)); }
+        return Ok((Browser { username: Zeroizing::new(username.to_owned()), parents: Vec::new(),
+            current: Frame::new(Kind::Search, query.clone(), title(query, "Search")) }, true));
+    }
     if matches!(action, Action::Playlists | Action::Albums) {
         let (kind, title) = if action == Action::Playlists {
             (Kind::Playlists, "Playlists")
@@ -731,7 +790,7 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
         return Ok((
             Browser {
                 username: Zeroizing::new(username.to_owned()),
-                parent: None,
+                parents: Vec::new(),
                 current: Frame::new(kind, String::new(), title.to_owned()),
             },
             true,
@@ -743,21 +802,23 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
         .ok_or_else(|| fail(9))?;
     match action {
         Action::Open(index) => {
-            if !browser.current.kind.containers() || browser.parent.is_some() {
-                return Err(fail(9));
-            }
-            let row = browser
-                .current
-                .rows
-                .get(index as usize)
-                .ok_or_else(|| fail(9))?;
-            let kind = if browser.current.kind == Kind::Albums {
-                Kind::Album
+            if !browser.current.kind.containers() { return Err(fail(9)); }
+            if browser.parents.len() >= 5 { return Err(limit()); }
+            let row = browser.current.rows.get(index as usize).ok_or_else(|| fail(9))?;
+            let child = if let Some((kind, rows)) = browser.current.sections.get(index as usize) {
+                let mut child = Frame::new(*kind, String::new(), row.title.clone());
+                child.inline = Some(rows.clone());
+                child
             } else {
-                Kind::Playlist
+                let kind = if row.uri.starts_with("spotify:album:") { Kind::Album }
+                    else if row.uri.starts_with("spotify:artist:") { Kind::Artist }
+                    else if row.uri.starts_with("spotify:track:") { Kind::Track }
+                    else { Kind::Playlist };
+                let mut child = Frame::new(kind, row.uri.clone(), row.title.clone());
+                if kind == Kind::Track { child.inline = Some(vec![row.clone()]); }
+                child
             };
-            let child = Frame::new(kind, row.uri.clone(), row.title.clone());
-            browser.parent = Some(std::mem::replace(&mut browser.current, child));
+            browser.parents.push(std::mem::replace(&mut browser.current, child));
         }
         Action::Restart => {
             if browser.current.kind.containers() {return Err(fail(9));}
@@ -778,7 +839,7 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
             browser.current.page = browser.current.page.checked_sub(1).ok_or_else(|| fail(9))?;
         }
         Action::Back => {
-            browser.current = browser.parent.take().ok_or_else(|| fail(9))?;
+            browser.current = browser.parents.pop().ok_or_else(|| fail(9))?;
             return Ok((browser, false));
         }
         _ => return Err(fail(9)),
@@ -816,6 +877,8 @@ pub async fn native(
         result=tokio::time::timeout(Duration::from_secs(30),operation)=>result.map_err(|_|fail(4))?,
     }
 }
+
+include!("discovery.rs");
 
 #[cfg(test)]
 #[path = "library_browser_tests.rs"]

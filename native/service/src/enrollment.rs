@@ -83,6 +83,8 @@ struct State {
     #[serde(skip)]
     queue:queue_actor::QueueState,
     #[serde(skip)]
+    recent: Vec<catalog::CatalogRow>,
+    #[serde(skip)]
     artwork: catalog::artwork::Engine,
     #[serde(skip)]
     library_art: Vec<catalog::artwork::ImagePair>,
@@ -141,6 +143,7 @@ impl State {
     fn new(instance: String, generation: u64) -> Self {
         Self {
             queue:queue_actor::QueueState::new(),
+            recent: Vec::new(),
             artwork: catalog::artwork::Engine::new(std::env::var("DISC_SPOTIFY_ART").as_deref()==Ok("1")),
             library_art: Vec::new(),context_art: Default::default(),
             grant_present: false,
@@ -203,7 +206,8 @@ impl State {
         }
     }
     fn fence_shutdown(&mut self) {
-        self.queue.reset();
+        self.queue.session_reset();
+        self.recent.clear();
         // Dispatch holds this same mutex until both queue admission and Logout
         // intent recording are complete. Reads remain available while owners join.
         self.mutations_closed = true;
@@ -305,6 +309,8 @@ enum Command {
     LibraryProbe,
     LibraryPlaylists,
     LibraryAlbums,
+    SearchCategories,
+    LibraryRecent,
     LibraryOpen,
     LibraryNext,
     LibraryPrevious,
@@ -379,7 +385,11 @@ impl Request {
                         _ => self.mode.is_some() && self.saved.is_none() && self.on.is_none(),
                     } => Ok(()),
             Command::Status | Command::Info | Command::Completion | Command::QueueStatus if no_catalog && no_auth => Ok(()),
-            Command::LibraryPlaylists | Command::LibraryAlbums | Command::LibraryNext
+            Command::SearchCategories
+                if instance && self.authorization_id.is_none() && self.offset.is_none()
+                    && self.index.is_none() && self.generation.is_some()
+                    && self.query.as_deref().is_some_and(|q| !q.trim().is_empty() && q.len() <= 96 && !q.chars().any(char::is_control)) => Ok(()),
+            Command::LibraryPlaylists | Command::LibraryAlbums | Command::LibraryRecent | Command::LibraryNext
             | Command::LibraryPrevious | Command::LibraryBack
                 if instance && self.authorization_id.is_none() && self.query.is_none()
                     && self.offset.is_none() && self.index.is_none() && self.generation.is_some() => Ok(()),
@@ -542,7 +552,7 @@ fn artwork_manifest(state: &mut State) -> Option<Value> {
         state.artwork.cancel();return None;
     }
     let ready=!state.busy && state.phase=="ready" && state.error.is_none();
-    let rows=if !ready {Vec::new()} else if state.library.as_ref().is_some_and(|v|matches!(v.view,"albums"|"playlists")) {
+    let rows=if !ready {Vec::new()} else if state.library.as_ref().is_some_and(|v|v.is_container()) {
         state.library_art.clone()
     } else {state.tracks.iter().map(|r|r.art).collect()};
     let p=&state.playback;
@@ -646,7 +656,7 @@ fn track_durations_reply(request: &Request, state: &State) -> Value {
         }
         if !state.grant_present || state.busy || state.phase != "ready" || state.error.is_some()
             || !match state.library.as_ref() {
-                Some(view) => matches!(view.view, "playlist" | "album")
+                Some(view) => matches!(view.view, "playlist" | "album" | "tracks" | "track")
                     && view.entries.is_empty() && !view.scanning,
                 None => state.paging_qualified,
             } || state.tracks.is_empty() || state.tracks.len() > catalog::ROWS {
@@ -703,7 +713,9 @@ fn dispatch(
         let info=if valid.is_ok() {
             let mut info=json!({"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair","backend":"native","instance_id":state.instance});
             info["capabilities"]=json!({"page":catalog::ROWS,"position":1});
-            if state.queue.save_qualified {info["capabilities"]["save"]=1.into();}
+            info["capabilities"]["search_categories"]=1.into();
+            info["capabilities"]["recent"]=1.into();
+            if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
             if state.artwork.enabled {info["capabilities"]["art"]=1.into();}
             if state.queue.enabled {
                 if info.get("capabilities").is_none(){info["capabilities"]=json!({});}
@@ -937,7 +949,7 @@ fn dispatch(
                 }
                 Command::Search if request.generation.is_none() => Job::Search(request.query.unwrap()),
                 Command::SavedTracks if request.generation.is_none() => Job::Collection,
-                Command::LibraryPlaylists | Command::LibraryAlbums | Command::LibraryOpen
+                Command::LibraryPlaylists | Command::LibraryAlbums | Command::SearchCategories | Command::LibraryRecent | Command::LibraryOpen
                 | Command::LibraryNext | Command::LibraryPrevious | Command::LibraryBack => {
                     use catalog::library_browser::Action;
                     if request.instance_id.as_deref()!=Some(state.instance.as_str()) {return Err("stale_instance");}
@@ -945,10 +957,12 @@ fn dispatch(
                     let action=match request.command {
                         Command::LibraryPlaylists=>Action::Playlists,
                         Command::LibraryAlbums=>Action::Albums,
+                        Command::SearchCategories=>Action::Search(request.query.unwrap()),
+                        Command::LibraryRecent=>Action::Recent,
                         _=>{
                             let view=state.library.as_ref().ok_or("library_unavailable")?;
                             match request.command {
-                                Command::LibraryOpen if matches!(view.view,"playlists"|"albums")
+                                Command::LibraryOpen if view.is_container()
                                     && request.index.is_some_and(|i|(i as usize)<view.entries.len())=>Action::Open(request.index.unwrap()),
                                 Command::LibraryNext if state.has_more=>Action::Next,
                                 Command::LibraryPrevious if view.can_previous=>Action::Previous,
@@ -985,7 +999,7 @@ fn dispatch(
                         return Err("stale_selection");
                     }
                     let index = request.index.unwrap();
-                    if state.library.as_ref().is_some_and(|v|matches!(v.view,"playlists"|"albums")) {return Err("stale_selection");}
+                    if state.library.as_ref().is_some_and(|v|v.is_container()) {return Err("stale_selection");}
                     let row = state.tracks.get(index as usize).ok_or("stale_selection")?;
                     Job::Select(row.uri.clone(), index)
                 }
@@ -1040,7 +1054,7 @@ fn dispatch(
                     state.work = WorkKind::Catalog;
                 }
                 Command::LibraryProbe => { state.work = WorkKind::Catalog; }
-                Command::LibraryPlaylists | Command::LibraryAlbums | Command::LibraryOpen
+                Command::LibraryPlaylists | Command::LibraryAlbums | Command::SearchCategories | Command::LibraryRecent | Command::LibraryOpen
                 | Command::LibraryNext | Command::LibraryPrevious | Command::LibraryBack => {
                     // Preserve the last window while busy/error, but invalidate old commands immediately.
                     state.generation+=1; // Checked before queue admission above.
@@ -1989,6 +2003,7 @@ async fn worker_cycle(
                             owner = Some(Owner { auth, vault });
                             let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
                             status.artwork.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
+                            status.queue.session_reset();status.recent.clear();
                             status.grant_present = true;
                             status.auth_phase("complete", false);
                             status.phase = "ready";
@@ -2052,7 +2067,15 @@ async fn worker_cycle(
             Job::Library(library) => {
                 drop(pager.take());
                 if let Some(Owner {auth:Authenticated {session:Some(session),..},..})=&owner {
-                    during(catalog::library_browser::native(&session.0,library.action,library_browser.as_ref(),&mut cancel),
+                    during(async {
+                        if library.action == catalog::library_browser::Action::Recent {
+                            if session.0.is_invalid() {return Err(Failure::new("library_browser",9));}
+                            let history = state.lock().unwrap_or_else(|e|e.into_inner()).recent.clone();
+                            catalog::library_browser::Browser::recent(&session.0.username(), &history)
+                        } else {
+                            catalog::library_browser::native(&session.0,library.action.clone(),library_browser.as_ref(),&mut cancel).await
+                        }
+                    },
                         false,player.as_ref(),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
                         .map(|operation|match operation {
                             Operation::Complete(browser)=>{
@@ -2218,6 +2241,9 @@ async fn worker_cycle(
                     }
                     record_playback(&counts,&view);
                     {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());status.playback=view;
+                        if let Some(row) = status.tracks.get(*index as usize).cloned() {
+                            queue_actor::remember(&mut status, catalog::CatalogRow { art:row.art, uri:row.uri, title:row.title, artist:row.artist, duration_ms:row.duration_ms });
+                        }
                         if queue_actor::seed(&mut status,*index,library_browser.as_ref(),pager.as_ref()).is_err(){status.queue.reset();status.queue.error=Some("queue_unavailable");}
                         else {queue_actor::membership(&mut status,view.generation,membership);}}
                     let mut counts=counts.lock().unwrap_or_else(|e|e.into_inner());
@@ -2240,7 +2266,7 @@ async fn worker_cycle(
                 drop(library_browser.take());
                 async {
                 {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-                    status.active_session=None;status.artwork.reset();status.queue.reset();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
+                    status.active_session=None;status.artwork.reset();status.queue.session_reset();status.recent.clear();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
                 artwork_join(&state).await;
                 if let Some(retained) = player.as_mut() {
                     retained.close().await?;
@@ -2739,7 +2765,7 @@ pub(super) fn completion_wire_fixture_checks() -> Result<u32> {
             check(response == json!({"v":7,"ok":true,"accepted":false,"error":null,
                 "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
                     "backend":"native","instance_id":"0123456789abcdef0123456789abcdef",
-                    "capabilities":{"page":20,"position":1}}}))?;
+                    "capabilities":{"page":20,"position":1,"search_categories":1,"recent":1}}}))?;
         } else {
             let fields = ["phase","busy","generation","query","offset","tracks","has_more",
                 "error","load_queued","grant_present","authorization","paging_qualified",

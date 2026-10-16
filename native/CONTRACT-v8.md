@@ -30,12 +30,10 @@ and `capabilities`. Values are integer feature versions, never booleans:
 - `position:1`: playback includes the nominal audible estimate described below.
 - `queue:1`, `shuffle:1`, `repeat:1`: only with `DISC_SPOTIFY_QUEUE=1`.
 - `art:1`: only with `DISC_SPOTIFY_ART=1`.
-- `save:1`: **only after a live collection write AND matching contains readback
-  have succeeded in this authenticated service instance**. Initially absent.
-  Fixtures do not enable it in a shipping process. A coordinator can qualify
-  via a directly issued fenced `save` request; refresh INFO afterward. Logout,
-  queue reset, and a failed save remove qualification. No qualification is
-  persisted. This deliberately leaves Like disabled in an unqualified UI.
+- `save:1`: once signed in with queue enabled, unless a `save_forbidden`
+  result has withdrawn it for this authenticated session (v8.2). Transient
+  `save_unavailable` / `save_unconfirmed` failures leave it advertised.
+- `search_categories:1`, `recent:1`: v8.2 discovery roots described below.
 - `seek` is absent: the Player has a seek operation, but this adapter has no
   qualified controller/flush/rebase transaction. `seek` requests are refused.
 
@@ -58,7 +56,7 @@ The C tokenizer holds 640 bounded tokens; arrays never exceed `CAT_PAGE_MAX`.
 
 Provider HTTP bodies remain limited to 64 KiB; context roots to 64 pages and
 256 inline tracks; URLs/cursors to 2,048 bytes. Search/Liked retains eight
-cursor checkpoints, library browser at most 64. Queue retains 32 previous
+cursor checkpoints, library browser at most 64 per frame (v8.2 stack: at most five parents). Queue retains 32 previous
 occurrences, current, and one 20-track window (53 total); staged metadata cache
 at most 73 distinct identities. No whole-library shuffle or collection scan is
 allocated. Previous beyond the cursor ring replays a mutable root and may
@@ -270,9 +268,10 @@ checks returned scopes. It is a different Mercury path, not an extension of the
 device-code token or Login5 grant. Its source explicitly warns not all
 scope/client-ID combinations work; upstream
 [403 reports](https://github.com/librespot-org/librespot/issues/1532) include this
-native client ID and library scopes. No keymaster fallback is attempted. Neither
-collection permissions nor keymaster scope minting has been tested live for the
-user's account by this implementation. Hence the guarded save advertisement.
+native client ID and library scopes. No keymaster fallback is attempted. Keymaster scope minting has not been tested live by this implementation.
+The coordinator supplied a 2026-10-16 live collection write/readback witness for
+this client; v8.2 therefore advertises save from sign-in, with explicit session
+withdrawal on refusal. That supplied witness is separate from these fixtures.
 
 ## Offline validation (2026-10-16)
 
@@ -371,3 +370,158 @@ service package alongside playback to inherit vendored OpenSSL).
 passed; `build/native/disc-resident-service` is 11,881,416 bytes, SHA-256
 `497f25ed632e1e6ab3101464913600043fdb8f3d0d4a871d0175e5b6dd321223`.
 These are offline source/build fixtures, not live Spotify or hardware acceptance.
+
+
+## v8.2 discovery and save advertisement (N-12 / #30, N-6 / #15, N-9 / #18)
+
+This section supersedes the original process-local save qualification rule.
+INFO advertises integer `search_categories:1` and `recent:1`. It advertises
+`save:1` immediately when `grant_present` and queue enabled, except while
+signing out or after `save_forbidden` in this authenticated session. A queue
+reset, navigation, new playback, or a subsequent transient collection failure
+cannot restore a forbidden session. Save requests then refuse `save_forbidden`
+without another remote write. Logout/new sign-in resets the refusal. Transient
+`save_unavailable` / `save_unconfirmed` retain the capability and existing
+unknown-saved/error semantics. UI: hide save after forbidden; toast transient
+failures; refresh INFO after sign-in and collection results. A capability is
+availability, never evidence that a particular write completed.
+
+Example signed-in INFO capabilities (queue enabled, art disabled):
+
+```json
+{"page":20,"position":1,"queue":1,"shuffle":1,"repeat":1,"save":1,"search_categories":1,"recent":1}
+```
+
+### Categorized search and artist pages
+
+Legacy `search` remains the track-only paged search. An updated UI uses the
+new fenced root command instead:
+
+```json
+{"v":8,"command":"search_categories","instance_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":12,"query":"Doors"}
+```
+
+`generation` is the **current catalog generation**, including zero at startup;
+query follows the existing nonblank / no-control / 96-byte rules. No offset,
+index, playback generation, URI, or provider cursor is accepted. Admission
+advances catalog generation exactly once, keeps the last good window while
+loading/error, and uses existing library job instance/generation result fences.
+All replies use the normal state envelope. Successful root state contains:
+
+```json
+{"library":{"view":"search","title":"Doors","entries":[{"title":"Top tracks","artist":"","kind":"tracks"},{"title":"Artists","artist":"","kind":"artists"},{"title":"Albums","artist":"","kind":"albums"},{"title":"Playlists","artist":"","kind":"playlists"}],"can_previous":false,"can_back":false,"scanning":false},"tracks":[],"offset":0,"has_more":false}
+```
+
+This chooses **separate category windows**, opened by existing `library_open`
+with the latest instance/catalog generation and entry index. Search stores the
+first **20 hits per category**, at most 80 entities, from one bounded search
+response. Empty categories remain openable empty views. This is a top-results
+snapshot; provider `total` does not promise additional category pages. A new
+search refreshes the snapshot. `tracks` views expose `state.tracks` for existing
+`select`; `artists` / `albums` / `playlists` views expose entries with singular
+kind artist / album / playlist. Opening album/playlist uses the existing
+track-context browser and queue provider, including Play (select row), Shuffle,
+Next/Previous and context-repeat semantics. Search/artist top-track selection
+and recent-track selection seed radio like legacy Search.
+
+An artist entry opens `view:"artist"` with two ordered entries:
+`{"title":"Top tracks","artist":"","kind":"tracks"}` and
+`{"title":"Albums","artist":"","kind":"albums"}`. Opening Top tracks
+exposes selectable hydrated tracks; Albums exposes openable albums (album,
+single and compilation groups, deduplicated by album identity). Artist tracks
+use the current country group, or an explicitly unscoped/worldwide group;
+another country's group is never substituted. Artist tracks and albums each
+have a 256-entity ceiling, with 20-row `library_next` / `library_previous`
+windows. Album expansion is the existing 256-track bounded metadata path.
+Artist metadata envelope type, extension kind, status, URI and GID all must
+match before publication. Track hydration retains existing identity checks.
+
+The view stack retains at most **five parents**; no arbitrary client URI can
+extend it. `library_back` restores the exact cached parent window, offset and
+next/previous state without a provider request, while advancing the public
+catalog generation. For example:
+Search → Artists → Artist → Albums → Album → Back returns to Albums, then
+Artist, Artists, Search. Navigation and failures leave playback ownership alone.
+All windows remain <=20 entries OR tracks (never both), and art rows index the
+same visible collection; existing art epoch/generation fencing remains intact.
+Names and serialized reply/tokenizer limits are unchanged. Category labels have
+no artificial artwork; missing provider art stays absent.
+
+Endpoints (all **fixture only**, no live account or device exercised here):
+GET spclient `/searchview/km/v4/search/{form-encoded-query}` with
+`entityVersion=2,limit=20,imageSize=large,catalogue,country,username`; POST
+`/extended-metadata/v0/extended-metadata` with ARTIST_V4 / ALBUM_V4 / TRACK_V4;
+GET existing `/playlist/v2/playlist/{id}` for playlist contexts. Existing legacy
+Search still uses `/context-resolve/v1/spotify:search:{query}`. All use existing
+native Login5/client-token transport; no Web API development client ID or new
+scope is introduced. Search request and response shape references:
+[librespot-java SearchManager](https://github.com/librespot-org/librespot-java/blob/52a8c24215e5a9b921da8e7219c49937ec87ed88/lib/src/main/java/xyz/gianlu/librespot/core/SearchManager.java),
+[librespot-golang SearchResponse](https://github.com/librespot-org/librespot-golang/blob/31669e5a889fb671269fab6b87322b3159119f90/librespot/metadata/metadata.go).
+These sources/fixtures do not qualify current Spotify deployment compatibility.
+
+### Recently played on this DISC
+
+```json
+{"v":8,"command":"library_recent","instance_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":20}
+```
+
+This fenced library root returns `view:"recent"`, title
+`"Recently played on this DISC"`, and entries such as
+`{"title":"Track","artist":"Artist","kind":"track"}`. Opening an entry
+returns `view:"track"`, one hydrated selectable track, and Back returns to the
+same recent snapshot. Existing next/previous library paging exposes at most
+20 of the retained 32 entries per window. An empty session returns an empty,
+terminal recent root. It makes no Spotify history request.
+
+**Scope: only this DISC, this signed-in service session.** Native retains a
+32-distinct-track RAM MRU (most recently started first), recorded only after
+successful playback load with playing/sink/sample qualification, for explicit
+selection and queue progression. Admission, browsing, failed loads and skipped
+unavailable items do not enter history. Repeat/replay moves the track to front;
+there are no timestamps or listening-duration claims. The MRU is private,
+never serialized into the vault or logs, and clears on logout/process exit.
+It is not Spotify-wide recently played. An open recent view is a bounded
+snapshot; reopen the root to refresh it.
+
+### C API handoff
+
+No existing signatures or command enum numbers change. Additions:
+
+- `cat_client.search_categories_capable`, `recent_capable` (INFO integer v1).
+- Appended `CAT_SEARCH_CATEGORIES`, `CAT_LIBRARY_RECENT`.
+- `cat_begin_search_categories(client,path,instance,catalog_generation,query,now)`.
+- `cat_begin_library(...,CAT_LIBRARY_RECENT,instance,catalog_generation,0,now)`.
+- `cat_library_is_container(&state.library)` handles playlists, albums, search,
+  artists, artist and recent. Use it instead of comparing just playlists/albums.
+  `tracks` and `track` are selectable track views; existing playlist/album stay so.
+- `cat_entry.kind` storage grows from 9 to 10 bytes for `"playlists"` plus NUL.
+- Existing `cat_library.view`, entries[].kind, counts, art, Back and paging
+  fields cover every new shape; no mixed-row index mapping is needed.
+
+The UI owner must wire categorized search and the Home recent root only after
+INFO advertises them, render/open category/artist/track entry kinds, use catalog
+fences for library navigation and playback fences for queue controls, and keep
+Back available in nested views. UI-owned source and device are untouched here.
+
+### v8.2 offline validation (2026-10-16)
+
+`DISC_SKIP_FETCH=1 scripts/test-native.sh` passed: 183 service tests, 3 trust
+tests, 2,493 helper self-checks, the Python volume source check, 4 control tests
+and 17 DACP tests. New fixtures cover categorized search and artist metadata
+HTTP/auth/media/identity paths, search refusal, album/playlist queue snapshots,
+recent paging/open/back, nested Back without HTTP, catalog fences, session save
+withdrawal, history privacy/deduplication/limits and malformed provider limits.
+Existing maximal escaping/UTF-8/full-20-row serialization fixtures remain green
+below 16,384 JSON bytes (32,767-byte socket ceiling).
+
+`make -C ui/tests/spotify parser OUT=$PWD/build/t` passed **240 checks**,
+including legacy capability defaults, new integer capabilities, every new view,
+all four category entry kinds, container/track separation and request fences.
+`git diff --check` passed. UI-owned source and helper/firmware source were not changed. No device was
+accessed by this implementation.
+
+`DISC_SKIP_FETCH=1 scripts/build-native.sh` passed. Final
+`build/native/disc-resident-service`: static, stripped ELF MIPS32r2,
+**11,946,976 bytes**, SHA-256
+`4d1694c94c7f15364db156d9419c3c4779b8757ec73facec98cbd57234c7aa05`.
+These are fixture/build results only; new Spotify routes are not live-qualified.

@@ -104,7 +104,7 @@ static void parser_cases(void) {
     CHECK(parse(&c, CAT_STATUS, &paging) < 0, "library never claims search/collection paging");
     fixture query = root; query.query = "abc";
     CHECK(parse(&c, CAT_STATUS, &query) < 0, "library clears the query");
-    fixture view = root; view.library = "{\"view\":\"artists\",\"title\":\"A\",\"entries\":[],\"can_previous\":false,\"can_back\":false,\"scanning\":false}";
+    fixture view = root; view.library = "{\"view\":\"unknown\",\"title\":\"A\",\"entries\":[],\"can_previous\":false,\"can_back\":false,\"scanning\":false}";
     CHECK(parse(&c, CAT_STATUS, &view) < 0, "unknown view refused");
     fixture extra = root; extra.library = "{\"view\":\"albums\",\"title\":\"A\",\"entries\":[],\"can_previous\":false,\"can_back\":false,\"scanning\":false,\"uri\":\"x\"}";
     CHECK(parse(&c, CAT_STATUS, &extra) < 0, "no extra library field (no URI or cursor)");
@@ -492,6 +492,45 @@ static void v8_cases(void) {
     close(listener);unlink(path);rmdir(dir);listener=-1;
 }
 
+static void v82_cases(void) {
+    cat_client c;cat_init(&c);
+    const char *info="{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"info\":{\"client_id\":\"65b708073fc0480ea92a077233ca87bd\",\"pairing_url\":\"https://accounts.spotify.com/pair\",\"backend\":\"native\",\"instance_id\":\"" INST "\",\"capabilities\":{\"page\":20,\"search_categories\":1,\"recent\":1,\"save\":1}}}";
+    CHECK(parse_raw(&c,CAT_INFO,info)==0&&c.search_categories_capable&&c.recent_capable&&c.save_capable,"v8.2 integer capabilities");
+    char badinfo[2048];snprintf(badinfo,sizeof badinfo,"%s",info);char *level=strstr(badinfo,"\"recent\":1");level[9]='2';
+    CHECK(parse_raw(&c,CAT_INFO,badinfo)<0,"unknown recent version refused");
+    const char *views[]={"search","artists","artist","recent","tracks","track"};
+    const char *kinds[]={"tracks","artist","tracks","track",NULL,NULL};
+    char library[2048];fixture f={"ready",NULL,"[]",NULL,library,false,false,false,false,0,10};
+    snprintf(library,sizeof library,"{\"view\":\"search\",\"title\":\"Search\",\"entries\":[{\"title\":\"Top tracks\",\"artist\":\"\",\"kind\":\"tracks\"},{\"title\":\"Artists\",\"artist\":\"\",\"kind\":\"artists\"},{\"title\":\"Albums\",\"artist\":\"\",\"kind\":\"albums\"},{\"title\":\"Playlists\",\"artist\":\"\",\"kind\":\"playlists\"}],\"can_previous\":false,\"can_back\":false,\"scanning\":false}");
+    CHECK(parse(&c,CAT_STATUS,&f)==0&&c.state.library.entry_count==4&&!strcmp(c.state.library.entries[3].kind,"playlists"),"all four search categories fit kind storage");
+
+    for(unsigned i=0;i<6;i++) {
+        snprintf(library,sizeof library,"{\"view\":\"%s\",\"title\":\"Results\",\"entries\":[%s%s%s],\"can_previous\":false,\"can_back\":true,\"scanning\":false}",views[i],kinds[i]?"{\"title\":\"Open\",\"artist\":\"Artist\",\"kind\":\"":"",kinds[i]?kinds[i]:"",kinds[i]?"\"}":"");
+        f.tracks=i<4?"[]":TRACKS5;
+        CHECK(parse(&c,CAT_STATUS,&f)==0&&cat_library_is_container(&c.state.library)==(i<4),"v8.2 view %s parsed",views[i]);
+        f.tracks=i<4?TRACKS5:"[]";
+        if(i<4) CHECK(parse(&c,CAT_STATUS,&f)<0,"v8.2 container never carries selectable tracks %s",views[i]);
+    }
+    f.tracks="[]";
+    snprintf(library,sizeof library,"{\"view\":\"recent\",\"title\":\"Recent\",\"entries\":[{\"title\":\"Open\",\"artist\":\"\",\"kind\":\"album\"}],\"can_previous\":false,\"can_back\":false,\"scanning\":false}");
+    CHECK(parse(&c,CAT_STATUS,&f)<0,"recent entry kind must be track");
+    serve();struct stat st;stat(path,&st);
+    cat_init(&c);parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    c.state.generation=10;c.state.grant_present=true;
+    CHECK(cat_begin_search_categories(&c,path,INST,10,"Doors \\\"",1000)==0&&strstr(c.request,"\"command\":\"search_categories\"")&&strstr(c.request,"\"generation\":10"),"categorized search request carries catalog identity and escaped query");cat_cancel(&c);
+    CHECK(cat_begin_library(&c,path,CAT_LIBRARY_RECENT,INST,10,0,1000)==0&&strstr(c.request,"library_recent"),"recent root request");cat_cancel(&c);
+    snprintf(c.state.library.view,sizeof c.state.library.view,"artist");c.state.library.present=true;c.state.library.entry_count=2;
+    CHECK(cat_begin_library(&c,path,CAT_LIBRARY_OPEN,INST,10,1,1000)==0&&strstr(c.request,"\"index\":1"),"artist albums open via existing library builder");cat_cancel(&c);
+    CHECK(cat_begin_search_categories(&c,path,INST,9,"x",1000)<0,"categorized search stale generation refused");
+    parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    CHECK(cat_begin_search_categories(&c,path,INST,10,"\n",1000)<0,"categorized search control characters refused");
+    cat_init(&c);parse_raw(&c,CAT_INFO,INFO_LEGACY);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    c.state.generation=10;c.state.grant_present=true;
+    CHECK(!c.search_categories_capable&&!c.recent_capable,"legacy capabilities default false");
+    CHECK(cat_begin_library(&c,path,CAT_LIBRARY_RECENT,INST,10,0,1000)<0,"recent needs capability");
+    close(listener);unlink(path);rmdir(dir);listener=-1;
+}
+
 int main(void) {
     parser_cases();
     request_cases();
@@ -501,6 +540,7 @@ int main(void) {
     art_reply_cases();
     queue_cases();
     v8_cases();
+    v82_cases();
     printf("catalog library+art+queue checks %d, failures %d. %s\n", checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

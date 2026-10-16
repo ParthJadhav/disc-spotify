@@ -14,12 +14,13 @@ typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CA
     /* v7 artwork (spotify-art/README.md), only after INFO advertised capabilities.art=1 */
     CAT_ART_GET, CAT_ART_CANCEL,
     /* v7 playback queue (spotify-queue/CONTRACT.md), only after INFO advertised capabilities.queue=1 */
-    CAT_QUEUE_STATUS, CAT_QUEUE_NEXT, CAT_QUEUE_PREVIOUS, CAT_SAVE, CAT_SHUFFLE, CAT_REPEAT } cat_command;
+    CAT_QUEUE_STATUS, CAT_QUEUE_NEXT, CAT_QUEUE_PREVIOUS, CAT_SAVE, CAT_SHUFFLE, CAT_REPEAT, CAT_SEARCH_CATEGORIES, CAT_LIBRARY_RECENT } cat_command;
 typedef struct { char instance[33], phase[17]; uint32_t generation; } cat_service_state;
 typedef struct { char uri[37], title[129], artist[97]; } cat_track;
-/* Optional state.library: a container root (playlists/albums) carries entries and no tracks, a track
- * context (playlist/album) carries tracks and no entries. Entries carry no URI or cursor. */
-typedef struct { char title[129], artist[97], kind[9]; } cat_entry;
+/* Optional state.library: containers carry entries, track contexts carry tracks.
+ * v8.2 adds search/artists/artist/recent containers and tracks/track contexts.
+ * Entry kinds also include tracks/artists/albums/playlists/artist/track. No URI or cursor. */
+typedef struct { char title[129], artist[97], kind[10]; } cat_entry;
 typedef struct {
     char view[10], title[129];
     cat_entry entries[CAT_PAGE_MAX];
@@ -99,6 +100,7 @@ typedef struct {
     uint64_t expected_authorization, request_started;
     bool native_pinned, art_capable, queue_capable;
     bool position_capable, save_capable, shuffle_capable, repeat_capable, seek_capable;
+    bool search_categories_capable, recent_capable;
     unsigned page_size; /* INFO page, or 5 for a legacy native */
     uint64_t native_inode, native_device, observed_inode, observed_device;
     /* the one art request in flight on this client and its decoded reply */
@@ -119,6 +121,10 @@ int cat_begin_authorization(cat_client *client,const char *path,cat_command comm
 void cat_clear_pairing(cat_client *client);
 int cat_begin_playback(cat_client *client,const char *path,cat_command command,
                        const char *instance,uint64_t generation,uint64_t now);
+/* v8.2: category search and recent are fenced library roots. Use the container helper
+ * for search/artists/artist/recent as well as playlists/albums; tracks/track are selectable. */
+bool cat_library_is_container(const cat_library *);
+int cat_begin_search_categories(cat_client *,const char *path,const char *instance,uint64_t generation,const char *query,uint64_t now);
 /* Library navigation: the pinned instance and the current catalog generation; index only for OPEN. */
 int cat_begin_library(cat_client *client,const char *path,cat_command command,
                       const char *instance,uint64_t generation,unsigned index,uint64_t now);

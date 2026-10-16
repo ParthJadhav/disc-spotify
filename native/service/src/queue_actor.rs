@@ -5,12 +5,13 @@ pub mod model;
 use catalog::queue_provider::QueueContext;
 
 pub struct QueueState {
-    pub enabled:bool,pub save_qualified:bool,pub skipped:u32,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
+    pub enabled:bool,pub save_forbidden:bool,pub skipped:u32,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
 }
 struct Owner {model:model::Queue,context:QueueContext,current:Row,saved:Option<bool>}
 impl QueueState {
-    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_qualified:false,skipped:0,epoch:0,owner:None,error:None}}
-    pub fn reset(&mut self) {self.owner=None;self.error=None;self.save_qualified=false;self.skipped=0;}
+    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_forbidden:false,skipped:0,epoch:0,owner:None,error:None}}
+    pub fn reset(&mut self) {self.owner=None;self.error=None;self.skipped=0;}
+    pub fn session_reset(&mut self) {self.reset();self.save_forbidden=false;}
     pub fn user_action(&mut self) {self.skipped=0;if self.error==Some("track_unavailable"){self.error=None;}}
     pub fn disarm(&mut self) {if let Some(owner)=&mut self.owner{owner.model.disarm();}}
     pub fn failed(&mut self,error:&'static str) {if let Some(owner)=&mut self.owner{owner.model.failed();self.error=Some(error);}}
@@ -69,6 +70,7 @@ pub fn setting(request:&Request,state:&mut State,jobs:&mpsc::Sender<Job>)->std::
     let owner=state.queue.owner.as_mut().ok_or("queue_unavailable")?;
     owner.model.healthy(playback(state.playback)).map_err(error)?;
     if request.command==Command::Save {
+        if state.queue.save_forbidden {return Err("save_forbidden");}
         jobs.try_send(Job::Save{generation:state.playback.generation,uri:owner.model.current().into(),saved:request.saved.unwrap()}).map_err(|_|"busy")?;
         owner.saved=None;state.queue.user_action();state.queue.error=None;state.busy=true;state.work=WorkKind::Catalog;
         state.jobs=state.jobs.saturating_add(1);return Ok(true);
@@ -82,8 +84,9 @@ pub fn save_finished(state:&Shared,generation:u64,uri:&str,saved:bool,result:&Re
     if state.mutations_closed||state.playback.generation!=generation{return;}
     let Some(owner)=state.queue.owner.as_mut().filter(|o|o.model.view().playback_generation==generation&&o.model.current()==uri) else{return;};
     match result {
-        Ok(Operation::Complete(()))=>{owner.saved=Some(saved);state.queue.save_qualified=true;state.queue.error=None;},
-        Err(failure)=>{owner.saved=None;state.queue.save_qualified=false;
+        Ok(Operation::Complete(()))=>{owner.saved=Some(saved);state.queue.error=None;},
+        Err(failure)=>{owner.saved=None;
+            if failure.phase=="collection_forbidden" {state.queue.save_forbidden=true;}
             state.queue.error=Some(match failure.phase {"collection_forbidden"=>"save_forbidden","collection_unconfirmed"=>"save_unconfirmed",_=>"save_unavailable"});},
         _=>{},
     }
@@ -111,10 +114,10 @@ pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::
     if !state.queue.enabled{return Ok(());}
     let selected=state.tracks.get(index as usize).cloned().ok_or_else(||Failure::new("queue_context",9))?;
     let rows=state.tracks.iter().map(|r|catalog::CatalogRow{art:r.art,uri:r.uri.clone(),title:r.title.clone(),artist:r.artist.clone(),duration_ms:r.duration_ms}).collect::<Vec<_>>();
-    let (kind,context,items,chosen)=if let Some(browser)=browser {
+    let (kind,context,items,chosen)=if let Some(browser)=browser.filter(|b| matches!(b.view().view,"playlist"|"album")) {
         let kind=match browser.view().view {"playlist"=>model::Kind::Playlist,"album"=>model::Kind::Album,_=>return Err(Failure::new("queue_context",9))};
         (kind,QueueContext::library(browser,rows)?,state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
-    } else if state.paging_root==Some(catalog::paging::Root::Collection)||state.query.is_empty() {
+    } else if browser.is_none() && (state.paging_root==Some(catalog::paging::Root::Collection)||state.query.is_empty()) {
         (model::Kind::Liked,QueueContext::liked(pager,rows),state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
     } else {
         let row=catalog::CatalogRow{art:selected.art,uri:selected.uri.clone(),title:selected.title.clone(),artist:selected.artist.clone(),duration_ms:selected.duration_ms};
@@ -194,6 +197,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         owner.model=next;owner.context=context;owner.current=row.clone().into();owner.saved=saved;
         state.artwork.selected(row.art,stopped.generation);
         state.queue.error=None;state.playback=observed;
+        remember(&mut state,row);
         return Ok(());
     }
 }
@@ -215,3 +219,10 @@ pub fn finish(state:&Shared,result:&Result<Operation<()>>) {
 #[cfg(test)]
 #[path="queue_actor_tests.rs"]
 mod spotify_queue_tests;
+
+// Session-only MRU: successful playback loads only, never admission or browsing.
+pub fn remember(state: &mut State, row: catalog::CatalogRow) {
+    state.recent.retain(|old| old.uri != row.uri);
+    state.recent.insert(0, row);
+    state.recent.truncate(32);
+}

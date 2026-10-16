@@ -64,7 +64,7 @@ fn browser(kind: Kind) -> Browser {
     }];
     Browser {
         username: Zeroizing::new("synthetic".into()),
-        parent: None,
+        parents: Vec::new(),
         current: frame,
     }
 }

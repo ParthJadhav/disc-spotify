@@ -606,6 +606,7 @@ compile_error!("offline-native-catalog-test is permitted only for test compilati
 // remain separate gates. A true witness may come solely from lookahead.
 #[cfg(all(test, feature = "offline-native-catalog-test"))]
 mod offline_native_http_tests {
+    include!("discovery_http_fixtures.rs");
     use super::*;
     use hyper::{Request, StatusCode};
     use librespot_core::{config::SessionConfig, http_client::offline_http::{Control, Event, HoldPoint, Reply, Script, Step}};

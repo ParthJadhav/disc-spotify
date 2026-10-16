@@ -31,9 +31,13 @@ static bool member(const char *value,const char *const *names,size_t count) {
     for(size_t i=0;i<count;i++) if(!strcmp(value,names[i])) return true;
     return false;
 }
+bool cat_library_is_container(const cat_library *l) {
+    static const char *const containers[]={"playlists","albums","search","artists","artist","recent"};
+    return l->present&&member(l->view,containers,6);
+}
 bool cat_busy(const cat_client *c) { return c->fd>=0; }
 static int fail(cat_client *c,const char *error) {
-    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=false;c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
     snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
 }
 static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
@@ -72,7 +76,7 @@ static int art_manifest(const char *js,const jsmntok_t *tk,int nt,int object,cat
     int f[4]; cat_art *art=&s->art; memset(art,0,sizeof *art);
     if(!s->grant_present||fields(js,tk,nt,object,names,4,f)||number64(js,&tk[f[0]],&art->epoch)||!art->epoch
        ||tk[f[1]].type!=JSMN_ARRAY||tk[f[1]].size>CAT_PAGE_MAX) return -1;
-    bool container=s->library.present&&(!strcmp(s->library.view,"playlists")||!strcmp(s->library.view,"albums"));
+    bool container=cat_library_is_container(&s->library);
     unsigned rows=container?s->library.entry_count:s->count; int last=-1;
     int prior=tk[f[1]].start+1, at=f[1]+1;
     for(int item=0;item<tk[f[1]].size;item++) {
@@ -212,8 +216,8 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         static const char *const roots[]={"v","ok","accepted","error","info"};
         /* legacy native: exactly four fields; a capable native adds "capabilities" with "art":1 and/or "queue":1 */
         static const char *const names[]={"client_id","pairing_url","backend","instance_id","capabilities"};
-        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek"};
-        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[8]; uint32_t levels[8]={0};
+        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent"};
+        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[10]; uint32_t levels[10]={0};
         if(!length||length>=sizeof c->response) return -1;
         jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,64);
         if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
@@ -221,8 +225,8 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         if(fields(js,tk,nt,root[4],names,info_fields,values)) return -1;
         if(info_fields==5) {
             int object=values[4],count=object<nt&&tk[object].type==JSMN_OBJECT?tk[object].size:0;
-            const char *wanted[8];int which[8],n=0;
-            for(int i=0;i<8;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
+            const char *wanted[10];int which[10],n=0;
+            for(int i=0;i<10;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
             if(count<1||count!=n||fields(js,tk,nt,object,wanted,n,cap)) return -1;
             for(int i=0;i<n;i++) {
                 uint32_t level;
@@ -242,7 +246,7 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         c->native_inode=c->observed_inode;c->native_device=c->observed_device;
         c->native_pinned=true;c->art_capable=levels[0];c->queue_capable=levels[1];
         c->page_size=levels[2]?levels[2]:CAT_LEGACY_PAGE;c->position_capable=levels[3];
-        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];memset(&c->queue,0,sizeof c->queue);
+        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];memset(&c->queue,0,sizeof c->queue);
         c->ok=true;c->accepted=false;c->error[0]=0;return 0;
     }
     if(c->command==CAT_PAIRING) {
@@ -347,22 +351,30 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     cat_library *lib=&s.library;
     if(library_at>=0) {
         static const char *const library_fields[]={"view","title","entries","can_previous","can_back","scanning"};
-        static const char *const views[]={"playlists","albums","playlist","album"};
+        static const char *const views[]={"playlists","albums","playlist","album","search","tracks","artists","artist","recent","track"};
         static const char *const entry_fields[]={"title","artist","kind"};
         int l[6];
         if(fields(js,tk,nt,v[library_at],library_fields,6,l)||text(js,&tk[l[0]],lib->view,sizeof lib->view)
-           ||!member(lib->view,views,4)||text(js,&tk[l[1]],lib->title,sizeof lib->title)
+           ||!member(lib->view,views,10)||text(js,&tk[l[1]],lib->title,sizeof lib->title)
            ||boolean(js,&tk[l[3]],&lib->can_previous)||boolean(js,&tk[l[4]],&lib->can_back)||boolean(js,&tk[l[5]],&lib->scanning)
            ||tk[l[2]].type!=JSMN_ARRAY||tk[l[2]].size>(int)c->page_size) return -1;
-        bool container=!strcmp(lib->view,"playlists")||!strcmp(lib->view,"albums");
-        const char *kind=!strcmp(lib->view,"albums")?"album":"playlist";
+        lib->present=true;
+        bool container=cat_library_is_container(lib);
+        const char *kind=!strcmp(lib->view,"albums")?"album":!strcmp(lib->view,"artists")?"artist":!strcmp(lib->view,"recent")?"track":"playlist";
         int prior=tk[l[2]].start+1, at=l[2]+1;
         for(int item=0;item<tk[l[2]].size;item++) {
             int e[3];
             if(at>=nt||!gap(js,prior,raw_start(&tk[at]),item?',':0)||fields(js,tk,nt,at,entry_fields,3,e)) return -1;
             cat_entry *entry=&lib->entries[lib->entry_count++];
             if(text(js,&tk[e[0]],entry->title,sizeof entry->title)||text(js,&tk[e[1]],entry->artist,sizeof entry->artist)
-               ||text(js,&tk[e[2]],entry->kind,sizeof entry->kind)||strcmp(entry->kind,kind)) return -1;
+               ||text(js,&tk[e[2]],entry->kind,sizeof entry->kind)) return -1;
+            if(!strcmp(lib->view,"search")) {
+                static const char *const kinds[]={"tracks","artists","albums","playlists"};
+                if(item>=4||strcmp(entry->kind,kinds[item])) return -1;
+            } else if(!strcmp(lib->view,"artist")) {
+                static const char *const kinds[]={"tracks","albums"};
+                if(item>=2||strcmp(entry->kind,kinds[item])) return -1;
+            } else if(strcmp(entry->kind,kind)) return -1;
             prior=raw_end(&tk[at]); int end=tk[at].end; at++;
             while(at<nt&&tk[at].start<end) at++;
         }
@@ -480,11 +492,12 @@ int cat_begin_library(cat_client *c,const char *path,cat_command command,const c
     if(cat_busy(c)) return -1;
     if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)) return fail(c,"library_identity_required");
     const cat_state *s=&c->state; const cat_library *l=&s->library;
-    bool container=l->present&&(!strcmp(l->view,"playlists")||!strcmp(l->view,"albums"));
+    bool container=cat_library_is_container(l);
     const char *name;bool allowed;
     switch(command) {
     case CAT_LIBRARY_PLAYLISTS: name="library_playlists";allowed=true;break;
     case CAT_LIBRARY_ALBUMS: name="library_albums";allowed=true;break;
+    case CAT_LIBRARY_RECENT: name="library_recent";allowed=c->recent_capable;break;
     case CAT_LIBRARY_OPEN: name="library_open";allowed=container&&index<l->entry_count;break;
     case CAT_LIBRARY_NEXT: name="library_next";allowed=l->present&&s->has_more;break;
     case CAT_LIBRARY_PREVIOUS: name="library_previous";allowed=l->present&&l->can_previous;break;
@@ -498,6 +511,17 @@ int cat_begin_library(cat_client *c,const char *path,cat_command command,const c
         snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",name,instance,generation);
     if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
     return connect_request(c,path,command,n,now);
+}
+int cat_begin_search_categories(cat_client *c,const char *path,const char *instance,uint64_t generation,const char *query,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->search_categories_capable
+        ||strcmp(instance,c->native_instance)) return fail(c,"library_identity_required");
+    if(c->state.busy||!c->state.grant_present||generation!=c->state.generation) return fail(c,"stale_selection");
+    char escaped[193];
+    if(query_json(query,escaped,sizeof escaped)) return fail(c,"invalid_query");
+    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"search_categories\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"query\":\"%s\"}\n",instance,generation,escaped);
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,CAT_SEARCH_CATEGORIES,n,now);
 }
 int cat_begin_art(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,
                   uint64_t epoch,const char *image_id,unsigned size,uint32_t offset,uint64_t request_id,uint64_t now) {

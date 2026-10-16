@@ -46,13 +46,13 @@ fn v8_save_binds_current_after_browser_navigation_and_requires_ack_and_readback(
     assert_eq!(send(req,&shared,&tx)["accepted"],true);
     let Job::Save{generation,uri,saved}=rx.try_recv().unwrap() else{panic!("save job")};
     assert_eq!(generation,10);assert_eq!(uri,"spotify:track:0000000000000000000001");assert!(saved);
-    assert!(!shared.lock().unwrap().queue.save_qualified);
+    assert!(!shared.lock().unwrap().queue.save_forbidden);
     queue_actor::save_finished(&shared,generation,&uri,saved,&Err(Failure::new("collection_forbidden",7)));
-    assert_eq!(shared.lock().unwrap().queue.error,Some("save_forbidden"));assert!(!shared.lock().unwrap().queue.save_qualified);
+    assert_eq!(shared.lock().unwrap().queue.error,Some("save_forbidden"));assert!(shared.lock().unwrap().queue.save_forbidden);
     queue_actor::save_finished(&shared,generation+1,&uri,saved,&Ok(Operation::Complete(())));
-    assert!(!shared.lock().unwrap().queue.save_qualified);
+    assert!(shared.lock().unwrap().queue.save_forbidden);
     queue_actor::save_finished(&shared,generation,&uri,saved,&Ok(Operation::Complete(())));
-    let s=shared.lock().unwrap();assert!(s.queue.save_qualified);
+    let s=shared.lock().unwrap();assert!(s.queue.save_forbidden);
     let read=serde_json::from_value(json!({"v":7,"command":"queue_status"})).unwrap();
     let q=queue_actor::reply(&read,&s);assert_eq!(q["queue"]["saved"],true);assert_eq!(q["queue"]["repeat"],"off");
 }
@@ -61,9 +61,13 @@ fn v8_capabilities_reflect_runtime_qualification_and_queue_controls() {
     let shared=state();let(tx,_)=mpsc::channel(1);
     let info=||send(json!({"v":8,"command":"info"}),&shared,&tx)["info"]["capabilities"].clone();
     let caps=info();assert_eq!(caps["page"],20);assert_eq!(caps["position"],1);assert_eq!(caps["shuffle"],1);assert_eq!(caps["repeat"],1);
-    assert!(caps.get("save").is_none()&&caps.get("seek").is_none());
-    shared.lock().unwrap().queue.save_qualified=true;assert_eq!(info()["save"],1);
+    assert_eq!(caps["save"],1);assert!(caps.get("seek").is_none());
+    shared.lock().unwrap().queue.save_forbidden=true;assert!(info().get("save").is_none());
     shared.lock().unwrap().queue.reset();assert!(info().get("save").is_none());
+    shared.lock().unwrap().queue.session_reset();assert_eq!(info()["save"],1);
+    shared.lock().unwrap().grant_present=false;assert!(info().get("save").is_none());
+    {let mut s=shared.lock().unwrap();s.grant_present=true;s.queue.enabled=false;}
+    assert!(info().get("save").is_none());
 }
 #[test]
 fn v8_window_selection_and_adjacent_paging_admit_twenty_rows_only() {
@@ -93,4 +97,52 @@ fn v8_full_window_serialization_bound_includes_escaping_art_and_utf8() {
         assert!(bytes.len()<16384);assert!(bytes.len()<=catalog::RESPONSE_MAX);
         println!("v8 full-window fixture JSON bytes {}",bytes.len());
     }
+}
+
+#[test]
+fn v82_discovery_roots_validate_and_fence_catalog_without_touching_playback() {
+    for command in ["search_categories","library_recent"] {
+        let valid=if command=="search_categories" {json!({"v":8,"command":command,"instance_id":"a".repeat(32),"generation":20,"query":"Doors"})}
+            else {json!({"v":8,"command":command,"instance_id":"a".repeat(32),"generation":20})};
+        assert!(serde_json::from_value::<Request>(valid.clone()).unwrap().validate().is_ok());
+        for key in ["instance_id","generation"] {let mut bad=valid.clone();bad.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Request>(bad).unwrap().validate().is_err());}
+        for (key,value) in [("offset",json!(0)),("index",json!(0)),("saved",json!(true)),("query",json!("\n"))] {
+            let mut bad=valid.clone();bad[key]=value;
+            assert!(serde_json::from_value::<Request>(bad).unwrap().validate().is_err());
+        }
+        for (key,value,error) in [("instance_id",json!("b".repeat(32)),"stale_instance"),("generation",json!(19),"stale_catalog")] {
+            let shared=state();let(tx,mut rx)=mpsc::channel(1);let mut bad=valid.clone();bad[key]=value;
+            assert_eq!(send(bad,&shared,&tx)["error"],error);assert!(rx.try_recv().is_err());
+        }
+        let shared=state();let(tx,mut rx)=mpsc::channel(1);let before=shared.lock().unwrap().playback.generation;
+        let reply=send(valid,&shared,&tx);assert_eq!(reply["accepted"],true);assert_eq!(reply["state"]["generation"],21);
+        assert_eq!(shared.lock().unwrap().playback.generation,before);assert!(matches!(rx.try_recv(),Ok(Job::Library(_))));
+        let caps=send(json!({"v":8,"command":"info"}),&shared,&tx);assert_eq!(caps["info"]["capabilities"]["search_categories"],1);
+        assert_eq!(caps["info"]["capabilities"]["recent"],1);
+    }
+}
+#[test]
+fn v82_save_transient_failures_keep_advertisement_forbidden_withdraws_until_session_reset() {
+    for (phase,withdrawn) in [("collection_unavailable",false),("collection_unconfirmed",false),("collection_forbidden",true)] {
+        let shared=state();let(tx,mut rx)=mpsc::channel(1);let mut req=request("save");req["saved"]=true.into();
+        assert_eq!(send(req.clone(),&shared,&tx)["accepted"],true);
+        let Job::Save{generation,uri,saved}=rx.try_recv().unwrap() else {panic!("save")};
+        queue_actor::save_finished(&shared,generation,&uri,saved,&Err(Failure::new(phase,7)));
+        assert_eq!(shared.lock().unwrap().queue.save_forbidden,withdrawn);
+        {let mut s=shared.lock().unwrap();s.busy=false;s.work=WorkKind::None;}
+        let caps=send(json!({"v":8,"command":"info"}),&shared,&tx);
+        assert_eq!(caps["info"]["capabilities"].get("save").is_none(),withdrawn);
+        if withdrawn {assert_eq!(send(req,&shared,&tx)["error"],"save_forbidden");assert!(rx.try_recv().is_err());}
+    }
+}
+#[test]
+fn v82_recent_mru_is_private_deduplicated_capped_and_cleared_on_logout() {
+    let shared=state();let mut s=shared.lock().unwrap();let row=s.tracks[0].clone();
+    for id in 1..=40 {queue_actor::remember(&mut s,catalog::CatalogRow{uri:format!("spotify:track:{id:022}"),title:row.title.clone(),artist:row.artist.clone(),art:row.art,duration_ms:row.duration_ms});}
+    assert_eq!(s.recent.len(),32);let old=s.recent[5].clone();queue_actor::remember(&mut s,old.clone());
+    assert_eq!(s.recent.len(),32);assert_eq!(s.recent[0].uri,old.uri);
+    let wire=serde_json::to_value(&*s).unwrap();assert!(wire.get("recent").is_none());
+    s.clear();assert_eq!(s.recent.len(),32);s.queue.reset();assert_eq!(s.recent.len(),32);
+    s.fence_shutdown();assert!(s.recent.is_empty());
 }

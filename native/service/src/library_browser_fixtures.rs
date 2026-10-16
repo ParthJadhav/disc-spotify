@@ -170,7 +170,7 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
     });
     let mut value = request("track_durations", None);
     value.offset = Some(5);
-    for view in ["playlist", "album"] {
+    for view in ["playlist", "album", "tracks", "track"] {
         state.library = Some(catalog::library_browser::View {
             view,
             title: "Synthetic context".into(),
@@ -220,7 +220,7 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
     }
     // A legacy paging flag and retained track can never qualify a container.
     state.paging_qualified = true;
-    for view in ["playlists", "albums", "unknown"] {
+    for view in ["playlists", "albums", "search", "artists", "artist", "recent", "unknown"] {
         state.library.as_mut().unwrap().view = view;
         state.library.as_mut().unwrap().scanning = false;
         assert_eq!(
