@@ -35,6 +35,7 @@ and `capabilities`. Values are integer feature versions, never booleans:
   `save_unavailable` / `save_unconfirmed` failures leave it advertised.
 - `search_categories:1`, `recent:1`: v8.2 discovery roots described below.
 - `lyrics:1`, `seek:1`: v8.3 current-playback operations described below.
+- `wifi_resume:1`: v8.4 bounded playback restore and optional reconnecting flag below.
 
 Twenty rows amortize the IPC/UI paging overhead while keeping allocations
 bounded. Names are UTF-8 truncated at code-point boundaries: title 128 bytes,
@@ -670,3 +671,48 @@ real strict encoded Ogg decoding through a synthetic DSCP peer, forward/backward
 seek, paused seek/resume, near-end natural exhaustion, pending/stale admission,
 coalescing and rebase arithmetic. Live lyrics rights/availability and audible
 stock receiver FLUSH behavior have not been tested here. No device was touched.
+
+## v8.4 Wi-Fi playback recovery
+
+When the queue is enabled, INFO adds `capabilities.wifi_resume:1`. STATUS may include the optional boolean
+`state.reconnecting` (absence means false). It is true while native retains a
+playback resume intent across an invalid AP session and while loading its
+replacement. Existing playback phases and output ownership flags retain their
+meaning; the flag does not certify a running sink or a completed join. Updated
+clients show “Reconnecting…” on Now Playing and the mini-player, within the
+existing circular 360×360 layout. Strict older parsers need this additive field
+and capability added, as with the earlier v8.x extensions. Older UI builds reject
+INFO containing the unknown `wifi_resume` capability: native and UI must ship together.
+
+Only settled playing or paused playback with a known private queue/current track
+is eligible. Native retains its bounded queue window, provider context, settings
+and last nominal audible position in RAM, never on disk. The old Player and its
+loaders must positively join before a new session/Player is installed. A new
+instance id and catalog generation invalidate old requests. The replacement
+Player starts after the retained playback generation, and its real Load creates
+a new generation; the queue rebinds only after matching playback confirmation.
+Paused recovery loads paused without starting the sink. A failed Player's last
+active snapshot is eligible only within five seconds of its first observed failure;
+an admitted Select or queued load excludes it. STATUS updates position without
+cloning an unchanged queue snapshot.
+
+A resume gets at most three session/load attempts with the existing exponential
+session backoff (1 s, 2 s, 4 s); each authentication and load remains bounded by
+its existing deadline. Exhaustion surfaces `playback_failed`, with automatic
+resume disarmed. Session recovery keeps its independent unlimited retry policy
+for retryable authentication failures; playback exhaustion never blocks later
+Search or Select. Non-retryable authentication failures retain their existing
+fatal handling. Non-network load errors (including unavailable tracks and stale
+queues) fail playback without replacing a healthy session.
+An accepted fenced Stop, Logout, or service shutdown cancels the retained intent,
+including during authentication/backoff/load. Pause and Resume edit the saved
+intent during reconnecting; the centre button shows Play for a paused intent and
+Pause for a playing intent. Stop remains available. These three controls also
+accept the saved intent's playback generation in the current instance if STATUS
+already exposed the replacement Load generation. Other commands keep their usual
+generation fences and remain busy until recovery settles. Stop before a replacement
+Player exists publishes a settled stopped view and resets the queue under the
+admission lock, allowing a fenced local hand-off even without a grant. A second session loss carries the same intent
+to the next attempt. Logout still owns credential erase;
+no cancellation bypasses Player/helper retirement or `mutations_closed` checks.
+Diagnostics contain no media identities, metadata, account data or tokens.

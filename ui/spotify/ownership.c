@@ -12,7 +12,7 @@
  * (an explicit Spotify retry) or a new idle Player shows the path free. */
 static bool owner_seen, home_spotify;
 /* local hand-off: one Stop for a retained local intent, completed only by a settled same-generation stop */
-static struct { bool active, acked; uint64_t serial, generation, deadline, ack_reads; char instance[33]; } rel;
+static struct { bool active, acked, recovering; uint64_t serial, generation, deadline, ack_reads; char instance[33]; } rel;
 static uint64_t queue_reads;   /* successful queue views read so far: a release needs one read after its Stop ACK */
 static uint64_t rel_serials;
 /* Spotify Select while local music plays: one pause, then the Select once local playback is observed stopped */
@@ -21,7 +21,7 @@ static bool audio_held(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     if(playback_failed()) return true;   /* failed / unjoined Player: uncertain until native shows it cleaned up */
     /* output flags are the Player's, not the account's: a grant change is not retirement */
-    return s->load_queued||p->load_pending||p->control_pending||p->sink_running
+    return s->reconnecting||s->load_queued||p->load_pending||p->control_pending||p->sink_running
         ||!strcmp(p->phase,"loading")||!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused");
 }
 bool spotify_owns_audio(void) {
@@ -48,7 +48,7 @@ static void ownership_step(int result,uint64_t now) {
     if(result>0&&valid&&!client.state.grant_present&&!owner_seen) home_spotify=false;
 }
 static bool release_fenced(void) {
-    return valid&&client.native_pinned&&!strcmp(rel.instance,client.native_instance)&&client.state.grant_present&&!logout_pending;
+    return valid&&client.native_pinned&&!strcmp(rel.instance,client.native_instance)&&(client.state.grant_present||(rel.recovering&&recovering()))&&!logout_pending;
 }
 /* the stop the intent waits for: acknowledged, same playback generation, stopped or idle, sink off, nothing
  * pending or failed. The Stop ACK alone is never enough. */
@@ -81,7 +81,7 @@ uint64_t spotify_release_begin(void) {
     if(!can_control(CAT_STOP)) { ui_toast("Spotify is busy. Try again");return 0; }
     cancel_switch(NULL);local_pause_cancel(NULL);
     memset(&rel,0,sizeof rel);
-    rel.active=true;rel.serial=++rel_serials;rel.generation=client.state.playback.generation;rel.deadline=sp_now_ms()+15000;
+    rel.active=true;rel.recovering=recovering();rel.serial=++rel_serials;rel.generation=client.state.playback.generation;rel.deadline=sp_now_ms()+15000;
     snprintf(rel.instance,sizeof rel.instance,"%s",client.native_instance);
     control_wait=CAT_STOP;control_generation=rel.generation;control_deadline=rel.deadline;
     begin(CAT_STOP,NULL,0,control_generation,0);

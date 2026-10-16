@@ -561,7 +561,20 @@ static void v83_cases(void) {
     close(listener);unlink(path);rmdir(dir);listener=-1;
 }
 
+static void wifi_resume_cases(void) {
+    cat_client c;cat_init(&c);
+    CHECK(parse_raw(&c,CAT_INFO,INFO_CAP("{\"wifi_resume\":1}"))==0&&c.wifi_resume_capable,"Wi-Fi resume capability");
+    fixture f={"signed_in",NULL,"[]",NULL,NULL,true,false,false,false,0,10};
+    int n=build(&f);char wire[CAT_RESPONSE_MAX+1];
+    snprintf(wire,sizeof wire,"%.*s,\"reconnecting\":true}}",n-2,json);
+    CHECK(parse_raw(&c,CAT_STATUS,wire)==0&&c.state.reconnecting,"optional reconnecting STATUS");
+    CHECK(parse(&c,CAT_STATUS,&f)==0&&!c.state.reconnecting,"omitted flag clears reconnecting");
+    parse_raw(&c,CAT_INFO,INFO_LEGACY);
+    CHECK(!c.wifi_resume_capable&&parse_raw(&c,CAT_STATUS,wire)<0,"unadvertised flag rejected");
+    CHECK(parse_raw(&c,CAT_INFO,INFO_CAP("{\"wifi_resume\":2}"))<0,"unknown resume version rejected");
+}
 int main(void) {
+    wifi_resume_cases();
     parser_cases();
     request_cases();
     info_cases();

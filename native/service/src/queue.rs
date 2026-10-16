@@ -59,6 +59,12 @@ impl Queue {
             items:items.into(),index:selected,more,generation,serial:0,
             pending:None,armed:true,failed:false,consumed_completion:None,page_provided:false})
     }
+    // Rebind only the private retained queue after a positively joined old owner.
+    pub fn restored(&mut self,generation:u64) -> Result<(),Error> {
+        if generation<=self.generation || self.pending.is_some() || self.failed {return Err(Error::Stale);}
+        self.generation=generation;self.consumed_completion=None;Ok(())
+    }
+    pub fn serial(&self)->u64 {self.serial}
     pub fn current(&self)->&str {&self.items[self.index]}
     pub fn retained(&self)->impl Iterator<Item=&str> {self.items.iter().map(String::as_str)}
     pub fn recent(&self)->Vec<String> {self.items.iter().take(self.index+1).rev().take(HISTORY).rev().cloned().collect()}
@@ -71,6 +77,7 @@ impl Queue {
     }
     pub fn settings(&mut self,playback:Playback,shuffle:Option<bool>,repeat:Option<Repeat>)->Result<(),Error> {
         self.healthy(playback)?;
+        self.serial=self.serial.checked_add(1).ok_or(Error::Overflow)?;
         if let Some(on)=shuffle {self.shuffle=on;self.reorder();}
         if let Some(mode)=repeat {
             // Radio has no finite context to wrap; track repeat remains meaningful.

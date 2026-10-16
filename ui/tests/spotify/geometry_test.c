@@ -1806,6 +1806,39 @@ static void queue_flows(void) {
     scene("A1-apps-launcher-tile");
     lv_obj_delete(grid); hidden(panel, false);
 }
+static void wifi_resume_flows(void) {
+    cat_state s=base_state();s.reconnecting=true;s.grant_present=false;s.busy=true;
+    snprintf(s.phase,sizeof s.phase,"recovering");snprintf(s.authorization.phase,sizeof s.authorization.phase,"idle");
+    playback(&s,"paused",4,false);status(&s);sheet=SHEET_NONE;view=VIEW_PLAYING;render();
+    held_title[0]=0;render();
+    CHECK(!text(now_title)[0],"unnamed reconnect leaves the track title blank");
+    CHECK(shown(resume_button)&&!shown(pause_button)&&!lv_obj_has_state(resume_button,LV_STATE_DISABLED),"paused reconnect intent offers Play in the centre");
+    scene("N8-wifi-reconnecting");
+    CHECK(shown(now_panel)&&!shown(auth_panel)&&!strcmp(playback_text(),"Reconnecting..."),"recovery stays on Now Playing");
+    CHECK(spotify_owns_audio()&&!spotify_home_playing(),"resume intent keeps ownership without claiming playing");
+    CHECK(shown(stop_button)&&!lv_obj_has_state(stop_button,LV_STATE_DISABLED),"reconnecting keeps a fenced Stop available");
+    int before=sent_count;click(resume_button);
+    CHECK(sent[before]==CAT_RESUME&&sent_generation[before]==4,"recovery Resume carries the current playback fence");
+    respond(1,true,true,NULL,&s);
+    CHECK(control_wait==CAT_STATUS&&!lv_obj_has_state(stop_button,LV_STATE_DISABLED),"accepted recovery Pause leaves Stop available during the outage");
+    playback(&s,"playing",4,false);status(&s);render();
+    CHECK(shown(pause_button)&&!shown(resume_button),"playing reconnect intent offers Pause");
+    before=sent_count;click(pause_button);CHECK(sent[before]==CAT_PAUSE,"centre toggles back to Pause");respond(1,true,true,NULL,&s);
+    client.queue_capable=true;
+    uint64_t release=spotify_release_begin();CHECK(release!=0,"local hand-off starts without a grant during recovery");
+    s.reconnecting=false;s.busy=false;playback(&s,"stopped",4,false);respond(1,true,true,NULL,&s);
+    CHECK(rel.active&&rel.acked,"recovery Stop ACK retains hand-off until settled status");
+    fake_queue=qview("none",0,NULL,false,false,false,false);respond(1,true,false,NULL,NULL);
+    CHECK(!rel.active&&!spotify_owns_audio(),"fresh disarmed queue settles recovery hand-off without a grant");
+    client.queue_capable=false;
+    s.reconnecting=true;s.busy=true;
+    playback(&s,"closed",4,false);s.playback.failed=true;status(&s);view=VIEW_PLAYING;render();
+    CHECK(shown(now_state)&&!strcmp(text(now_state),"Reconnecting..."),"joined or failed old owner still shows reconnecting");
+    view=VIEW_LIST;render();scene("L8-wifi-reconnecting");
+    CHECK(shown(pill)&&!strcmp(text(pill_text),"Reconnecting..."),"mini-player shows reconnecting");
+    CHECK(lv_obj_get_style_text_align(pill_text,0)==LV_TEXT_ALIGN_CENTER,"reconnecting text is centred inside the pill label");
+    CHECK(lv_text_get_width(text(pill_text),(uint32_t)strlen(text(pill_text)),lv_obj_get_style_text_font(pill_text,0),0)<=lv_obj_get_width(pill_text),"reconnecting fits the mini-player at every font size");
+}
 static void pass(void) {
     lv_obj_clean(screen); action_count = 0; sent_count = 0; toasts = 0;
     static uint8_t texel[4]; static lv_image_dsc_t texture = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_XRGB8888, .w = 1, .h = 1, .stride = 4 }, .data_size = 4, .data = texel };
@@ -1853,6 +1886,7 @@ static void pass(void) {
         view = VIEW_HOME; render(); point(f, "home_card", home_card, &first); point(f, "home_toggle", card_toggle, &first);
         fprintf(f, "\n}\n"); fclose(f);
     }
+    wifi_resume_flows();
 }
 
 int main(void) {

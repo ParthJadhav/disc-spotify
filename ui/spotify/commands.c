@@ -179,6 +179,9 @@ static void tick(lv_timer_t *unused) {
          * is rendered below; a subsequent user tap uses its current generation. */
         if(control_wait!=CAT_STATUS&&(result<0||!client.ok||client.state.playback.failed||control_confirmed())) control_wait=CAT_STATUS;
         if(control&&result>0&&client.ok&&!client.accepted) control_wait=CAT_STATUS;
+        /* Recovery Pause only edits the retained intent; its accepted reply is
+         * complete even while the replacement Player is still loading. */
+        if((command==CAT_PAUSE||command==CAT_RESUME)&&result>0&&client.ok&&client.state.reconnecting) control_wait=CAT_STATUS;
         if(library_command(command)&&result>0) {
             if(client.ok&&client.accepted) { list_refusal[0]=0;loading_serial=list_serial; }
             else snprintf(list_refusal,sizeof list_refusal,"%s",client.error[0]?client.error:"library_unavailable");

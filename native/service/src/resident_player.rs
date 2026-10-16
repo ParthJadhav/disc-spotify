@@ -102,6 +102,7 @@ struct Model {
     native_id: Option<u64>,
     seek_pending: Option<u64>,
     seek_completed: bool,
+    restore_paused: bool,
     position_base: u64,
     position_samples: u64,
     failed: bool,
@@ -154,7 +155,7 @@ impl PlaybackHandle {
                 structural_evidence:None,
                 pause_settled_by_terminal:false,
                 duration_ms:None,
-                track:String::new(), native_id:None, seek_pending:None, seek_completed:false,
+                track:String::new(), native_id:None, seek_pending:None, seek_completed:false,restore_paused:false,
                 position_base:0, position_samples:0,
                 failed: false,
                 callbacks: 0,
@@ -439,7 +440,8 @@ impl PlaybackHandle {
                     PlayerEvent::Paused { .. } => NativeEvent::Paused {
                         native_id: *play_request_id,
                         track: &track,
-                        sink_stopped: !output.2 && !output.3 && output.5 > model.baseline_stops,
+                        sink_stopped: !output.2 && !output.3 && (output.5 > model.baseline_stops
+                            || (model.restore_paused && output.0==0 && output.4==model.baseline_starts)),
                     },
                     PlayerEvent::Stopped { .. } => NativeEvent::Stopped {
                         native_id: *play_request_id,
@@ -571,15 +573,15 @@ impl ResidentPlayer {
     }
 
     pub fn enqueue_strict_ogg_fixture(&self,bytes:Vec<u8>,declared_len:Option<u64>)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
-        self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,false,0)
+        self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,false,0,false)
     }
     pub fn enqueue_strict_ogg_position_fixture(&self,bytes:Vec<u8>,declared_len:Option<u64>,position_ms:u32)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
-        self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,false,position_ms)
+        self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,false,position_ms,false)
     }
     pub fn enqueue_strict_ogg_reuse_fixture(&self,bytes:Vec<u8>,declared_len:Option<u64>)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
-        self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,true,0)
+        self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,true,0,false)
     }
-    fn enqueue_strict_ogg_fixture_inner(&self,bytes:Vec<u8>,declared_len:Option<u64>,reuse:bool,position_ms:u32)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
+    pub(crate) fn enqueue_strict_ogg_fixture_inner(&self,bytes:Vec<u8>,declared_len:Option<u64>,reuse:bool,position_ms:u32,paused:bool)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
         use librespot_metadata::{audio::{AudioFileFormat,AudioFiles,AudioItem,UniqueFields},artist::ArtistsWithRole};
         crate::host_only(true)?;
         let declared_len=declared_len.unwrap_or(bytes.len() as u64);
@@ -591,9 +593,9 @@ impl ResidentPlayer {
         let mut model=self.handle.model.lock().map_err(|_|failure())?;
         if model.failed {return Err(failure());}
         let output=self.handle.output.snapshot().map_err(|_|failure())?;
-        let generation=model.controller.request_load(uri).map_err(|_|failure())?;
+        let generation=model.controller.request_restore(uri,paused).map_err(|_|failure())?;
         if self.handle.output.begin_epoch(generation).is_err() {model.failed=true;return Err(failure());}
-        model.track=uri.into();model.native_id=None;model.seek_pending=None;model.seek_completed=false;model.position_base=0;model.position_samples=0;
+        model.track=uri.into();model.native_id=None;model.seek_pending=None;model.seek_completed=false;model.position_base=position_ms as u64;model.restore_paused=paused;model.position_samples=0;
         model.file=Some(file);model.duration_ms=None;model.baseline_samples=0;model.baseline_starts=output.4;model.baseline_stops=output.5;
         model.baseline_helper_stops=self.handle.output.recovery_status().map_err(|_|failure())?.2;
         model.completion=CompletionView {generation,..CompletionView::default()};
@@ -601,7 +603,7 @@ impl ResidentPlayer {
         let item=AudioItem {track_id:track,uri:uri.into(),files:AudioFiles([(AudioFileFormat::OGG_VORBIS_160,file)].into_iter().collect()),
             name:"synthetic".into(),covers:vec![],language:vec![],duration_ms:30000,is_explicit:false,availability:Ok(()),alternatives:None,
             unique_fields:UniqueFields::Track {artists:ArtistsWithRole(vec![]),album:"synthetic".into(),album_artists:vec![],popularity:0,number:1,disc_number:1}};
-        Ok(if reuse {player.fixture_reuse_strict_ogg(bytes,declared_len)}else{player.fixture_strict_ogg_position(item,bytes,declared_len,position_ms)})
+        Ok(if reuse {player.fixture_reuse_strict_ogg(bytes,declared_len)}else{player.fixture_strict_ogg_restore(item,bytes,declared_len,position_ms,paused)})
     }
     /// Host-only access to the actual production seek command, with no public IPC route.
     pub fn fixture_seek(&self,position_ms:u32)->Result<()> {
@@ -632,6 +634,29 @@ impl ResidentPlayer {
         self.enqueue_prepared(prepared)?;
         self.handle.wait_for("playing", 45, cancellation).await
     }
+
+    // Caller holds the enrollment admission mutex through this enqueue. Preflight
+    // may await network work, but a Stop/Logout cannot cross this final fence.
+    pub fn load_restore(&self,uri:&str,prepared:librespot_playback::player::PreparedAudio,position_ms:u32,paused:bool)->Result<()> {
+        let view=self.handle.snapshot()?;
+        if view.failed||view.control_pending||view.load_pending||view.phase!="idle" {return Err(failure());}
+        if prepared.requested.to_uri().ok().as_deref()!=Some(uri){return Err(failure());}
+        let source=prepared.item.uri.clone();
+        self.enqueue_restore(&source,Some(prepared.file),Some(prepared),position_ms,paused)
+    }
+    pub fn restore_control(&self,paused:bool)->Result<()> {
+        self.enqueue_control(if paused {"pause"}else{"resume"})
+    }
+    // Terminal cancellation may cross an admitted Resume. Close output admission and
+    // send Stop directly; the enrollment owner immediately closes/joins us.
+    pub fn cancel_restore(&self)->Result<()> {
+        self.handle.output.closing().map_err(|_|failure())?;
+        self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?.stop();
+        Ok(())
+    }
+    pub async fn wait_restore(&self,paused:bool,cancel:&mut Cancellation)->Result<()> {
+        self.handle.wait_for(if paused {"paused"}else{"playing"},45,cancel).await
+    }
     pub async fn select_fixture_no_preflight(
         &self,
         uri: &str,
@@ -649,6 +674,9 @@ impl ResidentPlayer {
         self.enqueue_load_inner(uri, file, None)
     }
     fn enqueue_load_inner(&self, uri: &str, file: Option<FileId>, prepared: Option<librespot_playback::player::PreparedAudio>) -> Result<()> {
+        self.enqueue_restore(uri,file,prepared,0,false)
+    }
+    fn enqueue_restore(&self,uri:&str,file:Option<FileId>,prepared:Option<librespot_playback::player::PreparedAudio>,position_ms:u32,paused:bool)->Result<()> {
         let track = SpotifyUri::from_uri(uri).map_err(|_| failure())?;
         let owner = self.owner.as_ref().ok_or_else(failure)?;
         let player = owner.player().map_err(|_| failure())?;
@@ -657,7 +685,8 @@ impl ResidentPlayer {
             return Err(failure());
         }
         let output = self.handle.output.snapshot().map_err(|_| failure())?;
-        let generation = model.controller.request_load(uri).map_err(|_| failure())?;
+        let generation = model.controller.request_restore(uri,paused).map_err(|_| failure())?;
+        model.restore_paused=paused;
         if self.handle.output.begin_epoch(generation).is_err() {
             model.failed = true;
             return Err(failure());
@@ -665,7 +694,7 @@ impl ResidentPlayer {
         model.file = file;
         model.duration_ms=None;
         model.track=uri.into();model.native_id=None;model.seek_pending=None;model.seek_completed=false;
-        model.position_base=0;model.position_samples=0;
+        model.position_base=position_ms as u64;model.position_samples=0;
         model.baseline_samples = 0;
         model.baseline_starts = output.4;
         model.baseline_stops = output.5;
@@ -673,8 +702,8 @@ impl ResidentPlayer {
         model.completion=CompletionView {generation,..CompletionView::default()};
         model.structural_evidence=None;
         model.pause_settled_by_terminal=false;
-        if let Some(prepared) = prepared { player.load_prepared(prepared); }
-        else { player.load(track, true, 0); }
+        if let Some(prepared) = prepared { player.load_prepared_at(prepared,!paused,position_ms); }
+        else { player.load(track, !paused, position_ms); }
         Ok(())
     }
     fn enqueue_control(&self, command: &str) -> Result<()> {
@@ -1129,3 +1158,43 @@ mod v8_position_tests {
 #[cfg(test)]
 #[path="seek_tests.rs"]
 mod seek_tests;
+
+#[cfg(test)]
+mod wifi_resume_decoder_tests {
+    use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn canceled_restore_resume_closes_admission_before_join() {
+        let session=Session::new(librespot_core::config::SessionConfig::default(),None);
+        let mut p=ResidentPlayer::new_after(session,9).ok().unwrap();
+        let loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,1200,true).ok().unwrap();
+        loaded.await.unwrap().unwrap();
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        p.wait_restore(true,&mut cancel).await.ok().unwrap();
+        p.restore_control(false).ok().unwrap();
+        p.cancel_restore().ok().unwrap();
+        assert!(p.handle.output.recovery_status().unwrap().0);
+        p.close().await.ok().unwrap();
+        let view=p.handle.snapshot().ok().unwrap();assert!(view.join_complete&&!view.sink_running);
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn restored_decoder_position_and_paused_silence() {
+        for paused in [false,true] {
+            let session=Session::new(librespot_core::config::SessionConfig::default(),None);
+            let mut p=ResidentPlayer::new_after(session,9).ok().unwrap();
+            let loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,1200,paused).ok().unwrap();
+            loaded.await.unwrap().unwrap();
+            let mut cancel:Cancellation=Box::pin(std::future::pending());
+            p.handle.wait_for(if paused {"paused"}else{"playing"},3,&mut cancel).await.ok().unwrap();
+            let v=p.handle.snapshot().ok().unwrap();
+            assert_eq!(v.generation,11);assert!(v.position_ms>=1200);assert!(!v.load_pending&&!v.failed);
+            if paused {assert!(!v.sink_running);assert_eq!(v.pcm_samples,0);}
+            if paused {
+                p.restore_control(false).ok().unwrap();
+                assert!(p.handle.model.lock().unwrap().controller.snapshot().resume_pending);
+                p.wait_restore(false,&mut cancel).await.ok().unwrap();
+                assert_eq!(p.handle.snapshot().ok().unwrap().phase,"playing");
+            }
+            p.close().await.ok().unwrap();
+        }
+    }
+}

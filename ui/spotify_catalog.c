@@ -225,8 +225,8 @@ static bool can_interrupt(void) {
 }
 static bool recovering(void) {
     const cat_state *s=&client.state;
-    return valid&&!strcmp(s->phase,"recovering")&&!s->grant_present&&!s->error[0]
-        &&!strcmp(s->authorization.phase,"idle")&&!s->authorization.phone_url[0];
+    return valid&&(s->reconnecting||(!strcmp(s->phase,"recovering")&&!s->grant_present&&!s->error[0]
+        &&!strcmp(s->authorization.phase,"idle")&&!s->authorization.phone_url[0]));
 }
 static bool can_recovery_interrupt(void) {
     return recovering()&&client.native_pinned&&!logout_pending
@@ -237,7 +237,7 @@ static bool can_logout(void) {
 }
 static bool can_control(cat_command command) {
     const cat_playback *p=&client.state.playback;
-    if(command==CAT_STOP&&recovering()) return can_recovery_interrupt()&&control_wait==CAT_STATUS;
+    if((command==CAT_STOP||((command==CAT_PAUSE||command==CAT_RESUME)&&client.state.reconnecting))&&recovering()) return can_recovery_interrupt()&&control_wait==CAT_STATUS;
     if(!can_interrupt()||p->failed||p->join_complete) return false;
     if(command!=CAT_STOP&&catalog_request()) return false;
     if(command==CAT_PAUSE) return !p->load_pending&&!strcmp(p->phase,"playing")&&p->sink_running;

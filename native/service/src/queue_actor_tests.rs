@@ -91,3 +91,21 @@ fn user_next_resets_count_but_reads_and_refused_actions_keep_it() {
     assert_eq!(admit(&req("next",9),&mut s,&tx),Err("stale_playback"));
     assert_eq!(s.queue.skipped,2);
 }
+
+#[test]
+fn wifi_restore_keeps_queue_window_context_metadata_and_settings() {
+    let mut s=state();s.query.clear();
+    let first=s.tracks[0].clone();
+    for id in [2,3] {let mut row=first.clone();row.uri=format!("spotify:track:{id:022}");s.tracks.push(row);}
+    s.playback.phase="paused";seed(&mut s,1,None,None).ok().unwrap();
+    let observed=playback(s.playback);
+    s.queue.owner.as_mut().unwrap().model.settings(observed,Some(true),Some(model::Repeat::Context)).unwrap();
+    let mut saved=s.queue.clone();let before=saved.owner.as_ref().unwrap();
+    let current=before.model.current().to_owned();let window=before.model.retained().map(str::to_owned).collect::<Vec<_>>();
+    let context=before.context.row(&current).unwrap();
+    restored(&mut saved,12).ok().unwrap();let owner=saved.owner.as_ref().unwrap();let view=owner.model.view();
+    assert_eq!(owner.model.current(),current);assert_eq!(owner.model.retained().collect::<Vec<_>>(),window);
+    assert_eq!(owner.context.row(&current).unwrap().title,context.title);
+    assert_eq!(view.kind,model::Kind::Liked);assert_eq!(view.playback_generation,12);
+    assert!(view.shuffle&&view.auto_enabled&&view.can_next&&view.can_previous);assert_eq!(view.repeat,model::Repeat::Context);
+}

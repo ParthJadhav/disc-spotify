@@ -144,6 +144,7 @@ pub struct Controller {
     quiesced: bool,
     counters: Counters,
     persistent: bool,
+    restore_paused: bool,
 }
 
 impl Default for Controller {
@@ -170,7 +171,7 @@ impl Controller {
             output_qualified: false,
             quiesced: true,
             counters: Counters::default(),
-            persistent: false,
+            persistent: false,restore_paused:false,
         }
     }
 
@@ -251,7 +252,7 @@ impl Controller {
         self.expected_track = Some(track.into());
         self.generation = generation;
         self.native_id = None;
-        self.load_pending = true;
+        self.load_pending = true;self.restore_paused=false;
         self.quiesced = false;
         self.loading_identity = false;
         self.metadata_confirmed = false;
@@ -262,6 +263,9 @@ impl Controller {
         Ok(generation)
     }
 
+    pub fn request_restore(&mut self,track:&str,paused:bool)->Result<u64,Error> {
+        let generation=self.request_load(track)?;self.restore_paused=paused;Ok(generation)
+    }
     /// Bind only the actual PlayRequestIdChanged notification. The first native ID may
     /// be zero. Reusing/wrapping IDs within this Player ownership epoch is refused.
     pub fn expect_native_id(&mut self, native_id: u64) -> Result<(), Error> {
@@ -536,6 +540,7 @@ impl Controller {
                 self.metadata_confirmed = true;
             }
             NativeEvent::Playing { .. } => {
+                if self.restore_paused {return self.fail(Error::InvalidOrder);}
                 if !self.loading_identity || !self.metadata_confirmed {
                     return self.fail(Error::InvalidOrder);
                 }
@@ -555,6 +560,11 @@ impl Controller {
                 return Ok(Observation::PendingOutput);
             }
             NativeEvent::Paused { sink_stopped, .. } => {
+                if self.restore_paused && self.phase==Phase::Loading && self.load_pending
+                    && self.loading_identity && self.metadata_confirmed && sink_stopped {
+                    self.restore_paused=false;self.phase=Phase::Paused;self.load_pending=false;
+                    self.quiesced=false;return Ok(Observation::Applied);
+                }
                 if !matches!(self.pending, Some(Pending::Pause(_))) || self.phase != Phase::Playing
                 {
                     return self.fail(Error::InvalidOrder);

@@ -193,7 +193,7 @@ enum PlayerCommand {
     FixtureSinkPacket(Vec<f64>, oneshot::Sender<()>),
     FixtureDecoder(AudioItem, Vec<FixtureDecoderStep>, oneshot::Sender<Result<(), ()>>),
     FixtureReuseDecoder(Vec<FixtureDecoderStep>, oneshot::Sender<Result<(), ()>>),
-    FixtureStrictOgg(AudioItem, Vec<u8>, u64, u32, oneshot::Sender<Result<(), ()>>),
+    FixtureStrictOgg(AudioItem, Vec<u8>, u64, u32, bool, oneshot::Sender<Result<(), ()>>),
     FixtureReuseStrictOgg(Vec<u8>, u64, oneshot::Sender<Result<(), ()>>),
     Seek(u32),
     SetSession(Session),
@@ -801,11 +801,14 @@ impl Player {
     /// The item keeps the actual source identity, including a provider-declared
     /// relink. No identifiers or key enter diagnostics.
     pub fn load_prepared(&self, prepared: PreparedAudio) {
+        self.load_prepared_at(prepared,true,0);
+    }
+    pub fn load_prepared_at(&self,prepared:PreparedAudio,play:bool,position_ms:u32) {
         let cancellation = LoadCancellation::new();
         self.load_cancellations.register(&cancellation);
         self.command(PlayerCommand::Load {
             cancellation, track_id: prepared.item.track_id.clone(),
-            prepared: Some(prepared), play: true, position_ms: 0,
+            prepared: Some(prepared), play, position_ms,
         });
     }
 
@@ -863,11 +866,14 @@ impl Player {
     }
 
     pub fn fixture_strict_ogg_position(&self,item:AudioItem,bytes:Vec<u8>,declared_len:u64,position_ms:u32)->oneshot::Receiver<Result<(),()>> {
+        self.fixture_strict_ogg_restore(item,bytes,declared_len,position_ms,false)
+    }
+    pub fn fixture_strict_ogg_restore(&self,item:AudioItem,bytes:Vec<u8>,declared_len:u64,position_ms:u32,paused:bool)->oneshot::Receiver<Result<(),()>> {
         let (tx,rx)=oneshot::channel();
         if !fixture_decoder_host_guard() || bytes.is_empty() || bytes.len()>4*1024*1024 || declared_len==0 || declared_len>4*1024*1024 {
             let _=tx.send(Err(()));return rx;
         }
-        self.command(PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,tx));rx
+        self.command(PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,paused,tx));rx
     }
 
     pub fn fixture_reuse_strict_ogg(&self,bytes:Vec<u8>,declared_len:u64)->oneshot::Receiver<Result<(),()>> {
@@ -2949,7 +2955,7 @@ impl PlayerInternal {
                 let _=completed.send(Ok(()));
             }
 
-            PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,completed)=>{
+            PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,paused,completed)=>{
                 if !fixture_decoder_host_guard() || bytes.is_empty() || bytes.len()>4*1024*1024 || declared_len==0 || declared_len>4*1024*1024 ||
                     !matches!(self.state,PlayerState::Stopped|PlayerState::EndOfTrack {..}) || self.sink_status==SinkStatus::Running {
                     let _=completed.send(Err(()));return Ok(());
@@ -2975,8 +2981,8 @@ impl PlayerInternal {
                     decoder:Box::new(decoder),normalisation_data:NormalisationData::default(),
                     stream_loader_controller:StreamLoaderController::from_local_file(declared_len),
                     audio_item:item,bytes_per_second:176400,duration_ms,stream_position_ms:position_ms,is_explicit:false,
-                },true);
-                let _=completed.send(if self.state.is_playing() {Ok(())}else{Err(())});
+                },!paused);
+                let _=completed.send(if self.state.is_playing() || (paused && matches!(self.state,PlayerState::Paused {..})) {Ok(())}else{Err(())});
             }
 
             PlayerCommand::FixtureReuseStrictOgg(bytes,declared_len,completed)=>{
@@ -3306,7 +3312,7 @@ impl fmt::Debug for PlayerCommand {
             PlayerCommand::FixtureSinkPacket(_, _) => f.debug_tuple("GeneratedSinkFixture").finish(),
             PlayerCommand::FixtureDecoder(_, _, _) => f.debug_tuple("GeneratedDecoderFixture").finish(),
             PlayerCommand::FixtureReuseDecoder(_, _) => f.debug_tuple("GeneratedDecoderReuseFixture").finish(),
-            PlayerCommand::FixtureStrictOgg(_, _, _, _, _) => f.debug_tuple("GeneratedStrictOggFixture").finish(),
+            PlayerCommand::FixtureStrictOgg(_, _, _, _, _, _) => f.debug_tuple("GeneratedStrictOggFixture").finish(),
             PlayerCommand::FixtureReuseStrictOgg(_, _, _) => f.debug_tuple("GeneratedStrictOggReuseFixture").finish(),
             PlayerCommand::Seek(position) => f.debug_tuple("Seek").field(&position).finish(),
             PlayerCommand::SetSession(_) => f.debug_tuple("SetSession").finish(),
