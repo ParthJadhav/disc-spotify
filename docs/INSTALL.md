@@ -1,0 +1,95 @@
+# Install DISC Spotify
+
+DISC Spotify is pre-release, unofficial software for the **FiiO SNOWSKY DISC**.
+It requires **Spotify Premium** and Wi-Fi. It is not affiliated with Spotify or
+FiiO. Back up your personal files and charge the player before installation.
+The release has host build/test coverage; physical reboot and saved-login
+acceptance are still pending. Keep a restore path available.
+
+## Prepare your computer
+
+Download the installer zip for **macOS Apple Silicon**, **Linux x86-64**, or
+**Windows x86-64** and check its SHA-256 against the release's `SHA256SUMS`.
+Extract it into a folder you can write to, with several GB free. Install native
+**Python 3.10 or newer**. No Docker is needed for the released installers.
+Mac Intel, Linux ARM, Windows ARM and MSYS/Cygwin Python are not packaged targets.
+
+From the extracted `disc-spotify` folder:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r installer/requirements.txt
+.venv/bin/python installer/disc_installer.py build --download
+```
+
+On Windows, use `py -3 -m venv .venv`, then replace `.venv/bin/python` with
+`.venv\Scripts\python.exe`. A connection to PyPI is needed to install the two
+pinned Python dependencies. `--download` fetches firmware only from FiiO; it does
+not touch a player. Alternatively use `--firmware "path/to/official.zip"`.
+With neither option, the CLI asks for the zip path or offers the official download.
+
+The required firmware is [FiiO V2.57](https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip).
+Its zip SHA-256 must be:
+
+```text
+2bfad000609440bcbf492468e9e5f8f3d5e0bade797323431a15b5755688bfcf
+```
+
+The extracted rootfs is independently pinned by diskOS to 80,596,992 bytes and
+`111e4dd7ee3d7ff91ba7e61181690be7ffd22bd1bbd13ad513f5f015ffb302ae`.
+The zip is cached locally under `~/.disc-spotify/firmware`. The installer builds
+your image locally from your zip and the released matching component set. **Do
+not share the zip or generated image**: both contain FiiO's firmware.
+
+`build` produces `build/image/disc-spotify.bin` and a JSON manifest with component
+hashes, image hash, size/headroom and every rootfs addition/change/removal against
+stock. Existing images are not overwritten; use `--output path/to/new.bin`.
+
+## Flash using diskOS
+
+The player must already run **the complete official FiiO V2.57 firmware**,
+including its matching kernel and recovery. This installer replaces the rootfs;
+it does not upgrade other firmware partitions. diskOS checks the existing base
+before writing and refuses a mismatch. Do not bypass this check.
+
+1. Power the DISC **off**.
+2. Hold **Vol-Down** and plug the USB cable into the computer to enter mask-ROM mode.
+3. Run `.venv/bin/python installer/disc_installer.py install --download` (or `--firmware ...`).
+4. Read diskOS's summary and explicitly confirm. Keep the cable connected until
+   the write and verification finish; this can take about 20 minutes.
+5. Power-cycle the player after diskOS reports success.
+
+On Linux, copy the included `firmware/image/upstream/udev/70-diskos-maskrom.rules`
+to `/etc/udev/rules.d/`, reload udev and reconnect if access is denied. Follow
+diskOS's access message; do not run the whole installer with sudo.
+
+**Windows limitation:** the Python CLI can build images using the bundled native
+squashfs tools, but diskOS 1.2.1's source CLI intentionally refuses ordinary
+Windows flashing/restoration. We retain that gate. Use macOS/Linux for install
+and restore until upstream provides a qualified source-runtime flow. We do not
+enable its development override. `setup-driver` delegates to diskOS's explicit
+Windows WinUSB setup/consent flow; it never starts flashing.
+
+## First sign-in
+
+Connect the player to Wi-Fi, open Spotify, choose Sign in, and follow the code on
+screen at **https://spotify.com/pair** on your phone or computer. Login is stored
+on the player for subsequent boots. Never share the player vault or logs that
+might include personal information. The service's bounded runtime log is
+`/run/disc-spotify/native.log` (at most 64 KiB; cleared on reboot).
+
+## Restore the stock UI
+
+Enter mask-ROM mode again (power off, hold Vol-Down, connect USB) and run:
+
+```sh
+.venv/bin/python installer/disc_installer.py restore-stock --download
+```
+
+This delegates entirely to diskOS's stock validation, backup, confirmation,
+base checking and verified restore flow. It reconstructs stock from your official
+zip, so recovery does not depend on keeping a prior generated image. Keep the
+same complete FiiO V2.57 base. `/usr/data` survives rootfs flashing: restoration
+**does not securely erase Spotify credentials** or other saved files. To remove
+the saved Spotify login, sign out on the player before restoring. See the
+included upstream `RECOVERY.txt` for recovery troubleshooting.

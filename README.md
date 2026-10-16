@@ -28,6 +28,8 @@ scripts/build-ui.sh                                   # MIPS mq_ui + diskos-artd
 make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # host tests, renders every Spotify screen to PPM
 ```
 
+Firmware image and portable installer: [installation](docs/INSTALL.md), [release workflow](docs/RELEASING.md).
+
 ## Licenses
 
 The UI in `ui/` is derived from the diskOS UI and is **GPL-3.0-or-later** (see `ui/COPYING`). Everything else in this

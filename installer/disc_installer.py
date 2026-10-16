@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Portable DISC Spotify CLI. 'build' never enumerates or opens USB devices."""
+import argparse
+from pathlib import Path
+import sys
+import urllib.request
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'firmware/image'))
+import recipe
+from diskos_installer.errors import DiskOSError
+
+
+def obtain_firmware(path, download, cache):
+    if path is None and not download:
+        answer = input('Path to official FiiO V2.57 zip (Enter to download from FiiO): ').strip().strip('"')
+        path = Path(answer) if answer else None
+        download = path is None
+    if download:
+        if path is not None:
+            raise ValueError('choose --firmware or --download')
+        cache.mkdir(parents=True, exist_ok=True)
+        path = cache / 'SNOWSKY_DISC_update_20260909_v257.zip'
+        if not path.exists():
+            temporary = path.with_suffix('.zip.partial')
+            try:
+                with urllib.request.urlopen(recipe.FIRMWARE_URL, timeout=60) as response, temporary.open('wb') as output:
+                    total = 0
+                    while block := response.read(1024 * 1024):
+                        total += len(block)
+                        if total > 512 * 1024 * 1024:
+                            raise ValueError('firmware download exceeds 512 MiB')
+                        output.write(block)
+                recipe.verify_firmware(temporary)
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+    path = path.expanduser().resolve()
+    recipe.verify_firmware(path)
+    return path
+
+
+def run_diskos(command, firmware=None):
+    # No auto-yes, custom writer, base override, or Windows development opt-in.
+    # The upstream CLI owns the machine-wide lock, preflight, summary, explicit
+    # confirmation, backup generations, base checks, flash and readback/restore.
+    from diskos_installer import __main__ as upstream
+    argv = [command]
+    if firmware is not None:
+        argv += ['--firmware', str(firmware)]
+    if command == 'install':
+        argv += ['--no-ota']
+    if command == 'install':
+        with recipe.shipping_components(ROOT):
+            return upstream.main(argv)
+    return upstream.main(argv)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('command', choices=['build', 'install', 'restore-stock', 'setup-driver'])
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument('--firmware', type=Path, help='your official FiiO V2.57 zip')
+    inputs.add_argument('--download', action='store_true', help='download the pinned official zip from FiiO')
+    parser.add_argument('--cache', type=Path, default=Path.home() / '.disc-spotify/firmware')
+    parser.add_argument('--output', type=Path, default=ROOT / 'build/image/disc-spotify.bin')
+    args = parser.parse_args(argv)
+    # Check the complete released set before firmware extraction or any USB flow.
+    if args.command in ('build', 'install'):
+        recipe.component_manifest(ROOT)
+    if args.command == 'setup-driver':
+        return run_diskos(args.command)
+    firmware = obtain_firmware(args.firmware, args.download, args.cache)
+    if args.command == 'build':
+        recipe.build(firmware, args.output)
+        return 0
+    if args.command == 'install':
+        print('Unofficial DISC Spotify; Spotify Premium required. This command will ask before flashing.')
+    return run_diskos(args.command, firmware)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (ValueError, OSError, DiskOSError) as error:
+        print(f'Error: {error}', file=sys.stderr)
+        sys.exit(1)
