@@ -181,6 +181,8 @@ const ACTIVATION_CAP: Duration = Duration::from_millis(1500);
 const MODE10: &[u8; 13] = b"0657000C000A\0";
 const STEPS: usize = 131_072;
 const MAX_FLUSHES: u64 = 16;
+// OPTIONS to the stock receiver during playback; it rearms its 15 s RTSP timeout and stops a zero-timeout poll (#28)
+const KEEPALIVE_EVERY: Duration = Duration::from_secs(5);
 const FIXTURE_SEQ: u16 = 1000;
 const FIXTURE_TIMESTAMP: u32 = 0x1000_0000;
 const FIXTURE_SSRC: u32 = 0x4453_4350;
@@ -754,6 +756,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
         wire.counts.begin()?;
         helper_ack(&stream,START,end,&CANCEL)?;
         report(PublicState::Started,0,cfg.generation,completed,&wire.counts,true,true,false,start)?;
+        let mut keepalive=Instant::now();
         loop {
             let idle=Instant::now()+IDLE_CAP;
             let(op,body,end,_)=request(&stream,idle,Some(&wire.control))?;
@@ -769,6 +772,11 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                     wire.control.sender_poll_control()?;
                     helper_ack(&stream,DATA,end,&CANCEL)?;
                     wire.counts.data_acks=wire.counts.data_acks.checked_add(1).ok_or(Fault::Bounds)?;
+                    // after the ACK, so native's pacing never waits on it (issue #28)
+                    if keepalive.elapsed()>=KEEPALIVE_EVERY {
+                        wire.control.keepalive_until(end).map_err(|_|Fault::Control)?;
+                        keepalive=Instant::now();
+                    }
                 }
                 FLUSH=>{
                     if raw.state!=1||raw.frames>351||wire.counts.pending()?!=raw.frames as u64

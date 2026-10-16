@@ -528,6 +528,23 @@ impl ControlSession {
         if result.is_err() { self.poison(); }
         result
     }
+    // Receiver keepalive during a recorded session. The stock receiver's RTSP thread reuses a consumed select()
+    // timeout and only OPTIONS rearms it (docs/research/receiver-spin.md, issue #28); without a periodic OPTIONS it
+    // polls with a zero timeout for the rest of the track. Same exchange, CSeq and 750-ms cap as FLUSH; a failure
+    // poisons the session like any other control fault.
+    pub(crate) fn keepalive_until(&mut self, deadline: Instant) -> Result<(), Error> {
+        let deadline = deadline.min(Instant::now() + OPERATION);
+        let flag = Arc::clone(&self.cancel); let mut budget = Budget::until(deadline, &flag);
+        let result = (|| {
+            budget.check()?;
+            if !matches!(self.state, State::PeerRecordAcknowledged | State::FlushAcknowledged) { return Err(Error::State); }
+            self.exchange(Method::Options, &[], &[], &mut budget)?;
+            budget.check()?;
+            Ok(())
+        })();
+        if result.is_err() { self.poison(); }
+        result
+    }
     // Explicit remote TEARDOWN only. A 200 is peer protocol ACK, not drain/restore.
     pub(crate) fn close(&mut self) -> Result<(), Error> {
         self.close_until(Instant::now() + OPERATION)
