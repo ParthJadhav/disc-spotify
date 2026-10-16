@@ -396,6 +396,18 @@ static void queue_cases(void) {
           && !strcmp(c.queue.error, "radio_unavailable") && c.queue.has_current && !c.queue.has_duration, "radio, fixed error, null duration");
     CHECK(parse_raw(&c, CAT_QUEUE_STATUS, QV("\"schema\":1,\"enabled\":true,\"instance_id\":\"" INST "\",\"epoch\":0,\"kind\":\"none\",\"generation\":0,\"pending\":false,\"auto_enabled\":false,\"can_next\":false,\"can_previous\":false,\"error\":null,\"current\":null")) == 0
           && c.queue.present && !strcmp(c.queue.kind, "none") && !c.queue.has_current, "empty view");
+    CHECK(parse_raw(&c, CAT_QUEUE_STATUS, QFULL(INST, "playlist", "7", QFLAGS ",\"skipped\":2", "null", QCUR)) == 0
+          && c.queue.skipped == 2, "skip count without settings");
+    CHECK(parse_raw(&c, CAT_QUEUE_STATUS, QFULL(INST, "playlist", "7", QFLAGS ",\"skipped\":5,\"saved\":null,\"shuffle\":false,\"repeat\":\"off\"", "\"track_unavailable\"", QCUR)) == 0
+          && c.queue.skipped == 5 && !strcmp(c.queue.error,"track_unavailable"), "skip giveup with settings");
+    const char *badskip[] = { "-1", "4294967296", "null", "true", "1.5", "\"2\"" };
+    for(unsigned i=0;i<sizeof badskip/sizeof badskip[0];i++) {
+        char raw[2048]; snprintf(raw,sizeof raw,QFULL(INST,"playlist","7",QFLAGS ",\"skipped\":%s","null",QCUR),badskip[i]);
+        CHECK(parse_raw(&c,CAT_QUEUE_STATUS,raw)<0,"bad skipped %s",badskip[i]);
+    }
+    CHECK(parse_raw(&c,CAT_QUEUE_STATUS,QFULL(INST,"playlist","7",QFLAGS ",\"skipped\":1,\"skipped\":2","null",QCUR))<0,"duplicate skipped refused");
+    CHECK(parse_raw(&c,CAT_QUEUE_STATUS,QFULL(INST,"playlist","7",QFLAGS ",\"skipped\":4294967295","null",QCUR))==0&&c.queue.skipped==UINT32_MAX,"u32 skipped maximum");
+    CHECK(parse_raw(&c,CAT_QUEUE_STATUS,QFULL(INST,"playlist","7",QFLAGS,"null",QCUR))==0&&c.queue.skipped==0,"legacy queue resets skipped to zero");
     cat_queue keep = c.queue;
     CHECK(parse_raw(&c, CAT_QUEUE_STATUS, "{\"v\":7,\"ok\":false,\"accepted\":false,\"error\":\"busy\",\"queue\":null}") == 0 && !c.ok && !strcmp(c.error, "busy")
           && !memcmp(&keep, &c.queue, sizeof keep), "a refused read keeps the last view");

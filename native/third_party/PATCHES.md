@@ -4,8 +4,9 @@ The reference is each published **librespot 0.8.0** source package from crates.i
 (`https://static.crates.io/crates/librespot-<crate>/librespot-<crate>-0.8.0.crate`),
 plus **symphonia-format-ogg 0.5.5**. `upstream-changes.json` lists changed/added
 librespot files with upstream and imported SHA-256 values. These are retained
-research modifications, not a fresh reimplementation. Service source remains
-byte-for-byte identical to the deployed build input.
+research modifications, not a fresh reimplementation. Those checksums describe
+the imported baseline; subsequent native changes are documented below and in
+`../CONTRACT-v8.md`.
 
 ## Librespot (MIT)
 
@@ -48,6 +49,10 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   natural-EOF `finish` and seek `flush` hooks (final native-eos-finish overlay).
   `convert.rs` adds scalar integer S16 conversion; `config.rs` retains the
   normalization-report hook. PCM is sent through the service sink.
+  N-11 adds an exact prepared Ogg asset/key handoff to the same cancellable loader,
+  preserving actual source identity for provider-declared relinks, and splits
+  normal terminal diagnostics into `disc_playback_end_v1`. The service owns the
+  bounded metadata/bitrate alternatives and queue skip policy; see v8.1.
 - **protocol**: the exact cached `protocol-build.rs` enables collection2v2 and
   audio-files extension generation, using the existing pure-Rust protobuf code
   generator. No externally installed protoc is needed. Protocol v8 adds

@@ -601,8 +601,9 @@ impl ResidentPlayer {
         {
             return Err(failure());
         }
-        let file = playback::preflight_resident(&self.session, uri, cancellation).await?;
-        self.enqueue_load(uri, Some(file))?;
+        let prepared = playback::preflight_resident(&self.session, uri, cancellation).await?;
+        if prepared.requested.to_uri().ok().as_deref()!=Some(uri) { return Err(failure()); }
+        self.enqueue_prepared(prepared)?;
         self.handle.wait_for("playing", 45, cancellation).await
     }
     pub async fn select_fixture_no_preflight(
@@ -614,7 +615,14 @@ impl ResidentPlayer {
         self.enqueue_load(uri, None)?;
         self.handle.wait_for("playing", 45, cancellation).await
     }
+    fn enqueue_prepared(&self, prepared: librespot_playback::player::PreparedAudio) -> Result<()> {
+        let source_uri=prepared.item.uri.clone();
+        self.enqueue_load_inner(&source_uri, Some(prepared.file), Some(prepared))
+    }
     fn enqueue_load(&self, uri: &str, file: Option<FileId>) -> Result<()> {
+        self.enqueue_load_inner(uri, file, None)
+    }
+    fn enqueue_load_inner(&self, uri: &str, file: Option<FileId>, prepared: Option<librespot_playback::player::PreparedAudio>) -> Result<()> {
         let track = SpotifyUri::from_uri(uri).map_err(|_| failure())?;
         let owner = self.owner.as_ref().ok_or_else(failure)?;
         let player = owner.player().map_err(|_| failure())?;
@@ -637,7 +645,8 @@ impl ResidentPlayer {
         model.completion=CompletionView {generation,..CompletionView::default()};
         model.structural_evidence=None;
         model.pause_settled_by_terminal=false;
-        player.load(track, true, 0);
+        if let Some(prepared) = prepared { player.load_prepared(prepared); }
+        else { player.load(track, true, 0); }
         Ok(())
     }
     fn enqueue_control(&self, command: &str) -> Result<()> {

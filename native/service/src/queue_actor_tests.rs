@@ -10,7 +10,7 @@ fn read()->Request{serde_json::from_value(json!({"v":7,"command":"queue_status"}
 #[test]
 fn spotify_queue_current_metadata_survives_catalog_navigation(){let mut s=state();let before=reply(&read(),&s)["queue"]["current"].clone();s.clear();s.query="another query".into();assert_eq!(reply(&read(),&s)["queue"]["current"],before);assert!(s.tracks.is_empty());}
 #[test]
-fn spotify_queue_read_has_instance_and_no_uri_or_account(){let s=state();let value=reply(&read(),&s);assert_eq!(value["queue"]["instance_id"],"a".repeat(32));assert_eq!(value["queue"].as_object().unwrap().len(),15);assert_eq!(value["queue"]["current"].as_object().unwrap().len(),3);assert!(!value.to_string().contains("spotify:track"));}
+fn spotify_queue_read_has_instance_and_no_uri_or_account(){let s=state();let value=reply(&read(),&s);assert_eq!(value["queue"]["instance_id"],"a".repeat(32));assert_eq!(value["queue"].as_object().unwrap().len(),16);assert_eq!(value["queue"]["current"].as_object().unwrap().len(),3);assert!(!value.to_string().contains("spotify:track"));}
 #[test]
 fn spotify_queue_next_checks_generation_instance_and_one_pending_owner(){let mut s=state();let(tx,mut rx)=mpsc::channel(1);assert_eq!(admit(&req("next",9),&mut s,&tx),Err("stale_playback"));let mut wrong=req("next",10);wrong.instance_id=Some("b".repeat(32));assert_eq!(admit(&wrong,&mut s,&tx),Err("stale_instance"));assert_eq!(admit(&req("next",10),&mut s,&tx),Ok(true));assert!(matches!(rx.try_recv(),Ok(Job::QueueStep(_))));assert_eq!(admit(&req("next",10),&mut s,&tx),Err("busy"));}
 #[test]
@@ -38,4 +38,56 @@ fn spotify_queue_failed_retry_rearms_art_for_fresh_generation_and_normal_select(
     assert!(!recovered["now"].is_null());assert_eq!(recovered["now"]["playback_generation"],13);
     rearm_selection_art(&mut s,0,13).ok().unwrap();
     assert!(!s.artwork.manifest(20,&[],Default::default(),14,true,false)["now"].is_null());
+}
+
+#[test]
+fn unavailable_giveup_is_queue_error_without_playback_failure_or_completion() {
+    let shared=Arc::new(Mutex::new(state()));
+    {let mut s=shared.lock().unwrap();s.queue.skipped=5;}
+    let before=shared.lock().unwrap().playback;
+    finish(&shared,&Err(Failure::new("track_unavailable",14)));
+    let mut s=shared.lock().unwrap();
+    assert_eq!(reply(&read(),&s)["queue"]["skipped"],5);
+    assert_eq!(s.queue.error,Some("track_unavailable"));
+    assert_eq!(serde_json::to_value(s.playback).unwrap(),serde_json::to_value(before).unwrap());
+    assert!(!s.queue.owner.as_ref().unwrap().model.view().auto_enabled);
+    s.queue.user_action();
+    assert_eq!(s.queue.skipped,0);assert_eq!(s.queue.error,None);
+}
+
+#[test]
+fn actor_skips_at_most_five_and_never_changes_playback_generation() {
+    for direction in [model::Direction::Next,model::Direction::Previous] {
+        let mut s=state();
+        let items=(1..=8).map(|n|format!("spotify:track:{n:022}")).collect();
+        let selected=if direction==model::Direction::Next{0}else{7};
+        let owner=s.queue.owner.as_mut().unwrap();
+        owner.model=model::Queue::new(1,model::Kind::Liked,items,selected,false,10).unwrap();
+        let fence=owner.model.manual(direction,playback(s.playback)).unwrap();
+        let mut next=owner.model.clone();let mut pending=fence;let mut consecutive=0;
+        let shared=Arc::new(Mutex::new(s));
+        for expected in 1..=5 {
+            let result=skip_unavailable(&shared,fence,&mut next,pending,&mut consecutive);
+            assert_eq!(shared.lock().unwrap().queue.skipped,expected);
+            assert_eq!(shared.lock().unwrap().playback.generation,10);
+            assert_eq!(next.view().playback_generation,10);
+            if expected<5 {pending=result.ok().unwrap();}
+            else {assert_eq!(result.err().unwrap().phase,"track_unavailable");}
+        }
+        assert_eq!(consecutive,5);
+        // Disarming the external reservation prevents a late skip or commit.
+        shared.lock().unwrap().queue.disarm();
+        assert_eq!(skip_unavailable(&shared,fence,&mut next,pending,&mut 0).err().unwrap().phase,"queue_stale");
+        assert_eq!(shared.lock().unwrap().queue.skipped,5);
+    }
+}
+#[test]
+fn user_next_resets_count_but_reads_and_refused_actions_keep_it() {
+    let mut s=state();s.queue.skipped=3;
+    let(tx,_rx)=mpsc::channel(1);assert_eq!(admit(&req("next",10),&mut s,&tx),Ok(true));
+    assert_eq!(s.queue.skipped,0);
+    // A read and a refused stale action preserve the count.
+    s.queue.skipped=2;let _=reply(&read(),&s);
+    assert_eq!(admit(&req("next",9),&mut s,&tx),Err("stale_playback"));
+    assert_eq!(s.queue.skipped,2);
 }

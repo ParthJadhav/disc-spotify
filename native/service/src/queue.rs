@@ -159,6 +159,20 @@ impl Queue {
         while self.index>HISTORY {self.items.pop_front();self.order.pop_front();self.index-=1;}
         self.generation=generation;self.pending=None;self.armed=true;Ok(())
     }
+    /// Advance only a reserved, preflight-rejected occurrence. No load generation,
+    /// samples, completion, or output acknowledgement is manufactured here.
+    pub fn skip_unavailable(&mut self,ticket:Ticket)->Result<Ticket,Error> {
+        if !self.matches(ticket) || self.target(ticket)?.is_none() {return Err(Error::Stale);}
+        if ticket.target!=Target::Replay {
+            // Remove the unavailable occurrence rather than making it played history.
+            // Current remains the last actually started item until started() commits.
+            let rejected=match ticket.direction {Direction::Next=>self.index+1,Direction::Previous=>self.index-1};
+            self.items.remove(rejected);self.order.remove(rejected);
+            if ticket.direction==Direction::Previous {self.index-=1;}
+        }
+        self.pending=None;
+        self.reserve(ticket.direction,false)
+    }
     pub fn terminal(&mut self,ticket:Ticket)->Result<(),Error> {
         if !self.matches(ticket)||self.target(ticket)?.is_some()||self.more {return Err(Error::Invalid);}
         self.pending=None;self.armed=false;Ok(())

@@ -74,3 +74,41 @@ fn v8_queue_retains_at_most_history_current_and_one_window_under_shuffle() {
         }
     }
 }
+
+#[test]
+fn unavailable_skips_preserve_generation_and_consumed_completion_in_both_directions() {
+    for direction in [Direction::Next, Direction::Previous] {
+        let selected=if direction==Direction::Next {0}else{6};
+        let mut q=Queue::new(1,Kind::Album,(1..=7).map(uri).collect(),selected,false,10).unwrap();
+        let mut t=q.manual(direction,stopped()).unwrap();
+        for _ in 0..4 {
+            let old=t;
+            t=q.skip_unavailable(t).unwrap();
+            assert!(!t.stop_required);assert_eq!(q.view().playback_generation,10);
+            assert!(q.started(old,11).is_err());
+        }
+        assert_eq!(q.target(t).unwrap(),Some(uri(if direction==Direction::Next{6}else{2}).as_str()));
+        q.started(t,11).unwrap();assert_eq!(q.view().playback_generation,11);
+        let back=q.manual(if direction==Direction::Next{Direction::Previous}else{Direction::Next},Playback{generation:11,..stopped()}).unwrap();
+        assert_eq!(q.target(back).unwrap(),Some(uri(if direction==Direction::Next{1}else{7}).as_str()));
+    }
+    let mut q=Queue::new(1,Kind::Liked,(1..=4).map(uri).collect(),0,false,10).unwrap();
+    let t=q.natural(stopped(),completed()).unwrap();
+    let t=q.skip_unavailable(t).unwrap();
+    assert_eq!(q.consumed_completion,Some(10));
+    assert!(q.natural(stopped(),completed()).is_err());
+    q.disarm();assert!(q.skip_unavailable(t).is_err());
+}
+#[test]
+fn unavailable_first_provider_item_fetches_next_window_and_repeat_track_does_not_loop() {
+    let mut q=Queue::new(1,Kind::Liked,vec![uri(1)],0,true,10).unwrap();
+    let t=q.natural(stopped(),completed()).unwrap();
+    q.provide(t,vec![uri(2)],true).unwrap();
+    let t=q.skip_unavailable(t).unwrap();assert_eq!(t.target,Target::FetchNext);
+    q.provide(t,vec![uri(3)],false).unwrap();q.started(t,11).unwrap();assert_eq!(q.current(),uri(3));
+    let mut q=queue(false);q.settings(live(),None,Some(Repeat::Track)).unwrap();
+    let t=q.natural(stopped(),completed()).unwrap();assert_eq!(t.target,Target::Replay);
+    let t=q.skip_unavailable(t).unwrap();assert_eq!(t.target,Target::Cached);
+    assert_eq!(q.target(t).unwrap(),Some(uri(2).as_str()));
+    assert_eq!(q.skip_unavailable(t),Err(Error::Exhausted));assert!(!q.view().auto_enabled);
+}

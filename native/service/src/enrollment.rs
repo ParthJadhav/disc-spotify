@@ -864,6 +864,7 @@ fn dispatch(
             if matches!(kind, ControlKind::Logout) {
                 if let Some(context) = &state.recovery_context { context.request_logout();context.fixture_logout_cutover(); }
             }
+            state.queue.user_action();
             state.control_queued = true;
             state.jobs = state.jobs.saturating_add(1);
             return Ok(true);
@@ -1019,6 +1020,7 @@ fn dispatch(
                 _ => return Err("invalid_parameters"),
             };
             jobs.try_send(job).map_err(|_| "busy")?;
+            state.queue.user_action();
             if request.command == Command::Logout {
                 if let Some(context) = &state.recovery_context { context.request_logout();context.fixture_logout_cutover(); }
             }
