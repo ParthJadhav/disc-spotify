@@ -286,6 +286,11 @@ static void build_playing(lv_obj_t *root) {
     int title_y=202, artist_y=title_y+title_h, state_y=artist_y;
     /* the title keeps symmetric margins so the heart can sit at its right, as in Spotify */
     now_title=caption(now_panel,70,title_y,220,title_h,user_face(20),SP_TEXT,"");lv_label_set_long_mode(now_title,LV_LABEL_LONG_SCROLL_CIRCULAR);
+    /* a scrolling title fades in and out at its ends instead of cutting letters in half (#39) */
+    title_fade_l=box(now_panel,70,title_y,18,title_h,0,SP_BG);lv_obj_set_style_bg_grad_dir(title_fade_l,LV_GRAD_DIR_HOR,0);
+    lv_obj_set_style_bg_grad_color(title_fade_l,sp(SP_BG),0);lv_obj_set_style_bg_main_opa(title_fade_l,LV_OPA_COVER,0);lv_obj_set_style_bg_grad_opa(title_fade_l,LV_OPA_TRANSP,0);
+    title_fade_r=box(now_panel,272,title_y,18,title_h,0,SP_BG);lv_obj_set_style_bg_grad_dir(title_fade_r,LV_GRAD_DIR_HOR,0);
+    lv_obj_set_style_bg_grad_color(title_fade_r,sp(SP_BG),0);lv_obj_set_style_bg_main_opa(title_fade_r,LV_OPA_TRANSP,0);lv_obj_set_style_bg_grad_opa(title_fade_r,LV_OPA_COVER,0);
     now_artist=caption(now_panel,60,artist_y,240,artist_h,user_face(16),SP_TEXT2,"");lv_label_set_long_mode(now_artist,LV_LABEL_LONG_DOT);
     now_state=caption(now_panel,60,state_y,240,artist_h,user_face(16),SP_GREEN,"");lv_label_set_long_mode(now_state,LV_LABEL_LONG_DOT);
     stop_button=transport(now_panel,88,264,48,LV_SYMBOL_STOP,ui_face(20),playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.playback.stop");

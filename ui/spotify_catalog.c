@@ -81,7 +81,7 @@ static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE
 static lv_obj_t *pill, *pill_text, *fade_top, *fade_bottom;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
-static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button;
+static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button, *title_fade_l, *title_fade_r;
 /* lyrics.c (included last): the view, its fetches and its construction */
 static void render_lyrics(bool on);
 static void lyrics_take(int result,uint64_t now);

@@ -330,6 +330,10 @@ static void render_playing(bool np) {
     hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
     render_progress(failed||hold);   /* no new track's length under the held old title */
     render_settings(failed);
+    /* the end fades only while the title is too long and scrolls */
+    const char *tt=lv_label_get_text(now_title);
+    bool scrolls=lv_text_get_width(tt,(uint32_t)strlen(tt),lv_obj_get_style_text_font(now_title,0),0)>lv_obj_get_width(now_title);
+    hidden(title_fade_l,!scrolls);hidden(title_fade_r,!scrolls);
     hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;
