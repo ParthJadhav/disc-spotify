@@ -221,7 +221,7 @@ static void build_list(lv_obj_t *root) {
     pill=button(root,114,300,132,44,NULL,open_playing,NULL,"spotify.nowplaying.open");
     lv_obj_set_style_radius(pill,LV_RADIUS_CIRCLE,0);lv_obj_set_ext_click_area(pill,4);
     lv_obj_t *eq=glyph(pill,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);lv_obj_align(eq,LV_ALIGN_LEFT_MID,14,0);
-    pill_text=lv_label_create(pill); lv_obj_set_width(pill_text,82); lv_label_set_long_mode(pill_text,LV_LABEL_LONG_DOT); lv_label_set_text(pill_text,"");
+    pill_text=lv_label_create(pill); lv_obj_set_size(pill_text,82,user_face(14)->line_height); lv_label_set_long_mode(pill_text,LV_LABEL_LONG_DOT); lv_label_set_text(pill_text,"");   /* one line: the dots need a fixed height */
     lv_obj_set_style_text_font(pill_text,user_face(14),0); lv_obj_set_style_text_color(pill_text,sp(SP_TEXT),0); lv_obj_align(pill_text,LV_ALIGN_LEFT_MID,36,0);
     /* edge fades over the column (not clickable: taps reach the rows underneath) */
     fade_top=box(root,COL_X,COL_Y,COL_W,16,0,SP_BG);

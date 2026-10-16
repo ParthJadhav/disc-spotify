@@ -659,6 +659,7 @@ static void switch_flows(void) {
     int before = sent_count; click(rows[3]);
     CHECK(sent[before] == CAT_STOP && sent_generation[before] == 4 && sw.active, "tap while playing stops first");
     scene("L8-switching");
+    { lv_area_t pa; lv_obj_get_coords(pill_text, &pa); CHECK(lv_area_get_height(&pa) <= lv_font_get_line_height(lv_obj_get_style_text_font(pill_text, 0)), "the pill label stays one line"); }
     CHECK(!strcmp(text(subtitles[3]), "Starting...") && !strcmp(text(pill_text), "Switching...") && lv_obj_has_state(rows[0], LV_STATE_DISABLED), "switch shown, rows wait");
     respond(1, true, true, NULL, &stopping);
     CHECK(count_sent(CAT_SELECT, before) == 0 && sw.active && sw.acked, "an accepted Stop alone is not enough");
