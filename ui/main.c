@@ -881,6 +881,36 @@ int ui_local_pause(void){ return ui_local_audio_playing() ? ipc_send_cmd("020100
 bool ui_spotify_source_ok(void){ return ui_get_source_mode() == 0 && !ui_source_switch_pending() && !modes_output_busy(); }
 static int g_np_resync;
 void ui_stock_now_playing_resync(void){ g_np_resync = 1; }
+/* BEGIN receiver-identity (host-tested by tests/local_metadata_test.c) */
+/* The stock state keeps the last a2 song that carried a path (ipc.c parse_a2). While Spotify owns the audio the
+ * player's receiver reports its own generic song ("Airplay Playing", artist "(null)", no duration), and after a hand-off
+ * to a local song that identity was seen to stay on Now Playing/Home (device wired-local-playing-1): either no a2 for
+ * the first local track arrived, or it repeated the receiver's song. Which one is not established. So, without inventing
+ * anything:
+ *  - a path that APPEARED while Spotify owned the audio (differs from the one shown when that ownership began) is the
+ *    receiver's identity;
+ *  - once Home is the stock player's again, that same path is shown as "Track info unavailable" (no artist/album);
+ *    the real path, position, duration and the six-second "Couldn't start playback" check are untouched;
+ *  - on the first observed local progress, ONE silent 02020008 (the existing request-current-state probe) asks the
+ *    player for its own identity, once per Spotify session;
+ *  - any a2 with a different path ends it at once. A UI restart forgets it (the old behaviour). */
+enum { RID_STALE = 1, RID_REFRESH = 2 };
+typedef struct { int in_session, armed, probed; char base[256], path[256]; } receiver_id_t;
+static int rid_step(receiver_id_t *r, int owns, int source, int have_track, const char *path, int playing){
+    if(owns){
+        if(!r->in_session){ r->in_session = 1; r->probed = 0; snprintf(r->base, sizeof r->base, "%s", have_track ? path : ""); }
+        else if(have_track && path[0] && strcmp(path, r->base) != 0){ snprintf(r->path, sizeof r->path, "%s", path); r->armed = 1; }
+        return 0;
+    }
+    r->in_session = 0;
+    if(source || !r->armed || !have_track) return 0;   /* Home still shows Spotify, nothing remembered, or no track shown */
+    if(strcmp(path, r->path) != 0){ r->armed = 0; return 0; }   /* the player reported another track: its own identity */
+    int out = RID_STALE;
+    if(playing && !r->probed){ r->probed = 1; out |= RID_REFRESH; }
+    return out;
+}
+/* END receiver-identity */
+static receiver_id_t g_rid;
 /* Admission for an output-route switch (modes.c): NULL = go, else the toast reason. 0666 re-inits the output, so never
  * during a start-up, a book, another source, a BT route or the post-restart settle. */
 const char *ui_output_blocked(void){
@@ -2947,12 +2977,19 @@ int main(int argc, char **argv){
         /* While Spotify is Home's source the stock receiver's generic track must not reach Home, the drawer or the
          * saver (spotify_catalog.c publishes native's own state). Coming back, everything is pushed again once. */
         int spotify_source = spotify_home_source();
+        /* the receiver's identity after a hand-off: shown neutrally, one silent state request (receiver-identity above) */
+        int rid = rid_step(&g_rid, spotify_owns_audio(), spotify_source, st.have_track, st.path, playing);
+        if(rid & RID_REFRESH) ipc_send_probe("02020008");   /* one silent request: the player's own current identity */
+        static int last_rid;
+        track_state_t neutral = st;
+        if(rid & RID_STALE){ snprintf(neutral.title, sizeof neutral.title, "Track info unavailable"); neutral.artist[0] = neutral.album[0] = 0; }
+        const track_state_t *show = (rid & RID_STALE) ? &neutral : &st;
         if(!spotify_source && g_np_resync){ g_np_resync = 0; last = st.seq - 1; np_last_path[0] = 1; np_last_path[1] = 0; }
-        if(bl_state != 2 && !spotify_source && (st.seq != last || playing != last_playing || ui_take_art_force())){
-            last = st.seq; last_playing = playing;
-            ui_update(&st);
-            home_set_now_playing(st.have_track?st.title:NULL,
-                                 st.have_track?st.artist:NULL,
+        if(bl_state != 2 && !spotify_source && (st.seq != last || playing != last_playing || (rid & RID_STALE) != last_rid || ui_take_art_force())){
+            last = st.seq; last_playing = playing; last_rid = rid & RID_STALE;
+            ui_update(show);
+            home_set_now_playing(show->have_track?show->title:NULL,
+                                 show->have_track?show->artist:NULL,
                                  ui_current_accent(), playing);
             /* The art + backdrop surfaces only change on a TRACK change (or when a decode completes -
              * re-pushed below), NOT on every position tick. Re-setting the 360px backdrop image each
@@ -2963,13 +3000,13 @@ int main(int argc, char **argv){
                 snprintf(np_last_path, sizeof np_last_path, "%s", idnow);
                 home_set_art_src(ui_current_thumb_src());
                 home_set_backdrop(ui_current_backdrop_src());
-                saver_set_track(st.have_track?st.title:NULL,
-                                st.have_track?st.artist:NULL,
-                                ui_current_backdrop_src(), st.have_track?st.path:NULL);
+                saver_set_track(show->have_track?show->title:NULL,
+                                show->have_track?show->artist:NULL,
+                                ui_current_backdrop_src(), show->have_track?show->path:NULL);
             }
             quicksettings_refresh(playing);
-            songinfo_set(&st);
-            npmenu_set(st.have_track ? &st : NULL, playing, ui_current_thumb_src());
+            songinfo_set(show);
+            npmenu_set(show->have_track ? show : NULL, playing, ui_current_thumb_src());
         }
         /* album art decodes off-thread now, so it usually lands AFTER the seq-gated
          * push above - re-push the art-dependent surfaces when a decode completes.
@@ -2978,10 +3015,10 @@ int main(int argc, char **argv){
         if(bl_state != 2 && !spotify_source && ui_take_art_applied()){
             home_set_art_src(ui_current_thumb_src());
             home_set_backdrop(ui_current_backdrop_src());
-            saver_set_track(st.have_track?st.title:NULL,
-                            st.have_track?st.artist:NULL,
-                            ui_current_backdrop_src(), st.have_track?st.path:NULL);
-            npmenu_set(st.have_track ? &st : NULL, playing, ui_current_thumb_src());
+            saver_set_track(show->have_track?show->title:NULL,
+                            show->have_track?show->artist:NULL,
+                            ui_current_backdrop_src(), show->have_track?show->path:NULL);
+            npmenu_set(show->have_track ? show : NULL, playing, ui_current_thumb_src());
         }
         /* playback-start timeout: no track update within 6s of a rebuild-play */
         if(g_play_pending && lv_tick_elaps(g_play_pending) > 6000){
