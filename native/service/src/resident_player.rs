@@ -629,7 +629,7 @@ impl ResidentPlayer {
         {
             return Err(failure());
         }
-        let prepared = playback::preflight_resident(&self.session, uri, cancellation).await?;
+        let prepared = playback::preflight_resident(&self.session, uri, true, cancellation).await?;
         if prepared.requested.to_uri().ok().as_deref()!=Some(uri) { return Err(failure()); }
         self.enqueue_prepared(prepared)?;
         self.handle.wait_for("playing", 45, cancellation).await

@@ -204,7 +204,10 @@ impl Context {
                 self.observe_invalid(_state);
                 return Err(Failure::new("session_recovery",1));
             }
-            if let Some(phase)=fault {return Err(Failure::new(phase,if phase=="metadata" {3}else{14}));}
+            if let Some(phase)=fault {
+                if let Some(phase)=phase.strip_suffix("_aborted") {return Err(Failure::new(phase,10));}
+                return Err(Failure::new(phase,if phase=="metadata" {3}else{14}));
+            }
             if f.lock().unwrap().real_restore {return Ok(None);}
             let resume=self.resume.lock().unwrap();
             let saved=resume.saved.as_ref().ok_or_else(||Failure::new("session_recovery",1))?;
@@ -336,6 +339,7 @@ pub(super) fn retryable(error: &Failure) -> bool {
 pub(super) fn restore_retryable(error:&Failure)->bool {
     matches!(error.phase,"scratch_memory"|"metadata"|"audio_key"|"audio_file"|"playback"|"track_prepare"|"resident_playback"|"session_recovery")
         && matches!(error.kind,4|14)
+        || error.kind==10 && matches!(error.phase,"metadata"|"audio_key"|"audio_file")
 }
 pub(super) fn next_delay(previous: Duration) -> Duration {
     if previous.is_zero() {Duration::from_secs(1)}else{previous.saturating_mul(2).min(Duration::from_secs(30))}
@@ -610,6 +614,8 @@ mod wifi_resume_tests {
     #[test]
     fn wifi_restore_only_retries_network_failures() {
         for (phase,kind,retry) in [("queue_stale",9,false),("track_unavailable",14,false),("metadata",3,false),
+            ("metadata",10,true),("audio_key",10,true),("audio_file",10,true),
+            ("resident_playback",10,false),("track_prepare",10,false),("scratch_memory",10,false),
             ("scratch_memory",14,true),("metadata",14,true),("audio_key",4,true),("track_prepare",4,true),("resident_playback",9,false)] {
             assert_eq!(restore_retryable(&Failure::new(phase,kind)),retry);
         }
@@ -621,7 +627,12 @@ mod wifi_resume_tests {
         if std::env::var_os("DISC_WIFI_TEST_CHILD").is_none() {
             let result=std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact","enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls","--nocapture"])
-                .env("DISC_WIFI_TEST_CHILD","1").output().unwrap();
+                .env("DISC_WIFI_TEST_CHILD","1").env("DISC_PLAYBACK_DIAGNOSTIC","1").output().unwrap();
+            let diagnostics=String::from_utf8_lossy(&result.stderr);
+            for phase in ["metadata","audio_key","audio_file"] {
+                assert!(diagnostics.lines().filter_map(|line|serde_json::from_str::<serde_json::Value>(line).ok())
+                    .any(|event|event["event"]=="disc_playback_contained_v1"&&event["phase"]==phase&&event["kind"]==10));
+            }
             assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
             assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));return;
         }
@@ -635,7 +646,7 @@ mod wifi_resume_tests {
             catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),
             manage_audio_helper:false,discard_audio:true,persistent:true};
         assert!(crate::service_config::install(config).is_ok());
-        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","expiry_preflight","expiry_publish","long_restore","unpause_expiry","unpause_timeout_late","unpause_timeout_expired","invalid_many","auth_refusal"] {
+        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","metadata_aborted","audio_key_aborted","audio_file_aborted","aborted_exhausted","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","expiry_preflight","expiry_publish","long_restore","unpause_expiry","unpause_timeout_late","unpause_timeout_expired","invalid_many","auth_refusal"] {
             eprintln!("Wi-Fi regression case: {case}");
             let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();
             assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
@@ -665,6 +676,8 @@ mod wifi_resume_tests {
                         "invalid_many"=>fixture.restore_faults.extend(["invalid";4]),
                         "metadata"|"track_unavailable"|"scratch_memory"=>fixture.restore_faults.push_back(case),
                         "network"=>fixture.restore_faults.push_back("audio_key"),
+                        "metadata_aborted"|"audio_key_aborted"|"audio_file_aborted"=>fixture.restore_faults.push_back(case),
+                        "aborted_exhausted"=>fixture.restore_faults.extend(["audio_key_aborted";3]),
                         "exhausted"=>fixture.restore_faults.extend(["audio_key";3]),
                         "offline"=>{fixture.transient_failures=3;fixture.restore_faults.push_back("audio_key");},
                         "pause_offline"|"stop_offline"=>fixture.transient_failures=3,
@@ -752,16 +765,16 @@ mod wifi_resume_tests {
                     match case {
                         "stop_load"|"stop_offline"=>assert_eq!(s.playback.phase,"stopped"),
                         "logout_load"=>assert_eq!(s.phase,"signed_out"),
-                        "metadata"|"track_unavailable"|"exhausted"|"expiry_auth"|"expiry_load"|"expiry_preflight"|"expiry_publish"|"unpause_timeout_expired"=>assert!(s.playback.failed),
+                        "metadata"|"track_unavailable"|"exhausted"|"aborted_exhausted"|"expiry_auth"|"expiry_load"|"expiry_preflight"|"expiry_publish"|"unpause_timeout_expired"=>assert!(s.playback.failed),
                         _=>{assert_eq!(s.playback.phase,if matches!(case,"paused"|"pause_load"|"pause_offline"|"long_restore"|"unpause_timeout_late") {"paused"}else{"playing"});
                             if case.starts_with("unpause_") {assert!(s.playback.position_ms>=1200);}else{assert_eq!(s.playback.position_ms,12345);}
                             assert!(s.playback.generation>7);assert!(queue_actor::resume_uri(&s.queue).is_some());},
                     }
                 }
                 let fixture=f.lock().unwrap();
-                assert_eq!(fixture.restore_calls,match case {"stop_offline"|"expiry_auth"=>0,"exhausted"=>3,"invalid"|"network"|"scratch_memory"|"offline"=>2,"invalid_many"=>5,"unpause_timeout_late"=>2,_=>1});
+                assert_eq!(fixture.restore_calls,match case {"stop_offline"|"expiry_auth"=>0,"exhausted"|"aborted_exhausted"=>3,"invalid"|"network"|"metadata_aborted"|"audio_key_aborted"|"audio_file_aborted"|"scratch_memory"|"offline"=>2,"invalid_many"=>5,"unpause_timeout_late"=>2,_=>1});
                 if matches!(case,"metadata"|"track_unavailable") {assert_eq!(fixture.attempts,2);}
-                if case=="exhausted" {assert_eq!(fixture.attempts,4);}
+                if matches!(case,"exhausted"|"aborted_exhausted") {assert_eq!(fixture.attempts,4);}
                 if case=="offline" {assert_eq!(fixture.backoff_delays,vec![1,2,4,8,1].into_iter().map(Duration::from_secs).collect::<Vec<_>>());}
                 if case=="invalid_many" {assert!(fixture.backoff_delays.iter().all(|d|*d==Duration::from_secs(1)));}
                 drop(fixture);

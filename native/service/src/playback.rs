@@ -451,8 +451,27 @@ where
     Err(if scratch_refusal { Failure::new("scratch_memory", 14) } else { track_unavailable() })
 }
 
+// Select gets one timeout retry before any Load is enqueued. The enclosing
+// track_prepare bound and during() control lane also cover this delay/request.
+// Restore uses its epoch attempt budget instead of nesting another retry.
+async fn request_audio_key<K, KF>(mut request: K, retry_timeout: bool)
+    -> std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>
+where
+    K: FnMut() -> KF,
+    KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
+{
+    match request().await {
+        Err(error) if retry_timeout && classify_audio_key(&error).cause=="timeout" => {
+            audio_key_failure(error);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            request().await
+        }
+        result => result,
+    }
+}
+
 pub(super) async fn preflight_resident(
-    session: &Session, uri: &str, cancellation: &mut Cancellation,
+    session: &Session, uri: &str, retry_key_timeout: bool, cancellation: &mut Cancellation,
 ) -> Result<librespot_playback::player::PreparedAudio> {
     if !crate::catalog::valid_track(uri) { return Err(Failure::new("metadata", 3)); }
     wait_scratch_idle(librespot_audio::scratch::reserved_bytes, cancellation).await?;
@@ -465,7 +484,7 @@ pub(super) async fn preflight_resident(
             async move {
                 let rate = (bitrate(format) * 1024 / 8) as usize;
                 let opened = librespot_playback::player::PreparedSpool::open(session, file, rate).await?;
-                let key = session.audio_key().request(id, file).await?;
+                let key = request_audio_key(|| session.audio_key().request(id, file), retry_key_timeout).await?;
                 *spool.lock().unwrap() = Some(opened);
                 Ok(key)
             }
@@ -964,6 +983,52 @@ mod unplayable_tests {
             availability:Ok(()),alternatives:None,
             unique_fields:UniqueFields::Track{artists:ArtistsWithRole(vec![]),album:"synthetic".into(),
                 album_artists:vec![],popularity:0,number:1,disc_number:1}}
+    }
+    #[tokio::test(start_paused=true)]
+    async fn select_key_timeout_retries_once_and_stays_cancellable() {
+        for (retry, failures, expected_calls, success) in [(true,1,2,true),(true,2,2,false),(false,1,1,false)] {
+            let mut calls=0;
+            let result=request_audio_key(|| {
+                calls+=1;
+                ready(if calls<=failures {Err(AudioKeyError::Timeout.into())}else{Ok(AudioKey([7;16]))})
+            },retry).await;
+            assert_eq!(calls,expected_calls);assert_eq!(result.is_ok(),success);
+        }
+        for error in [AudioKeyError::Channel,AudioKeyError::Refused(2),AudioKeyError::Sequence(3)] {
+            let mut error=Some(error);let mut calls=0;
+            let result=request_audio_key(|| {calls+=1;ready(Err(error.take().expect("must not retry").into()))},true).await;
+            assert!(result.is_err());assert_eq!(calls,1);
+        }
+        let mut calls=0;
+        let mut cancel:Cancellation=Box::pin(async {tokio::time::sleep(Duration::from_millis(100)).await;Ok(())});
+        let result=bounded("track_prepare",30,async {
+            request_audio_key(|| {calls+=1;ready(Err(AudioKeyError::Timeout.into()))},true).await.map_err(audio_key_failure)
+        },&mut cancel).await;
+        assert_eq!(result.err().unwrap().kind,1);assert_eq!(calls,1);
+    }
+    #[tokio::test]
+    async fn restore_preflight_emits_safe_key_failure_diagnostics() {
+        if std::env::var_os("DISC_KEY_DIAGNOSTIC_TEST_CHILD").is_none() {
+            let result=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics","--nocapture"])
+                .env("DISC_KEY_DIAGNOSTIC_TEST_CHILD","1").output().unwrap();
+            assert!(result.status.success());
+            let output=String::from_utf8(result.stdout).unwrap();
+            for cause in ["timeout","channel","other_core_error"] {
+                assert!(output.lines().filter_map(|line|serde_json::from_str::<serde_json::Value>(line).ok())
+                    .any(|event|event["event"]=="qualification_audio_key_diagnostic"&&event["cause"]==cause&&event["kind"]==10));
+            }
+            assert!(!output.contains("SYNTHETIC-SECRET-NOT-FOR-OUTPUT"));return;
+        }
+        let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1)]);
+        for error in [AudioKeyError::Timeout.into(),AudioKeyError::Channel.into(),
+            librespot_core::Error::aborted("SYNTHETIC-SECRET-NOT-FOR-OUTPUT")] {
+            let mut error=Some(error);
+            // Restore calls this shared resolver without an internal key retry.
+            let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
+                |_,_,_|ready(Err(error.take().unwrap())),|_,_|Ok(())).await;
+            let error=result.err().unwrap();assert_eq!(error.phase,"audio_key");assert_eq!(error.kind,10);
+        }
     }
     #[tokio::test]
     async fn scratch_refusal_never_becomes_track_unavailable_and_checks_are_lazy() {

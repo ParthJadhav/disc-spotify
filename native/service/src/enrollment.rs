@@ -1989,7 +1989,7 @@ async fn worker_cycle(
                         let fixture_load=c.fixture.as_ref().is_some_and(|f|f.lock().unwrap().real_restore);
                         #[cfg(not(test))]
                         let fixture_load=false;
-                        let prepared=if fixture_load {None}else{Some(playback::preflight_resident(&session,&uri,&mut cancel).await?)};
+                        let prepared=if fixture_load {None}else{Some(playback::preflight_resident(&session,&uri,false,&mut cancel).await?)};
                         c.fixture_restore_boundary(false).await;
                         {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
                             if !c.restore_admitted(&mut s,*stopping.borrow())||s.instance!=instance||s.generation!=generation||session.is_invalid(){return Err(Failure::new("session_recovery",1));}
@@ -2041,6 +2041,7 @@ async fn worker_cycle(
                 }
             }.await;
             if let Err(error)=restored {
+                playback_failure_diagnostic(&error);
                 c.restore_failed();
                 // A second AP loss has already requested local shutdown. Keep
                 // the intent for that clean handoff; only global shutdown cancels.
