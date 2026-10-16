@@ -804,7 +804,7 @@ impl Player {
         self.load_prepared_at(prepared,true,0);
     }
     pub fn load_prepared_at(&self,prepared:PreparedAudio,play:bool,position_ms:u32) {
-        let cancellation = LoadCancellation::new();
+        let cancellation = prepared.spool.as_ref().map(|s| s.cancellation.clone()).unwrap_or_default();
         self.load_cancellations.register(&cancellation);
         self.command(PlayerCommand::Load {
             cancellation, track_id: prepared.item.track_id.clone(),
@@ -992,6 +992,27 @@ pub struct PreparedAudio {
     pub format: AudioFileFormat,
     pub file: crate::core::FileId,
     pub key: crate::core::audio_key::AudioKey,
+    pub spool: Option<PreparedSpool>,
+}
+
+/// Owns the preflight fetch until it is transferred to the player's load token.
+/// Dropping a cancelled preflight also cancels its fetch task and reservation.
+pub struct PreparedSpool {
+    file: Option<AudioFile>,
+    cancellation: LoadCancellation,
+    transferred: bool,
+}
+impl PreparedSpool {
+    pub async fn open(session: &Session, file: crate::core::FileId, rate: usize) -> Result<Self, Error> {
+        let mut spool = Self { file: None, cancellation: LoadCancellation::new(), transferred: false };
+        spool.file = Some(AudioFile::open_cancellable(session, file, rate, spool.cancellation.clone()).await?);
+        Ok(spool)
+    }
+}
+impl Drop for PreparedSpool {
+    fn drop(&mut self) {
+        if !self.transferred { self.cancellation.cancel(); }
+    }
 }
 
 struct PlayerLoadedTrackData {
@@ -1482,12 +1503,12 @@ impl PlayerTrackLoader {
                 }
             };
 
-        self.load_remote_file(audio_item, format, file_id, None, position_ms).await
+        self.load_remote_file(audio_item, format, file_id, None, None, position_ms).await
     }
 
     async fn load_remote_file(
         &self, audio_item: AudioItem, format: AudioFileFormat,
-        file_id: crate::core::FileId, key: Option<crate::core::audio_key::AudioKey>, position_ms: u32,
+        file_id: crate::core::FileId, key: Option<crate::core::audio_key::AudioKey>, mut spool: Option<PreparedSpool>, position_ms: u32,
     ) -> Result<PlayerLoadedTrackData, LoadError> {
         let track_id = SpotifyId::try_from(&audio_item.track_id).map_err(|_| LoadError::Unavailable)?;
         let bytes_per_second = self
@@ -1504,7 +1525,11 @@ impl PlayerTrackLoader {
                 self.cancellation.clone(),
             );
 
-            let encrypted_file = match encrypted_file.await {
+            let opened = if let Some(mut prepared) = spool.take() {
+                prepared.transferred = true;
+                Ok(prepared.file.take().expect("prepared spool"))
+            } else { encrypted_file.await };
+            let encrypted_file = match opened {
                 Ok(encrypted_file) => encrypted_file,
                 Err(e) => {
                     playback_failure_diagnostic(PlaybackFailureSite::MediaOpen, PlaybackFailureDetail::Core(&e));
@@ -3186,7 +3211,7 @@ impl PlayerInternal {
                                 && p.item.availability.is_ok()
                                 && AudioFiles::is_ogg_vorbis(p.format)
                                 && p.item.files.len() == 1 && p.item.files.get(&p.format) == Some(&p.file) =>
-                                loader.load_remote_file(p.item, p.format, p.file, Some(p.key), position_ms).await,
+                                loader.load_remote_file(p.item, p.format, p.file, Some(p.key), p.spool, position_ms).await,
                             Some(_) => Err(LoadError::Unavailable),
                             None => loader.load_track(spotify_uri,position_ms).await,
                         }
@@ -3599,11 +3624,13 @@ mod tests {
         let (sender,mut receiver)=tokio::sync::mpsc::unbounded_channel();
         let player=super::Player {commands:Some(sender),thread_handle:None,
             load_cancellations:std::sync::Arc::new(super::LoadCancellations::default())};
+        let token=super::LoadCancellation::new();
+        let spool=super::PreparedSpool {file:None,cancellation:token.clone(),transferred:false};
         player.load_prepared(super::PreparedAudio {requested:requested.clone(),item,format,file,
-            key:crate::core::audio_key::AudioKey([7;16])});
+            key:crate::core::audio_key::AudioKey([7;16]),spool:Some(spool)});
         player.stop();
         let super::PlayerCommand::Load {cancellation,prepared:Some(p),track_id,..}=receiver.try_recv().unwrap() else {panic!("missing prepared load");};
-        assert!(cancellation.is_cancelled());assert_eq!(track_id,source);
+        assert!(cancellation.is_cancelled() && token.is_cancelled());assert_eq!(track_id,source);
         assert_eq!(p.requested,requested);assert_eq!(p.item.track_id,source);
         assert_eq!(p.format,format);assert_eq!(p.file,file);assert_eq!(p.key.0,[7;16]);
         assert!(matches!(receiver.try_recv(),Ok(super::PlayerCommand::Stop)));
@@ -3736,6 +3763,19 @@ pub async fn cancellation_fixture_checks() -> Result<u32, Error> {
         Ok(())
     }
     let mut checks = 0;
+    // A preflight dropped before dispatch must retire its fetch; transferring
+    // it to the loader must preserve the same cancellation token.
+    let token = LoadCancellation::new();
+    drop(PreparedSpool {file:None,cancellation:token.clone(),transferred:false});
+    check(token.is_cancelled(), &mut checks)?;
+    let token = LoadCancellation::new();
+    let mut spool = PreparedSpool {file:Some(AudioFile::Cached(std::fs::File::open("/dev/null")?)),
+        cancellation:token.clone(),transferred:false};
+    spool.transferred=true;
+    let file=spool.file.take();
+    drop(spool);
+    check(!token.is_cancelled() && file.is_some(), &mut checks)?;
+    token.cancel();
     let workers = Mutex::new(HashMap::new());
     for _ in 0..8 {
         let worker = thread::spawn(|| {});

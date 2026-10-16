@@ -278,6 +278,8 @@ class Updates(unittest.TestCase):
                 signature = sig.read_bytes()
                 self.source.write_bytes(b'DSPU0001' + struct.pack('>II', len(modified), len(signature)) + modified + signature + payload)
                 self.assertEqual(self.run_update(), '')
+                if b'disc-spotify-v1-' in modified or b'fiio999' in modified:
+                    self.assertIn('COMPAT_REJECTED', (self.data / 'update.log').read_text())
         self.source.write_bytes(original)
         self.run_update()
         self.fake_healthy()

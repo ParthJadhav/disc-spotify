@@ -128,11 +128,16 @@ The 20 MiB reserve is an engineering margin for stock/UI/helper bursts and
 kernel work, not a measured peak guarantee. This leaves roughly 21 MB for a
 single spool: about 17–18 minutes at 160 kbps before container overhead.
 A 20-minute track is about 24,000,000 bytes at 160 kbps or 14,400,000 bytes
-at 96 kbps. Preparation checks duration × bitrate plus 10% allowance and skips
-an inadmissible format, trying 96 kbps after 160. Actual provider file size is
-always checked again at creation; changing memory pressure or unusual variable
-bitrate can still refuse a track. Long-track playback at 96 kbps is not yet
-device-verified; the 7:14 result is the only supplied playback evidence.
+at 96 kbps. Preparation checks duration × bitrate plus 10% allowance immediately
+before attempting each format, trying 96 kbps after 160. Unknown or implausible
+durations bypass that estimate. Preflight opens and admits the exact provider
+file size before binding playback; ENOMEM/ENOSPC/EFBIG at creation tries the next
+format, and the player consumes that same open spool. Preparation waits up to
+one second in 100 ms steps for old reservations to drain after stopping.
+If scratch pressure prevents preparation, `scratch_memory` surfaces as ordinary
+`playback_failed`, preserves the queue row without skipping, and is retryable
+during Wi-Fi resume. Long-track playback at 96 kbps is not yet device-verified;
+the 7:14 result is historical evidence for binary `080bc678` only.
 
 Each admission checks tmpfs capacity and MemAvailable against the new file plus
 only the unallocated remainder (`size - st_blocks*512`) of existing live spools.
@@ -143,7 +148,8 @@ There is no NAND fallback or native scratch disk reserve. Native sets its
 `oom_score_adj` to 1000 at resident startup so OOM retirement closes its tmpfs
 spools; its managed helper resets its inherited score to zero before exec.
 This makes native the preferred victim, not an absolute OOM guarantee.
-Recovery epochs reuse the process-wide scratch lock and policy.
+Recovery epochs reuse the process-wide scratch lock and policy. Native is not
+restarted automatically after OOM; see [the recovery limit](../docs/UPDATING.md#native-oom-recovery-limit).
 
 The current service sets `gapless: false` and does not issue `Player::preload`
 commands. The same shared budget applies to concurrent loaders. Admission

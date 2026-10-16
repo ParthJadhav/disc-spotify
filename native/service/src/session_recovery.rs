@@ -246,7 +246,7 @@ pub(super) fn retryable(error: &Failure) -> bool {
     error.saved_auth_retry && matches!(error.kind,4|14) && matches!(error.phase,"client_token"|"access_point"|"login5"|"enrollment_auth")
 }
 pub(super) fn restore_retryable(error:&Failure)->bool {
-    matches!(error.phase,"metadata"|"audio_key"|"audio_file"|"playback"|"track_prepare"|"resident_playback"|"session_recovery")
+    matches!(error.phase,"scratch_memory"|"metadata"|"audio_key"|"audio_file"|"playback"|"track_prepare"|"resident_playback"|"session_recovery")
         && matches!(error.kind,4|14)
 }
 pub(super) fn next_delay(previous: Duration) -> Duration {
@@ -415,7 +415,7 @@ mod wifi_resume_tests {
     #[test]
     fn wifi_restore_only_retries_network_failures() {
         for (phase,kind,retry) in [("queue_stale",9,false),("track_unavailable",14,false),("metadata",3,false),
-            ("metadata",14,true),("audio_key",4,true),("track_prepare",4,true),("resident_playback",9,false)] {
+            ("scratch_memory",14,true),("metadata",14,true),("audio_key",4,true),("track_prepare",4,true),("resident_playback",9,false)] {
             assert_eq!(restore_retryable(&Failure::new(phase,kind)),retry);
         }
     }
@@ -440,7 +440,7 @@ mod wifi_resume_tests {
             catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),
             manage_audio_helper:false,discard_audio:true,persistent:true};
         assert!(crate::service_config::install(config).is_ok());
-        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","network","exhausted","auth_refusal"] {
+        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","exhausted","auth_refusal"] {
             eprintln!("Wi-Fi regression case: {case}");
             let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();
             assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
@@ -467,7 +467,7 @@ mod wifi_resume_tests {
                     let mut fixture=f.lock().unwrap();fixture.restore_gate=Some(gate_rx);
                     match case {
                         "invalid"=>fixture.restore_faults.push_back("invalid"),
-                        "metadata"|"track_unavailable"=>fixture.restore_faults.push_back(case),
+                        "metadata"|"track_unavailable"|"scratch_memory"=>fixture.restore_faults.push_back(case),
                         "network"=>fixture.restore_faults.push_back("audio_key"),
                         "exhausted"=>fixture.transient_failures=3,
                         "auth_refusal"=>fixture.refuse=true,
@@ -509,7 +509,7 @@ mod wifi_resume_tests {
                     }
                 }
                 let fixture=f.lock().unwrap();
-                assert_eq!(fixture.restore_calls,match case {"exhausted"=>0,"invalid"|"network"=>2,_=>1});
+                assert_eq!(fixture.restore_calls,match case {"exhausted"=>0,"invalid"|"network"|"scratch_memory"=>2,_=>1});
                 if matches!(case,"metadata"|"track_unavailable") {assert_eq!(fixture.attempts,2);}
                 if case=="exhausted" {assert_eq!(fixture.attempts,5);}
                 drop(fixture);

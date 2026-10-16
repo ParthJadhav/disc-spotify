@@ -81,19 +81,13 @@ fn admit(
     capacity: u64,
 ) -> io::Result<u64> {
     if bytes == 0 || bytes > limits.max_file_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "track exceeds scratch file limit",
-        ));
+        return Err(io::Error::from_raw_os_error(libc::EFBIG));
     }
     let next = reserved
         .checked_add(bytes)
         .filter(|n| *n <= limits.max_total_bytes)
         .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::OutOfMemory,
-                "active tracks exceed scratch budget",
-            )
+            io::Error::from_raw_os_error(libc::ENOMEM)
         })?;
     // Allocated pages are already absent from MemAvailable/statvfs. Charge
     // only sparse, unallocated remainders of the existing live reservations.
@@ -335,6 +329,16 @@ impl ScratchSpace {
 
 pub fn configured() -> bool { SPACE.get().is_some() }
 
+pub fn reserved_bytes() -> u64 { SPACE.get().map_or(0, |space| space.reserved_bytes()) }
+
+pub fn available_bytes() -> io::Result<u64> {
+    mem_available(&fs::read_to_string("/proc/meminfo")?)
+}
+
+pub fn is_refusal(error: &io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::ENOMEM | libc::ENOSPC | libc::EFBIG))
+}
+
 pub fn check_available(bytes: u64) -> io::Result<()> {
     SPACE.get().map_or(Ok(()), |space| space.check_available(bytes))
 }
@@ -446,6 +450,9 @@ mod tests {
             assert!(mem_available(input).is_err());
         }
         assert_eq!(mem_available("MemAvailable: 0 kB").unwrap(), 0);
+        assert_eq!(admit(RAM_LIMITS, 0, 0, 0, u64::MAX, u64::MAX).unwrap_err().raw_os_error(), Some(libc::EFBIG));
+        assert_eq!(admit(RAM_LIMITS, 0, 33*M, 0, u64::MAX, u64::MAX).unwrap_err().raw_os_error(), Some(libc::EFBIG));
+        assert_eq!(admit(RAM_LIMITS, 32*M, 32*M, 0, u64::MAX, u64::MAX).unwrap_err().raw_os_error(), Some(libc::ENOMEM));
         // 20 minutes at 160 kbps, plus room for container overhead.
         assert!(admit(RAM_LIMITS, 0, 25 * M, 0, 56 * M, 60 * M).is_ok());
         assert!(admit(RAM_LIMITS, 0, 25 * M, 0, 45 * M, 25 * M).is_ok());
@@ -565,7 +572,7 @@ mod tests {
         assert!(space.cleanup_stale_as(unsafe { libc::geteuid() }.wrapping_add(1)).is_err());
         assert!(node.exists());
         fs::remove_file(&node)?;
-        assert_eq!(space.create(0).err().unwrap().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(space.create(0).err().unwrap().raw_os_error(), Some(libc::EFBIG));
         assert!(space.create(limits().max_file_bytes + 1).is_err());
         // A tiny real spool exercises admission and reservation release.
         let (mut writer, mut reader) = space.create(1)?;

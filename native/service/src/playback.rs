@@ -332,13 +332,18 @@ fn ogg_files(item: &AudioItem) -> Vec<(AudioFileFormat, FileId)> {
     }
     files
 }
-fn affordable_ogg_files(item: &AudioItem, mut admit: impl FnMut(u64) -> bool)
-    -> Vec<(AudioFileFormat, FileId)> {
-    ogg_files(item).into_iter().filter(|(format, _)| {
-        let bitrate = match format { AudioFileFormat::OGG_VORBIS_96 => 96,
-            AudioFileFormat::OGG_VORBIS_160 => 160, _ => 320 };
-        admit(estimated_spool_bytes(item.duration_ms, bitrate))
-    }).collect()
+fn bitrate(format: AudioFileFormat) -> u64 {
+    match format { AudioFileFormat::OGG_VORBIS_96 => 96,
+        AudioFileFormat::OGG_VORBIS_160 => 160, _ => 320 }
+}
+fn advisory_bytes(duration_ms: u32, format: AudioFileFormat) -> Option<u64> {
+    (1..=86_400_000).contains(&duration_ms).then(|| estimated_spool_bytes(duration_ms, bitrate(format)))
+}
+fn scratch_refused(bytes: u64, format: AudioFileFormat, error: &std::io::Error) {
+    println!("{}", serde_json::json!({"event":"disc_scratch_refused_v1",
+        "bytes":bytes,"format":bitrate(format),
+        "mem_available":librespot_audio::scratch::available_bytes().unwrap_or(0),
+        "errno":error.raw_os_error().unwrap_or(0)}));
 }
 fn estimated_spool_bytes(duration_ms: u32, kbps: u64) -> u64 {
     (u64::from(duration_ms) * kbps * 11).div_ceil(80)
@@ -354,11 +359,26 @@ fn track_unavailable() -> Failure { Failure::new("track_unavailable", 14) }
 
 // Both live requests and offline fixtures use this resolver. Key refusals advance to
 // the next asset; transport/protocol/identity errors abort and are never skipped.
-async fn prepare_audio<M, MF, K, KF>(uri: &str, mut metadata: M, mut key: K)
+#[cfg(test)]
+async fn prepare_audio<M, MF, K, KF>(uri: &str, metadata: M, mut key: K)
     -> Result<librespot_playback::player::PreparedAudio>
 where
     M: FnMut(SpotifyUri) -> MF, MF: std::future::Future<Output=std::result::Result<AudioItem, librespot_core::Error>>,
     K: FnMut(SpotifyId, FileId) -> KF, KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
+{
+    prepare_audio_admitted(uri, metadata, |id, file, _| key(id, file), advisory_admit).await
+}
+fn advisory_admit(bytes: u64, format: AudioFileFormat) -> std::io::Result<()> {
+    let result = librespot_audio::scratch::check_available(bytes);
+    if let Err(error) = &result { scratch_refused(bytes, format, error); }
+    result
+}
+async fn prepare_audio_admitted<M, MF, K, KF>(uri: &str, mut metadata: M, mut key: K,
+    mut admit: impl FnMut(u64, AudioFileFormat) -> std::io::Result<()>)
+    -> Result<librespot_playback::player::PreparedAudio>
+where
+    M: FnMut(SpotifyUri) -> MF, MF: std::future::Future<Output=std::result::Result<AudioItem, librespot_core::Error>>,
+    K: FnMut(SpotifyId, FileId, AudioFileFormat) -> KF, KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
 {
     let expected = SpotifyUri::from_uri(uri).map_err(|_| Failure::new("metadata", 3))?;
     let original = match metadata(expected.clone()).await {
@@ -376,6 +396,7 @@ where
             if matches!(alt, SpotifyUri::Track { .. }) && !identities.contains(alt) { identities.push(alt.clone()); }
         }
     }
+    let mut scratch_refusal = false;
     for (identity_index, identity) in identities.into_iter().enumerate() {
         let source = if identity_index == 0 { original.clone() } else {
             match metadata(identity.clone()).await {
@@ -392,25 +413,21 @@ where
                 "outcome":"metadata_restricted"}));
             continue;
         }
-        // Advisory estimate; the loader admits the exact provider byte count.
-        let files = affordable_ogg_files(&source,
-            |bytes| match librespot_audio::scratch::check_available(bytes) {
-                Ok(()) => true,
-                Err(error) => {
-                    println!("{}", serde_json::json!({"event":"disc_scratch_refused_v1",
-                        "bytes":bytes,"errno":error.raw_os_error().unwrap_or(0)}));
-                    false
-                }
-            });
+        let files = ogg_files(&source);
         if files.is_empty() {
             println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
                 "outcome":"no_supported_file"}));
         }
         let source_id = SpotifyId::try_from(&identity).map_err(|_| Failure::new("metadata", 3))?;
         for (format, file) in files {
-            let result = key(source_id, file).await;
+            // Check lazily, immediately before this candidate's key request.
+            if let Some(bytes) = advisory_bytes(source.duration_ms, format) {
+                if admit(bytes, format).is_err() { scratch_refusal = true; continue; }
+            }
+            let result = key(source_id, file, format).await;
             let outcome = match &result {
                 Ok(_) => "key_accepted",
+                Err(e) if e.error.downcast_ref::<std::io::Error>().is_some_and(librespot_audio::scratch::is_refusal) => "scratch_refused",
                 Err(e) if classify_audio_key(e).refusal_code_received || classify_audio_key(e).cause == "legacy_refused" => "key_refused",
                 Err(_) => "key_error",
             };
@@ -423,24 +440,49 @@ where
                     // controller binds that source; the queue retains the requested row.
                     let mut item = source.clone();
                     item.files.clear(); item.files.insert(format, file);
-                    return Ok(librespot_playback::player::PreparedAudio {requested:expected, item, format, file, key});
+                    return Ok(librespot_playback::player::PreparedAudio {requested:expected, item, format, file, key, spool:None});
                 },
+                Err(_) if outcome == "scratch_refused" => { scratch_refusal = true; },
                 Err(e) if outcome == "key_refused" => { audio_key_failure(e); },
                 Err(e) => return Err(audio_key_failure(e)),
             }
         }
     }
-    Err(track_unavailable())
+    Err(if scratch_refusal { Failure::new("scratch_memory", 14) } else { track_unavailable() })
 }
 
 pub(super) async fn preflight_resident(
     session: &Session, uri: &str, cancellation: &mut Cancellation,
 ) -> Result<librespot_playback::player::PreparedAudio> {
     if !crate::catalog::valid_track(uri) { return Err(Failure::new("metadata", 3)); }
-    // Includes all metadata/key requests, not a fresh timeout per alternative.
-    bounded("track_prepare", 30, prepare_audio(uri,
+    wait_scratch_idle(librespot_audio::scratch::reserved_bytes, cancellation).await?;
+    // Includes all metadata/key/exact spool attempts, not a timeout per alternative.
+    let spool = Mutex::new(None);
+    let prepared = bounded("track_prepare", 30, prepare_audio_admitted(uri,
         |id| AudioItem::get_file(session, id),
-        |id, file| async move { session.audio_key().request(id, file).await }), cancellation).await
+        |id, file, format| {
+            let spool = &spool;
+            async move {
+                let rate = (bitrate(format) * 1024 / 8) as usize;
+                let opened = librespot_playback::player::PreparedSpool::open(session, file, rate).await?;
+                let key = session.audio_key().request(id, file).await?;
+                *spool.lock().unwrap() = Some(opened);
+                Ok(key)
+            }
+        }, advisory_admit), cancellation).await?;
+    Ok(librespot_playback::player::PreparedAudio { spool: spool.into_inner().unwrap(), ..prepared })
+}
+
+async fn wait_scratch_idle(mut reserved: impl FnMut() -> u64, cancellation: &mut Cancellation) -> Result<()> {
+    for _ in 0..10 {
+        if reserved() == 0 { return Ok(()); }
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {},
+            _ = &mut *cancellation => return Err(Failure::new("cancelled", 1)),
+        }
+    }
+    // The exact admission remains authoritative if an old fetch outlives this grace.
+    Ok(())
 }
 
 async fn probe_track(
@@ -923,6 +965,62 @@ mod unplayable_tests {
             unique_fields:UniqueFields::Track{artists:ArtistsWithRole(vec![]),album:"synthetic".into(),
                 album_artists:vec![],popularity:0,number:1,disc_number:1}}
     }
+    #[tokio::test]
+    async fn scratch_refusal_never_becomes_track_unavailable_and_checks_are_lazy() {
+        let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,2),
+            (AudioFileFormat::OGG_VORBIS_320,3)]);
+        let checks=RefCell::new(vec![]);
+        let keys=RefCell::new(vec![]);
+        let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
+            |_,file,_| {keys.borrow_mut().push(file);ready(Ok(AudioKey([7;16])))},
+            |_,format| {checks.borrow_mut().push(format);Err(std::io::Error::from_raw_os_error(libc::ENOMEM))}).await;
+        assert_eq!(result.err().unwrap().phase,"scratch_memory");assert!(keys.borrow().is_empty());
+        assert_eq!(*checks.borrow(),OGG_FORMATS);
+        checks.borrow_mut().clear();
+        let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
+            |_,file,_| {keys.borrow_mut().push(file);ready(Ok(AudioKey([7;16])))},
+            |_,format| {checks.borrow_mut().push(format);
+                if format==AudioFileFormat::OGG_VORBIS_160 {Err(std::io::Error::from_raw_os_error(libc::ENOMEM))}else{Ok(())}}).await.ok().unwrap();
+        assert_eq!(result.format,AudioFileFormat::OGG_VORBIS_96);
+        assert_eq!(*checks.borrow(),OGG_FORMATS[..2]);assert_eq!(*keys.borrow(),vec![FileId([2;20])]);
+    }
+    #[tokio::test]
+    async fn exact_creation_refusal_falls_back_before_binding_file() {
+        for errno in [libc::ENOMEM,libc::ENOSPC,libc::EFBIG] {
+            let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,2)]);
+            let calls=RefCell::new(vec![]);
+            let p=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),|_,file,_| {
+                calls.borrow_mut().push(file);
+                ready(if file==FileId([1;20]) {Err(std::io::Error::from_raw_os_error(errno).into())}else{Ok(AudioKey([7;16]))})
+            },|_,_|Ok(())).await.ok().unwrap();
+            assert_eq!(*calls.borrow(),vec![FileId([1;20]),FileId([2;20])]);
+            assert_eq!(p.format,AudioFileFormat::OGG_VORBIS_96);assert_eq!(select_file(&p.item),Some(p.file));
+            let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
+                |_,_,_|ready(Err(std::io::Error::from_raw_os_error(errno).into())),|_,_|Ok(())).await;
+            assert_eq!(result.err().unwrap().phase,"scratch_memory");
+        }
+    }
+    #[tokio::test]
+    async fn unknown_duration_uses_exact_admission_only() {
+        for duration in [0,86_400_001,u32::MAX] {
+            let mut a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1)]);a.duration_ms=duration;
+            let p=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),|_,_,_|ready(Ok(AudioKey([7;16]))),
+                |_,_|panic!("unknown duration must not use advisory admission")).await.ok().unwrap();
+            assert_eq!(p.item.duration_ms,duration);
+        }
+    }
+    #[tokio::test]
+    async fn scratch_drain_waits_for_release_is_bounded_and_cancellable() {
+        let mut cancel: Cancellation=Box::pin(std::future::pending());
+        let mut calls=0;
+        wait_scratch_idle(||{calls+=1;if calls<3 {1}else{0}},&mut cancel).await.ok().unwrap();
+        assert_eq!(calls,3);
+        let start=Instant::now();let mut calls=0;
+        wait_scratch_idle(||{calls+=1;1},&mut cancel).await.ok().unwrap();
+        assert_eq!(calls,10);assert!(start.elapsed()<Duration::from_millis(1500));
+        let mut cancel: Cancellation=Box::pin(ready(Ok(())));
+        assert_eq!(wait_scratch_idle(||1,&mut cancel).await.err().unwrap().kind,1);
+    }
     #[test]
     fn twenty_minute_track_uses_96_with_measured_ram_budget() {
         let mut source = item(1, &[(AudioFileFormat::OGG_VORBIS_160, 1),
@@ -930,7 +1028,8 @@ mod unplayable_tests {
         source.duration_ms = 20 * 60 * 1000;
         let available = 42_000_000_u64;
         let reserve = librespot_audio::scratch::RAM_LIMITS.min_available_bytes;
-        let files = affordable_ogg_files(&source, |bytes| bytes <= available - reserve);
+        let files: Vec<_> = ogg_files(&source).into_iter().filter(|(format,_)|
+            advisory_bytes(source.duration_ms,*format).is_none_or(|bytes|bytes <= available-reserve)).collect();
         assert_eq!(files, vec![(AudioFileFormat::OGG_VORBIS_96, FileId([2; 20]))]);
         assert_eq!(estimated_spool_bytes(source.duration_ms, 96), 15_840_000);
     }

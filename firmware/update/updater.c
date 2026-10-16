@@ -117,7 +117,8 @@ static int parse_manifest(const char *dir, struct manifest *m) {
     if (!(v=field(&p,"version")) || !version_ok(v)) return 0;
     strcpy(m->version,v);
     if (!(v=field(&p,"epoch")) || !number(v,&m->epoch) || !m->epoch) return 0;
-    if (!(v=field(&p,"compat")) || strcmp(v,COMPAT)) return 0;
+    if (!(v=field(&p,"compat"))) return 0;
+    int compatible = !strcmp(v,COMPAT);
     if (!(v=field(&p,"min_base")) || !number(v,&m->base) || m->base>1) return 0;
     if (!(v=field(&p,"required_free")) || !number(v,&m->space) || m->space>MAX_PAYLOAD*2) return 0;
     uint64_t total=0;
@@ -129,7 +130,7 @@ static int parse_manifest(const char *dir, struct manifest *m) {
         if (!(v=field(&p,key)) || strlen(v)!=64 || strspn(v,"0123456789abcdef")!=64) return 0;
         strcpy(m->hash[i],v);
     }
-    return !*p && total<=MAX_PAYLOAD && m->space>=total+65536;
+    return !*p && total<=MAX_PAYLOAD && m->space>=total+65536 ? (compatible ? 1 : -1) : 0;
 }
 /* Fixed argv, no shell. Child has its own 15s deadline; S97 bounds the process group. */
 static int run(char *const argv[], char *output, size_t cap) {
@@ -177,7 +178,7 @@ static int hash_ok(const char *file, unsigned size, const char *hash) {
 }
 static int bundle_ok(const char *dir, struct manifest *m) {
     struct stat s; if(lstat(dir,&s) || !S_ISDIR(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&0077)) return 0;
-    if(!parse_manifest(dir,m) || m->epoch<=base_epoch || !signature_ok(dir)) return 0;
+    if(parse_manifest(dir,m)!=1 || m->epoch<=base_epoch || !signature_ok(dir)) return 0;
     for(int i=0;i<4;i++) {char file[512];path(file,sizeof file,dir,names[i]);if(!hash_ok(file,m->size[i],m->hash[i])) return 0;}
     return 1;
 }
@@ -232,7 +233,9 @@ static void install(const char *source, struct state *s) {
     clean_dir(STAGE);directory(STAGE);
     copy_exact(fd,STAGE "/manifest",ml,0600);copy_exact(fd,STAGE "/signature",sl,0600);
     struct manifest m;
-    if(!parse_manifest(STAGE,&m)||!signature_ok(STAGE)){log_event("AUTH_REJECTED");goto done;}
+    int manifest_status=parse_manifest(STAGE,&m);
+    if(!manifest_status||!signature_ok(STAGE)){log_event("AUTH_REJECTED");goto done;}
+    if(manifest_status<0){log_event("COMPAT_REJECTED");goto done;}
     if(m.epoch<=s->highest){log_event("DOWNGRADE_REJECTED");goto done;}
     if(!strcmp(m.version,s->version)||!strcmp(m.version,s->previous)){log_event("VERSION_REUSED");goto done;}
     uint64_t size=16+ml+sl;for(int i=0;i<4;i++)size+=m.size[i];

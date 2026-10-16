@@ -121,8 +121,8 @@ The output defaults to `build/disc-spotify-update.dspu`; existing outputs are
 refused. Each changed release needs a unique version (1–32 ASCII alphanumeric,
 `.`, `_`, `-`, starting alphanumeric) and strictly increasing numeric `epoch`
 (1–999999999). Semver text is informational; **epoch** enforces ordering.
-`--min-base 1` selects the base ABI, not the component version string. ABI 1 is
-`disc-spotify-v2-fiio257-mipsel`; changes to startup, trust or storage layout need
+`--min-base 1` selects the minimum base ABI number. The separate compatibility
+identifier is `disc-spotify-v2-fiio257-mipsel`; changes to startup, trust or storage layout need
 a new base image. Native releases must retain backwards-compatible saved-state
 formats for rollback. Packaging refuses non-MIPS ELF inputs, keys inside this
 repository, loose private-key permissions and a key/public-key mismatch.
@@ -190,3 +190,18 @@ and real power interruption during NAND writes. A kernel I/O operation stuck in
 uninterruptible sleep can outlive a userspace deadline; the existing S97 parent
 still proceeds without readiness. No physical-device operation was performed
 while implementing this feature.
+
+### Native OOM recovery limit
+
+Native deliberately has `oom_score_adj=1000`; the audio helper remains at 0.
+An OOM kill can therefore retire native before the helper or stock UI. S99 is
+one-shot startup, not an external supervisor; native's helper supervision dies
+with native. The stock watchdog targets `mq_ui`/`mq_player`, not
+`disc-resident-service`, so it does not provide Spotify recovery. After a native
+OOM kill, restart the service with `S99disc_spotify start` (or reboot). S99 checks
+and retires stale ownership records before starting a replacement.
+
+The UI displays “Spotify isn't responding” and “Retrying automatically” while
+its socket reconnect loop runs. That loop cannot restart the native process;
+automatic reconnection succeeds only after the service has been restarted.
+No automatic native restart after OOM is claimed by this release.

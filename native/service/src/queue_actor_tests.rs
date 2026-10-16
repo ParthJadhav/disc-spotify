@@ -109,3 +109,15 @@ fn wifi_restore_keeps_queue_window_context_metadata_and_settings() {
     assert_eq!(view.kind,model::Kind::Liked);assert_eq!(view.playback_generation,12);
     assert!(view.shuffle&&view.auto_enabled&&view.can_next&&view.can_previous);assert_eq!(view.repeat,model::Repeat::Context);
 }
+
+#[test]
+fn scratch_refusal_keeps_current_row_and_never_increments_skips() {
+    let shared=Arc::new(Mutex::new(state()));
+    let before=reply(&read(),&shared.lock().unwrap())["queue"]["current"].clone();
+    finish(&shared,&Err(Failure::new("scratch_memory",14)));
+    let s=shared.lock().unwrap();
+    assert_eq!(s.queue.skipped,0);assert_eq!(s.queue.error,Some("playback_failed"));
+    assert!(s.playback.failed);
+    assert_eq!(reply(&read(),&s)["queue"]["current"],before);
+    assert_ne!(s.queue.error,Some("track_unavailable"));
+}

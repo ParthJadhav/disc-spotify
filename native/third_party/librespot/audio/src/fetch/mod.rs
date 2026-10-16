@@ -750,7 +750,14 @@ impl AudioFileStreaming {
         cancel.register(&shared);
         cancel.check()?;
         let (write_file, read_file) =
-            create_audio_spool(file_size as u64, &session.config().tmp_dir)?;
+            create_audio_spool(file_size as u64, &session.config().tmp_dir).map_err(|error| {
+                if crate::scratch::is_refusal(&error) {
+                    println!("{{\"event\":\"disc_scratch_refused_v1\",\"bytes\":{},\"format\":{},\"mem_available\":{},\"errno\":{}}}",
+                        file_size, bytes_per_second * 8 / 1024,
+                        crate::scratch::available_bytes().unwrap_or(0), error.raw_os_error().unwrap_or(0));
+                }
+                error
+            })?;
 
         let (stream_loader_command_tx, stream_loader_command_rx) =
             mpsc::unbounded_channel::<StreamLoaderCommand>();
