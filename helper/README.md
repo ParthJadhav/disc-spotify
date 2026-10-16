@@ -111,8 +111,10 @@ Avahi entry group through its D-Bus connection; SIGTERM/close withdraws it. A
 100 ms grace precedes kill/reap. Linux `PR_SET_PDEATHSIG=SIGKILL` plus the parent
 PID race check also closes publication if the helper aborts/is killed; RAII
 covers normal completion, cancellation and unwinding. The worker monitors child
-exit and closes the listener without restarting it. Avahi startup, discovery and
-name-collision behavior must be checked on the coordinator's device.
+exit and makes at most three restart attempts (250 ms backoff) per START,
+retaining the same listener port and pinned native identity. After exhaustion it
+withdraws/closes this optional surface. Avahi startup, discovery and name-collision
+behavior still require coordinator device checks.
 
 ### Bounds and fencing
 
@@ -133,7 +135,9 @@ request per connection, at most 512 request bytes including LF and 32,768 reply
 bytes including LF, nonblocking connect/read/write and the same deadline. Each
 connection verifies **both PID and UID** against the authenticated DSCP parent's
 private configuration. INFO pins the native `instance_id`; STATUS pins the
-nonzero **playback generation once per START**, allowing startup `load_pending`.
+nonzero **playback generation once per START**, allowing startup `load_pending`
+and `phase:"loading"` even after `load_pending` clears. Loading keys still get
+409; the worker never repins when playback becomes ready.
 This is intentional: on this baseline **`cfg.generation` is a helper-local epoch,
 not the playback generation** (`managed_audio.rs` seeds it with 1). Each command
 rechecks INFO and STATUS, refuses changed instance/generation, busy/loading/
@@ -175,32 +179,82 @@ cargo test --offline --locked --test dacp -- --test-threads=1
 Fixtures cover malformed/duplicate/oversized input, fragmented HTTP, slow header
 expiry, exact v8 fields, command/no-op mapping, playback-vs-catalog generation,
 stale instances/generations, native refusals/uncertain replies without retry,
-peer PID/UID checks, bounded cancellation, publisher TERM/KILL/reap, and helper
-exit without Drop. They do not establish physical key delivery or mDNS discovery.
+peer PID/UID checks, bounded cancellation, publisher TERM/KILL/reap, helper
+exit without Drop, full source-shaped native v8 INFO/STATUS (nullable duration,
+library, artwork and capabilities), exact BusyBox wget bytes, loading-phase pin,
+post-refusal recovery, bounded publisher restart/exhaustion and panic diagnostics.
+They do not establish physical key delivery or mDNS discovery.
 Run `scripts/test-native.sh` and `scripts/build-helper.sh` as usual too.
+
+The worker and each request have unwind boundaries (`panic="unwind"`). Failure
+logs use bounded JSON lines on **helper stderr**, with event `disc_dacp_v1`, phase
+`pin|publish|request|forward|worker`, static result and numeric `code`. No request,
+reply, panic payload or account data is logged. Request panics get HTTP 500 and
+the listener continues. Worker panics log and withdraw this session's control
+surface; audio continues independently. `publish/exited` code is Linux's raw wait
+status (exit 7 = 1792, SIGKILL = 9); `publish/spawned` code is the port. Spawn
+errors record errno. Invalid catalog JSON produces `forward/invalid_json`.
+
+Round-2 baseline evidence: the full-shaped JSON + BusyBox request regression
+passed before the fix; `loading` without `load_pending` failed pin. Publisher
+exit previously ended the worker silently, and helper main's global panic hook
+suppressed thread panic messages. These are host/source findings: the exact cause
+of session A's publisher/listener disappearance remains unproven until fresh
+helper stderr distinguishes publisher exit, worker panic or another failure.
 
 Coordinator-only device plan (no device was accessed during implementation):
 
 1. Install the built helper through the usual coordinator-controlled procedure;
    verify `sha256sum /opt/diskos/bin/disc-audio` against build output. Start native
-   with managed audio and queue enabled; select a known multi-track queue in UI.
-2. During audible playback, run `avahi-browse -rpt _dacp._tcp` and
+   with managed audio and queue enabled. Before first selection, set up capture:
+
+   Native `managed_audio.rs::drain` deliberately **discards helper stderr**.
+   For diagnosis, stage a compatible `strace` if absent, attach to the persistent
+   helper **before selecting a track**, and capture its stderr writes:
+
+   ```sh
+   HELPER_PID=REPLACE_WITH_HELPER_PID
+   strace -f -e trace=write -s 256 -p "$HELPER_PID" -o /tmp/dacp-writes.log &
+   TRACE_PID=$!
+   ```
+
+   Keep this capture separate from untraced timing/audio acceptance; it adds
+   ptrace overhead. `/run/disc-spotify/native.log` alone cannot show DACP events.
+2. Select a known multi-track queue in UI. During audible playback, run `avahi-browse -rpt _dacp._tcp` and
    `netstat -lntp`. Expect `iTunes_Ctrl_56B29BB6CB904862`, one advertised ephemeral
    port, and `127.0.0.1:PORT` listening (no LAN bind). `ps` should show the exact
    foreground `avahi-publish -s ... PORT` child. Repeat after a track transition:
    the previous child/port must be gone and a fresh session published.
-3. From the device shell (use the freshly observed port), issue a deterministic
-   test independent of physical keys. BusyBox telnet is in the stock inventory:
+3. With the freshly observed port, use the coordinator's exact BusyBox request
+   **without piping output into head**, retaining headers and exit status:
 
    ```sh
    PORT=REPLACE_WITH_CURRENT_PORT
-   (printf 'GET /ctrl-int/1/nextitem HTTP/1.1\r\nHost: 127.0.0.1\r\nActive-Remote: 1986535575\r\n\r\n'; sleep 1) | telnet 127.0.0.1 "$PORT"
+   wget -q -S -O - --header="Active-Remote: 1986535575" "http://127.0.0.1:$PORT/ctrl-int/1/nextitem" >/tmp/dacp-body 2>/tmp/dacp-headers
+   RC=$?
+   cat /tmp/dacp-headers
+   echo "wget_exit=$RC"
    ```
 
-   Expect 204/admission then the UI/current-track transition once. Repeat with
-   `previtem`, `playpause`, `pause`, `play`, `stop` where the session remains
-   active. A wrong token must return 403 and leave the track unchanged; an unknown
-   suffix must return 404. Do not reuse the previous port after Next/Pause.
+   Expect HTTP 204, exit 0, then one native track/generation transition. A 204
+   confirms admission only. Rediscover the port after each Next/Pause because
+   they can tear down this session. Test a wrong token first (403), an unknown
+   suffix (404), then the authenticated request on the **same** port: refusals
+   must preserve the child/listener. A loading/pending request gets 409 without
+   closing the listener. BusyBox 1.36's GET sends Host (including port),
+   User-Agent: Wget, Connection: close and Active-Remote; no Accept header:
+   [upstream request writer](https://github.com/mirror/busybox/blob/1_36_stable/networking/wget.c#L1156-L1214).
+   Repeat `previtem`, `playpause`, `pause`, `play`, `stop` where the session remains
+   active; keep native admission, generation and completion evidence separate.
+
+   Select another track and watch immediately through 30 seconds: publication
+   must appear even if START initially observes `loading`. In a separate stable
+   session, record the avahi child PID/port, `kill -TERM CHILD_PID` (only that
+   child), and expect `publish/exited` followed by `publish/spawned` with a new
+   child on the **same** port within about a second. The helper/audio session
+   must survive. No more than three restart attempts occur in one START.
+   Stop only the tracer with `kill -INT "$TRACE_PID"`, then inspect
+   `/tmp/dacp-writes.log` for `write(2, ...disc_dacp_v1...)`. Retest without tracing.
 4. While playing, exercise the physical play/pause, Next and Previous keys one
    at a time; compare UI/track and audible behavior with the deterministic request.
    Test rim/volume separately by ear: no rim/volume event translation is added.
