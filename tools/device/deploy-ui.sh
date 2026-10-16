@@ -29,4 +29,4 @@ exec python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --contro
   --sha256 "$NEW_SHA" --old-sha "$OLD_SHA" --ui-comm "$UI_COMM" --ui-pid "$UI_PID" --ui-start "$UI_START" \
   --watcher-pid "$WATCH_PID" --watcher-start "$WATCH_START" --binary "$BIN" \
   --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$RUN/diskos-artdec" --art-decoder-sha256 "$ART_SHA" \
-  "${OLD_ENV[@]}" --execute
+  ${OLD_ENV[@]+"${OLD_ENV[@]}"} --execute
