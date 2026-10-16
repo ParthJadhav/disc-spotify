@@ -8,6 +8,8 @@ compile_error!("The confined sender profile requires Linux.");
 mod airplay_crypto;
 #[path = "audio_transport.rs"]
 mod audio_transport;
+#[path = "dacp.rs"]
+mod dacp;
 
 mod ffi {
     use std::ffi::{c_int, c_uint, c_void};
@@ -751,6 +753,11 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
         seq:FIXTURE_SEQ,timestamp:FIXTURE_TIMESTAMP,marker:true,padding_for_next:0,
         counts:counts.clone(),fault:None};
     let mut raw=Box::new(ffi::Packetizer{carry:[0;1404],frames:0,state:0});
+    // Optional controls must never hold up START/PCM or change audio admission.
+    // Discovery/Avahi spawn run on the worker. Declare after wire so unwinding
+    // cancels/unpublishes before dropping the RTSP session as well.
+    let mut dacp = dacp::Server::start(PathBuf::from("/usr/data/disc-spotify/catalog.sock"),
+        cfg.peer_pid,cfg.peer_uid).ok();
     let result:Result<()>=(||{
         if unsafe{ffi::disc_pcm_begin(&mut *raw)}!=1{return Err(Fault::Packetizer);}
         wire.counts.begin()?;
@@ -805,6 +812,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                     }
                     wire.control.sender_poll_control()?;
                     let before=wire.control.sender_cseq();
+                    drop(dacp.take()); // Withdraw before RTSP leaves RECORDed state.
                     wire.control.close_until(end).map_err(|_|Fault::Control)?;
                     if wire.control.sender_cseq()!=before.checked_add(1).ok_or(Fault::Bounds)?
                         ||wire.control.state()!=control::State::Closed{return Err(Fault::Correlation);}
@@ -816,6 +824,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
             }
         }
     })();
+    drop(dacp); // Includes errors/cancellation; unwinding also drops the guard.
     if result.is_err(){
         wire.cancel.store(true,Ordering::Release);
         wire.control.shutdown_local();
@@ -906,6 +915,7 @@ fn run(state:&mut Runtime)->Result<()> {
 }
 fn pure_checks()->Result<usize> {
     let mut checks=control::startup_budget_checks().map_err(|_|Fault::Bounds)?;
+    checks+=dacp::pure_checks().map_err(|_|Fault::Bounds)?;
     let require=|ok:bool|->Result<()> {if ok{Ok(())}else{Err(Fault::Bounds)}};
     require(MODE10.len()==13 && MODE10==b"0657000C000A\0"
         && ACTIVATION_CAP<Duration::from_secs(5) && IO_CAP==Duration::from_millis(750))?;checks+=1;
