@@ -1,0 +1,558 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "catalog_ipc.h"
+#include "spotify_json.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <poll.h>
+#include <stdio.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+void cat_init(cat_client *c) { memset(c,0,sizeof *c); c->fd=-1; }
+static void scrub(void *value,size_t length) { volatile unsigned char *p=value; while(length--) *p++=0; }
+void cat_clear_pairing(cat_client *c) { scrub(&c->pairing,sizeof c->pairing); scrub(c->response,sizeof c->response); }
+void cat_cancel(cat_client *c) { if(c->fd>=0) close(c->fd); c->fd=-1; c->stage=0; c->state.native_next_link_body_validated=false; cat_clear_pairing(c); }
+static void finish(cat_client *c) { if(c->fd>=0) close(c->fd); c->fd=-1;c->stage=0;scrub(c->response,sizeof c->response); }
+static bool instance_id(const char *value) {
+    if(strlen(value)!=32) return false;
+    for(unsigned i=0;i<32;i++) if(!((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f'))) return false;
+    return true;
+}
+static bool pair_url(const char *value) { return !strcmp(value,"https://spotify.com/pair")||!strcmp(value,"https://www.spotify.com/pair"); }
+static bool code_text(const char *value) {
+    size_t length=strlen(value);if(length<4||length>32) return false;
+    for(size_t i=0;i<length;i++) if(!((value[i]>='0'&&value[i]<='9')||(value[i]>='A'&&value[i]<='Z')||(value[i]>='a'&&value[i]<='z')||value[i]=='-')) return false;
+    return true;
+}
+static bool member(const char *value,const char *const *names,size_t count) {
+    for(size_t i=0;i<count;i++) if(!strcmp(value,names[i])) return true;
+    return false;
+}
+bool cat_busy(const cat_client *c) { return c->fd>=0; }
+static int fail(cat_client *c,const char *error) {
+    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
+}
+static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
+    if(t->type!=JSMN_PRIMITIVE||t->end<=t->start||(t->end-t->start>1&&js[t->start]=='0')) return -1;
+    uint64_t value=0;
+    for(int i=t->start;i<t->end;i++) { unsigned char ch=(unsigned char)js[i]; if(ch<'0'||ch>'9'||value>(UINT64_MAX-(ch-'0'))/10) return -1; value=value*10+(ch-'0'); }
+    *out=value; return 0;
+}
+static int optional_error(const char *js,const jsmntok_t *token,char *out,size_t cap) {
+    if(token->type==JSMN_PRIMITIVE&&equal(js,token,"null")) { out[0]=0; return 0; }
+    return text(js,token,out,cap)||!out[0] ? -1 : 0;
+}
+static bool has_key(const char *js,const jsmntok_t *tk,int nt,int object,const char *name) {
+    if(object<0||object>=nt||tk[object].type!=JSMN_OBJECT) return false;
+    int index=object+1;
+    for(int pair=0;pair<tk[object].size&&index+1<nt;pair++) {
+        if(tk[index].type==JSMN_STRING&&equal(js,&tk[index],name)) return true;
+        int value=index+1; index=value+1;
+        while(index<nt&&tk[index].start<tk[value].end) index++;
+    }
+    return false;
+}
+static bool hex32(const char *value) { return instance_id(value); }
+static unsigned art_cap(unsigned size) { return size==64?32768u:size==300?98304u:0u; }
+/* one {image_id,small,default[,index|playback_generation]} reference; at least one size must exist */
+static int art_ref(const char *js,const jsmntok_t *tk,int nt,int object,const char *extra,cat_art_ref *ref,uint64_t *value) {
+    const char *names[4]={"image_id","small","default",extra}; int f[4];
+    if(fields(js,tk,nt,object,names,extra?4:3,f)||text(js,&tk[f[0]],ref->image_id,sizeof ref->image_id)||!hex32(ref->image_id)
+       ||boolean(js,&tk[f[1]],&ref->small)||boolean(js,&tk[f[2]],&ref->large)||!(ref->small||ref->large)) return -1;
+    return extra?number64(js,&tk[f[3]],value):0;
+}
+/* state.art (artwork.rs Engine::manifest): epoch, at most five rows in ascending index order that
+ * name rows on this page, an optional context and an optional now bound to the current playback. */
+static int art_manifest(const char *js,const jsmntok_t *tk,int nt,int object,cat_state *s) {
+    static const char *const names[]={"epoch","rows","context","now"};
+    int f[4]; cat_art *art=&s->art; memset(art,0,sizeof *art);
+    if(!s->grant_present||fields(js,tk,nt,object,names,4,f)||number64(js,&tk[f[0]],&art->epoch)||!art->epoch
+       ||tk[f[1]].type!=JSMN_ARRAY||tk[f[1]].size>5) return -1;
+    bool container=s->library.present&&(!strcmp(s->library.view,"playlists")||!strcmp(s->library.view,"albums"));
+    unsigned rows=container?s->library.entry_count:s->count; int last=-1;
+    int prior=tk[f[1]].start+1, at=f[1]+1;
+    for(int item=0;item<tk[f[1]].size;item++) {
+        cat_art_ref ref; uint64_t index;
+        if(at>=nt||!gap(js,prior,raw_start(&tk[at]),item?',':0)||art_ref(js,tk,nt,at,"index",&ref,&index)
+           ||index>=rows||(int)index<=last) return -1;
+        last=(int)index; art->rows[index]=ref; art->row[index]=true;
+        prior=raw_end(&tk[at]); int end=tk[at].end; at++;
+        while(at<nt&&tk[at].start<end) at++;
+    }
+    if(!gap(js,prior,tk[f[1]].end-1,0)) return -1;
+    if(tk[f[2]].type==JSMN_PRIMITIVE&&equal(js,&tk[f[2]],"null")) art->has_context=false;
+    else if(art_ref(js,tk,nt,f[2],NULL,&art->context,NULL)) return -1; else art->has_context=true;
+    if(tk[f[3]].type==JSMN_PRIMITIVE&&equal(js,&tk[f[3]],"null")) art->has_now=false;
+    else if(art_ref(js,tk,nt,f[3],"playback_generation",&art->now,&art->now_playback_generation)
+            ||art->now_playback_generation!=s->playback.generation) return -1;
+    else art->has_now=true;
+    art->present=true; return 0;
+}
+static int base64_value(unsigned char ch) {
+    return ch>='A'&&ch<='Z'?ch-'A':ch>='a'&&ch<='z'?ch-'a'+26:ch>='0'&&ch<='9'?ch-'0'+52:ch=='+'?62:ch=='/'?63:-1;
+}
+/* canonical standard base64 with padding (openssl encode_block): no whitespace, no escapes, zero pad bits */
+static int base64_decode(const char *in,size_t n,unsigned char *out,size_t cap,size_t *length) {
+    if(!n||n%4) return -1;
+    size_t used=0;
+    for(size_t i=0;i<n;i+=4) {
+        bool final=i+4==n; int pad=final?(in[i+3]=='=')+(in[i+3]=='='&&in[i+2]=='='):0;
+        int q[4];
+        for(int k=0;k<4;k++) { q[k]=k>=4-pad?0:base64_value((unsigned char)in[i+k]); if(q[k]<0) return -1; }
+        if((pad==1&&(q[2]&3))||(pad==2&&(q[1]&15))) return -1;
+        unsigned char b[3]={(unsigned char)(q[0]<<2|q[1]>>4),(unsigned char)(q[1]<<4|q[2]>>2),(unsigned char)(q[2]<<6|q[3])};
+        for(int k=0;k<3-pad;k++) { if(used>=cap) return -1; out[used++]=b[k]; }
+    }
+    *length=used; return 0;
+}
+/* {v,ok,accepted,error,art}: never account state. Errors are one closed enum with art null; a GET answers
+ * pending or one ready chunk of exactly the bytes asked for; a CANCEL answers unavailable. */
+static int art_reply(cat_client *c,const char *js,size_t length) {
+    static const char *const roots[]={"v","ok","accepted","error","art"};
+    static const char *const errors[]={"stale_instance","stale_catalog","stale_art","busy","art_unavailable","art_limit","invalid_request"};
+    static const char *const pending[]={"state","request_id"};
+    static const char *const ready[]={"state","request_id","image_id","size","total_bytes","offset","data_b64","eof"};
+    static const char *const unavailable[]={"state"};
+    jsmn_parser parser; jsmntok_t tk[40]; int root[5],f[8]; uint32_t version; bool ok,accepted; char error[48],state[12];
+    cat_art_reply *r=&c->art_reply; memset(r,0,sizeof *r);
+    if(!length||length>=sizeof c->response) return -1;
+    jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,40);
+    if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)
+       ||number(js,&tk[root[0]],&version)||version!=7||boolean(js,&tk[root[1]],&ok)||boolean(js,&tk[root[2]],&accepted)||accepted
+       ||optional_error(js,&tk[root[3]],error,sizeof error)||ok!=(error[0]==0)) return -1;
+    if(!ok) {
+        if(tk[root[4]].type!=JSMN_PRIMITIVE||!equal(js,&tk[root[4]],"null")||!member(error,errors,sizeof errors/sizeof errors[0])) return -1;
+        c->ok=c->accepted=false;snprintf(c->error,sizeof c->error,"%s",error);return 0;
+    }
+    int object=root[4];
+    if(object+2>=nt||tk[object].type!=JSMN_OBJECT||!has_key(js,tk,nt,object,"state")) return -1;
+    int count=tk[object].size;
+    const char *const *names=count==1?unavailable:count==2?pending:count==8?ready:NULL;
+    if(!names||fields(js,tk,nt,object,names,count,f)||text(js,&tk[f[0]],state,sizeof state)) return -1;
+    uint64_t want=c->art_request.request_id;
+    if(c->command==CAT_ART_CANCEL) {
+        if(count!=1||strcmp(state,"unavailable")) return -1;
+        r->phase=CAT_ART_UNAVAILABLE;
+    } else if(count==2) {
+        if(strcmp(state,"pending")||number64(js,&tk[f[1]],&r->request_id)||!r->request_id||(want&&r->request_id!=want)) return -1;
+        r->phase=CAT_ART_PENDING;
+    } else if(count==8) {
+        char id[33]; uint32_t size,total,offset; bool eof; size_t got=0;
+        const jsmntok_t *data=&tk[f[6]];
+        if(strcmp(state,"ready")||number64(js,&tk[f[1]],&r->request_id)||!r->request_id||(want&&r->request_id!=want)
+           ||text(js,&tk[f[2]],id,sizeof id)||strcmp(id,c->art_request.image_id)
+           ||number(js,&tk[f[3]],&size)||size!=c->art_request.size||number(js,&tk[f[4]],&total)||!total||total>art_cap(size)
+           ||number(js,&tk[f[5]],&offset)||offset!=c->art_request.offset||offset>=total||boolean(js,&tk[f[7]],&eof)
+           ||data->type!=JSMN_STRING||data->end-data->start>4096
+           ||base64_decode(js+data->start,(size_t)(data->end-data->start),r->data,sizeof r->data,&got)) return -1;
+        uint32_t expect=total-offset<CAT_ART_CHUNK?total-offset:CAT_ART_CHUNK;
+        if(got!=expect||eof!=(offset+expect==total)) return -1;
+        r->phase=CAT_ART_READY;r->total=total;r->offset=offset;r->length=expect;r->eof=eof;
+    } else return -1;
+    c->ok=true;c->accepted=false;c->error[0]=0;return 0;
+}
+/* queue_status: exactly {v,ok,accepted,error,queue}, never accepted. The view is exactly the 12 contract fields, for
+ * the pinned INFO instance only. kind "none" carries zero epoch/generation, false flags and a null current. */
+static int queue_reply(cat_client *c,const char *js,size_t length) {
+    static const char *const roots[]={"v","ok","accepted","error","queue"};
+    static const char *const names[]={"schema","enabled","instance_id","epoch","kind","generation","pending","auto_enabled","can_next","can_previous","error","current"};
+    static const char *const kinds[]={"none","playlist","album","liked","radio"};
+    static const char *const errors[]={"queue_unavailable","radio_unavailable","playback_failed","queue_limit"};
+    static const char *const current[]={"title","artist","duration_ms"};
+    jsmn_parser parser; jsmntok_t tk[48]; int root[5],f[12],k[3]; uint32_t version,schema; bool ok,accepted; char error[48];
+    cat_queue q; memset(&q,0,sizeof q);
+    if(!length||length>=sizeof c->response) return -1;
+    jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,48);
+    if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)
+       ||number(js,&tk[root[0]],&version)||version!=7||boolean(js,&tk[root[1]],&ok)||boolean(js,&tk[root[2]],&accepted)||accepted
+       ||optional_error(js,&tk[root[3]],error,sizeof error)||ok!=(error[0]==0)) return -1;
+    if(!ok) {
+        if(tk[root[4]].type!=JSMN_PRIMITIVE||!equal(js,&tk[root[4]],"null")) return -1;
+        c->ok=c->accepted=false;snprintf(c->error,sizeof c->error,"%s",error);return 0;   /* the last good view is kept */
+    }
+    if(fields(js,tk,nt,root[4],names,12,f)||number(js,&tk[f[0]],&schema)||schema!=1||boolean(js,&tk[f[1]],&q.enabled)
+       ||text(js,&tk[f[2]],q.instance,sizeof q.instance)||!instance_id(q.instance)||!c->native_pinned||strcmp(q.instance,c->native_instance)
+       ||number64(js,&tk[f[3]],&q.epoch)||text(js,&tk[f[4]],q.kind,sizeof q.kind)||!member(q.kind,kinds,5)
+       ||number64(js,&tk[f[5]],&q.generation)||boolean(js,&tk[f[6]],&q.pending)||boolean(js,&tk[f[7]],&q.auto_enabled)
+       ||boolean(js,&tk[f[8]],&q.can_next)||boolean(js,&tk[f[9]],&q.can_previous)) return -1;
+    if(tk[f[10]].type==JSMN_PRIMITIVE&&equal(js,&tk[f[10]],"null")) q.error[0]=0;
+    else if(text(js,&tk[f[10]],q.error,sizeof q.error)||!member(q.error,errors,4)) return -1;
+    if(tk[f[11]].type==JSMN_PRIMITIVE&&equal(js,&tk[f[11]],"null")) q.has_current=false;
+    else {
+        if(fields(js,tk,nt,f[11],current,3,k)||text(js,&tk[k[0]],q.title,sizeof q.title)||text(js,&tk[k[1]],q.artist,sizeof q.artist)) return -1;
+        if(tk[k[2]].type==JSMN_PRIMITIVE&&equal(js,&tk[k[2]],"null")) q.has_duration=false;
+        else if(number64(js,&tk[k[2]],&q.duration_ms)) return -1; else q.has_duration=true;
+        q.has_current=true;
+    }
+    if(!strcmp(q.kind,"none")&&(q.epoch||q.generation||q.pending||q.auto_enabled||q.can_next||q.can_previous||q.has_current)) return -1;
+    q.present=true;c->queue=q;c->ok=true;c->accepted=false;c->error[0]=0;return 0;
+}
+int cat_parse(cat_client *c,const char *js,size_t length) {
+    if(c->command==CAT_INFO) {
+        static const char *const roots[]={"v","ok","accepted","error","info"};
+        /* legacy native: exactly four fields; a capable native adds "capabilities" with "art":1 and/or "queue":1 */
+        static const char *const names[]={"client_id","pairing_url","backend","instance_id","capabilities"};
+        static const char *const both[]={"art","queue"};
+        jsmn_parser parser; jsmntok_t tk[32]; int root[5],values[5],cap[2]; uint32_t level[2]={0,0}; bool has_art=false,has_queue=false;
+        if(!length||length>=sizeof c->response) return -1;
+        jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,32);
+        if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
+        int info_fields=root[4]<nt&&tk[root[4]].type==JSMN_OBJECT&&tk[root[4]].size==5?5:4;
+        if(fields(js,tk,nt,root[4],names,info_fields,values)) return -1;
+        if(info_fields==5) {
+            int object=values[4],count=object<nt&&tk[object].type==JSMN_OBJECT?tk[object].size:0;
+            has_art=has_key(js,tk,nt,object,"art");has_queue=has_key(js,tk,nt,object,"queue");
+            const char *const *wanted=count==2?both:has_art?both:both+1;
+            if(count<1||count>2||(count==1&&has_art==has_queue)||fields(js,tk,nt,object,wanted,count,cap)) return -1;
+            for(int i=0;i<count;i++) if(number(js,&tk[cap[i]],&level[i])||level[i]!=1) return -1;
+        }
+        uint32_t version; bool ok,accepted; char error[48],url[257],backend[17],id[33],instance[33];
+        if(number(js,&tk[root[0]],&version)||version!=7||boolean(js,&tk[root[1]],&ok)||!ok
+            ||boolean(js,&tk[root[2]],&accepted)||accepted||optional_error(js,&tk[root[3]],error,sizeof error)||error[0]
+            ||text(js,&tk[values[0]],id,sizeof id)||strcmp(id,"65b708073fc0480ea92a077233ca87bd")
+            ||text(js,&tk[values[1]],url,sizeof url)||strcmp(url,"https://accounts.spotify.com/pair")
+            ||text(js,&tk[values[2]],backend,sizeof backend)||strcmp(backend,"native")
+            ||text(js,&tk[values[3]],instance,sizeof instance)||!instance_id(instance)) return -1;
+        snprintf(c->native_client_id,sizeof c->native_client_id,"%s",id);
+        snprintf(c->native_instance,sizeof c->native_instance,"%s",instance);cat_clear_pairing(c);
+        c->native_inode=c->observed_inode;c->native_device=c->observed_device;
+        c->native_pinned=true;c->art_capable=has_art;c->queue_capable=has_queue;memset(&c->queue,0,sizeof c->queue);
+        c->ok=true;c->accepted=false;c->error[0]=0;return 0;
+    }
+    if(c->command==CAT_PAIRING) {
+        scrub(&c->pairing,sizeof c->pairing);
+        static const char *const roots[]={"v","ok","accepted","error","pairing"};
+        static const char *const names[]={"instance_id","authorization_id","verification_uri","user_code","remaining_ms"};
+        jsmn_parser parser;jsmntok_t tk[40];int root[5],v[5];uint32_t version;bool ok,accepted;char error[48];cat_pairing pairing={0};
+        if(!length||length>=sizeof c->response) return -1;
+        jsmn_init(&parser);int nt=jsmn_parse(&parser,js,length,tk,40);
+        if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)
+           ||number(js,&tk[root[0]],&version)||version!=7||boolean(js,&tk[root[1]],&ok)
+           ||boolean(js,&tk[root[2]],&accepted)||accepted||optional_error(js,&tk[root[3]],error,sizeof error)||ok!=(error[0]==0)) return -1;
+        if(!ok) {
+            if(tk[root[4]].type!=JSMN_PRIMITIVE||!equal(js,&tk[root[4]],"null")) return -1;
+            cat_clear_pairing(c);c->ok=false;c->accepted=false;snprintf(c->error,sizeof c->error,"%s",error);return 0;
+        }
+        if(fields(js,tk,nt,root[4],names,5,v)||text(js,&tk[v[0]],pairing.instance,sizeof pairing.instance)
+           ||!instance_id(pairing.instance)||strcmp(pairing.instance,c->native_instance)||strcmp(pairing.instance,c->expected_instance)
+           ||number64(js,&tk[v[1]],&pairing.authorization_id)||!pairing.authorization_id||pairing.authorization_id!=c->expected_authorization
+           ||text(js,&tk[v[2]],pairing.verification_uri,sizeof pairing.verification_uri)||!pair_url(pairing.verification_uri)
+           ||text(js,&tk[v[3]],pairing.user_code,sizeof pairing.user_code)||!code_text(pairing.user_code)
+           ||number(js,&tk[v[4]],&pairing.remaining_ms)||!pairing.remaining_ms||pairing.remaining_ms>240000) { scrub(&pairing,sizeof pairing);return -1; }
+        pairing.valid=true;c->pairing=pairing;scrub(&pairing,sizeof pairing);c->ok=true;c->accepted=false;c->error[0]=0;return 0;
+    }
+    if(c->command==CAT_SERVICE_STATUS||c->command==CAT_SERVICE_LOGOUT) return -1;
+    if(c->command==CAT_ART_GET||c->command==CAT_ART_CANCEL) return art_reply(c,js,length);
+    if(c->command==CAT_QUEUE_STATUS) return queue_reply(c,js,length);
+    static const char *const roots[]={"v","ok","accepted","error","state"};
+    /* "library" is optional (native serializes it only while the library browser holds a view); "art" is
+     * optional and only from a native that advertised it (enrollment.rs reply(): grant and session only) */
+    static const char *const base[14]={"phase","busy","generation","query","offset","tracks","has_more","error","load_queued","grant_present","authorization","paging_qualified","playback","native_next_link_body_validated"};
+    static const char *const auth_fields[]={"id","phase","phone_url","remaining_ms","cancelable","step"};
+    static const char *const tracks[]={"uri","title","artist"};
+    jsmn_parser parser; jsmntok_t tk[320]; int root[5], v[16], a[6];
+    if(!length||length>=sizeof c->response) return -1;
+    jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,320);
+    if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
+    const char *states[16]; int state_fields=14, library_at=-1, art_at=-1;
+    memcpy(states,base,sizeof base);
+    if(has_key(js,tk,nt,root[4],"library")) { library_at=state_fields;states[state_fields++]="library"; }
+    if(has_key(js,tk,nt,root[4],"art")) { art_at=state_fields;states[state_fields++]="art"; }
+    if(fields(js,tk,nt,root[4],states,state_fields,v)||fields(js,tk,nt,v[10],auth_fields,6,a)) return -1;
+    uint32_t version; bool ok,accepted; char error[48]; cat_state s={0};
+    if(number(js,&tk[root[0]],&version)||version!=7||boolean(js,&tk[root[1]],&ok)||boolean(js,&tk[root[2]],&accepted)
+       ||optional_error(js,&tk[root[3]],error,sizeof error)||ok!=(error[0]==0)||(accepted&&!ok)||(c->command==CAT_STATUS&&accepted)) return -1;
+    if(text(js,&tk[v[0]],s.phase,sizeof s.phase)||boolean(js,&tk[v[1]],&s.busy)||number64(js,&tk[v[2]],&s.generation)
+       ||text(js,&tk[v[3]],s.query,sizeof s.query)||number(js,&tk[v[4]],&s.offset)
+       ||boolean(js,&tk[v[6]],&s.has_more)||optional_error(js,&tk[v[7]],s.error,sizeof s.error)||boolean(js,&tk[v[8]],&s.load_queued)
+       ||boolean(js,&tk[v[9]],&s.grant_present)||number64(js,&tk[a[0]],&s.authorization.id)
+       ||text(js,&tk[a[1]],s.authorization.phase,sizeof s.authorization.phase)
+       ||text(js,&tk[a[2]],s.authorization.phone_url,sizeof s.authorization.phone_url)
+       ||number(js,&tk[a[3]],&s.authorization.remaining_ms)||s.authorization.remaining_ms>600000
+       ||boolean(js,&tk[a[4]],&s.authorization.cancelable)
+       ||text(js,&tk[a[5]],s.authorization.step,sizeof s.authorization.step)
+       ||boolean(js,&tk[v[11]],&s.paging_qualified)
+       ||boolean(js,&tk[v[13]],&s.native_next_link_body_validated)||s.offset%5) return -1;
+    static const char *const playback_fields[]={"phase","generation","pcm_samples","pcm_nonzero","sink_running","failed","control_pending","join_complete","load_pending"};
+    static const char *const playback_phases[]={"idle","loading","playing","paused","stopped","ended","failed","closed"};
+    int p[9];cat_playback *play=&s.playback;
+    if(fields(js,tk,nt,v[12],playback_fields,9,p)
+       ||text(js,&tk[p[0]],play->phase,sizeof play->phase)
+       ||!member(play->phase,playback_phases,sizeof playback_phases/sizeof playback_phases[0])
+       ||number64(js,&tk[p[1]],&play->generation)||number64(js,&tk[p[2]],&play->pcm_samples)
+       ||number64(js,&tk[p[3]],&play->pcm_nonzero)||play->pcm_nonzero>play->pcm_samples
+       ||boolean(js,&tk[p[4]],&play->sink_running)||boolean(js,&tk[p[5]],&play->failed)
+       ||boolean(js,&tk[p[6]],&play->control_pending)||boolean(js,&tk[p[7]],&play->join_complete)||boolean(js,&tk[p[8]],&play->load_pending)) return -1;
+    static const char *const auth_phases[]={"idle","requesting_code","awaiting_user","authenticating","saving","complete","canceled","expired","denied","error","save_unconfirmed"};
+    if(strcmp(s.authorization.step,"playback")||!member(s.authorization.phase,auth_phases,sizeof auth_phases/sizeof auth_phases[0])) return -1;
+    bool awaiting=!strcmp(s.authorization.phase,"awaiting_user");
+    if(awaiting) {
+        if(!s.authorization.id||s.authorization.remaining_ms>240000) return -1;
+        if(s.authorization.cancelable) { if(!pair_url(s.authorization.phone_url)) return -1; }
+        else if(s.authorization.phone_url[0]||s.authorization.remaining_ms) return -1;
+    } else if(s.authorization.phone_url[0]||s.authorization.remaining_ms) return -1;
+    if(s.authorization.cancelable&&(!s.authorization.id||
+        (strcmp(s.authorization.phase,"requesting_code")&&strcmp(s.authorization.phase,"awaiting_user")&&strcmp(s.authorization.phase,"authenticating")))) return -1;
+    if(!s.authorization.id&&strcmp(s.authorization.phase,"idle")&&strcmp(s.authorization.phase,"complete")) return -1;
+    static const char *const phases[]={"idle","searching","library_loading","loading","signing_out","ready","load_queued","signed_out","error","signed_in","restoring","recovering","playback_complete","requesting_code","awaiting_user","authenticating","saving","canceled","expired","denied","save_unconfirmed"};
+    bool phase=member(s.phase,phases,sizeof phases/sizeof phases[0]);
+    if(!phase||tk[v[5]].type!=JSMN_ARRAY||tk[v[5]].size>5) return -1;
+    int previous=tk[v[5]].start+1, index=v[5]+1;
+    for(int item=0;item<tk[v[5]].size;item++) {
+        int values[3];
+        if(index>=nt||!gap(js,previous,raw_start(&tk[index]),item?',':0)||fields(js,tk,nt,index,tracks,3,values)) return -1;
+        cat_track *t=&s.tracks[s.count++];
+        if(text(js,&tk[values[0]],t->uri,sizeof t->uri)||!track_uri(t->uri)
+           ||text(js,&tk[values[1]],t->title,sizeof t->title)||text(js,&tk[values[2]],t->artist,sizeof t->artist)) return -1;
+        previous=raw_end(&tk[index]); int end=tk[index].end; index++;
+        while(index<nt&&tk[index].start<end) index++;
+    }
+    if(!gap(js,previous,tk[v[5]].end-1,0)) return -1;
+    cat_library *lib=&s.library;
+    if(library_at>=0) {
+        static const char *const library_fields[]={"view","title","entries","can_previous","can_back","scanning"};
+        static const char *const views[]={"playlists","albums","playlist","album"};
+        static const char *const entry_fields[]={"title","artist","kind"};
+        int l[6];
+        if(fields(js,tk,nt,v[library_at],library_fields,6,l)||text(js,&tk[l[0]],lib->view,sizeof lib->view)
+           ||!member(lib->view,views,4)||text(js,&tk[l[1]],lib->title,sizeof lib->title)
+           ||boolean(js,&tk[l[3]],&lib->can_previous)||boolean(js,&tk[l[4]],&lib->can_back)||boolean(js,&tk[l[5]],&lib->scanning)
+           ||tk[l[2]].type!=JSMN_ARRAY||tk[l[2]].size>5) return -1;
+        bool container=!strcmp(lib->view,"playlists")||!strcmp(lib->view,"albums");
+        const char *kind=!strcmp(lib->view,"albums")?"album":"playlist";
+        int prior=tk[l[2]].start+1, at=l[2]+1;
+        for(int item=0;item<tk[l[2]].size;item++) {
+            int e[3];
+            if(at>=nt||!gap(js,prior,raw_start(&tk[at]),item?',':0)||fields(js,tk,nt,at,entry_fields,3,e)) return -1;
+            cat_entry *entry=&lib->entries[lib->entry_count++];
+            if(text(js,&tk[e[0]],entry->title,sizeof entry->title)||text(js,&tk[e[1]],entry->artist,sizeof entry->artist)
+               ||text(js,&tk[e[2]],entry->kind,sizeof entry->kind)||strcmp(entry->kind,kind)) return -1;
+            prior=raw_end(&tk[at]); int end=tk[at].end; at++;
+            while(at<nt&&tk[at].start<end) at++;
+        }
+        if(!gap(js,prior,tk[l[2]].end-1,0)) return -1;
+        /* Roots carry entries only, contexts tracks only; an empty scanning window still has more.
+         * The library never uses search/collection paging, and Search/Liked/Logout drop it. */
+        if((container?s.count!=0:lib->entry_count!=0)||(lib->scanning&&(!s.has_more||(container?lib->entry_count:s.count)))
+           ||s.paging_qualified||s.native_next_link_body_validated||s.query[0]||!s.grant_present) return -1;
+        lib->present=true;
+    }
+    /* Library actions keep the last good window while loading or after a fixed library error
+     * (enrollment.rs admission and Err(Job::Library)), so those shapes may carry rows, offset and
+     * more without search/collection paging. */
+    bool library_loading=!strcmp(s.phase,"library_loading")&&s.busy&&s.grant_present&&!s.paging_qualified&&!s.error[0];
+    bool library_error=!strcmp(s.error,"library_unavailable")||!strcmp(s.error,"library_changed")||!strcmp(s.error,"library_limit");
+    bool retained=lib->present||library_loading||library_error;
+    if(!s.paging_qualified&&!retained&&(s.has_more||s.offset)) return -1;
+    /* A qualified window is published atomically. A queued selection retains
+     * its window; catalog fetches cannot qualify it. More requires five rows. */
+    if(s.native_next_link_body_validated&&!s.paging_qualified) return -1;
+    if(s.paging_qualified&&(!s.generation||!s.grant_present||(s.busy&&!s.load_queued)||s.error[0]
+        ||(strcmp(s.phase,"ready")&&strcmp(s.phase,"load_queued")&&strcmp(s.phase,"playback_complete"))
+        ||(s.has_more&&s.count!=5))) return -1;
+    if((!strcmp(s.phase,"searching")||!strcmp(s.phase,"library_loading"))
+        &&(!s.busy||!s.grant_present||s.paging_qualified||(!library_loading&&(s.count||s.has_more||s.offset)))) return -1;
+    /* v6 playback owns load progress; catalog phase/query/rows stay independent. */
+    if(s.load_queued&&(s.error[0]||!s.grant_present)) return -1;
+    if(s.error[0]&&(s.busy||(!library_error&&(s.count||s.has_more))||(strcmp(s.phase,"error")&&strcmp(s.phase,"save_unconfirmed")))) return -1;
+    if(!s.grant_present&&s.count) return -1;
+    if(!strcmp(s.phase,"recovering")&&(s.grant_present||s.error[0]||s.count||s.has_more||s.load_queued||lib->present||strcmp(s.authorization.phase,"idle"))) return -1;
+    if(art_at>=0&&(!c->art_capable||art_manifest(js,tk,nt,v[art_at],&s))) return -1;
+    if(!awaiting) cat_clear_pairing(c);
+    c->state=s; c->ok=ok; c->accepted=accepted; snprintf(c->error,sizeof c->error,"%s",error); return 0;
+}
+static int peer(int fd) {
+#ifdef __linux__
+    struct ucred cred; socklen_t length=sizeof cred;
+    return getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&cred,&length)||length!=sizeof cred||cred.uid!=geteuid() ? -1 : 0;
+#else
+    uid_t uid; gid_t gid; return getpeereid(fd,&uid,&gid)||uid!=geteuid() ? -1 : 0;
+#endif
+}
+static int query_json(const char *query,char *out,size_t cap) {
+    if(!query||!query[0]||strnlen(query,97)>96) return -1;
+    size_t length=strlen(query), used=0; bool nonblank=false;
+    char checked[97]; jsmntok_t token={.type=JSMN_STRING,.start=0,.end=(int)length};
+    /* Escape before validating so a literal backslash is not mistaken for JSON. */
+    for(size_t i=0;i<length;i++) {
+        unsigned char ch=(unsigned char)query[i]; if(ch<32||ch==127) return -1;
+        if(ch!=' ') nonblank=true;
+        if(ch=='"'||ch=='\\') { if(used+1>=cap) return -1; out[used++]='\\'; }
+        if(used+1>=cap) return -1;
+        out[used++]=(char)ch;
+    }
+    out[used]=0; token.end=(int)used;
+    return !nonblank||text(out,&token,checked,sizeof checked) ? -1 : 0;
+}
+static int connect_request(cat_client *c,const char *path,cat_command command,int n,uint64_t now);
+int cat_begin(cat_client *c,const char *path,cat_command command,const char *query,uint32_t offset,uint64_t generation,unsigned index,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(command==CAT_LOGOUT) return cat_begin_playback(c,path,command,c->native_instance,c->state.playback.generation,now);
+    if(now>UINT64_MAX-1500) return fail(c,"clock_unavailable");
+    if((unsigned)command>CAT_CANCEL_AUTH&&command!=CAT_INFO&&command!=CAT_SAVED_TRACKS) return fail(c,"invalid_command");
+    if(command==CAT_AUTHORIZE||command==CAT_CANCEL_AUTH||command==CAT_PAIRING) return fail(c,"authorization_identity_required");
+    bool catalog=command==CAT_SEARCH||command==CAT_SAVED_TRACKS;
+    bool navigation=catalog&&generation;
+    if(catalog&&offset&&!navigation) return fail(c,"pagination_unqualified");
+    if(navigation) {
+        const cat_state *s=&c->state;
+        bool adjacent=(s->offset>=5&&offset==s->offset-5)
+            ||(s->offset<=UINT32_MAX-5&&offset==s->offset+5&&s->has_more);
+        if(!c->native_pinned||!instance_id(c->native_instance)||!s->paging_qualified
+            ||s->busy||!s->grant_present||s->error[0]||generation!=s->generation
+            ||offset%5||!adjacent||(command==CAT_SEARCH?(!query||strcmp(query,s->query)):s->query[0]!=0))
+            return fail(c,"stale_selection");
+    }
+    char escaped[193]; int n;
+    if(command==CAT_SEARCH) {
+        if(query_json(query,escaped,sizeof escaped)) return fail(c,"invalid_query");
+        n=navigation?snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"search\",\"query\":\"%s\",\"offset\":%u,\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",escaped,offset,c->native_instance,generation):
+            snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"search\",\"query\":\"%s\",\"offset\":%u}\n",escaped,offset);
+    } else if(command==CAT_SELECT) {
+        if(index>=5) return fail(c,"invalid_index");
+        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"select\",\"generation\":%" PRIu64 ",\"index\":%u}\n",generation,index);
+    } else if(command==CAT_SAVED_TRACKS) {
+        n=navigation?snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"saved_tracks\",\"offset\":%u,\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",offset,c->native_instance,generation):
+            snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"saved_tracks\",\"offset\":%u}\n",offset);
+    } else if(command==CAT_INFO) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"info\"}\n");
+    else if(command==CAT_CANCEL_AUTH) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"cancel_authorization\",\"generation\":%" PRIu64 "}\n",generation);
+    else n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\"}\n",command==CAT_STATUS?"status":command==CAT_AUTHORIZE?"authorize":"logout");
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,command,n,now);
+}
+int cat_begin_authorization(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t id,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(now>UINT64_MAX-240000||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)) return fail(c,"authorization_identity_required");
+    if(command!=CAT_AUTHORIZE&&command!=CAT_CANCEL_AUTH&&command!=CAT_PAIRING) return fail(c,"invalid_command");
+    if((command==CAT_AUTHORIZE&&id)||(command!=CAT_AUTHORIZE&&!id)) return fail(c,"authorization_identity_required");
+    cat_clear_pairing(c);snprintf(c->expected_instance,sizeof c->expected_instance,"%s",instance);c->expected_authorization=id;
+    int n=command==CAT_AUTHORIZE?snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"authorize\",\"instance_id\":\"%s\"}\n",instance):
+        snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"authorization_id\":%" PRIu64 "}\n",command==CAT_PAIRING?"pairing":"cancel_authorization",instance,id);
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,command,n,now);
+}
+int cat_begin_playback(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)) return fail(c,"playback_identity_required");
+    if(command!=CAT_PAUSE&&command!=CAT_RESUME&&command!=CAT_STOP&&command!=CAT_LOGOUT) return fail(c,"invalid_command");
+    int n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",
+        command==CAT_PAUSE?"pause":command==CAT_RESUME?"resume":command==CAT_STOP?"stop":"logout",instance,generation);
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,command,n,now);
+}
+int cat_begin_library(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,unsigned index,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)) return fail(c,"library_identity_required");
+    const cat_state *s=&c->state; const cat_library *l=&s->library;
+    bool container=l->present&&(!strcmp(l->view,"playlists")||!strcmp(l->view,"albums"));
+    const char *name;bool allowed;
+    switch(command) {
+    case CAT_LIBRARY_PLAYLISTS: name="library_playlists";allowed=true;break;
+    case CAT_LIBRARY_ALBUMS: name="library_albums";allowed=true;break;
+    case CAT_LIBRARY_OPEN: name="library_open";allowed=container&&index<l->entry_count;break;
+    case CAT_LIBRARY_NEXT: name="library_next";allowed=l->present&&s->has_more;break;
+    case CAT_LIBRARY_PREVIOUS: name="library_previous";allowed=l->present&&l->can_previous;break;
+    case CAT_LIBRARY_BACK: name="library_back";allowed=l->present&&l->can_back;break;
+    default: return fail(c,"invalid_command");
+    }
+    /* the same admission native applies: current instance and catalog generation, not busy */
+    if(!allowed||!s->grant_present||s->busy||generation!=s->generation) return fail(c,"stale_selection");
+    int n=command==CAT_LIBRARY_OPEN?
+        snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"index\":%u}\n",name,instance,generation,index):
+        snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",name,instance,generation);
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,command,n,now);
+}
+int cat_begin_art(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,
+                  uint64_t epoch,const char *image_id,unsigned size,uint32_t offset,uint64_t request_id,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->art_capable||strcmp(instance,c->native_instance)) return fail(c,"art_identity_required");
+    memset(&c->art_request,0,sizeof c->art_request);memset(&c->art_reply,0,sizeof c->art_reply);
+    int n;
+    if(!epoch) return fail(c,"invalid_art_request");
+    if(command==CAT_ART_GET) {
+        unsigned cap=art_cap(size);
+        if(!cap||!image_id||!hex32(image_id)||offset%CAT_ART_CHUNK||offset>=cap||(offset&&!request_id)) return fail(c,"invalid_art_request");
+        snprintf(c->art_request.image_id,sizeof c->art_request.image_id,"%s",image_id);
+        c->art_request.size=size;c->art_request.offset=offset;c->art_request.request_id=request_id;
+        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"art_get\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"art_epoch\":%" PRIu64 ",\"image_id\":\"%s\",\"size\":%u,\"offset\":%" PRIu32 ",\"request_id\":%" PRIu64 "}\n",
+            instance,generation,epoch,image_id,size,offset,request_id);
+    } else if(command==CAT_ART_CANCEL) {
+        if(!request_id) return fail(c,"invalid_art_request");
+        c->art_request.request_id=request_id;
+        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"art_cancel\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"art_epoch\":%" PRIu64 ",\"request_id\":%" PRIu64 "}\n",
+            instance,generation,epoch,request_id);
+    } else return fail(c,"invalid_command");
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,command,n,now);
+}
+int cat_begin_queue(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->queue_capable||strcmp(instance,c->native_instance)) return fail(c,"queue_identity_required");
+    int n;
+    if(command==CAT_QUEUE_STATUS) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"queue_status\"}\n");
+    else if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) {
+        if(!generation) return fail(c,"playback_identity_required");
+        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",
+            command==CAT_QUEUE_NEXT?"next":"previous",instance,generation);
+    } else return fail(c,"invalid_command");
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,command,n,now);
+}
+int cat_begin_service(cat_client *c,const char *path,bool logout,const cat_service_state *expected,uint64_t now) {
+    (void)path; (void)logout; (void)expected; (void)now;
+    return fail(c,"service_protocol_unqualified");
+}
+static int connect_request(cat_client *c,const char *path,cat_command command,int n,uint64_t now) {
+    struct sockaddr_un address={0}; char parent[sizeof address.sun_path]; struct stat info;
+    if(!path||path[0]!='/'||strlen(path)>=sizeof address.sun_path) return fail(c,"invalid_socket_path");
+    snprintf(parent,sizeof parent,"%s",path); char *slash=strrchr(parent,'/'); *slash=0;
+    if(lstat(parent,&info)||!S_ISDIR(info.st_mode)||info.st_uid!=geteuid()||(info.st_mode&077)) return fail(c,"private_socket_required");
+    if(lstat(path,&info)||!S_ISSOCK(info.st_mode)||info.st_uid!=geteuid()||(info.st_mode&077)) return fail(c,"catalog_unavailable");
+    if(command!=CAT_SERVICE_STATUS&&command!=CAT_SERVICE_LOGOUT) {
+        c->command=command;
+        if(command!=CAT_INFO&&c->native_pinned&&((uint64_t)info.st_ino!=c->native_inode||(uint64_t)info.st_dev!=c->native_device)) return fail(c,"catalog_restarted");
+        c->observed_inode=(uint64_t)info.st_ino;c->observed_device=(uint64_t)info.st_dev;
+    }
+    c->fd=socket(AF_UNIX,SOCK_STREAM,0); if(c->fd<0) return fail(c,"socket_failed");
+    if(fcntl(c->fd,F_SETFD,FD_CLOEXEC)||fcntl(c->fd,F_SETFL,O_NONBLOCK)) return fail(c,"socket_failed");
+#ifdef SO_NOSIGPIPE
+    int one=1; if(setsockopt(c->fd,SOL_SOCKET,SO_NOSIGPIPE,&one,sizeof one)) return fail(c,"socket_failed");
+#endif
+    address.sun_family=AF_UNIX; snprintf(address.sun_path,sizeof address.sun_path,"%s",path);
+    int result=connect(c->fd,(struct sockaddr*)&address,sizeof address);
+    if(result<0&&errno!=EINPROGRESS) return fail(c,"catalog_unavailable");
+    cat_clear_pairing(c);c->request_started=now;
+    c->command=command; c->stage=result==0?2:1; c->sent=c->received=0;
+    c->ok=c->accepted=false; c->state.native_next_link_body_validated=false; c->error[0]=0; c->deadline=now+1500; c->request_len=(size_t)n; return 0;
+}
+int cat_step(cat_client *c,uint64_t now) {
+    if(!cat_busy(c)) return -1;
+    if(now>=c->deadline) return fail(c,"request_timeout");
+    struct pollfd p={c->fd,c->stage<3?POLLOUT:POLLIN,0}; int ready=poll(&p,1,0);
+    if(ready<0) return errno==EINTR?0:fail(c,"socket_failed");
+    if(!ready) return 0;
+    if(c->stage==1) { int error=0; socklen_t size=sizeof error; if(getsockopt(c->fd,SOL_SOCKET,SO_ERROR,&error,&size)||error||peer(c->fd)) return fail(c,"wrong_or_unavailable_peer"); c->stage=2; }
+    else if(c->stage==2&&peer(c->fd)) return fail(c,"wrong_or_unavailable_peer");
+    if(c->stage==2) {
+#ifdef MSG_NOSIGNAL
+        ssize_t n=send(c->fd,c->request+c->sent,c->request_len-c->sent,MSG_NOSIGNAL);
+#else
+        ssize_t n=send(c->fd,c->request+c->sent,c->request_len-c->sent,0);
+#endif
+        if(n<=0) return n<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)?0:fail(c,"request_failed");
+        c->sent+=(size_t)n; if(c->sent==c->request_len) c->stage=3; return 0;
+    }
+    if(c->received==sizeof c->response) return fail(c,"response_too_large");
+    ssize_t n=recv(c->fd,c->response+c->received,sizeof c->response-c->received,0);
+    if(n<=0) return n<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)?0:fail(c,"response_incomplete");
+    char *newline=memchr(c->response+c->received,'\n',(size_t)n); c->received+=(size_t)n;
+    if(!newline) return 0;
+    size_t length=(size_t)(newline-c->response);
+    if(length+1!=c->received||cat_parse(c,c->response,length)) return fail(c,"invalid_response");
+    finish(c); return 1;
+}

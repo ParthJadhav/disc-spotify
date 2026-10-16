@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef DISC_SPOTIFY_CATALOG_H
+#define DISC_SPOTIFY_CATALOG_H
+#include "lvgl/lvgl.h"
+#include <stdbool.h>
+#include <stdint.h>
+void spotify_catalog_create(lv_obj_t *root);
+void spotify_catalog_visibility(bool visible);
+/* header Back: pops the Spotify view stack; false when the screen itself should close */
+bool spotify_catalog_back(void);
+
+/* ---- shared playback ownership (the one catalog client keeps polling while the screen is hidden) ----
+ * spotify_owns_audio: native Spotify holds the audio path (loading/playing/paused, sink running, a Select,
+ * control or release in flight) or, while native cannot be reached, last did. Local playback, transport,
+ * seek and output/source switches must not act on the stock player meanwhile. */
+bool spotify_owns_audio(void);
+/* Home/Quick Settings show Spotify (owns audio, or its session ended and no local play happened since) */
+bool spotify_home_source(void);
+bool spotify_home_playing(void);
+/* Stock transport entry (ui_transport_command). Returns SPOTIFY_TRANSPORT_LOCAL when the stock player owns it,
+ * 1 when Spotify took a play/pause, -1 when refused (toasted): next/prev/seek are not Spotify controls. */
+enum { SPOTIFY_TOGGLE, SPOTIFY_NEXT, SPOTIFY_PREV };
+#define SPOTIFY_TRANSPORT_LOCAL 2
+int spotify_transport(int which);
+/* the Home card while Spotify is the source: open Spotify's Now Playing */
+void spotify_open_now_playing(void);
+/* a local play was actually sent: Home returns to the stock player */
+void spotify_note_local_play(void);
+/* Local hand-off: stop Spotify for one retained local intent. Returns the release serial (0 = refused, toasted).
+ * While one is running the same serial is returned. The catalog later calls exactly one of
+ * ui_local_intent_ready(serial) (stopped and settled: run the intent once) or ui_local_intent_cancel(serial, why). */
+uint64_t spotify_release_begin(void);
+void ui_local_intent_ready(uint64_t serial);
+void ui_local_intent_cancel(uint64_t serial, const char *why);
+/* local side, for Spotify Select: local music audibly playing on the local source; pause it once */
+bool ui_local_audio_playing(void);
+int ui_local_pause(void);
+bool ui_spotify_source_ok(void);
+void ui_stock_now_playing_resync(void);   /* Home returns to the stock player: push its metadata again */   /* DISC is on the local source with no source/output switch in flight */
+/* the Apps launcher's Spotify tile with the official icon (apps.c) */
+lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *action);
+#endif

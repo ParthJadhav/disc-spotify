@@ -1,0 +1,196 @@
+#!/bin/sh
+# Candidate only: stock rcS/rcK dispatch; no supervisor or automatic restart.
+# STOP_OBSERVED means PID retirement, not a waitpid/exit-status or audio verdict.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+export PATH LC_ALL
+umask 077
+set -f
+DAEMON=/opt/diskos/bin/disc-resident-service
+SSD=/sbin/start-stop-daemon
+BB=/bin/busybox
+SELECTED=/opt/diskos/bin/diskos-selected
+READY=/tmp/.diskos_ready
+DATA=/usr/data/disc-spotify
+RUN=/run/disc-spotify
+PROC=/proc
+QUEUES=/dev/mqueue
+ROOT_UID=0
+PIDFILE=$RUN/native.pid
+OWNER=$RUN/native.owner
+LOCK=$RUN/control.lock
+
+say() { printf 'disc_spotify: %s\n' "$1"; }
+fail() { say "$1" >&2; exit 1; }
+metadata() {
+    META_PATH=$1
+    listing=$("$BB" ls -ldn "$META_PATH") || return 1
+    set -- $listing
+    # Fixed paths contain no whitespace; reject extra rows/fields, names and
+    # ACL suffixes instead of treating a truncated listing as metadata.
+    [ "$#" -eq 9 ] && [ "$9" = "$META_PATH" ] || return 1
+    META_MODE=$1; META_LINKS=$2; META_UID=$3; META_GID=$4
+    case "$META_MODE" in [bcdlps-][r-][w-][xSs-][r-][w-][xSs-][r-][w-][xTt-]) ;; *) return 1;; esac
+    for value in "$META_LINKS" "$META_UID" "$META_GID"; do
+        case "$value" in ''|*[!0-9]*) return 1;; esac
+    done
+}
+inode() {
+    INODE_PATH=$1
+    listing=$("$BB" ls -diL "$INODE_PATH") || return 1
+    set -- $listing
+    [ "$#" -eq 2 ] && [ "$2" = "$INODE_PATH" ] || return 1
+    INODE=$1
+    case "$INODE" in ''|*[!0-9]*) return 1;; esac
+}
+private_dir() {
+    [ ! -L "$1" ] || return 1
+    [ -e "$1" ] || mkdir -m 700 "$1" || return 1
+    [ -d "$1" ] && metadata "$1" && [ "$META_MODE" = drwx------ ] && [ "$META_UID" = "$ROOT_UID" ]
+}
+private_file() {
+    [ ! -L "$1" ] && [ -f "$1" ] &&
+    metadata "$1" && [ "$META_MODE" = -rw------- ] && [ "$META_UID" = "$ROOT_UID" ] && [ "$META_LINKS" = 1 ]
+}
+read_pid() {
+    private_file "$PIDFILE" || return 1
+    PID=$("$BB" cat "$PIDFILE") || return 1
+    case "$PID" in ''|*[!0-9]*) return 1;; esac
+    [ "${#PID}" -le 10 ] && [ "$PID" -gt 1 ] && [ "$PID" -le 2147483647 ]
+}
+process_start() {
+    [ -d "$PROC/$PID" ] || return 2
+    [ ! -L "$PROC/$PID" ] || return 1
+    metadata "$PROC/$PID" && [ "$META_UID" = "$ROOT_UID" ] || return 1
+    raw=$("$BB" cat "$PROC/$PID/stat") || return 1
+    case "$raw" in "$PID ("*") "*) ;; *) return 1;; esac
+    # Discard the parenthesized comm, then field22 is token20 of the suffix.
+    set -- ${raw##*) }
+    [ "$#" -ge 20 ] || return 1
+    shift 19
+    STARTTIME=$1
+    case "$STARTTIME" in ''|*[!0-9]*) return 1;; esac
+}
+snapshot() {
+    process_start || return $?
+    [ "$("$BB" readlink "$PROC/$PID/exe")" = "$DAEMON" ] || return 1
+    # -ef compares BOTH device and inode in the kernel; an inode number alone
+    # is not identity. The rootfs executable is unchanged during this boot.
+    [ "$PROC/$PID/exe" -ef "$DAEMON" ] || return 1
+    inode "$PROC/$PID/exe" || return 1
+    argv=$("$BB" tr '\000' '\n' < "$PROC/$PID/cmdline") || return 1
+    [ "$argv" = "$(printf '%s\n' "$DAEMON" --resident-service --manage-audio-helper)" ] || return 1
+    SNAPSHOT="$PID $STARTTIME $INODE"
+}
+owned() {
+    private_file "$OWNER" && read_pid || return 1
+    snapshot || return $?
+    [ "$("$BB" cat "$OWNER")" = "$SNAPSHOT" ] || return 1
+    OWN_START=$STARTTIME
+}
+remove_records() {
+    # Only these checked private records; never sockets, vault or scratch.
+    private_file "$PIDFILE" && private_file "$OWNER" || return 1
+    "$BB" rm "$PIDFILE" "$OWNER"
+}
+queue_exists() {
+    [ ! -L "$1" ] && [ -f "$1" ] &&
+    metadata "$1" && [ "$META_UID" = "$ROOT_UID" ]
+}
+queue_mount_type() {
+    QUEUE_FS=
+    while read -r device target fstype options dump pass extra; do
+        [ "$target" = "$QUEUES" ] || continue
+        [ -z "$QUEUE_FS" ] && [ -n "$fstype" ] && [ -n "$options" ] &&
+        [ "$dump" = 0 ] && [ "$pass" = 0 ] && [ -z "$extra" ] || return 1
+        QUEUE_FS=$fstype
+    done < "$PROC/mounts"
+}
+queue_view() {
+    [ ! -L "$QUEUES" ] || return 1
+    [ -e "$QUEUES" ] || mkdir -m 755 "$QUEUES" || return 1
+    [ -d "$QUEUES" ] && metadata "$QUEUES" && [ "$META_UID" = "$ROOT_UID" ] || return 1
+    queue_mount_type || return 1
+    case "$QUEUE_FS" in mqueue) return 0;; '') ;; *) return 1;; esac
+    "$BB" mount -t mqueue -o nosuid,nodev,noexec mqueue "$QUEUES" || return 1
+    queue_mount_type && [ "$QUEUE_FS" = mqueue ]
+}
+
+case "$1" in start|stop) ;; *) say USAGE_START_OR_STOP >&2; exit 2;; esac
+[ "$("$BB" id -u)" = "$ROOT_UID" ] || fail ROOT_REQUIRED
+# Stop never creates userdata/runtime directories or consults a changed selector.
+if [ "$1" = stop ] && [ ! -e "$RUN" ] && [ ! -L "$RUN" ]; then
+    say ALREADY_STOPPED; exit 0
+fi
+if [ "$1" = start ]; then
+    "$SELECTED" && [ ! -L "$READY" ] && [ -f "$READY" ] || { say DISABLED; exit 0; }
+fi
+private_dir "$RUN" || fail RUNTIME_REFUSED
+mkdir -m 700 "$LOCK" 2>/dev/null || fail CONTROL_BUSY
+trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ -e "$OWNER" ] || [ -L "$OWNER" ]; then
+    owned; state=$?
+    case "$state" in
+        0) if [ "$1" = start ]; then say ALREADY_RUNNING; exit 0; fi;;
+        2) remove_records || fail RECORD_REFUSED; say RETIRED_STATUS_UNKNOWN
+           [ "$1" = start ] || exit 0;;
+        *) fail OWNER_REFUSED;;
+    esac
+elif [ -e "$PIDFILE" ] || [ -L "$PIDFILE" ]; then
+    # A crashed/interrupted starter never authorizes adopting a live process.
+    read_pid || fail PIDFILE_REFUSED
+    [ ! -d "$PROC/$PID" ] || fail UNRECORDED_PROCESS
+    "$BB" rm "$PIDFILE" || fail RECORD_REFUSED
+fi
+
+if [ "$1" = stop ]; then
+    [ -f "$OWNER" ] || { say ALREADY_STOPPED; exit 0; }
+    # The applet independently ANDs UID, argv executable and PID matches.
+    "$SSD" -K -s TERM -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" >/dev/null 2>&1
+    sent=$?
+    [ "$sent" -le 1 ] || fail SIGNAL_FAILED
+    count=0
+    while [ "$count" -lt 20 ]; do
+        process_start; state=$?
+        case "$state" in
+            2) remove_records || fail RECORD_REFUSED; say STOP_OBSERVED_STATUS_UNKNOWN; exit 0;;
+            0) [ "$STARTTIME" = "$OWN_START" ] || fail OWNER_CHANGED;;
+            *) fail OWNER_UNCERTAIN;;
+        esac
+        "$BB" sleep 1 || fail WAIT_FAILED
+        count=$((count + 1))
+    done
+    # Keep records and the live owner. Never escalate to KILL or report clean.
+    fail STOP_PENDING
+fi
+
+[ -f "$DAEMON" ] && [ ! -L "$DAEMON" ] && [ -x "$DAEMON" ] || fail EXECUTABLE_REFUSED
+metadata "$DAEMON" && [ "$META_UID" = "$ROOT_UID" ] || fail EXECUTABLE_REFUSED
+[ ! -L /usr/data ] && [ -d /usr/data ] || fail USERDATA_REFUSED
+private_dir "$DATA" && private_dir "$DATA/vault" && private_dir "$DATA/scratch" || fail STORAGE_REFUSED
+"$SSD" -K -t -u "$ROOT_UID" -x "$DAEMON" >/dev/null 2>&1
+case "$?" in 0) fail UNRECORDED_PROCESS;; 1) ;; *) fail PROCESS_PROBE_FAILED;; esac
+# Stock creates POSIX queues without mounting their filesystem view. Share that
+# view with stock; ordinary service stop must never unmount it.
+queue_view || fail MQUEUE_VIEW_REFUSED
+# S98 backgrounds fiio_init: wait for existing stock queues, without opening,
+# creating or consuming either. This is appearance only, not reader/RTSP proof.
+count=0
+while ! queue_exists "$QUEUES/ui" || ! queue_exists "$QUEUES/player"; do
+    [ "$count" -lt 20 ] || fail STOCK_QUEUES_PENDING
+    "$BB" sleep 1 || fail WAIT_FAILED
+    count=$((count + 1))
+done
+"$SSD" -S -b -m -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" -- --resident-service --manage-audio-helper || fail START_FAILED
+count=0
+while [ "$count" -lt 5 ]; do
+    if read_pid && snapshot; then
+        (set -C; printf '%s\n' "$SNAPSHOT" > "$OWNER") || fail OWNER_PUBLICATION_FAILED
+        say STARTED_OWNED_ONLY; exit 0
+    fi
+    "$BB" sleep 1 || fail WAIT_FAILED
+    count=$((count + 1))
+done
+fail START_UNCERTAIN

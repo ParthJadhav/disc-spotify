@@ -1,0 +1,123 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef DISC_CATALOG_IPC_H
+#define DISC_CATALOG_IPC_H
+#include <stdbool.h>
+#include <stdint.h>
+#include <stddef.h>
+typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CAT_CANCEL_AUTH, CAT_SERVICE_STATUS, CAT_SERVICE_LOGOUT, CAT_INFO, CAT_SAVED_TRACKS, CAT_PAIRING, CAT_PAUSE, CAT_RESUME, CAT_STOP,
+    /* v7 library browser (library-browser/README.md); appended so existing values keep their numbers */
+    CAT_LIBRARY_PLAYLISTS, CAT_LIBRARY_ALBUMS, CAT_LIBRARY_OPEN, CAT_LIBRARY_NEXT, CAT_LIBRARY_PREVIOUS, CAT_LIBRARY_BACK,
+    /* v7 artwork (spotify-art/README.md), only after INFO advertised capabilities.art=1 */
+    CAT_ART_GET, CAT_ART_CANCEL,
+    /* v7 playback queue (spotify-queue/CONTRACT.md), only after INFO advertised capabilities.queue=1 */
+    CAT_QUEUE_STATUS, CAT_QUEUE_NEXT, CAT_QUEUE_PREVIOUS } cat_command;
+typedef struct { char instance[33], phase[17]; uint32_t generation; } cat_service_state;
+typedef struct { char uri[37], title[129], artist[97]; } cat_track;
+/* Optional state.library: a container root (playlists/albums) carries entries and no tracks, a track
+ * context (playlist/album) carries tracks and no entries. Entries carry no URI or cursor. */
+typedef struct { char title[129], artist[97], kind[9]; } cat_entry;
+typedef struct {
+    char view[10], title[129];
+    cat_entry entries[5];
+    unsigned entry_count;
+    bool present, can_previous, can_back, scanning;
+} cat_library;
+/* Optional state.art: opaque 128-bit handles bound to INFO instance, catalog generation and art epoch.
+ * Rows index state.library.entries in a container root and state.tracks otherwise. `now` also binds the
+ * playback generation. small = a 64 px image exists, large = the 300 px ("default") one. */
+typedef struct { char image_id[33]; bool small, large; } cat_art_ref;
+typedef struct {
+    bool present, has_context, has_now, row[5];
+    uint64_t epoch, now_playback_generation;
+    cat_art_ref rows[5], context, now;
+} cat_art;
+#define CAT_ART_CHUNK 3072
+typedef enum { CAT_ART_NONE, CAT_ART_PENDING, CAT_ART_READY, CAT_ART_UNAVAILABLE } cat_art_phase;
+typedef struct {
+    cat_art_phase phase;
+    uint64_t request_id;
+    uint32_t total, offset, length;
+    bool eof;
+    unsigned char data[CAT_ART_CHUNK];
+} cat_art_reply;
+/* The separate queue view (queue_status). Current metadata belongs to the playback generation `generation`,
+ * never to the browser; it carries no URI, cursor or account data. kind "none" = no queue (all zero/false). */
+typedef struct {
+    bool present, enabled, pending, auto_enabled, can_next, can_previous, has_current, has_duration;
+    char instance[33], kind[9], error[20], title[129], artist[97];
+    uint64_t epoch, generation, duration_ms;
+} cat_queue;
+typedef struct {
+    char phase[25], phone_url[257], step[9];
+    uint64_t id;
+    uint32_t remaining_ms;
+    bool cancelable;
+} cat_authorization;
+typedef struct {
+    char phase[9];
+    uint64_t generation, pcm_samples, pcm_nonzero;
+    bool sink_running, failed, control_pending, join_complete, load_pending;
+} cat_playback;
+typedef struct {
+    char phase[25], query[97], error[48];
+    uint64_t generation;
+    uint32_t offset;
+    cat_track tracks[5];
+    unsigned count;
+    /* The next-link witness is request-scoped; use only an accepted STATUS reply. */
+    bool busy, has_more, load_queued, grant_present, paging_qualified, native_next_link_body_validated;
+    cat_authorization authorization;
+    cat_playback playback;
+    cat_library library;
+    cat_art art;
+} cat_state;
+typedef struct {
+    char instance[33], verification_uri[257], user_code[33];
+    uint64_t authorization_id;
+    uint32_t remaining_ms;
+    bool valid;
+} cat_pairing;
+typedef struct {
+    int fd, stage;
+    cat_command command;
+    uint64_t deadline;
+    char request[512], response[8192], error[48];
+    size_t sent, request_len, received;
+    bool ok, accepted;
+    cat_state state;
+    cat_pairing pairing;
+    cat_service_state service;
+    char native_client_id[33], native_instance[33], expected_instance[33];
+    uint64_t expected_authorization, request_started;
+    bool native_pinned, art_capable, queue_capable;
+    uint64_t native_inode, native_device, observed_inode, observed_device;
+    /* the one art request in flight on this client and its decoded reply */
+    struct { char image_id[33]; uint32_t size, offset; uint64_t request_id; } art_request;
+    cat_art_reply art_reply;
+    cat_queue queue;   /* the last accepted queue_status view (present=false until one is parsed) */
+} cat_client;
+void cat_init(cat_client *client);
+void cat_cancel(cat_client *client);
+bool cat_busy(const cat_client *client);
+/* All filesystem/socket checks and I/O are nonblocking; no network or files created. */
+int cat_begin(cat_client *client,const char *path,cat_command command,const char *query,
+              uint32_t offset,uint64_t generation,unsigned index,uint64_t now);
+int cat_step(cat_client *client,uint64_t now);
+int cat_parse(cat_client *client,const char *json,size_t length);
+int cat_begin_authorization(cat_client *client,const char *path,cat_command command,
+                            const char *instance,uint64_t authorization_id,uint64_t now);
+void cat_clear_pairing(cat_client *client);
+int cat_begin_playback(cat_client *client,const char *path,cat_command command,
+                       const char *instance,uint64_t generation,uint64_t now);
+/* Library navigation: the pinned instance and the current catalog generation; index only for OPEN. */
+int cat_begin_library(cat_client *client,const char *path,cat_command command,
+                      const char *instance,uint64_t generation,unsigned index,uint64_t now);
+/* Artwork: GET (size 64|300, offset a multiple of 3072, request_id 0 only for a new transfer at offset 0)
+ * or CANCEL (request_id only). Refused unless pinned to this instance and INFO advertised art. */
+int cat_begin_art(cat_client *client,const char *path,cat_command command,const char *instance,uint64_t generation,
+                  uint64_t art_epoch,const char *image_id,unsigned size,uint32_t offset,uint64_t request_id,uint64_t now);
+/* Queue: STATUS reads the view; NEXT/PREVIOUS carry the pinned instance and the current PLAYBACK generation.
+ * Refused unless pinned to this instance and INFO advertised capabilities.queue=1. */
+int cat_begin_queue(cat_client *client,const char *path,cat_command command,const char *instance,uint64_t generation,uint64_t now);
+int cat_begin_service(cat_client *client,const char *path,bool logout,const cat_service_state *expected,uint64_t now);
+#endif

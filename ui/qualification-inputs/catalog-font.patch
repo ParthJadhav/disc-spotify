@@ -1,0 +1,12 @@
+diff --git a/spotify_catalog.c b/spotify_catalog.c
+--- a/spotify_catalog.c
++++ b/spotify_catalog.c
+@@ -239,7 +239,7 @@ static void tick(lv_timer_t *t) {
+                     const char *code=client.pairing.user_code;size_t length=strlen(code),used=0;
+                     for(size_t i=0;i<length;i++) { if(i==16) shown_code[used++]='\n';shown_code[used++]=code[i]; }
+                     shown_code[used]=0;
+-                    lv_obj_set_style_text_font(auth_code,length>12?&lv_font_montserrat_14:TF(USER_20),0);
++                    lv_obj_set_style_text_font(auth_code,length>12?TF(UI_14):TF(USER_20),0);
+                     lv_label_set_text_static(auth_code,shown_code);
+                 } else clear_code();
+             } else clear_code();

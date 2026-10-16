@@ -1,0 +1,119 @@
+{
+  "status": "RESIDENT_CATALOG_PAGING_CONTROLS_UI_SOURCE_INPUTS",
+  "parent_sha256": "c6374495e0db0cf1d018e3f8041c99a5fbc90f0a0f0c9c52355346bdc80c30a0",
+  "parent_ui_binary_sha256": "d15fbdddb39d431e1b1e14e49e3471b587eb25e315304c93188491a9d8f342dd",
+  "parent_source_archive_sha256": "63243fec4639a819df81862536eb4c795f91958c178bde43224f3361d0b029a6",
+  "resident_wire_version": 7,
+  "bounded_visible_rows": 5,
+  "runtime_executed": false,
+  "hardware_actions": 0,
+  "root_owned_recipe": "scripts/build-resident-catalog-paging-controls-ui.sh",
+  "root_owned_recipe_sha256": "dbb7060695b0f5ba2a41f7bf403ec806a25a2531215aeb046a0d84fb7eaee240",
+  "artifacts": [
+    {
+      "path": "evidence/resident-catalog-paging/result.json",
+      "bytes": 30412,
+      "sha256": "c6374495e0db0cf1d018e3f8041c99a5fbc90f0a0f0c9c52355346bdc80c30a0"
+    },
+    {
+      "path": "evidence/resident-catalog-paging-ui/ui-1/mq_ui",
+      "bytes": 4019520,
+      "sha256": "d15fbdddb39d431e1b1e14e49e3471b587eb25e315304c93188491a9d8f342dd"
+    },
+    {
+      "path": "evidence/resident-catalog-paging-ui/ui-1/ui-source.tar.gz",
+      "bytes": 6655143,
+      "sha256": "56daa5dd643156134a0375cf9a8d5f1bfc25c237f0a2c7915889422485c169be"
+    },
+    {
+      "path": "evidence/resident-catalog-paging-ui/ui-1/ui-source.json",
+      "bytes": 171675,
+      "sha256": "d4896d1816832e5043a929fde20c2aee3b371e4f4f0ab9f1bb3c0f713fb417c3"
+    },
+    {
+      "path": "evidence/resident-session-recovery-ui/result.json",
+      "bytes": 14217,
+      "sha256": "4919ec56dd6416dd941a1fc3d1311e2f463d47e03c684be3a3ab8bca680c5299"
+    },
+    {
+      "path": "evidence/resident-session-recovery-ui/ui-1/ui-source.tar.gz",
+      "bytes": 6648603,
+      "sha256": "63243fec4639a819df81862536eb4c795f91958c178bde43224f3361d0b029a6"
+    },
+    {
+      "path": "evidence/resident-session-recovery-ui/ui-1/ui-source.json",
+      "bytes": 170691,
+      "sha256": "fd3136081292453372c1168aeaa822d0d913ed49716ecd48dc464ade3c3fcc10"
+    },
+    {
+      "path": "stages/resident-playback-interrupts/playback-headless.c",
+      "bytes": 21784,
+      "sha256": "787491ed6e821900c0abcee9ed591133b6be8a5371876a3c9fb26fc2893cb990"
+    },
+    {
+      "path": "stages/resident-catalog-paging-ui/ui/catalog_ipc.c",
+      "bytes": 22636,
+      "sha256": "018f7104a2651b601030728936ae49a6432e678e2b768e339c5a7989375b8e89"
+    },
+    {
+      "path": "stages/resident-catalog-paging-ui/ui/spotify_catalog.c",
+      "bytes": 31213,
+      "sha256": "4b3a55cbbbec0b0833a6517d04fb7c9dfdbf1a1429a19bc593d2327a3946772b"
+    },
+    {
+      "path": "stages/resident-catalog-paging-ui/ui/spotify_paths.h",
+      "bytes": 405,
+      "sha256": "56cd85a6c8b4287793dafc25c0d5ba26131cf7cb6e8112040673b67a14ea3729"
+    },
+    {
+      "path": "stages/resident-catalog-paging-ui/paging-ui-fixtures.c",
+      "bytes": 21391,
+      "sha256": "c498186a5c72a8e24a86ccf3798a9d76dbdcb43610d005d0df5ee7d2e7f896c1"
+    },
+    {
+      "path": "stages/resident-catalog-paging-controls-ui/README.md",
+      "bytes": 3221,
+      "sha256": "ad0ec1e2c688f8a95e92fc046d6f299722644a94e2f86bdcd2e994b1b299b2bf"
+    },
+    {
+      "path": "stages/resident-catalog-paging-controls-ui/archive-ui-source.py",
+      "bytes": 3862,
+      "sha256": "6c78fee71207530deb232ca22277652bc2cafbdf23dfd2c58ff9bf90b13edff6"
+    },
+    {
+      "path": "stages/resident-catalog-paging-controls-ui/headless-ui.mk",
+      "bytes": 865,
+      "sha256": "58217b6d7677a024a7ef1c37936d777074bbec0d2e4ad749a918206e331e81af"
+    },
+    {
+      "path": "stages/resident-catalog-paging-controls-ui/controls-ui-fixtures.c",
+      "bytes": 26660,
+      "sha256": "b3c765f74a6c416272385ebd55362687279eb99cb35145f25ec48bedd7c6d430"
+    },
+    {
+      "path": "stages/resident-catalog-paging-controls-ui/ui/catalog_ipc.c",
+      "bytes": 22658,
+      "sha256": "8ebdc98215b5246356524f5845ec448298ce612a361a0ee095b6b05430321fb3"
+    },
+    {
+      "path": "stages/resident-catalog-paging-controls-ui/ui/spotify_catalog.c",
+      "bytes": 31213,
+      "sha256": "4b3a55cbbbec0b0833a6517d04fb7c9dfdbf1a1429a19bc593d2327a3946772b"
+    },
+    {
+      "path": "stages/resident-catalog-paging-controls-ui/ui/spotify_paths.h",
+      "bytes": 405,
+      "sha256": "56cd85a6c8b4287793dafc25c0d5ba26131cf7cb6e8112040673b67a14ea3729"
+    },
+    {
+      "path": "scripts/build-resident-catalog-paging-controls-ui.sh",
+      "bytes": 4176,
+      "sha256": "dbb7060695b0f5ba2a41f7bf403ec806a25a2531215aeb046a0d84fb7eaee240"
+    },
+    {
+      "path": "docs/resident-catalog-paging-controls-ui.md",
+      "bytes": 2495,
+      "sha256": "c9c338c8c4df1404e18e9690d47f99a62f0d776eb349e4ef8428159666b24df2"
+    }
+  ]
+}

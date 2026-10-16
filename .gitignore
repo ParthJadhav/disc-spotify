@@ -1,0 +1,19 @@
+/build/
+/dist/
+target/
+*.o
+*.a
+mq_ui
+diskos-artdec
+diskos-bootprobe
+__pycache__/
+.DS_Store
+# Never commit vendor firmware, built images, credentials or device captures.
+*.zip
+*.bin
+*.squashfs
+*.img
+vault/
+credentials*
+*.pem.key
+/captures/

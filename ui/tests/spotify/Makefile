@@ -1,0 +1,94 @@
+# Host-only tests of the Spotify UI. Run from the repo: make -C ui/tests/spotify all OUT=build/ui-tests
+# Host-only geometry/behaviour test of the circular Spotify overlay. No device, network or Docker.
+#   make -C tests OUT=<private empty dir>      builds and runs; frames land in $(OUT)/frames
+#   make -C tests guard OUT=<private empty dir> runs only the local-init receiver guard test
+#   make -C tests parser OUT=<private empty dir> runs the catalog_ipc library parser/request test
+HERE := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
+UI   := $(abspath $(HERE)/../..)
+OVL  := $(UI)
+UP   := $(HERE)/fixtures/upstream
+OUT  ?= $(error set OUT to a private build directory)
+CC   := cc
+CFLAGS := -O1 -std=gnu11 -DDISKOS_HOST -DLV_CONF_INCLUDE_SIMPLE '-DLV_SHIPPING_CONF="$(UI)/lv_conf.h"' \
+  -I$(HERE) -I$(OVL) -I$(UI) -Wall -Wno-unused-function -ffp-contract=off
+LVGL_SRCS := $(sort $(shell find $(UI)/lvgl/src -name '*.c'))
+LVGL_OBJS := $(patsubst $(UI)/%.c,$(OUT)/obj/%.o,$(LVGL_SRCS))
+
+run: $(OUT)/geometry_test
+	cd $(OUT) && ./geometry_test
+
+$(OUT)/geometry_test: $(HERE)/geometry_test.c $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS)
+	@$(CC) $(CFLAGS) -o $@ $(HERE)/geometry_test.c $(LVGL_OBJS) -lm
+
+$(OUT)/obj/%.o: $(UI)/%.c $(HERE)/lv_conf.h
+	@mkdir -p $(dir $@)
+	@$(CC) $(CFLAGS) -w -c $< -o $@
+# The guard block is compiled from the shipping overlay/main.c bytes, between its single BEGIN/END markers.
+guard: $(OUT)/receiver_guard_test
+	$(OUT)/receiver_guard_test $(OUT)
+
+$(OUT)/receiver_guard.inc: $(OVL)/main.c
+	@test "$$(grep -c '^/\* BEGIN spotify-receiver-guard' $<)" = 1 && test "$$(grep -c '^/\* END spotify-receiver-guard' $<)" = 1
+	@awk '/^\/\* BEGIN spotify-receiver-guard/{on=1} on{print} /^\/\* END spotify-receiver-guard/{on=0}' $< > $@
+
+$(OUT)/receiver_guard_test: $(HERE)/receiver_guard_test.c $(OUT)/receiver_guard.inc
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -I$(OUT) -o $@ $<
+# Receiver identity after a hand-off: the decision block from the shipping overlay/main.c, and its single wiring into
+# the metadata loop (one probe call, the neutral copy fed to every surface, the real state kept for the 6 s check).
+metadata: $(OUT)/local_metadata_test
+	$(OUT)/local_metadata_test
+
+$(OUT)/receiver_identity.inc: $(OVL)/main.c
+	@test "$$(grep -c '^/\* BEGIN receiver-identity' $<)" = 1 && test "$$(grep -c '^/\* END receiver-identity' $<)" = 1
+	@test "$$(grep -c 'int rid = rid_step(&g_rid, spotify_owns_audio(), spotify_source, st.have_track, st.path, playing);' $<)" = 1
+	@test "$$(grep -c 'if(rid & RID_REFRESH) ipc_send_probe("02020008");' $<)" = 1
+	@test "$$(grep -c 'ui_update(show);' $<)" = 1 && test "$$(grep -c 'songinfo_set(show);' $<)" = 1 && test "$$(grep -c 'npmenu_set(show->have_track ? show : NULL' $<)" = 2
+	@test "$$(grep -c 'strcmp(st.path, g_play_initpath) != 0' $<)" = 1 && test "$$(grep -c 'ui_toast("Couldn.t start playback");   /\* early confirm' $<)" = 1
+	@awk '/^\/\* BEGIN receiver-identity/{on=1} on{print} /^\/\* END receiver-identity/{on=0}' $< > $@
+
+$(OUT)/local_metadata_test: $(HERE)/local_metadata_test.c $(OUT)/receiver_identity.inc
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -I$(OUT) -o $@ $<
+# a715 volume reply: the validator block from the shipping overlay/ipc.c, and its single wiring into parse_frame.
+volume: $(OUT)/volume_reply_test
+	$(OUT)/volume_reply_test
+
+$(OUT)/volume_reply.inc: $(OVL)/ipc.c
+	@test "$$(grep -c '^/\* BEGIN a715-volume-reply' $<)" = 1 && test "$$(grep -c '^/\* END a715-volume-reply' $<)" = 1
+	@test "$$(grep -c 'int v = a715_volume(buf, n);' $<)" = 1 && test "$$(grep -c 'g_state.volume=v; g_state.volume_seq++;' $<)" = 2
+	@awk '/^\/\* BEGIN a715-volume-reply/{on=1} on{print} /^\/\* END a715-volume-reply/{on=0}' $< > $@
+
+$(OUT)/volume_reply_test: $(HERE)/volume_reply_test.c $(OUT)/volume_reply.inc
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -I$(OUT) -o $@ $<
+# The real overlay catalog_ipc.c (parser and request builders) against native-shaped fixtures.
+parser: $(OUT)/catalog_parse_test
+	$(OUT)/catalog_parse_test
+
+$(OUT)/catalog_parse_test: $(HERE)/catalog_parse_test.c $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Wno-missing-field-initializers -I$(OVL) -I$(UI) -o $@ $<
+# The real overlay spotify_art.c + art.c + catalog_ipc.c against a scripted native socket and decoder executable.
+# (Host: no /proc, so art.c's fd-closing fallback runs; SYS_getdents64 is only referenced on the /proc path.)
+worker: $(OUT)/art_worker_test
+	$(OUT)/art_worker_test
+
+$(OUT)/art_worker_test: $(HERE)/art_worker_test.c $(OVL)/spotify_art.c $(OVL)/spotify_art.h $(OVL)/art.c $(OVL)/art.h $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
+	@$(CC) -O1 -std=gnu11 -D_GNU_SOURCE -DSYS_getdents64=0 -Wall -Wextra -Werror -Wno-unused-function -Wno-deprecated-declarations -I$(OVL) -I$(UI) -o $@ $< -lpthread
+# The real overlay diskos-artdec (host build, no address-space limit) on generated JPEG/PNG fixtures, plus a
+# byte-for-byte check that the local-music art/saver modes are unchanged from the pinned base decoder.
+artdec: $(OUT)/artdec-overlay $(OUT)/artdec-base
+	python3 -I -B $(HERE)/artdec_test.py $(OUT)/artdec-overlay $(OUT)/artdec-base $(OUT)
+
+$(OUT)/artdec-overlay: $(OVL)/tools/diskos_artdec.c
+	@$(CC) -O2 -Wall -Wextra -Werror -DARTDEC_NO_RLIMIT -I$(UI)/tools -o $@ $< -lm
+$(OUT)/artdec-base: $(UP)/diskos_artdec.c
+	@$(CC) -O2 -w -DARTDEC_NO_RLIMIT -I$(UI)/tools -o $@ $< -lm
+# The real snapshot theme_kit.c styling pass over the real Spotify screen: textured root + flat-list kit.
+theme: $(OUT)/theme_pass_test
+	cd $(OUT) && ./theme_pass_test
+
+$(OUT)/theme_pass_test: $(HERE)/theme_pass_test.c $(OVL)/spotify_catalog.c $(OVL)/spotify_art.h $(OVL)/catalog_ipc.h $(UI)/theme_kit.c $(LVGL_OBJS)
+	@$(CC) $(CFLAGS) -o $@ $(HERE)/theme_pass_test.c $(UI)/theme_kit.c $(LVGL_OBJS) -lm
+# Static: every local/output/source entry point gates on Spotify ownership before its first stock side effect.
+gates:
+	python3 -I -B $(HERE)/gate_order_test.py $(OVL) $(UP) $(HERE)/fixtures/r3-main.c
+all: run guard metadata volume parser worker artdec theme gates
+.PHONY: all run guard parser worker artdec theme gates
