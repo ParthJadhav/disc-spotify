@@ -1535,7 +1535,7 @@ static void v82_flows(void) {
     respond(1, true, true, NULL, &artist); vstatus(&artist);
     /* Recently played (v8.2, this DISC's session): the clock on Home opens it; entries open into one playable track */
     view = VIEW_HOME; render(); scene("H4-home-recent");
-    CHECK(shown(home_recent) && shown(home_account) && lv_obj_get_x(home_account) == 190, "v8.2: Home offers Recently played beside Account");
+    CHECK(shown(home_recent) && shown(home_account) && lv_obj_get_x(home_account) == 184, "v8.2: Home offers Recently played beside Account");
     before = sent_count; click(home_recent);
     CHECK(sent[before] == CAT_LIBRARY_RECENT && root_kind == ROOT_RECENT && view == VIEW_LIST, "v8.2: the clock opens Recently played");
     cat_state recent = artist; lib_window(&recent, "recent", "Recently played on this DISC", 2, "track", false);
@@ -1547,7 +1547,7 @@ static void v82_flows(void) {
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
     fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
-    status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_account) == 158, "legacy: no Recently played, Account centred");
+    status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_account) == 143, "legacy: no Recently played, Account centred");
 }
 static void queue_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE;

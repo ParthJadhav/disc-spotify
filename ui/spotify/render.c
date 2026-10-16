@@ -213,7 +213,7 @@ static void render_home(bool home_view,bool showable) {
     enabled(home_account,can_logout());
     /* Recently played only from a native that keeps it; alone, the Account gear is centred */
     hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
-    lv_obj_set_x(home_account,client.recent_capable?190:158);
+    lv_obj_set_x(home_account,client.recent_capable?184:143);
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");
     bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);

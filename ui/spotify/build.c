@@ -140,13 +140,13 @@ static void build_home(lv_obj_t *root) {
     lv_obj_set_style_radius(card_toggle,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(card_toggle,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(card_toggle,LV_OPA_COVER,LV_STATE_PRESSED);
     card_glyph=glyph(card_toggle,LV_SYMBOL_PAUSE,ui_face(20),SP_TEXT);
-    /* the bottom of the circle is narrow: two round icon buttons, Recently played (clock) and Account (gear) */
-    home_recent=transport(home,126,302,44,"\xEF\x80\x97",TF(ICON_20),browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");   /* FA f017 clock */
-    lv_obj_set_style_bg_opa(home_recent,LV_OPA_COVER,0);lv_obj_set_style_bg_color(home_recent,sp(SP_SURFACE),0);
-    lv_obj_set_style_text_color(lv_obj_get_child(home_recent,0),sp(SP_TEXT2),0);
-    home_account=transport(home,190,302,44,LV_SYMBOL_SETTINGS,ui_face(20),open_account,NULL,"spotify.account.open");
-    lv_obj_set_style_bg_opa(home_account,LV_OPA_COVER,0);lv_obj_set_style_bg_color(home_account,sp(SP_SURFACE),0);
-    lv_obj_set_style_text_color(lv_obj_get_child(home_account,0),sp(SP_TEXT2),0);
+    /* the bottom of the circle is narrow: two small labelled pills, Recent and Account (icons alone were ambiguous, #45) */
+    home_recent=outline(home,102,302,74,36,"Recent",browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");
+    home_account=outline(home,184,302,74,36,"Account",open_account,NULL,"spotify.account.open");
+    for(lv_obj_t *b=home_recent;b;b=b==home_recent?home_account:NULL) {
+        lv_obj_t *t=lv_obj_get_child(b,0);lv_obj_set_style_text_font(t,user_face(14),0);lv_obj_set_style_text_color(t,sp(SP_TEXT2),0);
+        lv_obj_set_ext_click_area(b,4);
+    }
 }
 static lv_obj_t *page_button(const char *text,bool forward,const char *action,int width) {
     lv_obj_t *object=button(list,0,0,width,forward?48:PAGE_H,text,page_turn,(void*)(uintptr_t)forward,action);
