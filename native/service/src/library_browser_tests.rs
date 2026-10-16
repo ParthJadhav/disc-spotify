@@ -196,7 +196,7 @@ fn wrong_page_geometry_excess_rows_and_changed_revision_are_refused() {
     let mut cursor = Cursor::default();
     let value = list(&[uri("playlist", 1)], 1, Some(2), false);
     assert!(list_page(&value.write_to_bytes().unwrap(), &mut cursor, true).is_err());
-    let value = list(&vec![uri("playlist", 1); 6], 0, Some(6), false);
+    let value = list(&vec![uri("playlist", 1); ROWS+1], 0, Some(ROWS as i32+1), false);
     assert!(list_page(&value.write_to_bytes().unwrap(), &mut cursor, true).is_err());
     let mut cursor = Cursor {
         revision: Some(vec![2]),
@@ -465,7 +465,7 @@ fn fixed_route_geometry_and_username_encoding() {
     .unwrap_or_else(fixture_failure);
     assert!(url.path().contains("synthetic%2Fname"));
     assert!(url.query_pairs().any(|(k, v)| k == "from" && v == "5"));
-    assert!(url.query_pairs().any(|(k, v)| k == "length" && v == "5"));
+    assert!(url.query_pairs().any(|(k, v)| k == "length" && v == ROWS.to_string()));
     assert!(
         target_url(
             "http://unit.spotify.com/",
@@ -491,4 +491,15 @@ fn body_and_utf8_title_limits() {
     let name = title(&"é".repeat(100), "Album");
     assert_eq!(name.len(), 128);
     assert_eq!(title("\n\t", "Album"), "Album");
+}
+
+#[test]
+fn v8_repeat_context_restarts_current_container_at_root_without_browser_parent() {
+    let mut current=browser(Kind::Album);current.current.uri=uri("album",1);
+    current.current.page=7;current.current.history=vec![Cursor::default();8];current.current.next.terminal=true;
+    let (restart,load)=prepare("synthetic",Action::Restart,Some(&current)).unwrap_or_else(fixture_failure);
+    assert!(load);assert_eq!(restart.current.page,0);assert_eq!(restart.current.history.len(),1);
+    assert_eq!(restart.current.uri,current.current.uri);assert_eq!(current.current.page,7);
+    assert!(prepare("different",Action::Restart,Some(&current)).is_err());
+    assert!(prepare("synthetic",Action::Restart,Some(&browser(Kind::Albums))).is_err());
 }

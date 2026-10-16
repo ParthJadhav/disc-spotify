@@ -27,10 +27,14 @@ impl QueueContext {
         Source::Library(_)|Source::Radio(_)=>true,Source::Liked(p)=>p.queue_has_more(),Source::End=>false,
     }}
     pub async fn next(&mut self,session:&Session,recent:&[String],cancel:&mut Cancellation)->Result<Batch> {
+        self.next_mode(session,recent,false,cancel).await
+    }
+    pub async fn next_mode(&mut self,session:&Session,recent:&[String],repeat_context:bool,cancel:&mut Cancellation)->Result<Batch> {
         // At most one finite page operation (library3 / Liked4 requests), then
         // one radio operation (4 requests). One in flight, total deadline30s.
         let future=async {
             let mut rows=Vec::new();let mut radio=false;
+            let mut restart_cancel:Cancellation=Box::pin(std::future::pending());
             match &self.source {
                 Source::Library(browser) if browser.has_more()=>{
                     let mut never:Cancellation=Box::pin(std::future::pending());
@@ -47,22 +51,35 @@ impl QueueContext {
             if rows.is_empty() {
                 if let Source::Library(browser)=&self.source {
                     if browser.has_more() {return Err(fail("queue_empty_page",9));}
+                    if repeat_context {
+                        let next=library_browser::native(session,library_browser::Action::Restart,Some(browser),&mut restart_cancel).await?;
+                        rows=next.tracks();let (next,_)=next.queue_snapshot()?;self.source=Source::Library(next);
+                        if rows.is_empty(){return Err(fail("queue_empty_page",9));}
+                    }
+                }
+                if rows.is_empty() {if let Source::Library(_)=&self.source {
                     let origin=self.origin.take().ok_or_else(||fail("queue_context",9))?;
                     self.source=Source::Radio(Radio::new(origin));
+                }}
+                if repeat_context && rows.is_empty() {
+                    if let Source::Liked(pager)=&self.source {
+                        let next=pager.queue_restart(session,&mut restart_cancel).await?;
+                        rows=next.rows;self.source=Source::Liked(next.pager.queue_snapshot());
+                    }
                 }
-                match &mut self.source {
+                if rows.is_empty() {match &mut self.source {
                     Source::Radio(cursor)=>{rows=cursor.next(session,recent).await?;radio=true;},
                     Source::Liked(p) if p.queue_has_more()=>return Err(fail("queue_empty_page",9)),
                     _=>{},
-                }
+                }}
             }
             let more=match &self.source {
                 Source::Library(_)=>true,Source::Liked(p)=>p.queue_has_more(),
                 Source::Radio(cursor)=>!cursor.pages.is_empty(),Source::End=>false,
             };
             for row in &rows {if !self.cache.iter().any(|r|r.uri==row.uri){self.cache.push(row.clone());}}
-            // Actor retains at most38 occurrences. One staged page adds at most5.
-            if self.cache.len()>43 {return Err(fail("queue_limit",8));}
+            // 32 history + current + one window; at most one additional staged window.
+            if self.cache.len()>33+2*ROWS {return Err(fail("queue_limit",8));}
             Ok(Batch{rows,more,radio})
         };
         let result=bounded("queue_provider",30,future,cancel).await;
@@ -136,7 +153,7 @@ impl Radio {
             self.pages=context(&Self::fetch(session,"/context-resolve/v1/autoplay",Some(body),&mut used).await?)?;self.started=true;
         }
         let mut uris=Vec::new();
-        while uris.len()<5 {
+        while uris.len()<ROWS {
             let Some(front)=self.pages.front_mut() else{break;};
             if let Some(uri)=front.tracks.pop_front(){front.page=None;uris.push(uri);continue;}
             let link=front.page.take().or_else(||front.next.take());

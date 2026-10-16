@@ -49,6 +49,7 @@ pub enum Action {
     Next,
     Previous,
     Back,
+    Restart,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
@@ -500,7 +501,7 @@ fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> 
                     "revision,attributes,length,owner,capabilities,status_code",
                 )
                 .append_pair("from", &offset.to_string())
-                .append_pair("length", "5");
+                .append_pair("length", &ROWS.to_string());
         }
         Target::Playlist(uri, offset) => {
             let id = typed_id(uri, "playlist")?
@@ -510,7 +511,7 @@ fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> 
             url.query_pairs_mut()
                 .append_pair("decorate", "revision,length,attributes,owner")
                 .append_pair("from", &offset.to_string())
-                .append_pair("length", "5");
+                .append_pair("length", &ROWS.to_string());
         }
         Target::Collection => url.set_path("/collection/v2/paging"),
         Target::Metadata => {
@@ -757,6 +758,10 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
             };
             let child = Frame::new(kind, row.uri.clone(), row.title.clone());
             browser.parent = Some(std::mem::replace(&mut browser.current, child));
+        }
+        Action::Restart => {
+            if browser.current.kind.containers() {return Err(fail(9));}
+            browser.current=Frame::new(browser.current.kind,browser.current.uri.clone(),browser.current.title.clone());
         }
         Action::Next => {
             if !browser.current.more() {

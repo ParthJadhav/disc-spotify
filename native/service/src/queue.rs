@@ -2,7 +2,7 @@
 //! The actor remains the sole owner of native Player and provider cursors.
 use std::collections::VecDeque;
 const HISTORY:usize=32;
-const PAGE:usize=5;
+const PAGE:usize=crate::catalog::ROWS;
 const MAX_WINDOW:usize=HISTORY+1+PAGE;
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
@@ -24,14 +24,17 @@ pub struct Completion {
     pub sink_ack:bool,pub helper_ack:bool,pub samples:u64,
 }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub enum Target {Cached,FetchNext,End}
+pub enum Target {Cached,FetchNext,Replay,End}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,serde::Deserialize,serde::Serialize)]
+#[serde(rename_all="snake_case")]
+pub enum Repeat {Off,Context,Track}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct Ticket {epoch:u64,serial:u64,direction:Direction,pub target:Target,pub stop_required:bool}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub struct View {
     pub epoch:u64,pub kind:Kind,pub playback_generation:u64,pub pending:bool,
     pub auto_enabled:bool,pub failed:bool,pub can_previous:bool,pub can_next:bool,
-    pub retained:usize,
+    pub retained:usize,pub shuffle:bool,pub repeat:Repeat,
 }
 // No Debug/Serialize: URIs stay in private actor memory, never diagnostic text.
 #[derive(Clone)]
@@ -39,6 +42,7 @@ pub struct Queue {
     epoch:u64,kind:Kind,items:VecDeque<String>,index:usize,more:bool,
     generation:u64,serial:u64,pending:Option<Ticket>,armed:bool,failed:bool,
     consumed_completion:Option<u64>,page_provided:bool,
+    shuffle:bool,repeat:Repeat,order:VecDeque<u64>,next_order:u64,
 }
 fn valid_uri(uri:&str)->bool {
     uri.len()==36 && uri.starts_with("spotify:track:")
@@ -50,7 +54,9 @@ impl Queue {
     pub fn new(epoch:u64,kind:Kind,items:Vec<String>,selected:usize,more:bool,generation:u64)->Result<Self,Error> {
         if epoch==0 || generation==0 || items.is_empty() || items.len()>PAGE
             || selected>=items.len() || items.iter().any(|s|!valid_uri(s)) {return Err(Error::Invalid);}
-        Ok(Self{epoch,kind,items:items.into(),index:selected,more,generation,serial:0,
+        let next_order=items.len() as u64;
+        Ok(Self{epoch,kind,order:(0..next_order).collect(),next_order,shuffle:false,repeat:Repeat::Off,
+            items:items.into(),index:selected,more,generation,serial:0,
             pending:None,armed:true,failed:false,consumed_completion:None,page_provided:false})
     }
     pub fn current(&self)->&str {&self.items[self.index]}
@@ -61,9 +67,28 @@ impl Queue {
     pub fn view(&self)->View {
         View{epoch:self.epoch,kind:self.kind,playback_generation:self.generation,pending:self.pending.is_some(),
             auto_enabled:self.armed,failed:self.failed,can_previous:self.index>0,
-            can_next:self.index+1<self.items.len()||self.more,retained:self.items.len()}
+            can_next:self.index+1<self.items.len()||self.more||self.repeat==Repeat::Context,retained:self.items.len(),shuffle:self.shuffle,repeat:self.repeat}
     }
-    fn healthy(&self,playback:Playback)->Result<(),Error> {
+    pub fn settings(&mut self,playback:Playback,shuffle:Option<bool>,repeat:Option<Repeat>)->Result<(),Error> {
+        self.healthy(playback)?;
+        if let Some(on)=shuffle {self.shuffle=on;self.reorder();}
+        if let Some(mode)=repeat {
+            // Radio has no finite context to wrap; track repeat remains meaningful.
+            if mode==Repeat::Context && self.kind==Kind::Radio {return Err(Error::Unavailable);}
+            self.repeat=mode;
+        }
+        Ok(())
+    }
+    fn reorder(&mut self) {
+        // Bounded window shuffle: current and played history never move. Stable occurrence IDs
+        // restore provider order on Off, including duplicate URIs. No whole-library allocation.
+        let mut tail=self.items.iter().cloned().zip(self.order.iter().copied()).skip(self.index+1).collect::<Vec<_>>();
+        let rank=|n:u64| {let mut x=n.wrapping_add(self.epoch.wrapping_mul(0x9e3779b97f4a7c15));
+            x=(x^(x>>30)).wrapping_mul(0xbf58476d1ce4e5b9);x=(x^(x>>27)).wrapping_mul(0x94d049bb133111eb);x^(x>>31)};
+        tail.sort_by_key(|(_,id)|if self.shuffle {(rank(*id),*id)}else{(*id,*id)});
+        for (i,(uri,id)) in tail.into_iter().enumerate() {self.items[self.index+1+i]=uri;self.order[self.index+1+i]=id;}
+    }
+    pub fn healthy(&self,playback:Playback)->Result<(),Error> {
         if playback.generation!=self.generation {return Err(Error::Stale);}
         if self.failed||playback.failed {return Err(Error::Failed);}
         if self.pending.is_some()||playback.load_pending||playback.control_pending {return Err(Error::Busy);}
@@ -75,7 +100,7 @@ impl Queue {
             Direction::Previous if self.index>0=>Target::Cached,
             Direction::Previous=>return Err(Error::Exhausted),
             Direction::Next if self.index+1<self.items.len()=>Target::Cached,
-            Direction::Next if self.more=>Target::FetchNext,
+            Direction::Next if self.more||self.repeat==Repeat::Context=>Target::FetchNext,
             Direction::Next=>Target::End,
         };
         if target==Target::End {self.armed=false;return Err(Error::Exhausted);}
@@ -99,6 +124,11 @@ impl Queue {
             || !completion.exhausted || !completion.terminal || !completion.sink_ack
             || !completion.helper_ack || completion.samples==0 {return Err(Error::Unavailable);}
         self.consumed_completion=Some(playback.generation);
+        if self.repeat==Repeat::Track {
+            self.serial=self.serial.checked_add(1).ok_or(Error::Overflow)?;
+            let ticket=Ticket{epoch:self.epoch,serial:self.serial,direction:Direction::Next,target:Target::Replay,stop_required:false};
+            self.pending=Some(ticket);return Ok(ticket);
+        }
         self.reserve(Direction::Next,false)
     }
     fn matches(&self,ticket:Ticket)->bool {self.pending==Some(ticket)&&ticket.epoch==self.epoch}
@@ -108,12 +138,15 @@ impl Queue {
         if !self.matches(ticket)||self.page_provided||ticket.target!=Target::FetchNext {return Err(Error::Stale);}
         if items.len()>PAGE || items.iter().any(|s|!valid_uri(s)) || (items.is_empty()&&more) {return Err(Error::Invalid);}
         if self.index+1!=self.items.len() {return Err(Error::Invalid);}
-        while self.index>HISTORY {self.items.pop_front();self.index-=1;}
+        while self.index>HISTORY {self.items.pop_front();self.order.pop_front();self.index-=1;}
         if self.items.len()+items.len()>MAX_WINDOW {return Err(Error::Invalid);}
-        self.items.extend(items);self.more=more;self.page_provided=true;Ok(())
+        let end=self.next_order.checked_add(items.len() as u64).ok_or(Error::Overflow)?;
+        self.order.extend(self.next_order..end);self.next_order=end;
+        self.items.extend(items);self.more=more;self.page_provided=true;self.reorder();Ok(())
     }
     pub fn target(&self,ticket:Ticket)->Result<Option<&str>,Error> {
         if !self.matches(ticket) {return Err(Error::Stale);}
+        if ticket.target==Target::Replay {return Ok(Some(self.current()));}
         let index=match ticket.direction {Direction::Next=>self.index+1,Direction::Previous=>self.index.checked_sub(1).ok_or(Error::Invalid)?};
         Ok(self.items.get(index).map(String::as_str))
     }
@@ -122,8 +155,8 @@ impl Queue {
     pub fn started(&mut self,ticket:Ticket,generation:u64)->Result<(),Error> {
         if !self.matches(ticket)||generation<=self.generation {return Err(Error::Stale);}
         if self.target(ticket)?.is_none() {return Err(Error::Exhausted);}
-        self.index=match ticket.direction {Direction::Next=>self.index+1,Direction::Previous=>self.index-1};
-        while self.index>HISTORY {self.items.pop_front();self.index-=1;}
+        if ticket.target!=Target::Replay {self.index=match ticket.direction {Direction::Next=>self.index+1,Direction::Previous=>self.index-1};}
+        while self.index>HISTORY {self.items.pop_front();self.order.pop_front();self.index-=1;}
         self.generation=generation;self.pending=None;self.armed=true;Ok(())
     }
     pub fn terminal(&mut self,ticket:Ticket)->Result<(),Error> {

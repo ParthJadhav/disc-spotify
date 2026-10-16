@@ -28,10 +28,10 @@ typedef struct {
     const char *art;            /* optional state.art member, inserted first (native Value maps are key-sorted) */
     const char *playback;       /* optional replacement playback object */
 } fixture;
-static char json[8192];
+static char json[CAT_RESPONSE_MAX+1];
 static int build(const fixture *f) {
     char error[64]; snprintf(error, sizeof error, f->error ? "\"%s\"" : "null", f->error ? f->error : "");
-    char library[2048] = "", art[2048] = "";
+    char library[16000] = "", art[4096] = "";
     if(f->library) snprintf(library, sizeof library, ",\"library\":%s", f->library);
     if(f->art) snprintf(art, sizeof art, "\"art\":%s,", f->art);
     return snprintf(json, sizeof json,
@@ -426,6 +426,60 @@ static void queue_cases(void) {
     cat_init(&c); parse_raw(&c, CAT_INFO, INFO_CAP("{\"queue\":1}"));
     CHECK(cat_begin_queue(&c, path, CAT_QUEUE_NEXT, "fedcba9876543210fedcba9876543210", 4, 1000) < 0 && !cat_busy(&c), "another instance: nothing sent");
 }
+static void v8_cases(void) {
+    cat_client c;cat_init(&c);
+    const char *info=INFO_CAP("{\"art\":1,\"queue\":1,\"page\":20,\"position\":1,\"save\":1,\"shuffle\":1,\"repeat\":1}");
+    CHECK(parse_raw(&c,CAT_INFO,info)==0&&c.page_size==CAT_PAGE_MAX&&c.position_capable&&c.save_capable&&c.shuffle_capable&&c.repeat_capable&&!c.seek_capable,"v8 capabilities");
+    const char *badinfo[]={INFO_CAP("{\"page\":0}"),INFO_CAP("{\"page\":21}"),INFO_CAP("{\"position\":2}"),INFO_CAP("{\"save\":false}"),INFO_CAP("{\"repeat\":\"track\"}"),INFO_CAP("{\"page\":20,\"page\":20}")};
+    for(unsigned i=0;i<sizeof badinfo/sizeof badinfo[0];i++) {cat_client d=c;CHECK(parse_raw(&d,CAT_INFO,badinfo[i])<0,"bad v8 capability %u",i);}
+    static char tracks[16000];size_t used=0;tracks[used++]='[';
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) {
+        used+=(size_t)snprintf(tracks+used,sizeof tracks-used,"%s{\"uri\":\"spotify:track:%022u\",\"title\":\"%s\",\"artist\":\"Artist\"}",i?",":"",i+1,i==19?"Last \xf0\x9f\x99\x82":"Track");
+    }
+    tracks[used++]=']';tracks[used]=0;
+    const char *play="{\"phase\":\"playing\",\"generation\":7,\"pcm_samples\":88200,\"pcm_nonzero\":88000,\"sink_running\":true,\"failed\":false,\"control_pending\":false,\"load_pending\":false,\"join_complete\":false,\"position_ms\":672,\"duration_ms\":201000}";
+    fixture page={.phase="ready",.tracks=tracks,.paging=true,.has_more=true,.offset=20,.generation=30,.playback=play};
+    CHECK(parse(&c,CAT_STATUS,&page)==0&&c.state.count==20&&c.state.playback.has_position&&c.state.playback.position_ms==672&&c.state.playback.has_duration,"twenty rows with audible position");
+    CHECK(!strcmp(c.state.tracks[19].title,"Last \xf0\x9f\x99\x82"),"last UTF8 row retained");
+    char manifest[4096];size_t ma=(size_t)snprintf(manifest,sizeof manifest,"{\"epoch\":1,\"rows\":[");
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) ma+=(size_t)snprintf(manifest+ma,sizeof manifest-ma,"%s{\"index\":%u,\"image_id\":\"" IMG_A "\",\"small\":true,\"default\":true}",i?",":"",i);
+    snprintf(manifest+ma,sizeof manifest-ma,"],\"context\":null,\"now\":null}");page.art=manifest;
+    CHECK(parse(&c,CAT_STATUS,&page)==0&&c.state.art.row[19],"twenty artwork rows fit tokenizer and page");
+    static char entries[14000],library[15000];size_t en=0;entries[en++]='[';
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) en+=(size_t)snprintf(entries+en,sizeof entries-en,"%s{\"title\":\"Album %u\",\"artist\":\"Artist\",\"kind\":\"album\"}",i?",":"",i);
+    entries[en++]=']';entries[en]=0;
+    snprintf(library,sizeof library,"{\"view\":\"albums\",\"title\":\"Albums\",\"entries\":%s,\"can_previous\":false,\"can_back\":false,\"scanning\":false}",entries);
+    fixture root=page;root.library=library;root.tracks="[]";root.paging=false;
+    CHECK(parse(&c,CAT_STATUS,&root)==0&&c.state.library.entry_count==20&&c.state.art.row[19],"twenty library roots and art rows");
+    char title[257],artist[193];memset(title,'\\',256);title[256]=0;memset(artist,'\\',192);artist[192]=0;
+    used=0;tracks[used++]='[';
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) used+=(size_t)snprintf(tracks+used,sizeof tracks-used,"%s{\"uri\":\"spotify:track:%022u\",\"title\":\"%s\",\"artist\":\"%s\"}",i?",":"",i+1,title,artist);
+    tracks[used++]=']';tracks[used]=0;
+    CHECK(parse(&c,CAT_STATUS,&page)==0&&strlen(c.state.tracks[19].title)==128&&strlen(c.state.tracks[19].artist)==96,"worst escaped full window fits response and tokenizer");
+    fixture short_page=page;short_page.tracks=TRACKS5;CHECK(parse(&c,CAT_STATUS,&short_page)<0,"has_more requires full advertised page");
+    fixture badplay=page;badplay.playback=PLAYBACK;CHECK(parse(&c,CAT_STATUS,&badplay)<0,"advertised position cannot disappear");
+    const char *variants[]={"\"position_ms\":201001,\"duration_ms\":201000","\"position_ms\":-1,\"duration_ms\":null","\"position_ms\":0,\"duration_ms\":0","\"position_ms\":0,\"duration_ms\":86400001","\"position_ms\":0,\"duration_ms\":false","\"position_ms\":0,\"duration_ms\":null,\"position_ms\":1"};
+    for(unsigned i=0;i<sizeof variants/sizeof variants[0];i++) {
+        char replacement[512];snprintf(replacement,sizeof replacement,"{\"phase\":\"playing\",\"generation\":7,\"pcm_samples\":88200,\"pcm_nonzero\":88000,\"sink_running\":true,\"failed\":false,\"control_pending\":false,\"load_pending\":false,\"join_complete\":false,%s}",variants[i]);
+        badplay.playback=replacement;CHECK(parse(&c,CAT_STATUS,&badplay)<0,"bad v8 playback %u",i);
+    }
+    CHECK(parse_raw(&c,CAT_QUEUE_STATUS,QFULL(INST,"playlist","7",QFLAGS ",\"saved\":false,\"shuffle\":true,\"repeat\":\"context\"","null",QCUR))==0
+        &&c.queue.has_saved&&!c.queue.saved&&c.queue.shuffle&&c.queue.repeat==CAT_REPEAT_CONTEXT,"v8 queue settings");
+    CHECK(parse_raw(&c,CAT_QUEUE_STATUS,QFULL(INST,"playlist","7",QFLAGS ",\"saved\":null,\"shuffle\":false,\"repeat\":\"track\"","null",QCUR))==0&&!c.queue.has_saved&&c.queue.repeat==CAT_REPEAT_TRACK,"unknown saved is distinct from false");
+    const char *badqueue[]={QFULL(INST,"playlist","7",QFLAGS ",\"saved\":1,\"shuffle\":true,\"repeat\":\"off\"","null",QCUR),QFULL(INST,"playlist","7",QFLAGS ",\"saved\":true,\"shuffle\":true,\"repeat\":\"all\"","null",QCUR),QFULL(INST,"playlist","7",QFLAGS ",\"saved\":true","null",QCUR)};
+    for(unsigned i=0;i<sizeof badqueue/sizeof badqueue[0];i++) CHECK(parse_raw(&c,CAT_QUEUE_STATUS,badqueue[i])<0,"bad v8 queue %u",i);
+    close(listener);unlink(path);rmdir(dir);serve();struct stat st;stat(path,&st);
+    cat_init(&c);parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    CHECK(cat_begin_save(&c,path,INST,7,true,1000)==0&&strstr(c.request,"\"v\":8")&&strstr(c.request,"\"saved\":true"),"save v8 request");cat_cancel(&c);
+    CHECK(cat_begin_save(&c,path,INST,7,false,1000)==0&&strstr(c.request,"\"saved\":false"),"unsave v8 request");cat_cancel(&c);
+    CHECK(cat_begin_shuffle(&c,path,INST,7,true,1000)==0&&strstr(c.request,"\"on\":true"),"shuffle request");cat_cancel(&c);
+    CHECK(cat_begin_repeat(&c,path,INST,7,CAT_REPEAT_TRACK,1000)==0&&strstr(c.request,"\"mode\":\"track\""),"repeat request");cat_cancel(&c);
+    CHECK(cat_begin_repeat(&c,path,INST,7,(cat_repeat)9,1000)<0,"invalid repeat request");
+    cat_init(&c);parse_raw(&c,CAT_INFO,INFO_LEGACY);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    CHECK(cat_begin_save(&c,path,INST,7,true,1000)<0&&!cat_busy(&c),"save needs advertised capability");
+    close(listener);unlink(path);rmdir(dir);listener=-1;
+}
+
 int main(void) {
     parser_cases();
     request_cases();
@@ -434,6 +488,7 @@ int main(void) {
     art_request_cases();
     art_reply_cases();
     queue_cases();
+    v8_cases();
     printf("catalog library+art+queue checks %d, failures %d. %s\n", checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

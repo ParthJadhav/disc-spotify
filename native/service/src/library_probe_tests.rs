@@ -283,13 +283,13 @@ fn playlist_keeps_repeated_occurrences_and_skips_episode() {
     );
 }
 #[test]
-fn hydration_does_not_scan_past_the_five_occurrence_window() {
-    let mut tracks = vec![uri("track", 1); 5];
+fn hydration_does_not_scan_past_the_advertised_occurrence_window() {
+    let mut tracks = vec![uri("track", 1); ROWS];
     tracks.push(uri("track", 2));
     let mut stats = BranchReport::default();
     assert_eq!(unique_window(&tracks, &mut stats), vec![uri("track", 1)]);
-    assert_eq!(stats.track_occurrences, 6);
-    assert_eq!(stats.duplicate_occurrences, 4);
+    assert_eq!(stats.track_occurrences, ROWS+1);
+    assert_eq!(stats.duplicate_occurrences, ROWS-1);
 }
 #[test]
 fn saved_albums_are_live_album_entries_not_liked_track_albums() {

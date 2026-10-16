@@ -124,6 +124,11 @@ pub struct Pager {
 impl Pager {
     pub fn queue_snapshot(&self)->Self {let mut copy=self.clone();copy.history.clear();copy}
     pub fn queue_has_more(&self)->bool {self.has_more}
+    pub async fn queue_restart(&self,session:&Session,cancel:&mut Cancellation)->Result<Window> {
+        if self.root!=Root::Collection{return Err(fail(PHASE,9));}
+        native(session,self.root.clone(),self.binding.instance.clone(),
+            self.binding.generation.checked_add(1).ok_or_else(||fail(PHASE,8))?,None,None,0,cancel).await
+    }
     pub async fn queue_next(&self,session:&Session,cancel:&mut Cancellation)->Result<Window> {
         if self.root!=Root::Collection{return Err(fail(PHASE,9));}
         let generation=self.binding.generation.checked_add(1).ok_or_else(||fail(PHASE,8))?;
@@ -545,50 +550,48 @@ pub async fn fixture_checks()->Result<u32> {
     for _ in 0..12{cursor.take(&mut Source::Generated(&mut source),&binding,&mut native_next_link_body_validated,&mut cancel).await?;}
     check(source.requests==before+2)?;
     let first=generated(&mut source,root.clone(),instance.clone(),generation,None,None,0,&mut cancel).await?;
-    check(first.rows.len()==5&&first.has_more&&first.offset==0)?;let mut pager=first.pager;
-    for offset in (5..=300).step_by(5) {
+    check(first.rows.len()==ROWS&&first.has_more&&first.offset==0)?;let mut pager=first.pager;
+    for offset in (20..=300).step_by(20) {
         let previous=generation;generation+=1;
         let result=generated(&mut source,root.clone(),instance.clone(),generation,Some(&pager),Some(previous),offset,&mut cancel).await?;
-        check(result.rows.len()==5&&result.has_more&&result.offset==offset&&result.pager.retained_checkpoints()<=HISTORY)?;pager=result.pager;
+        check(result.rows.len()==ROWS&&result.has_more&&result.offset==offset&&result.pager.retained_checkpoints()<=HISTORY)?;pager=result.pager;
     }
     // Descend beyond the eight-checkpoint ring. The root must be fetched again.
     let before=source.root_requests;
-    for offset in (255..300).step_by(5).rev() {
+    for offset in (100..300).step_by(20).rev() {
         let previous=generation;generation+=1;
         let result=generated(&mut source,root.clone(),instance.clone(),generation,Some(&pager),Some(previous),offset,&mut cancel).await?;
         check(result.rows[0].uri==format!("spotify:track:{}",SpotifyId{id:u128::from(offset+1)}.to_base62().map_err(|_|fail(PHASE,3))?))?;
         pager=result.pager;
     }
     check(source.root_requests>before)?;
-    check(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation-1),250,&mut cancel).await.is_err())?;
-    check(generated(&mut source,root.clone(),"b".repeat(32),generation+1,Some(&pager),Some(generation),250,&mut cancel).await.is_err())?;
-    for offset in (260..=355).step_by(5){
+    check(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation-1),80,&mut cancel).await.is_err())?;
+    check(generated(&mut source,root.clone(),"b".repeat(32),generation+1,Some(&pager),Some(generation),80,&mut cancel).await.is_err())?;
+    for offset in (120..=340).step_by(20){
         let previous=generation;generation+=1;
         let result=generated(&mut source,root.clone(),instance.clone(),generation,Some(&pager),Some(previous),offset,&mut cancel).await?;
-        check(result.rows.len()==5&&result.has_more==(offset<355))?;pager=result.pager;
+        check(result.rows.len()==ROWS&&result.has_more==(offset<340))?;pager=result.pager;
     }
     check(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation),360,&mut cancel).await.is_err())?;
-    for offset in (320..355).step_by(5).rev(){
+    for offset in (160..340).step_by(20).rev(){
         let previous=generation;generation+=1;
         pager=generated(&mut source,root.clone(),instance.clone(),generation,Some(&pager),Some(previous),offset,&mut cancel).await?.pager;
     }
     source.delay=Duration::from_secs(1);
     let mut replay_cancel:Cancellation=Box::pin(async {tokio::time::sleep(Duration::from_millis(10)).await;Ok(())});
-    check(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation),315,&mut replay_cancel).await.is_err())?;
-    check(pager.offset==320&&pager.binding.generation==generation&&pager.retained_checkpoints()<=HISTORY)?;
+    check(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation),140,&mut replay_cancel).await.is_err())?;
+    check(pager.offset==160&&pager.binding.generation==generation&&pager.retained_checkpoints()<=HISTORY)?;
     source.delay=Duration::ZERO;
-    source.total=315;
-    let shrunk=generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation),315,&mut cancel).await;
+    source.total=140;
+    let shrunk=generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation),140,&mut cancel).await;
     check(shrunk.as_ref().is_err_and(|error|error.phase=="catalog_page_replay_changed"&&error.kind==9))?;
-    check(pager.offset==320&&pager.binding.generation==generation)?;
+    check(pager.offset==160&&pager.binding.generation==generation)?;
     source.total=360;
     let mut empty=Generated{empty:true,..Default::default()};
     let result=generated(&mut empty,root.clone(),instance.clone(),1,None,None,0,&mut cancel).await?;
     check(result.rows.is_empty()&&!result.has_more)?;
     let mut cycling=Generated{cycle:true,..Default::default()};
-    let a=generated(&mut cycling,root.clone(),instance.clone(),1,None,None,0,&mut cancel).await?;
-    let b=generated(&mut cycling,root.clone(),instance.clone(),2,Some(&a.pager),Some(1),5,&mut cancel).await?;
-    check(generated(&mut cycling,root.clone(),instance.clone(),3,Some(&b.pager),Some(2),10,&mut cancel).await.is_err())?;
+    check(generated(&mut cycling,root.clone(),instance.clone(),1,None,None,0,&mut cancel).await.is_err())?;
     let mut stalled=Generated{delay:Duration::from_secs(1),..Default::default()};
     let mut canceled:Cancellation=Box::pin(async {tokio::time::sleep(Duration::from_millis(10)).await;Ok(())});
     check(generated(&mut stalled,root,instance,1,None,None,0,&mut canceled).await.is_err())?;
@@ -887,6 +890,76 @@ mod offline_native_http_tests {
         assert_eq!(accounting.requests, expected);
         result
     }
+    fn collection_headers(request:&Request<Bytes>,path:&str)->bool {
+        origin_matches(request,AP) && request.method()=="POST" && request.uri().path()==path
+            && request.headers().get("authorization").and_then(|v|v.to_str().ok())==Some("Bearer disc-synthetic-access-token")
+            && request.headers().get("client-token").and_then(|v|v.to_str().ok())==Some(CLIENT_TOKEN)
+            && ["accept","content-type"].into_iter().all(|key|request.headers().get(key).and_then(|v|v.to_str().ok())==Some("application/vnd.collection-v2.spotify.proto"))
+    }
+    fn check_collection_write(request:&Request<Bytes>)->bool {
+        use librespot_protocol::collection2v2::WriteRequest;
+        if !collection_headers(request,"/collection/v2/write"){return false;}
+        let Ok(value)=WriteRequest::parse_from_bytes(request.body()) else{return false;};
+        value.username==USER && value.set=="collection" && value.items.len()==1 && value.items[0].uri==uri(1)
+            && (value.items[0].is_removed && value.items[0].added_at==0 || !value.items[0].is_removed && value.items[0].added_at>0)
+    }
+    fn check_collection_contains(request:&Request<Bytes>)->bool {
+        use librespot_protocol::collection2v2::ContainsRequest;
+        if !collection_headers(request,"/collection/v2/contains"){return false;}
+        let Ok(value)=ContainsRequest::parse_from_bytes(request.body()) else{return false;};
+        value.username==USER && value.set=="collection" && value.items.len()==1 && value.items[0].uri==uri(1)
+    }
+    async fn collection_case(saved:bool,status:StatusCode,confirmed:bool) {
+        use librespot_protocol::collection2v2::ContainsResponse;
+        let mut steps=bootstrap();steps.push(step(AP,check_collection_write,Reply::response(status,vec![])));
+        let expected=if status==StatusCode::OK {
+            steps.push(step(AP,check_collection_contains,Reply::ok(Bytes::from(ContainsResponse{found:vec![confirmed],..Default::default()}.write_to_bytes().unwrap()))));5
+        }else{4};
+        let (session,mut control)=session(steps);let mut cancel:Cancellation=Box::pin(std::future::pending());
+        let mut accounting=EventAccounting::new(expected,None);
+        let result={let track=uri(1);let mut operation=Box::pin(super::super::collection::save(&session,&track,saved,&mut cancel));
+            drive(operation.as_mut(),&mut control,&mut accounting).await};
+        drain(&mut control,&mut accounting);let finished=control.finish().await;session.shutdown();assert!(finished.is_ok());
+        if status==StatusCode::FORBIDDEN {assert!(matches!(result,Err(e) if e.phase=="collection_forbidden"));}
+        else if saved!=confirmed {assert!(matches!(result,Err(e) if e.phase=="collection_unconfirmed"));}
+        else {assert!(result.is_ok());}
+        assert_eq!(accounting.requests,expected);
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn v8_collection_login5_write_and_confirm_add_remove() {
+        collection_case(true,StatusCode::OK,true).await;collection_case(false,StatusCode::OK,false).await;
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn v8_collection_refusal_and_unconfirmed_write_never_succeed() {
+        collection_case(true,StatusCode::FORBIDDEN,false).await;collection_case(true,StatusCode::OK,false).await;
+    }
+    fn check_liked_root(request:&Request<Bytes>)->bool {
+        catalog_headers(request,false) && request.body().is_empty() && request.uri().query().is_none()
+            && request.uri().path()==format!("/context-resolve/v1/spotify:user:{USER}:collection")
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn v8_liked_repeat_context_reloads_native_root_and_preserves_fence() {
+        let mut root:Value=serde_json::from_slice(&root_body(ROWS,false)).unwrap();
+        root["uri"]=format!("spotify:user:{USER}:collection").into();
+        let root=Bytes::from(serde_json::to_vec(&root).unwrap());
+        let mut steps=bootstrap();
+        for _ in 0..2 {
+            steps.push(step(AP,check_liked_root,Reply::ok(root.clone())));
+            steps.push(step(AP,check_metadata,Reply::ok(metadata_body())));
+        }
+        let (session,mut control)=session(steps);let mut cancel:Cancellation=Box::pin(std::future::pending());
+        let mut accounting=EventAccounting::new(7,None);
+        let result={let mut operation=Box::pin(async {
+            let initial=native(&session,Root::Collection,"a".repeat(32),7,None,None,0,&mut cancel).await?;
+            assert_eq!(initial.rows.len(),20);assert!(!initial.has_more);
+            let restarted=initial.pager.queue_restart(&session,&mut cancel).await?;
+            assert_eq!(restarted.rows.len(),20);assert_eq!(restarted.offset,0);assert!(!restarted.has_more);
+            assert_eq!(restarted.pager.binding.generation,8);assert_eq!(initial.pager.binding.generation,7);
+            Ok::<_,Failure>(())
+        });drive(operation.as_mut(),&mut control,&mut accounting).await};
+        drain(&mut control,&mut accounting);let finished=control.finish().await;session.shutdown();
+        assert!(finished.is_ok());assert!(result.is_ok());assert_eq!(accounting.requests,7);
+    }
     fn assert_rows(window: &Window) {
         assert_eq!(window.rows.len(), ROWS); assert_eq!(window.offset, 0);
         for (index, row) in window.rows.iter().enumerate() {
@@ -897,14 +970,14 @@ mod offline_native_http_tests {
     }
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn native_continuation_fills_rows() {
-        let window = match complete(root_body(2, true), Some(Reply::ok(continuation_body(3, 5))), true, 6).await {
+        let window = match complete(root_body(2, true), Some(Reply::ok(continuation_body(3, ROWS))), true, 6).await {
             Ok(window) => window, Err(_) => panic!("Native fill failed"),
         };
         assert_rows(&window); assert!(!window.has_more); assert!(window.native_next_link_body_validated);
     }
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn native_continuation_lookahead_only() {
-        let window = match complete(root_body(5, true), Some(Reply::ok(continuation_body(6, 6))), true, 6).await {
+        let window = match complete(root_body(ROWS, true), Some(Reply::ok(continuation_body(ROWS+1, ROWS+1))), true, 6).await {
             Ok(window) => window, Err(_) => panic!("Native lookahead failed"),
         };
         assert_rows(&window); assert!(window.has_more); assert!(window.native_next_link_body_validated);
@@ -912,39 +985,39 @@ mod offline_native_http_tests {
     }
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn native_root_only_witness_false() {
-        let window = match complete(root_body(5, false), None, true, 5).await {
+        let window = match complete(root_body(ROWS, false), None, true, 5).await {
             Ok(window) => window, Err(_) => panic!("Native root-only failed"),
         };
         assert_rows(&window); assert!(!window.has_more); assert!(!window.native_next_link_body_validated);
     }
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn native_continuation_non200_fails() {
-        let result = complete(root_body(5, true), Some(Reply::response(StatusCode::SERVICE_UNAVAILABLE, Vec::new())), false, 5).await;
+        let result = complete(root_body(ROWS, true), Some(Reply::response(StatusCode::SERVICE_UNAVAILABLE, Vec::new())), false, 5).await;
         assert!(matches!(result, Err(error) if error.phase == PHASE && error.kind == 7));
     }
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn native_continuation_65537_chunk_fails_limited() {
-        let result = complete(root_body(5, true), Some(Reply::response(StatusCode::OK, vec![Bytes::from(vec![b' '; 65537])])), false, 5).await;
+        let result = complete(root_body(ROWS, true), Some(Reply::response(StatusCode::OK, vec![Bytes::from(vec![b' '; 65537])])), false, 5).await;
         assert!(matches!(result, Err(error) if error.phase == PHASE && error.kind == 8));
     }
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn native_continuation_malformed_fails() {
-        let result = complete(root_body(5, true), Some(Reply::ok(Bytes::from_static(b"{"))), false, 5).await;
+        let result = complete(root_body(ROWS, true), Some(Reply::ok(Bytes::from_static(b"{"))), false, 5).await;
         assert!(matches!(result, Err(error) if error.phase == PHASE && error.kind == 3));
     }
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn native_continuation_gid_identity_fails() {
         let body = json!({"tracks":[{"uri":uri(6),"gid":openssl::base64::encode_block(&SpotifyId{id:7}.to_raw())}]});
-        let result = complete(root_body(5, true), Some(Reply::ok(Bytes::from(serde_json::to_vec(&body).unwrap()))), false, 5).await;
+        let result = complete(root_body(ROWS, true), Some(Reply::ok(Bytes::from(serde_json::to_vec(&body).unwrap()))), false, 5).await;
         assert!(matches!(result, Err(error) if error.phase == "catalog_page_identity" && error.kind == 9));
     }
     async fn cancel_held(metadata: bool, point: HoldPoint) {
-        let mut steps = bootstrap(); steps.push(step(AP, check_root, Reply::ok(root_body(5, true))));
+        let mut steps = bootstrap(); steps.push(step(AP, check_root, Reply::ok(root_body(ROWS, true))));
         let held_step = if metadata {
-            steps.push(step(AP, check_continuation, Reply::ok(continuation_body(6, 6))));
+            steps.push(step(AP, check_continuation, Reply::ok(continuation_body(ROWS+1, ROWS+1))));
             steps.push(step(AP, check_metadata, Reply::ok(metadata_body()).expect_cancel(point))); 5
         } else {
-            steps.push(step(AP, check_continuation, Reply::ok(continuation_body(6, 6)).expect_cancel(point))); 4
+            steps.push(step(AP, check_continuation, Reply::ok(continuation_body(ROWS+1, ROWS+1)).expect_cancel(point))); 4
         };
         let expected = held_step + 1;
         let (session, mut control) = session(steps);
@@ -1030,5 +1103,29 @@ mod geometry_tests {
         let empty=RootGeometry::capture(&parsed(json!({"uri":"spotify:search:a","pages":[]})));
         assert_eq!(empty.root_page_count,0);assert!(!empty.unresolved_page_hydration && !empty.last_page_next_link);
         assert!(root_pages(br#"{"uri":"spotify:search:wrong","pages":[]}"#,"spotify:search:a").is_err());
+    }
+}
+
+#[cfg(test)]
+mod v8_window_tests {
+    use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn v8_search_and_liked_continue_to_terminal_with_fencing_and_bounded_history() {
+        crate::host_only(true).ok().expect("offline host");
+        for root in [Root::Search("v8".into()),Root::Collection] {
+            let mut source=Generated{total:61,..Default::default()};let mut cancel:Cancellation=Box::pin(std::future::pending());
+            let instance="a".repeat(32);let mut generation=1;
+            let mut result=generated(&mut source,root.clone(),instance.clone(),generation,None,None,0,&mut cancel).await.ok().unwrap();
+            for offset in [0,20,40,60] {
+                if offset>0 {generation+=1;result=generated(&mut source,root.clone(),instance.clone(),generation,Some(&result.pager),Some(generation-1),offset,&mut cancel).await.ok().unwrap();}
+                assert_eq!(result.offset,offset);assert_eq!(result.rows.len(),if offset==60{1}else{20});assert_eq!(result.has_more,offset<60);
+                assert!(result.pager.retained_checkpoints()<=HISTORY);
+            }
+            assert!(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&result.pager),Some(generation),80,&mut cancel).await.is_err());
+            assert!(generated(&mut source,root.clone(),"b".repeat(32),generation+1,Some(&result.pager),Some(generation),40,&mut cancel).await.is_err());
+            assert!(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&result.pager),Some(generation-1),40,&mut cancel).await.is_err());
+            result=generated(&mut source,root,instance,generation+1,Some(&result.pager),Some(generation),40,&mut cancel).await.ok().unwrap();
+            assert_eq!(result.rows.len(),20);assert_eq!(result.offset,40);
+        }
     }
 }

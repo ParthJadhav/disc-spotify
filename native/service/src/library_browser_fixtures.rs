@@ -52,7 +52,7 @@ fn library_commands_require_instance_generation_and_only_open_accepts_index() {
     }
     assert!(request("library_open", Some(4)).validate().is_ok());
     assert!(request("library_open", None).validate().is_err());
-    assert!(request("library_open", Some(5)).validate().is_err());
+    assert!(request("library_open", Some(catalog::ROWS as u8)).validate().is_err());
 }
 #[test]
 fn library_root_admission_bumps_catalog_once_without_touching_playback() {

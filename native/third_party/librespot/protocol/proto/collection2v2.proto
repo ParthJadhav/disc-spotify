@@ -54,3 +54,13 @@ message InitializedRequest {
 message InitializedResponse {
     bool initialized = 1;
 }
+
+// Collection service contains schema, also used by go-librespot spclient/library_write.go.
+message ContainsRequest {
+    string username = 1;
+    string set = 2;
+    repeated CollectionItem items = 3;
+}
+message ContainsResponse {
+    repeated bool found = 1;
+}

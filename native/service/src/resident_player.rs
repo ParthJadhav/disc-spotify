@@ -19,6 +19,8 @@ pub struct PlaybackView {
     pub phase: &'static str,
     pub generation: u64,
     pub pcm_samples: u64,
+    pub position_ms: u64,
+    pub duration_ms: Option<u32>,
     pub pcm_nonzero: u64,
     pub sink_running: bool,
     pub failed: bool,
@@ -32,6 +34,8 @@ impl Default for PlaybackView {
             phase: "idle",
             generation: 0,
             pcm_samples: 0,
+            position_ms: 0,
+            duration_ms: None,
             pcm_nonzero: 0,
             sink_running: false,
             failed: false,
@@ -40,6 +44,13 @@ impl Default for PlaybackView {
             join_complete: false,
         }
     }
+}
+// 352-frame helper packetizer carry (<8ms) + configured 7056x2 PCM ring (320ms).
+// This is a nominal downstream compensation, not a receiver/DAC clock measurement.
+const DOWNSTREAM_FRAMES:u64=352+7056*2;
+fn audible_position(samples:u64,duration:Option<u32>)->u64 {
+    let ms=(samples/2).saturating_sub(DOWNSTREAM_FRAMES).saturating_mul(1000)/44_100;
+    duration.map_or(ms,|duration|ms.min(duration as u64))
 }
 /// Separate read-only evidence. Decoder exhaustion does not certify container integrity.
 #[derive(Clone,Copy,Serialize)]
@@ -82,6 +93,7 @@ struct Model {
     completion:CompletionView,
     structural_evidence:Option<DecoderStructuralEvidence>,
     pause_settled_by_terminal:bool,
+    duration_ms:Option<u32>,
     failed: bool,
     callbacks: u64,
 }
@@ -131,6 +143,7 @@ impl PlaybackHandle {
                 completion:CompletionView::default(),
                 structural_evidence:None,
                 pause_settled_by_terminal:false,
+                duration_ms:None,
                 failed: false,
                 callbacks: 0,
             })),
@@ -179,6 +192,8 @@ impl PlaybackHandle {
             },
             generation: observed.generation,
             pcm_samples: output.0,
+            position_ms:audible_position(output.0,model.duration_ms),
+            duration_ms:model.duration_ms,
             pcm_nonzero: output.1,
             sink_running: output.2,
             failed: model.failed || observed.phase == Phase::Failed,
@@ -354,16 +369,13 @@ impl PlaybackHandle {
                         == Some(audio_item.uri.as_str())
                     && audio_item.availability.is_ok()
                     && playback::select_file(audio_item) == model.file;
-                model
-                    .controller
-                    .observe(
-                        sequence,
-                        NativeEvent::TrackChanged {
-                            track: &audio_item.uri,
-                            metadata_valid: valid,
-                        },
-                    )
-                    .map(|_| ())
+                let applied=model.controller.observe(sequence,NativeEvent::TrackChanged {
+                    track:&audio_item.uri,metadata_valid:valid,
+                });
+                if matches!(applied,Ok(Observation::Applied)) && valid {
+                    model.duration_ms=(1..=86_400_000).contains(&audio_item.duration_ms).then_some(audio_item.duration_ms);
+                }
+                applied.map(|_|())
             }
             PlayerEvent::Playing {
                 play_request_id,
@@ -522,7 +534,7 @@ impl ResidentPlayer {
         let output=self.handle.output.snapshot().map_err(|_|failure())?;
         let generation=model.controller.request_load(uri).map_err(|_|failure())?;
         self.handle.output.begin_epoch(generation).map_err(|_|failure())?;
-        model.file=Some(file);model.baseline_samples=0;model.baseline_starts=output.4;model.baseline_stops=output.5;
+        model.file=Some(file);model.duration_ms=None;model.baseline_samples=0;model.baseline_starts=output.4;model.baseline_stops=output.5;
         model.baseline_helper_stops=self.handle.output.recovery_status().map_err(|_|failure())?.2;
         model.completion=CompletionView {generation,..CompletionView::default()};
         model.structural_evidence=None;
@@ -556,7 +568,7 @@ impl ResidentPlayer {
         let output=self.handle.output.snapshot().map_err(|_|failure())?;
         let generation=model.controller.request_load(uri).map_err(|_|failure())?;
         if self.handle.output.begin_epoch(generation).is_err() {model.failed=true;return Err(failure());}
-        model.file=Some(file);model.baseline_samples=0;model.baseline_starts=output.4;model.baseline_stops=output.5;
+        model.file=Some(file);model.duration_ms=None;model.baseline_samples=0;model.baseline_starts=output.4;model.baseline_stops=output.5;
         model.baseline_helper_stops=self.handle.output.recovery_status().map_err(|_|failure())?.2;
         model.completion=CompletionView {generation,..CompletionView::default()};
         model.structural_evidence=None;model.pause_settled_by_terminal=false;
@@ -617,6 +629,7 @@ impl ResidentPlayer {
             return Err(failure());
         }
         model.file = file;
+        model.duration_ms=None;
         model.baseline_samples = 0;
         model.baseline_starts = output.4;
         model.baseline_stops = output.5;
@@ -1023,3 +1036,27 @@ pub async fn ended_stop_fixture_checks() -> Result<(u32, u32)> {
 #[cfg(test)]
 #[path="audio_player_containment_tests.rs"]
 mod audio_containment;
+
+#[cfg(test)]
+mod v8_position_tests {
+    use super::*;
+    #[test]
+    fn v8_position_compensates_downstream_and_clamps_to_duration() {
+        assert_eq!(audible_position(0,None),0);
+        assert_eq!(audible_position(DOWNSTREAM_FRAMES*2,None),0);
+        assert_eq!(audible_position((DOWNSTREAM_FRAMES+44100)*2,None),1000);
+        assert_eq!(audible_position((DOWNSTREAM_FRAMES+44100)*2,Some(500)),500);
+    }
+    #[test]
+    fn v8_position_freezes_without_pcm_and_resets_with_generation() {
+        use librespot_playback::{audio_backend::Sink,convert::Converter,decoder::AudioPacket};
+        let state=PcmState::new();state.begin_epoch(1).unwrap();
+        let mut sink=crate::native_player::PacedSink::new(state.clone());sink.start().unwrap();
+        for _ in 0..5 {sink.write(AudioPacket::Samples(vec![0.25;8192]),&mut Converter::new(None)).unwrap();}
+        let before=audible_position(state.snapshot().unwrap().0,None);assert!(before>0);
+        state.interrupt().unwrap();sink.stop().unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        assert_eq!(audible_position(state.snapshot().unwrap().0,None),before);
+        state.begin_epoch(2).unwrap();assert_eq!(audible_position(state.snapshot().unwrap().0,None),0);
+    }
+}

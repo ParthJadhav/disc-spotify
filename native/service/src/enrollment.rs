@@ -295,6 +295,9 @@ enum Command {
     Info,
     Completion,
     QueueStatus,
+    Save,
+    Shuffle,
+    Repeat,
     Next,
     Previous,
     TrackDurations,
@@ -339,11 +342,21 @@ struct Request {
     instance_id: Option<String>,
     #[serde(default, deserialize_with = "non_null")]
     authorization_id: Option<u64>,
+    #[serde(default, deserialize_with = "non_null")]
+    saved: Option<bool>,
+    #[serde(default, deserialize_with = "non_null")]
+    on: Option<bool>,
+    #[serde(default, deserialize_with = "non_null")]
+    mode: Option<queue_actor::model::Repeat>,
 }
 impl Request {
     fn validate(&self) -> std::result::Result<(), &'static str> {
-        if self.v != 7 {
+        if !matches!(self.v,7|8) {
             return Err("unsupported_version");
+        }
+        let setting = matches!(self.command, Command::Save|Command::Shuffle|Command::Repeat);
+        if !setting && (self.saved.is_some() || self.on.is_some() || self.mode.is_some()) {
+            return Err("invalid_parameters");
         }
         let no_catalog = self.query.is_none()
             && self.offset.is_none()
@@ -357,6 +370,14 @@ impl Request {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         });
         match self.command {
+            Command::Save | Command::Shuffle | Command::Repeat
+                if instance && self.authorization_id.is_none() && self.query.is_none()
+                    && self.offset.is_none() && self.index.is_none() && self.generation.is_some_and(|g|g>0)
+                    && match self.command {
+                        Command::Save => self.saved.is_some() && self.on.is_none() && self.mode.is_none(),
+                        Command::Shuffle => self.on.is_some() && self.saved.is_none() && self.mode.is_none(),
+                        _ => self.mode.is_some() && self.saved.is_none() && self.on.is_none(),
+                    } => Ok(()),
             Command::Status | Command::Info | Command::Completion | Command::QueueStatus if no_catalog && no_auth => Ok(()),
             Command::LibraryPlaylists | Command::LibraryAlbums | Command::LibraryNext
             | Command::LibraryPrevious | Command::LibraryBack
@@ -364,7 +385,7 @@ impl Request {
                     && self.offset.is_none() && self.index.is_none() && self.generation.is_some() => Ok(()),
             Command::LibraryOpen
                 if instance && self.authorization_id.is_none() && self.query.is_none()
-                    && self.offset.is_none() && self.index.is_some_and(|i|i<5) && self.generation.is_some() => Ok(()),
+                    && self.offset.is_none() && self.index.is_some_and(|i|(i as usize)<catalog::ROWS) && self.generation.is_some() => Ok(()),
             Command::LibraryProbe
                 if instance && self.authorization_id.is_none() && self.query.is_none()
                     && self.offset.is_none() && self.index.is_none() && self.generation.is_some() => Ok(()),
@@ -389,10 +410,10 @@ impl Request {
             {
                 if no_auth && self.generation.is_none() && self.offset.unwrap_or(0) == 0 {
                     Ok(())
-                } else if instance && self.generation.is_some() && self.offset.is_some_and(|offset|offset%5==0) {
+                } else if instance && self.generation.is_some() && self.offset.is_some_and(|offset|offset%catalog::ROWS as u32==0) {
                     Ok(())
                 } else {
-                    Err("pagination_unqualified")
+                    Err("invalid_page")
                 }
             }
             Command::SavedTracks
@@ -402,17 +423,17 @@ impl Request {
             {
                 if no_auth && self.generation.is_none() && self.offset.unwrap_or(0) == 0 {
                     Ok(())
-                } else if instance && self.generation.is_some() && self.offset.is_some_and(|offset|offset%5==0) {
+                } else if instance && self.generation.is_some() && self.offset.is_some_and(|offset|offset%catalog::ROWS as u32==0) {
                     Ok(())
                 } else {
-                    Err("pagination_unqualified")
+                    Err("invalid_page")
                 }
             }
             Command::Select
                 if no_auth
                     && self.query.is_none()
                     && self.offset.is_none()
-                    && self.index.is_some_and(|i| i < 5)
+                    && self.index.is_some_and(|i| (i as usize) < catalog::ROWS)
                     && self.generation.is_some() =>
             {
                 Ok(())
@@ -468,6 +489,7 @@ enum Job {
     Page(CatalogJob),
     Select(String, u8),
     QueueStep(queue_actor::model::Ticket),
+    Save { generation:u64, uri:String, saved:bool },
     Pause,
     Resume,
     Stop,
@@ -627,7 +649,7 @@ fn track_durations_reply(request: &Request, state: &State) -> Value {
                 Some(view) => matches!(view.view, "playlist" | "album")
                     && view.entries.is_empty() && !view.scanning,
                 None => state.paging_qualified,
-            } || state.tracks.is_empty() || state.tracks.len() > 5 {
+            } || state.tracks.is_empty() || state.tracks.len() > catalog::ROWS {
             return Err("track_durations_unavailable");
         }
         let rows: Vec<Value> = state.tracks.iter().enumerate().map(|(index, row)|
@@ -680,10 +702,14 @@ fn dispatch(
     if request.command == Command::Info {
         let info=if valid.is_ok() {
             let mut info=json!({"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair","backend":"native","instance_id":state.instance});
-            if state.artwork.enabled {info["capabilities"]=json!({"art":1});}
+            info["capabilities"]=json!({"page":catalog::ROWS,"position":1});
+            if state.queue.save_qualified {info["capabilities"]["save"]=1.into();}
+            if state.artwork.enabled {info["capabilities"]["art"]=1.into();}
             if state.queue.enabled {
                 if info.get("capabilities").is_none(){info["capabilities"]=json!({});}
                 info["capabilities"]["queue"]=1.into();
+                info["capabilities"]["shuffle"]=1.into();
+                info["capabilities"]["repeat"]=1.into();
             }
             info
         } else {Value::Null};
@@ -760,6 +786,9 @@ fn dispatch(
             && request.command != Command::Status
         {
             return Err("operation_limit");
+        }
+        if matches!(request.command,Command::Save|Command::Shuffle|Command::Repeat) {
+            return queue_actor::setting(&request,&mut state,jobs);
         }
         if matches!(request.command,Command::Next|Command::Previous) {
             return queue_actor::admit(&request,&mut state,jobs);
@@ -896,7 +925,7 @@ fn dispatch(
                             || state.paging_root.as_ref()!=Some(&root) || state.error.is_some() {
                             return Err("stale_catalog");
                         }
-                        if !(state.offset.checked_add(5)==Some(offset) || state.offset.checked_sub(5)==Some(offset)) {
+                        if !(state.offset.checked_add(catalog::ROWS as u32)==Some(offset) || state.offset.checked_sub(catalog::ROWS as u32)==Some(offset)) {
                             return Err("invalid_page");
                         }
                         if offset>state.offset && !state.has_more{return Err("catalog_terminal");}
@@ -939,7 +968,7 @@ fn dispatch(
                         || !matches!(state.playback.phase, "idle" | "stopped") { return Err("playback_busy"); }
                     Job::LibraryProbe { instance: state.instance.clone(), generation: state.generation }
                 }
-                Command::Search | Command::SavedTracks => return Err("pagination_unqualified"),
+                Command::Search | Command::SavedTracks => return Err("invalid_page"),
                 Command::Select => {
                     if !state.playback_enabled {
                         return Err("playback_unqualified");
@@ -1071,6 +1100,10 @@ async fn handle(
                 Err("invalid_request"),
             )),
         }};
+        // v8 is additive; keep v7 callers and all original fencing rules accepted.
+        if serde_json::from_slice::<Value>(&bytes).ok().and_then(|v|v.get("v").and_then(Value::as_u64))==Some(8) {
+            response["v"]=8.into();
+        }
         let encoded = serde_json::to_vec(&response);
         // Value owns a temporary private code copy; erase it even on serialization/write failure.
         if let Some(Value::String(code)) = response.pointer_mut("/pairing/user_code") {
@@ -1079,7 +1112,7 @@ async fn handle(
         let Ok(mut encoded) = encoded.map(Zeroizing::new) else {
             return;
         };
-        if encoded.len() > 8191 {
+        if encoded.len() > catalog::RESPONSE_MAX {
             return;
         }
         encoded.push(b'\n');
@@ -1998,6 +2031,15 @@ async fn worker_cycle(
         let mut pending_library = None;
         if matches!(job,Job::Search(_) | Job::Collection | Job::Page(_)) {drop(library_browser.take());}
         let operation: Result<Operation<Option<Vec<Row>>>> = match &job {
+            Job::Save { generation,uri,saved } => {
+                let result=if let Some(Owner {auth:Authenticated {session:Some(session),..},..})=&owner {
+                    during(catalog::collection::save(&session.0,uri,*saved,&mut cancel),false,player.as_ref(),
+                        &state,&counts,&mut playback_controls,&stopping,&control,budget).await
+                } else {Err(Failure::new("collection_unavailable",9))};
+                queue_actor::save_finished(&state,*generation,uri,*saved,&result);
+                // A collection failure never tears down playback, auth or the browser.
+                match result {Ok(Operation::Logout)=>Ok(Operation::Logout),_=>Ok(Operation::Complete(None))}
+            }
             Job::QueueStep(ticket)=>{
                 let result=during(queue_actor::run(*ticket,player.as_ref(),&state,&mut cancel),true,player.as_ref(),
                     &state,&counts,&mut playback_controls,&stopping,&control,budget).await;
@@ -2154,10 +2196,18 @@ async fn worker_cycle(
                 // Re-arm against this positively installed owner before Load.
                 {let before=retained.handle().snapshot()?.generation;
                     queue_actor::rearm_selection_art(&mut state.lock().unwrap_or_else(|e|e.into_inner()),*index,before)?;}
+                let mut membership=None;
                 let result=if fixture || context.as_ref().is_some_and(|c|c.fixture.is_some()) {
                     during(retained.select_fixture_no_preflight(uri,&mut cancel),true,Some(retained),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
                 } else {
-                    during(retained.select(uri,&mut cancel),true,Some(retained),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
+                    during(async {
+                        let session=state.lock().unwrap_or_else(|e|e.into_inner()).active_session.clone();
+                        let queue_enabled=state.lock().unwrap_or_else(|e|e.into_inner()).queue.enabled;
+                        if queue_enabled {
+                            if let Some(session)=session {membership=catalog::collection::contains(&session,uri,&mut cancel).await.ok();}
+                        }
+                        retained.select(uri,&mut cancel).await
+                    },true,Some(retained),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
                 };
                 if let Ok(Operation::Complete(()))=&result {
                     let view=retained.handle().snapshot()?;
@@ -2166,7 +2216,8 @@ async fn worker_cycle(
                     }
                     record_playback(&counts,&view);
                     {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());status.playback=view;
-                        if queue_actor::seed(&mut status,*index,library_browser.as_ref(),pager.as_ref()).is_err(){status.queue.reset();status.queue.error=Some("queue_unavailable");}}
+                        if queue_actor::seed(&mut status,*index,library_browser.as_ref(),pager.as_ref()).is_err(){status.queue.reset();status.queue.error=Some("queue_unavailable");}
+                        else {queue_actor::membership(&mut status,view.generation,membership);}}
                     let mut counts=counts.lock().unwrap_or_else(|e|e.into_inner());
                     counts.selected_index=Some(*index);counts.selections_completed = counts.selections_completed.saturating_add(1);counts.playback_started=true;
                 }
@@ -2685,18 +2736,19 @@ pub(super) fn completion_wire_fixture_checks() -> Result<u32> {
         if command=="info" {
             check(response == json!({"v":7,"ok":true,"accepted":false,"error":null,
                 "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
-                    "backend":"native","instance_id":"0123456789abcdef0123456789abcdef"}}))?;
+                    "backend":"native","instance_id":"0123456789abcdef0123456789abcdef",
+                    "capabilities":{"page":20,"position":1}}}))?;
         } else {
             let fields = ["phase","busy","generation","query","offset","tracks","has_more",
                 "error","load_queued","grant_present","authorization","paging_qualified",
                 "native_next_link_body_validated","playback"];
             let playback_fields = ["phase","generation","pcm_samples","pcm_nonzero","sink_running",
-                "failed","control_pending","join_complete","load_pending"];
+                "failed","control_pending","join_complete","load_pending","position_ms","duration_ms"];
             check(response == json!({"v":7,"ok":true,"accepted":false,"error":null,"state":before})
                 && response["state"].as_object().is_some_and(|v|v.len()==14
                     && fields.iter().all(|key|v.contains_key(*key)))
                 && response["state"]["native_next_link_body_validated"]==false
-                && response["state"]["playback"].as_object().is_some_and(|v|v.len()==9
+                && response["state"]["playback"].as_object().is_some_and(|v|v.len()==11
                     && playback_fields.iter().all(|key|v.contains_key(*key))))?;
         }
     }
@@ -3713,3 +3765,7 @@ mod artwork_fixtures;
 #[cfg(test)]
 #[path="audio_containment_fixtures.rs"]
 mod audio_containment;
+
+#[cfg(test)]
+#[path="v8_fixtures.rs"]
+mod v8_fixtures;

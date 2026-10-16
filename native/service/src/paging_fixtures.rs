@@ -11,7 +11,7 @@ async fn request(value:Value)->Result<Value>{
         socket.write_all(&bytes).await.map_err(|_|fail())?;
         let mut response=Vec::new();
         loop{let mut byte=[0];if socket.read(&mut byte).await.map_err(|_|fail())?!=1{return Err(fail());}
-            if byte[0]==b'\n'{break;}if response.len()>=8191{return Err(fail());}response.push(byte[0]);}
+            if byte[0]==b'\n'{break;}if response.len()>=catalog::RESPONSE_MAX{return Err(fail());}response.push(byte[0]);}
         serde_json::from_slice(&response).map_err(|_|fail())
     };
     tokio::time::timeout(Duration::from_secs(1),exchange).await.map_err(|_|fail())?
@@ -173,7 +173,7 @@ pub(super) async fn checks()->Result<Value>{
             let mut current=state("ready").await?;
             check(current["state"]["paging_qualified"]==true&&current["state"]["offset"]==0&&current["state"]["has_more"]==true,&mut actor_checks)?;
             let original_generation=generation(&current)?;
-            for offset in (5..=60).step_by(5){
+            for offset in (20..=240).step_by(20){
                 let previous=generation(&current)?;
                 let accepted=request(json!({"v":7,"command":"search","query":"a","offset":offset,"instance_id":instance,"generation":previous})).await?;
                 check(accepted["ok"]==true&&accepted["accepted"]==true,&mut actor_checks)?;
@@ -182,33 +182,33 @@ pub(super) async fn checks()->Result<Value>{
                     &&current["state"]["tracks"][0]["uri"]==public_track(offset)?,&mut actor_checks)?;
             }
             // Return beyond retained history, including a fenced Previous to0.
-            for offset in (0..60).step_by(5).rev(){
+            for offset in (0..240).step_by(20).rev(){
                 let accepted=request(json!({"v":7,"command":"search","query":"a","offset":offset,"instance_id":instance,"generation":generation(&current)?})).await?;
                 check(accepted["accepted"]==true,&mut actor_checks)?;
                 current=state("ready").await?;
                 check(current["state"]["offset"]==offset&&current["state"]["tracks"][0]["uri"]==public_track(offset)?,&mut actor_checks)?;
             }
             for bad in [
-                json!({"v":7,"command":"search","query":"a","offset":5}),
-                json!({"v":7,"command":"search","query":"a","offset":5,"instance_id":instance,"generation":original_generation}),
-                json!({"v":7,"command":"search","query":"a","offset":15,"instance_id":instance,"generation":generation(&current)?}),
-                json!({"v":7,"command":"search","query":"b","offset":5,"instance_id":instance,"generation":generation(&current)?}),
-                json!({"v":7,"command":"search","query":"a","offset":5,"instance_id":"b".repeat(32),"generation":generation(&current)?}),
+                json!({"v":7,"command":"search","query":"a","offset":20}),
+                json!({"v":7,"command":"search","query":"a","offset":20,"instance_id":instance,"generation":original_generation}),
+                json!({"v":7,"command":"search","query":"a","offset":60,"instance_id":instance,"generation":generation(&current)?}),
+                json!({"v":7,"command":"search","query":"b","offset":20,"instance_id":instance,"generation":generation(&current)?}),
+                json!({"v":7,"command":"search","query":"a","offset":20,"instance_id":"b".repeat(32),"generation":generation(&current)?}),
             ]{let rejected=request(bad).await?;check(rejected["ok"]==false&&rejected["accepted"]==false,&mut actor_checks)?;}
             check(request(json!({"v":7,"command":"search","query":"no-match","offset":0})).await?["accepted"]==true,&mut actor_checks)?;
             current=state("ready").await?;
             check(current["state"]["tracks"].as_array().is_some_and(Vec::is_empty)
                 &&current["state"]["has_more"]==false&&current["state"]["paging_qualified"]==true,&mut actor_checks)?;
-            check(request(json!({"v":7,"command":"search","query":"no-match","offset":5,"instance_id":instance,"generation":generation(&current)?})).await?["error"]=="catalog_terminal",&mut actor_checks)?;
+            check(request(json!({"v":7,"command":"search","query":"no-match","offset":20,"instance_id":instance,"generation":generation(&current)?})).await?["error"]=="catalog_terminal",&mut actor_checks)?;
             // Library switches discard query cursors; late search navigation
             // cannot reuse the newly published collection generation.
             check(request(json!({"v":7,"command":"saved_tracks","offset":0})).await?["accepted"]==true,&mut actor_checks)?;
             current=state("ready").await?;
             check(current["state"]["query"]==""&&current["state"]["offset"]==0,&mut actor_checks)?;
-            check(request(json!({"v":7,"command":"saved_tracks","offset":5,"instance_id":instance,"generation":generation(&current)?})).await?["accepted"]==true,&mut actor_checks)?;
+            check(request(json!({"v":7,"command":"saved_tracks","offset":20,"instance_id":instance,"generation":generation(&current)?})).await?["accepted"]==true,&mut actor_checks)?;
             current=state("ready").await?;
             let selected=current["state"]["tracks"][2]["uri"].as_str().ok_or_else(fail)?.to_owned();
-            check(selected==public_track(7)?,&mut actor_checks)?;
+            check(selected==public_track(22)?,&mut actor_checks)?;
             let accepted=request(json!({"v":7,"command":"select","generation":generation(&current)?,"index":2})).await?;
             check(accepted["accepted"]==true,&mut actor_checks)?;
             let deadline=Instant::now()+Duration::from_secs(2);

@@ -14,7 +14,7 @@ From the repository root:
 ```sh
 scripts/build-native.sh             # build/native/disc-resident-service + SHA256SUMS
 scripts/build-helper.sh             # build/helper/disc-audio + SHA256SUMS
-scripts/test-native.sh              # full synthetic Linux suite, including all 27 queue tests
+scripts/test-native.sh              # full synthetic Linux suite, including protocol v8 and queue fixtures
 ```
 
 The first step fetches locked dependencies with network access. Compilation and
@@ -60,13 +60,13 @@ Feature flags are enabled only by the exact value `1`:
 HTTP fixtures; shipping builds omit it. Normal service use requires Wi-Fi and a
 Spotify Premium account. Build/test commands require neither an account nor a device.
 
-## IPC v7
+## IPC v8 (v7-compatible requests)
 
 The private Unix catalog socket defaults to `/usr/data/disc-spotify/catalog.sock`.
 Each connection sends one newline-terminated JSON object, e.g.
-`{"v":7,"command":"status"}`, then reads one newline-terminated reply. Requests
-are at most 511 bytes before LF, replies at most 8191, with a 750 ms exchange
-deadline and peer-UID checks. Unknown/duplicate fields and unsupported versions
+`{"v":8,"command":"status"}`, then reads one newline-terminated reply. Requests
+are at most 511 bytes before LF, replies at most 32767, with a 750 ms exchange
+deadline and peer-UID checks. Versions 7 and 8 are accepted. Unknown/duplicate fields and unsupported versions
 are rejected. State-changing requests are fenced by current instance and catalog
 generation where required; never reuse a stale UI selection.
 
@@ -75,11 +75,22 @@ Commands:
 - `status`, `info`, `completion`, `queue_status` read public state/capabilities.
 - `authorize`, `pairing`, `cancel_authorization`, `logout` manage enrollment.
 - `search`, `saved_tracks`, `library_playlists`, `library_albums`, `library_open`,
-  `library_next`, `library_previous`, `library_back` browse five-row pages.
+  `library_next`, `library_previous`, `library_back` browse 20-row windows.
 - `catalog_geometry`, `track_durations` read metadata for the current page;
   `library_probe` is diagnostic.
 - `select`, `pause`, `resume`, `stop`, `next`, `previous` control playback.
+- `save`, `shuffle`, `repeat` bind the current playback generation, independently
+  of browsing. Seek is not advertised.
 - `art_get`, `art_cancel` transfer bounded cover chunks.
+
+See [CONTRACT-v8](CONTRACT-v8.md) for every field, limit, error and integration
+rule. INFO advertises `page:20`, `position:1`, and conditional queue controls.
+Position subtracts nominal helper/receiver buffering (328 ms); its acoustic
+error is unqualified without receiver telemetry. Save uses Login5 collection
+write + contains readback, and is advertised only after a successful real
+write/readback in the current instance. It is **untested live** in this change.
+The updated C client also accepts legacy natives; old strict client binaries
+need rebuilding with the updated parser before using this service.
 
 The authoritative field validation is in `service/src/enrollment.rs::Request`
 and `service/src/artwork.rs::Request`. Replies use `v`, `ok`, `accepted`, `error`

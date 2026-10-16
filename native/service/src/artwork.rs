@@ -137,7 +137,7 @@ pub struct Request {
 }
 impl Request {
     fn validate(&self) -> ArtResult<()> {
-        if self.v != 7 || !hex32(&self.instance_id) {
+        if !matches!(self.v,7|8) || !hex32(&self.instance_id) {
             return Err("invalid_request");
         }
         match self.command {
@@ -343,7 +343,7 @@ impl Engine {
         if let Some(found) = self.refs.iter().find(|r| r.pair == pair) {
             return Some(found.clone());
         }
-        if self.refs.len() >= 7 {
+        if self.refs.len() >= super::ROWS+2 {
             return None;
         }
         let mut random = [0; 16];
@@ -397,7 +397,7 @@ impl Engine {
         {
             self.selected = None;
         }
-        let mut allowed = rows.iter().take(5).copied().collect::<Vec<_>>();
+        let mut allowed = rows.iter().take(super::ROWS).copied().collect::<Vec<_>>();
         allowed.push(context);
         if let Some(p) = now {
             allowed.push(p);
@@ -411,7 +411,7 @@ impl Engine {
             self.cancel();
         }
         let mut output = Vec::new();
-        for (index, pair) in rows.iter().take(5).enumerate() {
+        for (index, pair) in rows.iter().take(super::ROWS).enumerate() {
             if let Some(r) = self.reference(*pair) {
                 let mut v = Self::view(&r);
                 v["index"] = json!(index);
