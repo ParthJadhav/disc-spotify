@@ -180,9 +180,10 @@ static void tick(lv_timer_t *unused) {
         if(control_wait!=CAT_STATUS&&(result<0||!client.ok||client.state.playback.failed||control_confirmed())) control_wait=CAT_STATUS;
         if(control&&result>0&&client.ok&&!client.accepted) control_wait=CAT_STATUS;
         if(library_command(command)&&result>0) {
-            if(client.ok&&client.accepted) list_refusal[0]=0;
+            if(client.ok&&client.accepted) { list_refusal[0]=0;loading_serial=list_serial; }
             else snprintf(list_refusal,sizeof list_refusal,"%s",client.error[0]?client.error:"library_unavailable");
         }
+        if(valid&&loading_serial==list_serial&&!client.state.busy&&!client.state.error[0]&&library()->present) owned_serial=list_serial;
         if(command==CAT_SELECT&&now_known) {
             /* refused: nothing started, so nothing is playing under this name. Unconfirmed (no
              * reply): keep the name only until status shows no load for it. */

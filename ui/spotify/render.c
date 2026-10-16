@@ -26,7 +26,7 @@ typedef enum { CARD_NONE, CARD_RETRY, CARD_CONTINUE } card_action;
 /* "Nothing loaded yet": the open list has no window of its own (e.g. a fresh sign-in epoch after idle wake).
  * The list asks native for its root once by itself, read-only: never a Select, control or replayed action. */
 static bool nothing_loaded;
-static uint64_t list_serial, reloaded_serial;
+static uint64_t reloaded_serial;
 static char reloaded_instance[33];
 /* The list's single answer when it has no rows to show: loading, error, empty, still scanning. */
 static bool list_card(const char **text,card_action *action) {
@@ -143,7 +143,7 @@ static void render_list(bool in_list) {
         scroll_after_page=page_direction;page_direction=0;
     }
     /* the white query pill heads the search root; inside a category/artist/album the list title names it instead */
-    bool search=in_list&&root_kind==ROOT_SEARCH&&(!search_lib||!l->present||!strcmp(l->view,"search"));
+    bool search=in_list&&root_kind==ROOT_SEARCH&&(!search_lib||!l->present||!family_ok()||!strcmp(l->view,"search"));
     hidden(query_row,!search);enabled(query_row,can_act());
     hidden(list_head,!in_list||search);
     const char *card_text=NULL;card_action action=CARD_NONE;

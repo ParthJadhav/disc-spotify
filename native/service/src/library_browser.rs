@@ -566,6 +566,17 @@ fn session_matches(session: &Session, username: &str) -> Result<()> {
         Ok(())
     }
 }
+// Opt-in (DISC_PLAYBACK_DIAGNOSTIC=1) shape of a live search reply: HTTP status, size and top-level keys only,
+// never the query, names, URIs or tokens.
+fn search_diagnostic(status: u16, result: &Result<Bytes>) {
+    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
+    let (bytes, keys) = match result {
+        Ok(body) => (body.len(), serde_json::from_slice::<serde_json::Value>(body).ok()
+            .and_then(|v| v.as_object().map(|o| o.keys().take(12).cloned().collect::<Vec<_>>())).unwrap_or_default()),
+        Err(_) => (0, Vec::new()),
+    };
+    eprintln!("{}", serde_json::json!({"event":"disc_search_diag_v1","status":status,"ok":result.is_ok(),"bytes":bytes,"keys":keys}));
+}
 struct Budget {
     used: u8,
 }
@@ -596,7 +607,7 @@ async fn fetch(
         let url = target_url(&raw, username, &session.country(), &target)?;
         let mut attempted = false;
         let mut status = 0;
-        request_media(
+        let result = request_media(
             session,
             url,
             body,
@@ -605,7 +616,9 @@ async fn fetch(
             &mut attempted,
             &mut status,
         )
-        .await
+        .await;
+        if matches!(target, Target::Search(_)) { search_diagnostic(status, &result); }
+        result
     };
     let body = tokio::time::timeout(Duration::from_secs(10), operation)
         .await

@@ -1437,7 +1437,7 @@ static void v8_flows(void) {
     fake_queue = failed_save; respond(1, true, false, NULL, NULL);
     CHECK(setting_wait == CAT_STATUS && !strcmp(text(now_state), "Couldn't update Liked Songs"), "v8: a failed save settles and says so (%s)", text(now_state));
     /* an album header: cover (context art), Play = row 1, Shuffle = a row + one shuffle-on for the new playback */
-    view = VIEW_LIST; root_kind = ROOT_ALBUMS; fake_art = true;
+    view = VIEW_LIST; root_kind = ROOT_ALBUMS; fake_art = true; owned_serial = list_serial;   /* as if this list had loaded it */
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
     fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
     cat_state alb = base_state(); with_library(&alb, "album", "Fixture Album", 5, 0, false, true);
@@ -1542,6 +1542,30 @@ static void v82_flows(void) {
     respond(1, true, true, NULL, &recent); vstatus(&recent); scene("V12-recent");
     CHECK(!strcmp(text(head_title), "Recently played") && shown(rows[1]) && shown(chevrons[0]), "v8.2: recent entries listed");
     before = sent_count; click(rows[0]); CHECK(sent[before] == CAT_LIBRARY_OPEN, "v8.2: a recent entry opens");
+    /* #46: a failed search keeps native's last good window (here saved Albums, whose view name a search category
+     * shares): it must read as the search failing, never as the results */
+    respond(1, true, true, NULL, &recent); vstatus(&recent);
+    before = sent_count; on_query("doors");
+    CHECK(sent[before] == CAT_SEARCH_CATEGORIES, "#46: a second search asks native");
+    cat_state stale = recent; lib_window(&stale, "albums", "Albums", 4, "album", false);
+    cat_state searching = stale; searching.busy = true; snprintf(searching.phase, sizeof searching.phase, "searching");
+    respond(1, true, true, NULL, &searching);
+    cat_state failed = stale; snprintf(failed.error, sizeof failed.error, "library_unavailable");
+    vstatus(&failed); scene("V17-search-failed");
+    CHECK(!shown(rows[0]) && shown(state_card) && !strcmp(text(state_label), "Couldn't search right now") && shown(state_button)
+          && !shown(list_head), "#46: a failed search shows its error, not the retained Albums window (%s)", text(state_label));
+    before = sent_count; click(state_button);
+    CHECK(sent[before] == CAT_SEARCH_CATEGORIES, "#46: Try again searches again");
+    respond(1, true, true, NULL, &root); vstatus(&root);
+    CHECK(shown(rows[3]) && !strcmp(text(titles[1]), "Artists"), "#46: a good answer then lists the categories");
+    /* and saved Albums opened after a search never shows the search's Albums category while its own load fails */
+    view = VIEW_HOME; render(); before = sent_count; click(home_albums);
+    CHECK(sent[before] == CAT_LIBRARY_ALBUMS && root_kind == ROOT_ALBUMS, "#46: Albums opens its root");
+    cat_state cat_albums = root; lib_window(&cat_albums, "albums", "Albums", 3, "album", true);
+    cat_state albums_busy = cat_albums; albums_busy.busy = true; snprintf(albums_busy.phase, sizeof albums_busy.phase, "library_loading");
+    respond(1, true, true, NULL, &albums_busy);
+    snprintf(cat_albums.error, sizeof cat_albums.error, "library_unavailable"); vstatus(&cat_albums);
+    CHECK(!shown(rows[0]) && shown(state_card) && !strcmp(text(state_label), "Couldn't load your library"), "#46: saved Albums never shows a search category");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);

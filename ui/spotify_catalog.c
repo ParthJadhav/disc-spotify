@@ -251,11 +251,16 @@ static const cat_library *library(void) { return &client.state.library; }
  * library (categories, artists, albums, playlists, Back), not the legacy track-only window */
 static bool search_lib;
 static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS||root_kind==ROOT_RECENT||(root_kind==ROOT_SEARCH&&search_lib); }
+/* list_serial counts opened lists. A library window is this list's own only after one of its requests was accepted
+ * (loading_serial) and native then settled on a window with no error (owned_serial): native keeps the last good
+ * window through loading and errors, and Search's "albums" category looks like saved Albums (#46) */
+static uint64_t list_serial, loading_serial, owned_serial;
 static bool containers(void) { return cat_library_is_container(library()); }
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(root_kind==ROOT_LIKED) return !l->present&&!s->query[0];
+    if(library_root()&&owned_serial!=list_serial) return false;
     if(root_kind==ROOT_SEARCH&&search_lib) {
         static const char *const views[]={"search","tracks","artists","albums","playlists","artist","album","playlist","track"};
         for(unsigned i=0;l->present&&i<sizeof views/sizeof *views;i++) if(!strcmp(l->view,views[i])) return true;
@@ -350,7 +355,7 @@ static const char *message(const char *error) {
     if(!strcmp(error,"pagination_unqualified")) return "More results unavailable";
     if(!strcmp(error,"playback_failed")) return "Couldn't play this track";
     if(!strcmp(error,"vault_failed")) return "Saved sign-in needs recovery";
-    if(!strcmp(error,"library_unavailable")) return "Couldn't load your library";
+    if(!strcmp(error,"library_unavailable")) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
     if(!strcmp(error,"library_changed")) return "Your library changed.\nReload to continue";
     if(!strcmp(error,"library_limit")) return "Browsing limit reached.\nGo back or reload";
     if(!strcmp(error,"invalid_request")) return "This Spotify service can't\nbrowse your library yet";
