@@ -7,7 +7,7 @@ reused identically in both sets, without rebuilding or editing UI.
 
 Bytes before → after: native **12,012,520 → 10,138,884**; helper
 **4,486,924 → 3,375,532**; signed bundle **20,741,114 → 17,756,085**.
-Two sets + scratch + metadata: **70,113,888**, leaving **816,544** bytes before other userdata.
+Two sets + updater safety reserve + metadata: **70,113,888**, leaving **816,544** bytes before other userdata.
 
 The measurements, hashes, test results and capacity arithmetic are in
 [measurements.json](measurements.json). Symbol attribution uses the unstripped
@@ -37,7 +37,7 @@ Streaming decompression to SD would avoid a resident unpacked executable buffer;
 gzip or xz preset 0 avoids preset 6's 8 MiB dictionary. Stock decoder execution
 and its RSS were not tested.
 
-Retain 32 MiB scratch and the current 1 MiB metadata margin. Raw two-set arithmetic
+Retain the 32 MiB updater safety reserve (pending #32; native scratch is RAM tmpfs) and the current 1 MiB metadata margin. Raw two-set arithmetic
 excludes other userdata and the standing UI copy. Current install-before-GC also
 needs a temporary third set. Recommend a separate retention-policy change: verify
 an SD bundle fully, durably select the read-only `/opt` baseline, then retire the

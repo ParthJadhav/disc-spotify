@@ -26,9 +26,10 @@ done
 n=0; while [ -n "${old:-}" ] && [ -d /proc/$old ]; do [ $n -lt 40 ] || { echo stop_timeout; exit 4; }; sleep 0.5; n=$((n+1)); done
 # Private RAM scratch; reject symlinks/non-private existing paths. The native
 # pins this directory and verifies tmpfs before admitting any streamed audio.
+awk '$2=="/run"&&$3=="tmpfs"{f=1}END{exit !f}' /proc/mounts || { echo scratch_refused; exit 4; }
 for path in /run/disc-spotify /run/disc-spotify/scratch; do
   [ ! -L "$path" ] || { echo scratch_refused; exit 4; }
-  [ -e "$path" ] || mkdir -m 700 "$path"
+  [ -e "$path" ] || mkdir -m 700 "$path" || { echo scratch_refused; exit 4; }
   [ -d "$path" ] && ls -ldn "$path" | awk -v uid="$(id -u)" '
     NF==9 && $1=="drwx------" && $3==uid {ok=1} END {exit !ok}
   ' || { echo scratch_refused; exit 4; }

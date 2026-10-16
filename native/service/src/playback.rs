@@ -302,15 +302,8 @@ pub async fn probe(
 }
 
 pub(super) fn prepare_scratch() -> Result<()> {
-    let scratch = librespot_audio::scratch::ScratchSpace::open(
-        Path::new("/scratch"),
-        Path::new("/private"),
-        librespot_audio::scratch::RAM_LIMITS,
-    )
-    .map_err(|_| Failure::new("scratch", 9))?;
-    scratch.cleanup_stale().map_err(|_| Failure::new("scratch", 9))?;
-    librespot_audio::scratch::configure(scratch).map_err(|_| Failure::new("scratch", 9))?;
-    Ok(())
+    librespot_audio::scratch::prepare(Path::new("/scratch"), Path::new("/private"),
+        librespot_audio::scratch::RAM_LIMITS).map_err(|_| Failure::new("scratch", 9))
 }
 
 pub(super) async fn probe_resident(
@@ -339,6 +332,18 @@ fn ogg_files(item: &AudioItem) -> Vec<(AudioFileFormat, FileId)> {
     }
     files
 }
+fn affordable_ogg_files(item: &AudioItem, mut admit: impl FnMut(u64) -> bool)
+    -> Vec<(AudioFileFormat, FileId)> {
+    ogg_files(item).into_iter().filter(|(format, _)| {
+        let bitrate = match format { AudioFileFormat::OGG_VORBIS_96 => 96,
+            AudioFileFormat::OGG_VORBIS_160 => 160, _ => 320 };
+        admit(estimated_spool_bytes(item.duration_ms, bitrate))
+    }).collect()
+}
+fn estimated_spool_bytes(duration_ms: u32, kbps: u64) -> u64 {
+    (u64::from(duration_ms) * kbps * 11).div_ceil(80)
+}
+
 fn unavailable_metadata(error: &librespot_core::Error) -> bool {
     matches!(error.error.downcast_ref::<librespot_metadata::MetadataError>(),
         Some(librespot_metadata::MetadataError::InvalidDuration(_)
@@ -387,7 +392,16 @@ where
                 "outcome":"metadata_restricted"}));
             continue;
         }
-        let files = ogg_files(&source);
+        // Advisory estimate; the loader admits the exact provider byte count.
+        let files = affordable_ogg_files(&source,
+            |bytes| match librespot_audio::scratch::check_available(bytes) {
+                Ok(()) => true,
+                Err(error) => {
+                    println!("{}", serde_json::json!({"event":"disc_scratch_refused_v1",
+                        "bytes":bytes,"errno":error.raw_os_error().unwrap_or(0)}));
+                    false
+                }
+            });
         if files.is_empty() {
             println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
                 "outcome":"no_supported_file"}));
@@ -908,6 +922,17 @@ mod unplayable_tests {
             availability:Ok(()),alternatives:None,
             unique_fields:UniqueFields::Track{artists:ArtistsWithRole(vec![]),album:"synthetic".into(),
                 album_artists:vec![],popularity:0,number:1,disc_number:1}}
+    }
+    #[test]
+    fn twenty_minute_track_uses_96_with_measured_ram_budget() {
+        let mut source = item(1, &[(AudioFileFormat::OGG_VORBIS_160, 1),
+            (AudioFileFormat::OGG_VORBIS_96, 2), (AudioFileFormat::OGG_VORBIS_320, 3)]);
+        source.duration_ms = 20 * 60 * 1000;
+        let available = 42_000_000_u64;
+        let reserve = librespot_audio::scratch::RAM_LIMITS.min_available_bytes;
+        let files = affordable_ogg_files(&source, |bytes| bytes <= available - reserve);
+        assert_eq!(files, vec![(AudioFileFormat::OGG_VORBIS_96, FileId([2; 20]))]);
+        assert_eq!(estimated_spool_bytes(source.duration_ms, 96), 15_840_000);
     }
     #[tokio::test]
     async fn refused_bitrate_falls_back_and_pins_exact_original_identity() {

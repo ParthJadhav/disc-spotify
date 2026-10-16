@@ -264,7 +264,7 @@ class Updates(unittest.TestCase):
         ml, sl = struct.unpack('>II', original[8:16])
         manifest = original[16:16+ml]
         payload = original[16+ml+sl:]
-        variants = [manifest + b'epoch=2\n', manifest.replace(b'min_base=1', b'min_base=2'),
+        variants = [manifest.replace(b'disc-spotify-v2-', b'disc-spotify-v1-'), manifest + b'epoch=2\n', manifest.replace(b'min_base=1', b'min_base=2'),
                     manifest.replace(b'fiio257', b'fiio999'), manifest.replace(b'version=1.1', b'version=../bad'),
                     manifest.replace(b'epoch=1', b'epoch=01'), manifest.replace(b'epoch=1', b'epoch=0'),
                     manifest.replace(b'format=dspu-1', b'format=dspu-2'), manifest.replace(b'\n', b'\r\n'),

@@ -48,7 +48,7 @@ elif name=='mount':
  assert args==['-t','mqueue','-o','nosuid,nodev,noexec','mqueue',str(r/'queues')]
  if (r/'mount-fail').exists():sys.exit(1)
  fs='tmpfs' if (r/'mount-wrong').exists() else 'mqueue'
- (proc/'mounts').write_text(f'mqueue {r/"queues"} {fs} rw,nosuid,nodev,noexec 0 0\n')
+ (proc/'mounts').write_text(f'tmpfs {r/"ram"} tmpfs rw 0 0\nmqueue {r/"queues"} {fs} rw,nosuid,nodev,noexec 0 0\n')
  if (r/'mount-queues').exists():
   for n in ('ui','player'):(r/'queues'/n).touch()
 elif name=='mkfifo':
@@ -74,7 +74,8 @@ class InitHook(unittest.TestCase):
             for name in ('proc', 'queues', 'userdata'):
                 (root/name).mkdir(mode=0o700)
             mounts = root/'proc/mounts'
-            correct_mount = f'mqueue {root/"queues"} mqueue rw,nosuid,nodev,noexec 0 0\n'
+            runtime_mount = f'tmpfs {root/"ram"} tmpfs rw 0 0\n'
+            correct_mount = runtime_mount + f'mqueue {root/"queues"} mqueue rw,nosuid,nodev,noexec 0 0\n'
             mounts.write_text(correct_mount)
             native = root/'native'; native.write_text('not executable code\n'); native.chmod(0o500)
             ready = root/'ready'; ready.touch()
@@ -91,6 +92,7 @@ class InitHook(unittest.TestCase):
                 'SELECTED=/opt/diskos/bin/diskos-selected': 'SELECTED='+shlex.quote(str(selected)),
                 'READY=/tmp/.diskos_ready': 'READY='+shlex.quote(str(ready)),
                 'DATA=/usr/data/disc-spotify': 'DATA='+shlex.quote(str(root/'userdata/disc-spotify')),
+                'RUN_MOUNT=/run': 'RUN_MOUNT='+shlex.quote(str(root/'ram')),
                 'RUN=/run/disc-spotify': 'RUN='+shlex.quote(str(root/'run')),
                 'PROC=/proc': 'PROC='+shlex.quote(str(root/'proc')),
                 'QUEUES=/dev/mqueue': 'QUEUES='+shlex.quote(str(root/'queues')),
@@ -142,9 +144,22 @@ class InitHook(unittest.TestCase):
             self.assertFalse((root/'userdata/disc-spotify/scratch').exists())
             self.assertEqual((root/'run/scratch').stat().st_mode&0o777,0o700)
 
+            mounts.write_text(correct_mount.replace(runtime_mount, ''))
+            call('start',1,'RUNTIME_TMPFS_REQUIRED')
+            mounts.write_text(correct_mount)
+            legacy = root/'userdata/disc-spotify/scratch'
+            legacy.mkdir(mode=0o700)
+            call('start',0,'STARTED_OWNED_ONLY')
+            self.assertFalse(legacy.exists())
+            call('stop',0,'STOP_OBSERVED_STATUS_UNKNOWN')
+            legacy.mkdir(mode=0o700); (legacy/'keep').write_text('keep')
+            call('start',0,'STARTED_OWNED_ONLY')
+            self.assertEqual((legacy/'keep').read_text(),'keep')
+            call('stop',0,'STOP_OBSERVED_STATUS_UNKNOWN')
+
             # Absent view: mount exposes the existing stock queues, then startup proceeds.
             for name in ('ui','player'):(root/'queues'/name).unlink()
-            (root/'queues').rmdir();mounts.write_text('');(root/'mount-queues').touch()
+            (root/'queues').rmdir();mounts.write_text(runtime_mount);(root/'mount-queues').touch()
             call('start',0,'STARTED_OWNED_ONLY');self.assertEqual(len(mount_calls()),1)
             self.assertEqual(mounts.read_text(),correct_mount)
             call('stop',0,'STOP_OBSERVED_STATUS_UNKNOWN')
@@ -167,9 +182,9 @@ class InitHook(unittest.TestCase):
 
             # A failed mount, or a successful command with the wrong resulting filesystem, cannot launch.
             for name in ('ui','player'):(root/'queues'/name).unlink()
-            mounts.write_text('');(root/'mount-fail').touch()
+            mounts.write_text(runtime_mount);(root/'mount-fail').touch()
             call('start',1,'MQUEUE_VIEW_REFUSED');self.assertEqual(len(mount_calls()),before+1)
-            self.assertEqual(mounts.read_text(),'');(root/'mount-fail').unlink()
+            self.assertEqual(mounts.read_text(),runtime_mount);(root/'mount-fail').unlink()
             (root/'mount-wrong').touch();call('start',1,'MQUEUE_VIEW_REFUSED')
             self.assertEqual(len(mount_calls()),before+2);self.assertEqual(sum('-S' in c for c in calls()),starts)
 

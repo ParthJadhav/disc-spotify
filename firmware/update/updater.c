@@ -37,8 +37,9 @@
 #define LINK DISC_ROOT "/tmp/disc-spotify-app"
 #define TRUST DISC_ROOT "/etc/disc-spotify-update"
 #define MAX_PAYLOAD (96U*1024*1024)
+/* Update/recovery safety margin pending #32; native audio scratch is RAM. */
 #define RESERVE (32U*1024*1024)
-#define COMPAT "disc-spotify-v1-fiio257-mipsel"
+#define COMPAT "disc-spotify-v2-fiio257-mipsel"
 static const char *names[] = {"mq_ui", "disc-resident-service", "disc-audio", "diskos-artdec"};
 struct manifest { char version[33], hash[4][65]; unsigned epoch, base, space, size[4]; };
 struct state { char version[33], previous[33]; unsigned highest, attempts, healthy; };

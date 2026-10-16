@@ -121,14 +121,46 @@ fn directory(path: &Path) -> Result<(u64, u64)> {
     let _ = fd.as_raw_fd();
     Ok((m.dev(), m.ino()))
 }
+// Only the shipping path is auto-created. Each component is opened relative
+// to a pinned, no-follow parent, with owner/mode/tmpfs checks before descent.
+pub(crate) fn create_default_scratch(path: &Path) -> Result<()> {
+    if path != Path::new("/run/disc-spotify/scratch") { return Ok(()); }
+    create_ram_children(Path::new("/run"))
+}
+fn create_ram_children(root: &Path) -> Result<()> {
+    use std::os::fd::FromRawFd;
+    no_symlinks(root, false)?;
+    let mut parent = OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root).map_err(|_| bad(13))?;
+    let m = parent.metadata().map_err(|_| bad(13))?;
+    let mut stat = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if m.uid() != unsafe { libc::geteuid() } || m.mode() & 0o022 != 0
+        || unsafe { libc::fstatfs(parent.as_raw_fd(), stat.as_mut_ptr()) } != 0
+        || unsafe { stat.assume_init() }.f_type as u32 != 0x01021994 { return Err(bad(7)); }
+    for name in [c"disc-spotify", c"scratch"] {
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o700) } != 0
+            && std::io::Error::last_os_error().raw_os_error() != Some(libc::EEXIST) { return Err(bad(13)); }
+        let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+        if fd < 0 { return Err(bad(13)); }
+        parent = unsafe { std::fs::File::from_raw_fd(fd) };
+        let m = parent.metadata().map_err(|_| bad(13))?;
+        if !owned_private_directory(m.is_dir(), m.uid(), m.mode()) { return Err(bad(7)); }
+        if unsafe { libc::fstatfs(parent.as_raw_fd(), stat.as_mut_ptr()) } != 0
+            || unsafe { stat.assume_init() }.f_type as u32 != 0x01021994 { return Err(bad(7)); }
+    }
+    Ok(())
+}
+
 impl Settings {
     pub(crate) fn validate_storage(&self) -> Result<()> {
         // Opening/validating a ScratchSpace does not create any scratch file or
         // install global state. Compare against actual credential storage.
-        let _ = librespot_audio::scratch::ScratchSpace::open(
+        let _ = librespot_audio::scratch::ScratchSpace::validate(
             &self.scratch_dir,
             &self.vault_dir,
-            librespot_audio::scratch::RAM_LIMITS,
+            librespot_audio::scratch::RAM_LIMITS, false,
         )
         .map_err(|_| Failure::new("scratch", 9))?;
         Ok(())
@@ -271,7 +303,10 @@ pub(crate) fn fixture_checks() -> Result<u32> {
             Ok(())
         };
         check(value.validate().is_ok())?;
-        check(value.validate_storage().is_err())?;
+        // Credential alias is rejected on every host, including tmpfs /tmp.
+        let mut alias = value.clone();
+        alias.scratch_dir = alias.vault_dir.clone();
+        check(alias.validate_storage().is_err())?;
         check(settings().is_none())?;
         check(value.persistent && !value.discard_audio)?;
         check(!owned_private_directory(
@@ -330,14 +365,8 @@ pub(crate) fn fixture_checks() -> Result<u32> {
 pub(crate) fn prepare_scratch() -> Result<()> {
     let value = settings().ok_or_else(|| bad(3))?;
     value.validate()?;
-    let scratch = librespot_audio::scratch::ScratchSpace::open(
-        &value.scratch_dir,
-        &value.vault_dir,
-        librespot_audio::scratch::RAM_LIMITS,
-    )
-    .map_err(|_| Failure::new("scratch", 9))?;
-    scratch.cleanup_stale().map_err(|_| Failure::new("scratch", 9))?;
-    librespot_audio::scratch::configure(scratch).map_err(|_| Failure::new("scratch", 9))
+    librespot_audio::scratch::prepare(&value.scratch_dir, &value.vault_dir,
+        librespot_audio::scratch::RAM_LIMITS).map_err(|_| Failure::new("scratch", 9))
 }
 
 // Appended to service_config.rs by prepare.py; no separate runtime or supervisor.
@@ -493,8 +522,10 @@ mod runtime_ownership {
         #[test]
         fn scratch_may_live_outside_state_but_must_be_tmpfs() {
             let mut f = Fixture::new();
-            // The test runner's state fixture is disk-backed: no NAND fallback.
-            assert!(f.0.validate_storage().is_err());
+            // A credential alias fails regardless of the host TMPDIR filesystem.
+            let mut alias = f.0.clone();
+            alias.scratch_dir = alias.vault_dir.clone();
+            assert!(alias.validate_storage().is_err());
             let ram = PathBuf::from(format!("/dev/shm/disc-config-{}-{}",
                 std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
             fs::DirBuilder::new().mode(0o700).create(&ram).unwrap();
@@ -603,5 +634,26 @@ mod runtime_ownership {
                 assert!(kernel_absent(bad, &[path]).is_err());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod ram_directory_tests {
+    use super::*;
+    #[test]
+    fn missing_ram_hierarchy_is_created_idempotently_and_rejects_redirects() {
+        let root = PathBuf::from(format!("/dev/shm/disc-ram-dir-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(create_ram_children(&root).is_ok());
+        assert!(create_ram_children(&root).is_ok());
+        assert_eq!(fs::metadata(root.join("disc-spotify/scratch")).unwrap().mode() & 0o777, 0o700);
+        fs::remove_dir(root.join("disc-spotify/scratch")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("disc-spotify/scratch")).unwrap();
+        assert!(create_ram_children(&root).is_err());
+        fs::remove_file(root.join("disc-spotify/scratch")).unwrap();
+        fs::set_permissions(root.join("disc-spotify"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(create_ram_children(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

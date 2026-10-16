@@ -427,11 +427,12 @@ mod wifi_resume_tests {
             let result=std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact","enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls","--nocapture"])
                 .env("DISC_WIFI_TEST_CHILD","1").output().unwrap();
-            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"),"{}",String::from_utf8_lossy(&result.stdout));
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));
             assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));return;
         }
         use std::os::unix::fs::PermissionsExt;
-        let root=std::env::temp_dir().join(format!("disc-wifi-{}",std::process::id()));
+        // Explicit tmpfs keeps this fixture independent of the host TMPDIR mount.
+        let root=std::path::PathBuf::from("/dev/shm").join(format!("disc-wifi-{}",std::process::id()));
         for path in [root.clone(),root.join("vault"),root.join("scratch")] {
             std::fs::create_dir(&path).unwrap();std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o700)).unwrap();
         }

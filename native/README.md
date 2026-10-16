@@ -121,25 +121,34 @@ the track instead of wearing flash or consuming update space. Existing old
 `/usr/data/disc-spotify/scratch` directories are unused and are not traversed.
 
 The limits are 32 MiB per file, 48 MiB total live reservations and a 20 MiB
-`MemAvailable` reserve. The reserve leaves roughly one third of the observed
-56 MiB available during playback for stock/UI/helper bursts and kernel work;
-it is an engineering margin, not a measured peak guarantee. A 20-minute
-160 kbps track is about 24,000,000 bytes (22.9 MiB), leaving room for Ogg
-overhead under the per-file limit and passing admission at 56 MiB available.
-Each admission requires both tmpfs `statvfs` available bytes >= total live
-reservations including the new file, and `/proc/meminfo` `MemAvailable` minus
-that total >= 20 MiB. Missing/malformed memory data fails closed. No separate
-32 MiB disk floor applies.
+`MemAvailable` reserve. Device evidence from binary `080bc678`: a 7:14 track
+played with about 8 MB in `/run` and 33.8 MB MemAvailable, implying roughly
+42 MB idle available (MB here are approximate device observations, not MiB).
+The 20 MiB reserve is an engineering margin for stock/UI/helper bursts and
+kernel work, not a measured peak guarantee. This leaves roughly 21 MB for a
+single spool: about 17–18 minutes at 160 kbps before container overhead.
+A 20-minute track is about 24,000,000 bytes at 160 kbps or 14,400,000 bytes
+at 96 kbps. Preparation checks duration × bitrate plus 10% allowance and skips
+an inadmissible format, trying 96 kbps after 160. Actual provider file size is
+always checked again at creation; changing memory pressure or unusual variable
+bitrate can still refuse a track. Long-track playback at 96 kbps is not yet
+device-verified; the 7:14 result is the only supplied playback evidence.
+
+Each admission checks tmpfs capacity and MemAvailable against the new file plus
+only the unallocated remainder (`size - st_blocks*512`) of existing live spools.
+Allocated pages are already absent from both available counts. The 48 MiB total
+ceiling still counts full file sizes. Memory refusal returns ENOMEM; tmpfs
+capacity refusal returns ENOSPC. Missing/malformed memory data fails closed.
+There is no NAND fallback or native scratch disk reserve. Native sets its
+`oom_score_adj` to 1000 at resident startup so OOM retirement closes its tmpfs
+spools; its managed helper resets its inherited score to zero before exec.
+This makes native the preferred victim, not an absolute OOM guarantee.
+Recovery epochs reuse the process-wide scratch lock and policy.
 
 The current service sets `gapless: false` and does not issue `Player::preload`
-commands. For any future preload caller, the same shared budget applies.
-Because files are sparse until downloaded, admission conservatively charges
-**all** existing reservations again, even pages already reflected in memory
-and tmpfs usage. Preload/gapless may therefore be refused until the current
-spool is released: two 24 MiB spools need at least 68 MiB `MemAvailable` and
-48 MiB tmpfs free at admission, while two smaller spools can coexist. The
-48 MiB total ceiling also applies when more RAM is free. Admission cannot
-prevent unrelated processes consuming RAM after the check; no swap is assumed.
+commands. The same shared budget applies to concurrent loaders. Admission
+cannot prevent unrelated processes consuming RAM after the check; no swap is
+assumed.
 
 The pinned directory, no-follow checks, O_EXCL creation, unlink-before-size
 allocation and bounded reads/writes remain. An exclusive directory lock
@@ -155,3 +164,17 @@ TLS uses the pinned Mozilla CA bundle via
 This import and its tests establish source/build and host fixture evidence.
 Hardware playback, recovery, Wi-Fi behavior and acoustic output are separate
 acceptance work; no physical device is accessed by these commands.
+
+The default RAM hierarchy can be created by native through pinned `mkdirat` /
+`openat(O_NOFOLLOW)` parents, validating owner, permissions and tmpfs before
+use. Config checking validates storage without taking the service's flock and
+creates nothing. S99 removes only an empty legacy NAND scratch directory.
+
+The launcher contract uses compatibility family `disc-spotify-v2-fiio257-mipsel`.
+Both base updater and bundle builder changed together: a v1 base rejects v2
+bundles and the v2 base rejects v1 bundles, preventing incompatible base/app
+selection in either direction. `min_base=1` remains the first base within this
+new compatibility family; it is already compared by the updater against 1.
+Deploy the v2 base before installing v2 app bundles. Native's directory creation
+also supports manual launch with a missing RAM hierarchy; it does not bypass
+signed bundle compatibility checks.

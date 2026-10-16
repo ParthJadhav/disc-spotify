@@ -19,6 +19,7 @@ SELECTED=/opt/diskos/bin/diskos-selected
 READY=/tmp/.diskos_ready
 DATA=/usr/data/disc-spotify
 RUN=/run/disc-spotify
+RUN_MOUNT=/run
 PROC=/proc
 QUEUES=/dev/mqueue
 ROOT_UID=0
@@ -153,6 +154,14 @@ fi
 if [ "$1" = start ]; then
     "$SELECTED" && [ ! -L "$READY" ] && [ -f "$READY" ] || { say DISABLED; exit 0; }
 fi
+# /run must already be the base image's tmpfs; never create RAM scratch on NAND.
+if [ "$1" = start ]; then
+    runtime_fs=
+    while read -r device target fstype rest; do
+        [ "$target" != "$RUN_MOUNT" ] || runtime_fs=$fstype
+    done < "$PROC/mounts"
+    [ "$runtime_fs" = tmpfs ] || fail RUNTIME_TMPFS_REQUIRED
+fi
 private_dir "$RUN" || fail RUNTIME_REFUSED
 mkdir -m 700 "$LOCK" 2>/dev/null || fail CONTROL_BUSY
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
@@ -198,6 +207,10 @@ fi
 metadata "$DAEMON" && [ "$META_UID" = "$ROOT_UID" ] || fail EXECUTABLE_REFUSED
 [ ! -L /usr/data ] && [ -d /usr/data ] || fail USERDATA_REFUSED
 private_dir "$DATA" && private_dir "$DATA/vault" && private_dir "$RUN/scratch" || fail STORAGE_REFUSED
+# Remove only an empty, real legacy leaf; never recurse or touch live contents.
+if [ ! -L "$DATA/scratch" ] && [ -d "$DATA/scratch" ]; then
+    rmdir "$DATA/scratch" 2>/dev/null || :
+fi
 "$SSD" -K -t -u "$ROOT_UID" -x "$DAEMON" >/dev/null 2>&1
 case "$?" in 0) fail UNRECORDED_PROCESS;; 1) ;; *) fail PROCESS_PROBE_FAILED;; esac
 # Stock creates POSIX queues without mounting their filesystem view. Share that

@@ -27,7 +27,7 @@ reinstalling it, including after rollback. Remove it to reclaim card space.
 A rejected update leaves the current verified set selected. There is no updater
 UI yet. A small public-event log is at `/usr/data/disc-spotify/update.log`.
 If space is insufficient, free music-independent userdata through supported app
-controls or use a smaller release; never delete the vault or the native scratch
+controls or use a smaller release; never delete the vault or reduce the updater safety
 reserve to force installation.
 
 ## Device paths and boot integration
@@ -81,7 +81,14 @@ Every diskOS app boot re-arms the startup counter, including previously confirme
 versions; S99 clears it only after a successful startup check.
 
 The signed `required_free` is peak **additional** install bytes plus metadata;
-the updater additionally keeps 32 MiB free on `/usr/data` for native scratch.
+the updater additionally keeps a 32 MiB update safety reserve on `/usr/data`.
+Native scratch now uses RAM tmpfs. The disk reserve remains pending the full
+capacity/recovery work in #32; this scratch change does not establish that
+removing it is safe.
+
+Base and app bundles must use compatibility family
+`disc-spotify-v2-fiio257-mipsel`; v1 and v2 are deliberately rejected across the
+base/app boundary. `min_base=1` denotes the first base in that family.
 The existing active/previous sets and any downloaded bundle are already counted
 as used space by `statvfs`. Wi-Fi downloaders must budget both bundle and installed
 payload; SD installation does not duplicate the bundle onto userdata. Actual
@@ -115,7 +122,7 @@ refused. Each changed release needs a unique version (1–32 ASCII alphanumeric,
 `.`, `_`, `-`, starting alphanumeric) and strictly increasing numeric `epoch`
 (1–999999999). Semver text is informational; **epoch** enforces ordering.
 `--min-base 1` selects the base ABI, not the component version string. ABI 1 is
-`disc-spotify-v1-fiio257-mipsel`; changes to startup, trust or storage layout need
+`disc-spotify-v2-fiio257-mipsel`; changes to startup, trust or storage layout need
 a new base image. Native releases must retain backwards-compatible saved-state
 formats for rollback. Packaging refuses non-MIPS ELF inputs, keys inside this
 repository, loose private-key permissions and a key/public-key mismatch.

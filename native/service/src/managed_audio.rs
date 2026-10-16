@@ -155,6 +155,15 @@ impl Owner {
             .stderr(Stdio::piped());
         unsafe {
             command.pre_exec(move || {
+                // Do not pass the spool owner's OOM preference to the helper.
+                // Only async-signal-safe syscalls are used after fork.
+                let fd = libc::open(c"/proc/self/oom_score_adj".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+                if fd < 0 { return Err(io::Error::last_os_error()); }
+                let result = libc::write(fd, b"0".as_ptr().cast(), 1);
+                let error = io::Error::last_os_error();
+                libc::close(fd);
+                if result != 1 { return Err(error); }
+
                 if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -451,6 +460,25 @@ while True: time.sleep(.01)
         assert!(Owner::spawn(Command::new("/nonexistent"), path.clone(), None).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"not ours");
         fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn helper_does_not_inherit_spool_owner_oom_score() {
+        if std::env::var_os("DISC_OOM_TEST_CHILD").is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "managed_audio::tests::helper_does_not_inherit_spool_owner_oom_score", "--nocapture"])
+                .env("DISC_OOM_TEST_CHILD", "1").output().unwrap();
+            assert!(output.status.success(), "{}\n{}",
+                String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+        fs::write("/proc/self/oom_score_adj", b"1000").unwrap();
+        let (directory, mut owner) = fixture("healthy");
+        while !owner.ready { owner.poll().unwrap(); tokio::time::sleep(TICK).await; }
+        assert_eq!(fs::read_to_string(format!("/proc/{}/oom_score_adj", owner.child.id())).unwrap().trim(), "0");
+        assert_eq!(fs::read_to_string("/proc/self/oom_score_adj").unwrap().trim(), "1000");
+        owner.shutdown().await.unwrap();
+        drop(owner);
         fs::remove_dir(directory).unwrap();
     }
     #[tokio::test(flavor = "current_thread")]

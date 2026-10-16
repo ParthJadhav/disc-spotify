@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-COMPAT = 'disc-spotify-v1-fiio257-mipsel'
+COMPAT = 'disc-spotify-v2-fiio257-mipsel'
 COMPONENTS = {'mq_ui': 'ui/mq_ui', 'disc-resident-service': 'native/disc-resident-service',
               'disc-audio': 'helper/disc-audio', 'diskos-artdec': 'ui/diskos-artdec'}
 
@@ -86,7 +86,7 @@ def main():
     parser.add_argument('--key', type=Path, default=Path.home() / '.config/disc-spotify/signing/dev-p256.key')
     parser.add_argument('--public-key', type=Path, default=ROOT / 'firmware/update/keys/development.pem')
     parser.add_argument('--min-base', type=int, default=1)
-    parser.add_argument('--required-free', type=int, help='bytes, excluding the enforced 32 MiB scratch reserve')
+    parser.add_argument('--required-free', type=int, help='bytes, excluding the enforced 32 MiB update safety reserve')
     args = parser.parse_args()
     package(args.build, args.out, args.key, args.public_key, args.version, args.epoch, args.min_base, args.required_free)
     print(args.out)

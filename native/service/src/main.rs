@@ -761,6 +761,13 @@ async fn async_dispatch() {
                     .ok_or_else(|| Failure::new("service_config_fixture", 9))?;
             } else {
                 let config = service_config::Settings::parse(words)?;
+                if mode == "--resident-service" {
+                    service_config::create_default_scratch(&config.scratch_dir)?;
+                    // Tmpfs pages are not RSS: retire their owning native before
+                    // stock/UI processes. Closing CLOEXEC spool fds frees RAM.
+                    std::fs::write("/proc/self/oom_score_adj", b"1000")
+                        .map_err(|_| Failure::new("scratch", 9))?;
+                }
                 config.validate()?;
                 config.validate_storage()?;
                 if !cfg!(target_os = "linux") {
