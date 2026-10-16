@@ -1302,6 +1302,7 @@ static void queue_flows(void) {
     CHECK(cat_busy(&client) && client.command == CAT_QUEUE_STATUS, "queue read follows the accepted Next");
     cat_queue moving = q1; moving.pending = true; fake_queue = moving; respond(1, true, false, NULL, NULL);
     scene("Q2-queue-skipping");
+    CHECK(lv_color_to_u32(lv_obj_get_style_text_color(now_state, 0)) == lv_color_to_u32(sp(SP_GREEN)), "progress is green");
     CHECK(queue_wait == CAT_QUEUE_NEXT && lv_obj_has_state(next_button, LV_STATE_DISABLED) && !strcmp(text(now_state), "Skipping...") && shown(now_state),
           "accepted Next: Skipping..., controls disabled, not Playing");
     /* native stops the old Player before the load: still Spotify's, a local play is not let through */
@@ -1353,6 +1354,7 @@ static void queue_flows(void) {
     CHECK(queue_wait == CAT_QUEUE_NEXT, "Next pending");
     cat_queue err = q4; snprintf(err.error, sizeof err.error, "queue_unavailable"); err.can_next = false; qpoll(&still, &err, false);
     scene("Q4-queue-error");
+    CHECK(lv_color_to_u32(lv_obj_get_style_text_color(now_state, 0)) == lv_color_to_u32(sp(SP_TEXT2)), "a queue error is not shown in Spotify green");
     CHECK(queue_wait == CAT_STATUS && !strcmp(text(now_state), "Queue unavailable") && shown(now_state) && lv_obj_has_state(next_button, LV_STATE_DISABLED),
           "same-generation queue error: settled immediately and shown");
     for(int i = 0; i < 3; i++) qpoll(&still, &err, false);

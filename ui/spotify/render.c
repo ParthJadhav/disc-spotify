@@ -199,7 +199,10 @@ static void render_playing(bool np) {
         state=queue_message(q->error);
     bool plain=!strcmp(state,"Playing")||!strcmp(state,"Paused")||!state[0];
     label_text(now_state,state);
-    lv_obj_set_style_text_color(now_state,sp(failed?SP_DANGER:SP_GREEN),0);   /* a failure never reads as Spotify green */
+    /* green only while something is in progress ("Loading track...", "Skipping..."); a failure in the error colour;
+     * anything else (queue unavailable, stopped, ended) is plain secondary text */
+    size_t n=strlen(state);bool progress=n>3&&!strcmp(state+n-3,"...");
+    lv_obj_set_style_text_color(now_state,sp(failed?SP_DANGER:progress?SP_GREEN:SP_TEXT2),0);
     hidden(now_state,plain);hidden(now_artist,!plain);
     bool paused=!strcmp(p->phase,"paused");
     /* queue layout (N2): previous/next flank play/pause. Like Spotify there is no Stop on this surface: a local play
