@@ -338,8 +338,10 @@ static void render_playing(bool np) {
     else { lv_obj_set_pos(stop_button,88,264);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
     hidden(prev_button,!queue||s->reconnecting);hidden(next_button,!queue||s->reconnecting);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
-    hidden(stop_button,failed||(queue&&!gap&&!s->reconnecting));hidden(now_list,failed||queue);
-    render_progress(failed||hold);   /* no new track's length under the held old title */
+    hidden(stop_button,failed||(queue&&!gap&&!s->reconnecting));hidden(now_list,failed||(queue&&!s->reconnecting));
+    /* no new track's length under the held old title; while reconnecting the position is frozen, so no ring or time
+     * (a frozen green arc reads as a hung player and must not be scrubbed, #51) */
+    render_progress(failed||hold||s->reconnecting);
     render_settings(failed);
     /* the end fades only while the title is too long and scrolls */
     const char *tt=lv_label_get_text(now_title);

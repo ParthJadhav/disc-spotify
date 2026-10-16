@@ -414,7 +414,7 @@ static void shuffle_after_step(uint64_t now) {
 bool spotify_scrubbing(void) { return scrubbing; }
 static bool can_seek(void) {
     const cat_playback *p=&client.state.playback;uint64_t at,length;
-    return client.seek_capable&&valid&&!playback_failed()&&(playback_active(p)||!strcmp(p->phase,"paused"))&&!p->load_pending
+    return client.seek_capable&&valid&&!client.state.reconnecting&&!playback_failed()&&(playback_active(p)||!strcmp(p->phase,"paused"))&&!p->load_pending
         &&!p->control_pending&&control_wait==CAT_STATUS&&queue_wait==CAT_STATUS&&!catalog_request()&&progress_numbers(&at,&length);
 }
 /* The ring band along the glass also holds the back-swipe strip (left edge) and the pull-down strip (top): those

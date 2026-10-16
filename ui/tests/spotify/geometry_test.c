@@ -1823,6 +1823,12 @@ static void wifi_resume_flows(void) {
     CHECK(control_wait==CAT_STATUS&&!lv_obj_has_state(stop_button,LV_STATE_DISABLED),"accepted recovery Pause leaves Stop available during the outage");
     playback(&s,"playing",4,false);status(&s);render();
     CHECK(shown(pause_button)&&!shown(resume_button),"playing reconnect intent offers Pause");
+    { cat_state qs=s; qs.playback.has_position=true;qs.playback.position_ms=93700;qs.playback.has_duration=true;qs.playback.duration_ms=250000;
+      status(&qs); client.queue=qview("album",4,"Queue Song",true,true,false,false); render(); scene("N9-wifi-reconnecting-queue");
+      CHECK(!shown(now_ring)&&!shown(now_time)&&!can_seek(),"#51: no frozen, scrubbable ring while reconnecting");
+      CHECK(shown(stop_button)&&shown(now_list)&&!shown(prev_button)&&!shown(next_button)&&lv_obj_get_x(stop_button)+lv_obj_get_x(now_list)+48==360,
+            "#52: the reconnecting row is Stop | Play/Pause | List, symmetric about the centre");
+      memset(&client.queue,0,sizeof client.queue); status(&s); render(); }
     before=sent_count;click(pause_button);CHECK(sent[before]==CAT_PAUSE,"centre toggles back to Pause");respond(1,true,true,NULL,&s);
     client.queue_capable=true;
     uint64_t release=spotify_release_begin();CHECK(release!=0,"local hand-off starts without a grant during recovery");
