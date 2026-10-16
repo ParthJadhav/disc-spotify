@@ -226,12 +226,67 @@ static bool containers(void) { return cat_library_is_container(library()); }
 static bool view_is(const char *name) { return !strcmp(library()->view,name); }
 /* the empty search field says what a search finds: categories only from a native that advertises them */
 static const char *search_hint(void) { return client.search_categories_capable?"Songs and artists":"Search songs"; }
+/* Which root request the library window on file answers. Native keeps its last good window while a later request
+ * loads, fails or is refused, and one browser serves every root, so a view name alone cannot tell a search's Albums
+ * category from the saved albums, or one query's results from the next. A window belongs to the open list only after
+ * this UI's own root request for it (this list, this query, this native instance) was admitted and the first state
+ * that settled it (not busy, at or after the admitted generation; native commits at that generation, and no other
+ * catalog request can be sent while it loads) showed the root's view without an error. Open/Next/Previous/Back from
+ * an owned window keep it; a new root request, another instance, sign-out or a settled state with no library drop it. */
+static struct {
+    bool owned, waiting, admitted;
+    list_root root;
+    cat_command command;
+    uint64_t generation;
+    char query[97], instance[33];
+} window_owner;
+static bool root_command(cat_command command) {
+    return command==CAT_LIBRARY_ALBUMS||command==CAT_LIBRARY_PLAYLISTS||command==CAT_LIBRARY_RECENT||command==CAT_SEARCH_CATEGORIES;
+}
+static const char *root_view(list_root root) {
+    return root==ROOT_ALBUMS?"albums":root==ROOT_PLAYLISTS?"playlists":root==ROOT_RECENT?"recent":"search";
+}
+static bool window_owned(void);
+/* A root request is going out: whatever was on file no longer belongs to the list, unless it is this same list's own
+ * window (a reload or Retry of the owned root, the same query): kept while loading, failing or refused, it is still
+ * this list's family. A success replaces it with the new root window either way. */
+static void owner_expect(cat_command command) {
+    bool keep=window_owned();
+    memset(&window_owner,0,sizeof window_owner);
+    window_owner.owned=keep;window_owner.waiting=true;window_owner.command=command;window_owner.root=root_kind;
+    if(command==CAT_SEARCH_CATEGORIES) snprintf(window_owner.query,sizeof window_owner.query,"%s",query);
+    snprintf(window_owner.instance,sizeof window_owner.instance,"%s",client.native_instance);
+}
+/* the reply to that request: only an admission on the same instance names the generation its window will carry */
+static void owner_reply(cat_command command,int result) {
+    if(!window_owner.waiting||command!=window_owner.command) return;
+    window_owner.waiting=false;
+    if(result>0&&client.ok&&client.accepted&&!strcmp(window_owner.instance,client.native_instance)) {
+        window_owner.admitted=true;window_owner.generation=client.state.generation;
+    }
+}
+/* every state reply: settle an admission once, drop on a mismatch */
+static void owner_step(void) {
+    const cat_state *s=&client.state;
+    if(!valid) return;
+    if(strcmp(window_owner.instance,client.native_instance)) { window_owner.owned=window_owner.admitted=false;return; }
+    if(!s->library.present&&!s->busy) window_owner.owned=false;
+    if(!window_owner.admitted) return;
+    if(s->generation<window_owner.generation) { window_owner.admitted=false;return; }
+    if(s->busy) return;
+    window_owner.admitted=false;
+    if(!s->error[0]&&s->library.present&&!strcmp(s->library.view,root_view(window_owner.root))) window_owner.owned=true;
+}
+static bool window_owned(void) {
+    return window_owner.owned&&window_owner.root==root_kind&&!strcmp(window_owner.instance,client.native_instance)
+        &&(root_kind!=ROOT_SEARCH||!strcmp(window_owner.query,query));
+}
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(root_kind==ROOT_LIKED) return !l->present&&!s->query[0];
-    if(root_kind==ROOT_SEARCH&&!search_lib) return !l->present&&s->query[0];
-    if(!l->present) return false;
+    if(root_kind==ROOT_SEARCH&&!search_lib) return !l->present&&s->query[0]&&!strcmp(s->query,query);   /* this query's results */
+    if(!l->present||!window_owned()) return false;
     if(root_kind==ROOT_SEARCH) return !view_is("recent")&&!view_is("track");   /* every view reachable from a search */
     if(root_kind==ROOT_RECENT) return view_is("recent")||view_is("track");
     return root_kind==ROOT_ALBUMS?(view_is("albums")||view_is("album")):(view_is("playlists")||view_is("playlist"));
@@ -326,6 +381,20 @@ static const char *message(const char *error) {
     if(!strcmp(error,"invalid_request")) return "This Spotify service can't\nbrowse your library yet";
     return "Catalog unavailable. Try again";
 }
+/* a library error in the words of the open list: a search's results and Recently played are not "your library" */
+static const char *list_message(const char *error) {
+    bool unavailable=!strcmp(error,"library_unavailable"),changed=!strcmp(error,"library_changed");
+    if(root_kind==ROOT_SEARCH) {
+        if(unavailable) return "Couldn't load search results";
+        if(changed) return "Search results changed.\nSearch again to continue";
+        if(!strcmp(error,"invalid_request")) return "This Spotify service can't\nsearch this way yet";
+    }
+    if(root_kind==ROOT_RECENT) {
+        if(unavailable) return "Couldn't load\nrecently played";
+        if(changed) return "Recently played changed.\nReload to continue";
+    }
+    return message(error);
+}
 static void clear_code(void) {
     volatile unsigned char *value=(volatile unsigned char*)shown_code;
     for(size_t i=0;i<sizeof shown_code;i++) value[i]=0;
@@ -398,7 +467,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
     visible=valid=rendered=ever_valid=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);
-    last_library=CAT_STATUS;pending_title[0]=pending_kind[0]=list_refusal[0]=0;search_lib=false;
+    last_library=CAT_STATUS;pending_title[0]=pending_kind[0]=list_refusal[0]=0;search_lib=false;memset(&window_owner,0,sizeof window_owner);
     clear_page();
     /* screenmgr gave the root the theme canvas and maybe a dot-grid texture: Spotify is plain black */
     lv_obj_set_style_bg_color(root,sp(SP_BG),0);lv_obj_set_style_bg_opa(root,LV_OPA_COVER,0);theme_screen_solid(root);

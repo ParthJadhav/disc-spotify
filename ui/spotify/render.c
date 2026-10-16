@@ -15,8 +15,10 @@ static const char *loading_text(void) {
         return !strcmp(pending_kind,"album")?"Opening album...":!strcmp(pending_kind,"playlist")?"Opening playlist...":
                !strcmp(pending_kind,"artist")?"Opening artist...":!strcmp(pending_kind,"track")?"Opening song...":"Opening...";
     if(c==CAT_LIBRARY_NEXT||last_library==CAT_LIBRARY_NEXT) return "Loading more...";
+    if(c==CAT_LIBRARY_PREVIOUS||last_library==CAT_LIBRARY_PREVIOUS) return "Loading earlier...";
     if(c==CAT_LIBRARY_BACK||last_library==CAT_LIBRARY_BACK) return "Going back...";
-    return root_kind==ROOT_ALBUMS?"Loading albums...":root_kind==ROOT_RECENT?"Loading recently played...":"Loading playlists...";
+    return root_kind==ROOT_ALBUMS?"Loading albums...":root_kind==ROOT_RECENT?"Loading recently played...":
+           root_kind==ROOT_PLAYLISTS?"Loading playlists...":root_kind==ROOT_SEARCH?"Searching...":"Loading liked songs...";
 }
 static bool list_loading(void) {
     const cat_state *s=&client.state;
@@ -36,11 +38,11 @@ static bool list_card(const char **text,card_action *action) {
     if(s->busy&&!strcmp(s->phase,"signing_out")) { *text="Signing out...";return true; }
     if(retained_window()) return false;                     /* rows stay, the error sits above them */
     if(s->error[0]) {
-        *text=message(s->error);
+        *text=list_message(s->error);
         if(strcmp(s->error,"playback_failed")&&strcmp(s->error,"library_limit")) *action=CARD_RETRY;
         return true;
     }
-    if(library_root()&&list_refusal[0]&&!family_ok()) { *text=message(list_refusal);*action=strcmp(list_refusal,"invalid_request")?CARD_RETRY:CARD_NONE;return true; }
+    if(library_root()&&list_refusal[0]&&!family_ok()) { *text=list_message(list_refusal);*action=strcmp(list_refusal,"invalid_request")?CARD_RETRY:CARD_NONE;return true; }
     if(!family_ok()) {
         if(s->busy||s->load_queued) { *text="Please wait";return true; }
         *text="Nothing loaded yet";*action=CARD_RETRY;nothing_loaded=true;return true;
@@ -168,6 +170,7 @@ static void render_list(bool in_list) {
     bool card=in_list&&list_card(&card_text,&action);
     hidden(state_card,!card);
     if(card) {
+        if(lv_obj_get_scroll_y(list)) lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);   /* a page turn left the rows scrolled: the card replaces them at the top */
         label_text(state_label,card_text);
         hidden(state_button,action==CARD_NONE);
         label_text(state_button_label,action==CARD_CONTINUE?"Continue":"Try again");
@@ -180,7 +183,7 @@ static void render_list(bool in_list) {
     render_context_head(listing);
     /* a note under the title: a kept window's error, or why rows cannot be chosen right now */
     const char *note=NULL;
-    if(listing&&retained_window()) note=!strcmp(s->error,"playback_failed")?"Couldn't play. Tap a song to try again":message(s->error);
+    if(listing&&retained_window()) note=!strcmp(s->error,"playback_failed")?"Couldn't play. Tap a song to try again":list_message(s->error);
     else if(listing&&count&&!box&&!can_select()&&!can_switch()&&!sw.active) {
         if(playback_failed()) note="Playback unavailable right now";
         else if(s->playback.load_pending||s->load_queued||!strcmp(s->playback.phase,"loading")) note="Wait for the track to start";

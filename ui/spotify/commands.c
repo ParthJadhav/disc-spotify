@@ -8,6 +8,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
        &&command!=CAT_QUEUE_STATUS&&command!=CAT_QUEUE_NEXT&&command!=CAT_QUEUE_PREVIOUS) return;
     if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())) cat_cancel(&client); else return; }
     if(command==CAT_STATUS&&!client.native_pinned) command=CAT_INFO;
+    if(root_command(command)) owner_expect(command);
     uint64_t now=sp_now_ms();
     int started=(command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP)?
         cat_begin_playback(&client,socket_path(),command,client.native_instance,generation,now):
@@ -125,6 +126,7 @@ static void tick(lv_timer_t *unused) {
             if(result>0&&strcmp(pinned_instance,client.native_instance)) {   /* a different native: no earlier failure applies */
                 memset(art_failed,0,sizeof art_failed);art_failed_next=0;
                 snprintf(pinned_instance,sizeof pinned_instance,"%s",client.native_instance);
+                memset(&window_owner,0,sizeof window_owner);
             }
             if(result>0&&!client.queue_capable) queue_hold_latch=false;
             valid=false;control_wait=queue_wait=CAT_STATUS;logout_pending=false;clear_page();clear_code();code_fetched=false;code_attempt=0;code_deadline=0;code_instance[0]=0;last_poll=now;
@@ -161,6 +163,8 @@ static void tick(lv_timer_t *unused) {
             last_poll=now;lv_timer_set_period(timer,100);render();return;
         }
         valid=result>0;
+        if(root_command(command)) owner_reply(command,result);
+        owner_step();
         if(valid&&recovering()&&!was_recovering) { control_wait=CAT_STATUS;control_generation=control_deadline=0;clear_page();clear_code();code_fetched=false; }
         if(!valid||!client.state.grant_present||client.state.busy||(client.state.error[0]&&!retained_window())) clear_page();
         else page_visible=true;
@@ -181,7 +185,7 @@ static void tick(lv_timer_t *unused) {
             if(result>0&&(!client.ok||!client.accepted)) { forget_now();if(view==VIEW_PLAYING) view=playing_return; }
             else now_accepted=true;
         }
-        if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
+        if(command==CAT_LOGOUT&&result>0&&client.ok) { memset(&window_owner,0,sizeof window_owner);forget_now();keyboard_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
         bool queue_command=command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS;
         if(queue_command&&(result<0||!client.ok||!client.accepted)) queue_wait=CAT_STATUS;   /* refused or unanswered: nothing queued */
         bool setting=command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE;
@@ -196,7 +200,7 @@ static void tick(lv_timer_t *unused) {
         else update_deadline(now);
         if(valid&&!client.state.busy) logout_pending=false;
         if(result<0&&command!=CAT_STATUS) ui_toast(command==CAT_SELECT?"Selection unconfirmed":"Request did not respond");
-        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(message(client.error));
+        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(library_command(command)?list_message(client.error):message(client.error));
         last_poll=now;lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();
         if(fire) {
             unsigned index=sw.index;memset(&sw,0,sizeof sw);

@@ -1377,7 +1377,10 @@ static void v8_flows(void) {
     cat_state alb = base_state(); with_library(&alb, "album", "Fixture Album", 5, 0, false, true);
     alb.art.present = true; alb.art.epoch = 9; alb.art.has_context = true; alb.art.context.large = true;
     snprintf(alb.art.context.image_id, sizeof alb.art.context.image_id, "%s", "c0ffee00c0ffee00c0ffee00c0ffee00");
-    vstatus(&alb); vstatus(&alb); page_visible = true; render();
+    vstatus(&alb); vstatus(&alb);
+    /* this scene starts inside an album the Albums root opened on this native (the root request is library_flows' job) */
+    window_owner.owned = true; window_owner.root = ROOT_ALBUMS; snprintf(window_owner.instance, sizeof window_owner.instance, "%s", client.native_instance);
+    page_visible = true; render();
     scene("V7-album-header");
     CHECK(shown(head_cover) && shown(head_play) && shown(head_shuffle) && !strcmp(text(head_title), "Fixture Album"), "v8: album header with cover, Play, Shuffle");
     bool asked = false; for(int i = 0; i < art_sent_count && i < 64; i++) asked |= art_sent[i].size == 300 && !strcmp(art_sent[i].image_id, alb.art.context.image_id);
@@ -1753,7 +1756,7 @@ static void discovery_flows(void) {
     before = sent_count; click(rows[1]); cat_state open_fail = admitted(&albums); respond(1, true, true, NULL, &open_fail);
     cat_state failed = library_failed(&open_fail, "library_unavailable"); status(&failed);
     scene("D8-search-error-kept");
-    CHECK(shown(rows[0]) && shown(retry_row) && !strcmp(text(note_label), "Couldn't load your library"), "error above the kept window");
+    CHECK(shown(rows[0]) && shown(retry_row) && !strcmp(text(note_label), "Couldn't load search results"), "error above the kept window, in a search's words");
     before = sent_count; click(retry_row);
     CHECK(sent[before] == CAT_LIBRARY_OPEN && sent_index[before] == 1 && sent_generation[before] == failed.generation, "Retry repeats the Open");
     respond(1, true, true, NULL, &failed); status(&failed);
@@ -1820,6 +1823,177 @@ static void discovery_flows(void) {
     render(); lv_obj_update_layout(screen);
     CHECK(!shown(home_recent) && lv_obj_get_x(home_albums) == 130 && !client.search_categories_capable, "legacy native: three tiles again");
 }
+/* ---------------- which root a library window answers ----------------
+ * Native keeps its last good library window while a later request loads, fails or is refused, and one browser serves
+ * every root: a window shows only under the root request that produced it (this list, this query, this instance). */
+static void search_for(const char *q) { view = VIEW_HOME; render(); click(home_search); type(q); click(kb_search); }
+static cat_state own_search(const cat_state *from, const char *q) {
+    int before = sent_count; search_for(q);
+    CHECK(sent[before] == CAT_SEARCH_CATEGORIES && !strcmp(sent_query, q), "ownership: '%s' asks for its categories", q);
+    cat_state load = admitted(from); respond(1, true, true, NULL, &load);
+    cat_state root = load; with_entries(&root, "search", q, NULL, 0, 0, false, false); status(&root);
+    CHECK(shown(rows[3]) && !strcmp(text(titles[2]), "Albums") && !strcmp(text(query_label), q), "ownership: '%s' categories shown", q);
+    return root;
+}
+static cat_state own_albums(const cat_state *from) {
+    view = VIEW_HOME; render(); int before = sent_count; click(home_albums);
+    cat_state load = admitted(from); respond(1, true, true, NULL, &load);
+    cat_state saved = load; with_library(&saved, "albums", "Albums", 5, 0, false, false); status(&saved);
+    CHECK(sent[before] == CAT_LIBRARY_ALBUMS && shown(rows[4]) && !strcmp(text(head_sub), "Saved albums 1-5"), "ownership: saved albums owned by their root");
+    return saved;
+}
+/* a search's Albums category: "albums" entries, the same view name as the saved albums */
+static cat_state own_found_albums(const cat_state *root, unsigned rows_here, bool has_more) {
+    int before = sent_count; click(rows[2]); cat_state load = admitted(root); respond(1, true, true, NULL, &load);
+    cat_state found = load; with_entries(&found, "albums", "Albums", "album", rows_here, 0, has_more, true); status(&found);
+    CHECK(sent[before] == CAT_LIBRARY_OPEN && sent_index[before] == 2 && shown(rows[0]) && !strncmp(text(head_sub), "Albums 1-", 9), "ownership: a search's albums");
+    return found;
+}
+static bool no_rows(void) { for(unsigned i = 0; i < CAT_PAGE_MAX; i++) if(shown(rows[i])) return false; return true; }
+static void ownership_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_v82 = true; fake_v8 = true; fake_page = 20;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
+    cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); status(&idle);
+    CHECK(client.search_categories_capable && client.recent_capable, "ownership: a v8.2 native");
+
+    /* saved albums -> a search that fails: the albums stay on file, never under the search field */
+    cat_state saved = own_albums(&idle);
+    search_for("doors"); cat_state s_load = admitted(&saved); respond(1, true, true, NULL, &s_load);
+    cat_state s_fail = library_failed(&s_load, "library_unavailable"); status(&s_fail);
+    scene("O1-search-failed-over-albums");
+    CHECK(no_rows() && shown(query_row) && !strcmp(text(query_label), "doors") && shown(state_card) && !strcmp(text(state_label), "Couldn't load search results")
+          && shown(state_button) && !shown(previous) && !shown(retry_row) && !shown(note_label), "failed search: its own error, no saved albums under the field");
+    int before = sent_count; click(state_button);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_SEARCH_CATEGORIES && !strcmp(sent_query, "doors") && sent_generation[before] == s_fail.generation,
+          "Try again repeats the search, not an Open in the saved albums");
+    respond(1, true, true, NULL, &s_fail); status(&s_fail);
+    CHECK(no_rows() && !strcmp(text(state_label), "Couldn't load search results"), "a failed retry adopts nothing either");
+    before = sent_count; spotify_catalog_back();
+    CHECK(view == VIEW_HOME && count_sent(CAT_LIBRARY_BACK, before) == 0, "Back from the failed search goes Home, never Back in the albums");
+
+    /* saved albums -> a search that native refuses: same, with the refusal's words */
+    saved = own_albums(&s_fail);
+    before = sent_count; search_for("doors"); respond(1, false, false, "stale_catalog", &saved); status(&saved);
+    scene("O2-search-refused-over-albums");
+    CHECK(sent[before] == CAT_SEARCH_CATEGORIES && no_rows() && shown(query_row) && !strcmp(text(state_label), "This list changed. Try again") && shown(state_button),
+          "refused search: no saved albums under the field");
+    before = sent_count; click(state_button);
+    CHECK(sent[before] == CAT_SEARCH_CATEGORIES && count_sent(CAT_LIBRARY_OPEN, before) == 0 && count_sent(CAT_LIBRARY_ALBUMS, before) == 0, "Try again searches");
+    cat_state s_load2 = admitted(&saved); respond(1, true, true, NULL, &s_load2);
+    cat_state doors = s_load2; with_entries(&doors, "search", "doors", NULL, 0, 0, false, false); status(&doors);
+    CHECK(shown(rows[3]) && !strcmp(text(titles[0]), "Top tracks"), "the retried search owns its window");
+
+    /* a search's Albums -> the Albums tile fails: no found albums under "Albums" */
+    cat_state found = own_found_albums(&doors, 3, false);
+    view = VIEW_HOME; render(); before = sent_count; click(home_albums);
+    cat_state a_load = admitted(&found); respond(1, true, true, NULL, &a_load);
+    cat_state a_fail = library_failed(&a_load, "library_unavailable"); status(&a_fail);
+    scene("O3-albums-failed-over-search");
+    CHECK(sent[before] == CAT_LIBRARY_ALBUMS && no_rows() && !strcmp(text(head_title), "Albums") && !strcmp(text(state_label), "Couldn't load your library")
+          && !shown(previous) && !shown(retry_row) && !shown(query_row), "failed Albums: no search albums under the library title");
+    before = sent_count; click(state_button);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_LIBRARY_ALBUMS && sent_generation[before] == a_fail.generation, "Try again reloads the Albums root, not an Open");
+    respond(1, false, false, "busy", &a_fail);
+    before = sent_count; spotify_catalog_back();
+    CHECK(view == VIEW_HOME && count_sent(CAT_LIBRARY_BACK, before) == 0, "Back from the failed Albums goes Home");
+    /* ... and refused */
+    doors = own_search(&a_fail, "doors"); found = own_found_albums(&doors, 3, false);
+    view = VIEW_HOME; render(); before = sent_count; click(home_albums); respond(1, false, false, "stale_catalog", &found); status(&found);
+    CHECK(sent[before] == CAT_LIBRARY_ALBUMS && no_rows() && !strcmp(text(head_title), "Albums") && !strcmp(text(state_label), "This list changed. Try again"),
+          "refused Albums: no search albums under the library title");
+    before = sent_count; click(state_button); CHECK(sent[before] == CAT_LIBRARY_ALBUMS, "Try again asks for the Albums root");
+    respond(1, false, false, "busy", &found);
+    /* Playlists the same way: a search's Playlists category is not the user's playlists */
+    view = VIEW_HOME; render(); before = sent_count; click(home_playlists); cat_state p_load = admitted(&found); respond(1, true, true, NULL, &p_load);
+    cat_state p_fail = library_failed(&p_load, "library_unavailable"); status(&p_fail);
+    CHECK(sent[before] == CAT_LIBRARY_PLAYLISTS && no_rows() && !strcmp(text(head_title), "Playlists") && !strcmp(text(state_label), "Couldn't load your library"),
+          "failed Playlists: nothing from elsewhere under the title");
+
+    /* another query: the old query's window never shows under the new one (failure, then refusal) */
+    doors = own_search(&p_fail, "doors");
+    before = sent_count; search_for("queen"); cat_state q_load = admitted(&doors); respond(1, true, true, NULL, &q_load);
+    cat_state q_fail = library_failed(&q_load, "library_unavailable"); status(&q_fail);
+    scene("O4-new-query-failed");
+    CHECK(sent[before] == CAT_SEARCH_CATEGORIES && no_rows() && !strcmp(text(query_label), "queen") && !strcmp(text(state_label), "Couldn't load search results"),
+          "failed 'queen': no 'doors' categories under it");
+    before = sent_count; click(state_button); CHECK(sent[before] == CAT_SEARCH_CATEGORIES && !strcmp(sent_query, "queen"), "Try again searches 'queen'");
+    respond(1, true, true, NULL, &q_fail); status(&q_fail);
+    doors = own_search(&q_fail, "doors");
+    before = sent_count; search_for("queen"); respond(1, false, false, "stale_catalog", &doors); status(&doors);
+    CHECK(no_rows() && !strcmp(text(query_label), "queen") && !strcmp(text(state_label), "This list changed. Try again"), "refused 'queen': no 'doors' categories under it");
+    before = sent_count; click(state_button); CHECK(sent[before] == CAT_SEARCH_CATEGORIES && !strcmp(sent_query, "queen"), "Try again searches 'queen' again");
+    respond(1, false, false, "busy", &doors);
+    /* the same query again keeps its own window through a failure: the error sits above it */
+    doors = own_search(&doors, "doors");
+    search_for("doors"); cat_state d_load = admitted(&doors); respond(1, true, true, NULL, &d_load);
+    cat_state d_fail = library_failed(&d_load, "library_unavailable"); status(&d_fail);
+    CHECK(shown(rows[3]) && shown(retry_row) && !strcmp(text(note_label), "Couldn't load search results"), "the same search failing keeps its categories");
+    before = sent_count; click(retry_row); CHECK(sent[before] == CAT_SEARCH_CATEGORIES && !strcmp(sent_query, "doors"), "Retry repeats that search");
+    respond(1, true, true, NULL, &doors); doors.generation = d_fail.generation + 1; status(&doors);
+
+    /* nested Next / Previous / Back keep the window's owner; Previous says what it does */
+    found = own_found_albums(&doors, 20, true);
+    before = sent_count; click(next); cat_state n_load = admitted(&found); respond(1, true, true, NULL, &n_load);
+    cat_state found2 = n_load; with_entries(&found2, "albums", "Albums", "album", 3, 20, false, true); status(&found2);
+    CHECK(sent[before] == CAT_LIBRARY_NEXT && !strcmp(text(head_sub), "Albums 21-23") && shown(previous) && lv_obj_get_scroll_y(list) > 0, "a search's albums page on, scrolled to the new rows");
+    before = sent_count; click(previous); cat_state v_load = admitted(&found2); respond(1, true, true, NULL, &v_load);
+    scene("O5-search-previous-loading");
+    CHECK(sent[before] == CAT_LIBRARY_PREVIOUS && !strcmp(text(state_label), "Loading earlier...") && fully_visible(state_label) && !shown(query_row) && !strcmp(text(head_title), "Albums"),
+          "Previous in a search: 'Loading earlier...', not 'Loading playlists...'");
+    cat_state found1 = v_load; with_entries(&found1, "albums", "Albums", "album", 20, 0, true, true); status(&found1);
+    CHECK(shown(rows[19]) && !strcmp(text(head_sub), "Albums 1-20"), "back on the first window");
+    /* a nested failure keeps the owned window, in a search's words */
+    before = sent_count; click(next); cat_state n2_load = admitted(&found1); respond(1, true, true, NULL, &n2_load);
+    cat_state n2_fail = library_failed(&n2_load, "library_unavailable"); status(&n2_fail);
+    CHECK(shown(rows[0]) && !strcmp(text(note_label), "Couldn't load search results") && shown(retry_row), "a failed Next keeps the search's albums");
+    before = sent_count; click(retry_row); CHECK(sent[before] == CAT_LIBRARY_NEXT && sent_generation[before] == n2_fail.generation, "Retry repeats the Next");
+    respond(1, true, true, NULL, &n2_fail); status(&n2_fail);
+    before = sent_count; spotify_catalog_back(); CHECK(sent[before] == CAT_LIBRARY_BACK, "Back from the search's albums");
+    cat_state b_load = admitted(&n2_fail); respond(1, true, true, NULL, &b_load);
+    doors.generation = b_load.generation + 1; status(&doors);
+    CHECK(shown(query_row) && shown(rows[3]) && !strcmp(text(titles[2]), "Albums"), "Back reaches the owned categories");
+
+    /* the same native reconnecting keeps the owner; another instance never inherits it */
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); before = sent_count; respond(1, true, false, NULL, NULL); status(&doors);
+    CHECK(shown(rows[3]) && count_sent(CAT_SEARCH_CATEGORIES, before) == 0, "same instance after a reconnect: the categories stay");
+    char kept[33]; snprintf(kept, sizeof kept, "%s", fake_instance); snprintf(fake_instance, sizeof fake_instance, "%s", "fedcba9876543210fedcba9876543210");
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); before = sent_count; respond(1, true, false, NULL, NULL); status(&doors);
+    scene("O6-new-instance");
+    CHECK(no_rows() && !strcmp(text(query_label), "doors"), "another native instance: the window on file is not this search's");
+    CHECK(count_sent(CAT_SEARCH_CATEGORIES, before) == 1 && !strcmp(sent_query, "doors") && count_sent(CAT_LIBRARY_OPEN, before) == 0,
+          "the list asks the new native for its search once by itself");
+    cat_state r_load = admitted(&doors); respond(1, true, true, NULL, &r_load);
+    cat_state fresh = r_load; with_entries(&fresh, "search", "doors", NULL, 0, 0, false, false); status(&fresh);
+    CHECK(shown(rows[3]), "the new instance's own search shows");
+    snprintf(fake_instance, sizeof fake_instance, "%s", kept);
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); before = sent_count; respond(1, true, false, NULL, NULL); status(&fresh);
+    CHECK(no_rows() && count_sent(CAT_SEARCH_CATEGORIES, before) == 1, "back on the first instance: its window is asked for again, not inherited");
+    r_load = admitted(&fresh); respond(1, true, true, NULL, &r_load); fresh = r_load; with_entries(&fresh, "search", "doors", NULL, 0, 0, false, false); status(&fresh);
+
+    /* Recently played speaks for itself */
+    view = VIEW_HOME; render(); before = sent_count; click(home_recent); cat_state rc_load = admitted(&fresh); respond(1, true, true, NULL, &rc_load);
+    cat_state rc_fail = library_failed(&rc_load, "library_unavailable"); status(&rc_fail);
+    CHECK(sent[before] == CAT_LIBRARY_RECENT && no_rows() && !strcmp(text(state_label), "Couldn't load\nrecently played"), "failed Recently played: its own words");
+    spotify_catalog_back();
+
+    /* a legacy track search: another query's results never show under the new one */
+    fake_v82 = false; fake_v8 = false; fake_page = 0; view = VIEW_HOME;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
+    before = sent_count; search_for("doors"); CHECK(sent[before] == CAT_SEARCH && !strcmp(sent_query, "doors"), "legacy: track search");
+    cat_state legacy = idle; with_tracks(&legacy, 5, 0, false, "doors"); respond(1, true, true, NULL, &legacy); status(&legacy);
+    CHECK(shown(rows[0]) && !strcmp(text(query_label), "doors"), "legacy: 'doors' results");
+    before = sent_count; search_for("queen"); respond(1, false, false, "busy", &legacy); status(&legacy);
+    CHECK(no_rows() && !strcmp(text(query_label), "queen") && count_sent(CAT_SELECT, before) == 0, "legacy refused 'queen': no 'doors' rows under it");
+    for(int i = before; i < sent_count; i++) if(sent[i] == CAT_SEARCH) CHECK(!strcmp(sent_query, "queen"), "legacy: only 'queen' is searched again");
+    if(cat_busy(&client)) respond(1, false, false, "busy", &legacy);
+    view = VIEW_HOME; render(); status(&idle);
+}
 static void pass(void) {
     lv_obj_clean(screen); action_count = 0; sent_count = 0; toasts = 0;
     static uint8_t texel[4]; static lv_image_dsc_t texture = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_XRGB8888, .w = 1, .h = 1, .stride = 4 }, .data_size = 4, .data = texel };
@@ -1840,6 +2014,7 @@ static void pass(void) {
     queue_flows();
     v8_flows();
     discovery_flows();
+    ownership_flows();
 
     /* points for ROOT's touch automation (screen coordinates, this font size) */
     char path[64]; snprintf(path, sizeof path, "points-%d.json", font_size_setting);
