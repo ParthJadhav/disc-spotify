@@ -52,6 +52,10 @@ fn audible_position(samples:u64,duration:Option<u32>)->u64 {
     let ms=(samples/2).saturating_sub(DOWNSTREAM_FRAMES).saturating_mul(1000)/44_100;
     duration.map_or(ms,|duration|ms.min(duration as u64))
 }
+fn rebased_position(samples:u64,baseline:u64,base:u64,duration:Option<u32>)->u64 {
+    let position=base.saturating_add(audible_position(samples.saturating_sub(baseline),None));
+    duration.map_or(position,|d|position.min(d as u64))
+}
 /// Separate read-only evidence. Decoder exhaustion does not certify container integrity.
 #[derive(Clone,Copy,Serialize)]
 pub struct CompletionView {
@@ -94,6 +98,12 @@ struct Model {
     structural_evidence:Option<DecoderStructuralEvidence>,
     pause_settled_by_terminal:bool,
     duration_ms:Option<u32>,
+    track: String,
+    native_id: Option<u64>,
+    seek_pending: Option<u64>,
+    seek_completed: bool,
+    position_base: u64,
+    position_samples: u64,
     failed: bool,
     callbacks: u64,
 }
@@ -144,6 +154,8 @@ impl PlaybackHandle {
                 structural_evidence:None,
                 pause_settled_by_terminal:false,
                 duration_ms:None,
+                track:String::new(), native_id:None, seek_pending:None, seek_completed:false,
+                position_base:0, position_samples:0,
                 failed: false,
                 callbacks: 0,
             })),
@@ -153,6 +165,7 @@ impl PlaybackHandle {
             session: None,
         }
     }
+    pub fn current_track(&self)->Result<String> {Ok(self.model.lock().map_err(|_|failure())?.track.clone())}
     pub fn completion_snapshot(&self)->Result<CompletionView> {
         Ok(self.model.lock().map_err(|_|failure())?.completion)
     }
@@ -192,12 +205,12 @@ impl PlaybackHandle {
             },
             generation: observed.generation,
             pcm_samples: output.0,
-            position_ms:audible_position(output.0,model.duration_ms),
+            position_ms:rebased_position(output.0,model.position_samples,model.position_base,model.duration_ms),
             duration_ms:model.duration_ms,
             pcm_nonzero: output.1,
             sink_running: output.2,
             failed: model.failed || observed.phase == Phase::Failed,
-            control_pending: observed.control_pending || observed.closing_requested,
+            control_pending: observed.control_pending || observed.closing_requested || model.seek_pending.is_some(),
             load_pending: observed.load_pending,
             join_complete: observed.phase == Phase::Closed,
         }, observed.stop_pending, model.pause_settled_by_terminal))
@@ -294,7 +307,8 @@ impl PlaybackHandle {
             // Exhaustion is factual but cannot certify the port completion without
             // positive admitted PCM and the matching remote helper STOP ACK.
             // Silent admitted PCM is valid: nonzero samples are not required.
-            let structural_complete=structural_evidence.as_ref().is_some_and(|proof|proof.complete_for(*play_request_id));
+            let structural_complete=structural_evidence.as_ref().is_some_and(|proof|
+                proof.complete_for(*play_request_id) || (model.seek_completed && proof.exhausted_after_seek_for(*play_request_id)));
             let exhausted=*reason==TerminalReason::DecoderExhausted && structural_complete && helper_ack && output.0>0;
             let public_reason=if *reason==TerminalReason::DecoderExhausted && !structural_complete {"read_failure"}
                 else if *reason==TerminalReason::DecoderExhausted && !helper_ack {"sink_stop_failure"}
@@ -339,10 +353,20 @@ impl PlaybackHandle {
             return;
         }
         let observed = match event {
-            PlayerEvent::PlayRequestIdChanged { play_request_id } => model
-                .controller
-                .expect_native_id(*play_request_id)
-                .map(|_| ()),
+            PlayerEvent::PlayRequestIdChanged { play_request_id } => {
+                let result=model.controller.expect_native_id(*play_request_id);
+                if result.is_ok(){model.native_id=Some(*play_request_id);}result.map(|_|())
+            },
+            PlayerEvent::Seeked {play_request_id,track_id,position_ms} => {
+                if model.seek_pending.is_some_and(|fence|sequence>fence) && matches!(model.controller.snapshot().phase,Phase::Playing|Phase::Paused)
+                    && model.native_id==Some(*play_request_id)
+                    && track_id.to_uri().ok().as_deref()==Some(model.track.as_str()) {
+                    model.position_base=*position_ms as u64;
+                    model.position_samples=if output.2 {self.output.seek_baseline().unwrap_or(output.0)}else{output.0};
+                    model.seek_pending=None;model.seek_completed=true;
+                }
+                Ok(())
+            },
             PlayerEvent::Loading {
                 play_request_id,
                 track_id,
@@ -433,7 +457,7 @@ impl PlaybackHandle {
                 };
                 model.controller.observe(sequence, event).map(|_| ())
             }
-            // No preloads, seeks or periodic position updates are requested by this adapter.
+            // Preloads and periodic position notifications do not mutate this adapter.
             _ => Ok(()),
         };
         if observed.is_err() {
@@ -534,6 +558,7 @@ impl ResidentPlayer {
         let output=self.handle.output.snapshot().map_err(|_|failure())?;
         let generation=model.controller.request_load(uri).map_err(|_|failure())?;
         self.handle.output.begin_epoch(generation).map_err(|_|failure())?;
+        model.track=uri.into();model.native_id=None;model.seek_pending=None;model.seek_completed=false;model.position_base=0;model.position_samples=0;
         model.file=Some(file);model.duration_ms=None;model.baseline_samples=0;model.baseline_starts=output.4;model.baseline_stops=output.5;
         model.baseline_helper_stops=self.handle.output.recovery_status().map_err(|_|failure())?.2;
         model.completion=CompletionView {generation,..CompletionView::default()};
@@ -568,6 +593,7 @@ impl ResidentPlayer {
         let output=self.handle.output.snapshot().map_err(|_|failure())?;
         let generation=model.controller.request_load(uri).map_err(|_|failure())?;
         if self.handle.output.begin_epoch(generation).is_err() {model.failed=true;return Err(failure());}
+        model.track=uri.into();model.native_id=None;model.seek_pending=None;model.seek_completed=false;model.position_base=0;model.position_samples=0;
         model.file=Some(file);model.duration_ms=None;model.baseline_samples=0;model.baseline_starts=output.4;model.baseline_stops=output.5;
         model.baseline_helper_stops=self.handle.output.recovery_status().map_err(|_|failure())?.2;
         model.completion=CompletionView {generation,..CompletionView::default()};
@@ -638,6 +664,8 @@ impl ResidentPlayer {
         }
         model.file = file;
         model.duration_ms=None;
+        model.track=uri.into();model.native_id=None;model.seek_pending=None;model.seek_completed=false;
+        model.position_base=0;model.position_samples=0;
         model.baseline_samples = 0;
         model.baseline_starts = output.4;
         model.baseline_stops = output.5;
@@ -685,6 +713,34 @@ impl ResidentPlayer {
             _ => unreachable!(),
         }
         Ok(())
+    }
+    pub async fn seek(&self,generation:u64,position_ms:u32,cancellation:&mut Cancellation)->Result<()> {
+        let view=self.handle.snapshot()?;
+        if view.generation!=generation||view.failed||view.load_pending||view.control_pending
+            ||!matches!(view.phase,"playing"|"paused")||!view.duration_ms.is_some_and(|d|position_ms<d) {
+            return Err(failure());
+        }
+        {
+            let mut model=self.handle.model.lock().map_err(|_|failure())?;
+            let current=model.controller.snapshot();
+            if model.failed || current.generation!=generation || current.load_pending || current.control_pending
+                || !matches!(current.phase,Phase::Playing|Phase::Paused) {return Err(failure());}
+            model.seek_pending=Some(u64::from(self.handle.ingress.load(Ordering::SeqCst)));
+            model.structural_evidence=None;model.seek_completed=false;
+            model.completion=CompletionView {generation,..CompletionView::default()};
+            if view.sink_running {self.handle.output.interrupt().map_err(|_|failure())?;}
+            self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?.seek(position_ms);
+        }
+        let result=bounded("resident_seek",10,async {
+            loop {
+                let view=self.handle.snapshot()?;
+                if view.failed||!matches!(view.phase,"playing"|"paused"|"stopped") {return Err(failure());}
+                if self.handle.model.lock().map_err(|_|failure())?.seek_pending.is_none(){return Ok(());}
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        },cancellation).await;
+        if result.is_err(){self.handle.latch_failure();}
+        result
     }
     pub async fn pause(&self, cancellation: &mut Cancellation) -> Result<()> {
         self.enqueue_control("pause")?;
@@ -1069,3 +1125,7 @@ mod v8_position_tests {
         state.begin_epoch(2).unwrap();assert_eq!(audible_position(state.snapshot().unwrap().0,None),0);
     }
 }
+
+#[cfg(test)]
+#[path="seek_tests.rs"]
+mod seek_tests;

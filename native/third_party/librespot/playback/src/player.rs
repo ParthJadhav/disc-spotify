@@ -152,6 +152,7 @@ struct PlayerInternal {
     preload: PlayerPreload,
     sink: Box<dyn Sink>,
     sink_status: SinkStatus,
+    seeked_request: Option<u64>,
     sink_event_callback: Option<SinkEventCallback>,
     event_callback: Option<PlayerEventCallback>,
     volume_getter: Box<dyn VolumeGetter + Send>,
@@ -733,6 +734,7 @@ impl Player {
                 preload: PlayerPreload::None,
                 sink: sink_builder(),
                 sink_status: SinkStatus::Closed,
+                seeked_request: None,
                 sink_event_callback: None,
                 event_callback: None,
                 volume_getter,
@@ -2151,7 +2153,8 @@ impl PlayerInternal {
             _=>return,
         };
         let reason=if reason==TerminalReason::DecoderExhausted &&
-            !structural_evidence.as_ref().is_some_and(|proof|proof.complete_for(play_request_id)) {
+            !structural_evidence.as_ref().is_some_and(|proof|proof.complete_for(play_request_id)
+                || (self.seeked_request==Some(play_request_id) && proof.exhausted_after_seek_for(play_request_id))) {
             TerminalReason::ReadFailure
         } else {reason};
         let sink_stopped=self.finish_sink_for_terminal(reason==TerminalReason::DecoderExhausted).is_ok();
@@ -2810,6 +2813,7 @@ impl PlayerInternal {
     }
 
     fn handle_command_seek(&mut self, position_ms: u32) -> PlayerResult {
+        self.seeked_request=None;
         // When we are still loading, the user may immediately ask to
         // seek to another position yet the decoder won't be ready for
         // that. In this case just restart the loading process but
@@ -2854,6 +2858,7 @@ impl PlayerInternal {
                     {
                         *stream_position_ms = new_position_ms;
 
+                        self.seeked_request=Some(play_request_id);
                         self.send_event(PlayerEvent::Seeked {
                             play_request_id,
                             track_id: track_id.clone(),

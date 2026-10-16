@@ -186,6 +186,18 @@ pub struct DecoderStructuralEvidence {
 }
 
 impl DecoderStructuralEvidence {
+    /// Natural exhaustion of a seeked suffix, not continuous-prefix decoding proof.
+    /// Callers must additionally bind an actually successful explicit seek to this request.
+    /// Strict seek replays/validates every page from BOS, including skipped packets;
+    /// full declared span/EOF, legal EOS and actual packet queue drain remain mandatory.
+    pub fn exhausted_after_seek_for(&self, play_request_id:u64)->bool {
+        let w=&self.witness;
+        play_request_id!=0 && self.play_request_id==play_request_id && self.proof_epoch!=0
+            && w.generation==self.proof_epoch && w.bytes_verified>0 && w.pages_verified>0
+            && w.packets_returned>0 && w.eos_granule.is_some() && w.eos_observed
+            && w.packet_queue_drained && w.source_span_complete()
+            && !w.decoder_integrity_verified && w.failure.is_none()
+    }
     pub fn complete_for(&self, play_request_id: u64) -> bool {
         play_request_id != 0
             && self.play_request_id == play_request_id

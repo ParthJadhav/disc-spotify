@@ -14,7 +14,7 @@ typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CA
     /* v7 artwork (spotify-art/README.md), only after INFO advertised capabilities.art=1 */
     CAT_ART_GET, CAT_ART_CANCEL,
     /* v7 playback queue (spotify-queue/CONTRACT.md), only after INFO advertised capabilities.queue=1 */
-    CAT_QUEUE_STATUS, CAT_QUEUE_NEXT, CAT_QUEUE_PREVIOUS, CAT_SAVE, CAT_SHUFFLE, CAT_REPEAT, CAT_SEARCH_CATEGORIES, CAT_LIBRARY_RECENT } cat_command;
+    CAT_QUEUE_STATUS, CAT_QUEUE_NEXT, CAT_QUEUE_PREVIOUS, CAT_SAVE, CAT_SHUFFLE, CAT_REPEAT, CAT_SEARCH_CATEGORIES, CAT_LIBRARY_RECENT, CAT_LYRICS, CAT_SEEK } cat_command;
 typedef struct { char instance[33], phase[17]; uint32_t generation; } cat_service_state;
 typedef struct { char uri[37], title[129], artist[97]; } cat_track;
 /* Optional state.library: containers carry entries, track contexts carry tracks.
@@ -86,6 +86,19 @@ typedef struct {
     uint32_t remaining_ms;
     bool valid;
 } cat_pairing;
+/* v8.3: current playback only, <=40 lines x 200 UTF-8 bytes per window.
+ * Unsynced lines have has_start=false. Display provider alongside the lyrics. */
+#define CAT_LYRICS_LINES 40
+#define CAT_LYRICS_TEXT 200
+typedef enum { CAT_LYRICS_LOADING, CAT_LYRICS_AVAILABLE, CAT_LYRICS_UNAVAILABLE, CAT_LYRICS_FORBIDDEN, CAT_LYRICS_ERROR } cat_lyrics_phase;
+typedef struct {
+    bool present, synced, rtl, has_more, has_colors;
+    cat_lyrics_phase phase;
+    char instance[33], provider[201];
+    uint64_t generation;
+    uint32_t offset, total, count, background, text, highlight;
+    struct { bool has_start; uint64_t start_ms; char text[CAT_LYRICS_TEXT+1]; } lines[CAT_LYRICS_LINES];
+} cat_lyrics;
 typedef struct {
     int fd, stage;
     cat_command command;
@@ -100,7 +113,9 @@ typedef struct {
     uint64_t expected_authorization, request_started;
     bool native_pinned, art_capable, queue_capable;
     bool position_capable, save_capable, shuffle_capable, repeat_capable, seek_capable;
-    bool search_categories_capable, recent_capable;
+    bool search_categories_capable, recent_capable, lyrics_capable;
+    cat_lyrics lyrics;
+    uint64_t lyrics_generation; uint32_t lyrics_offset;
     unsigned page_size; /* INFO page, or 5 for a legacy native */
     uint64_t native_inode, native_device, observed_inode, observed_device;
     /* the one art request in flight on this client and its decoded reply */
@@ -139,5 +154,7 @@ int cat_begin_queue(cat_client *client,const char *path,cat_command command,cons
 int cat_begin_save(cat_client *,const char *path,const char *instance,uint64_t generation,bool saved,uint64_t now);
 int cat_begin_shuffle(cat_client *,const char *path,const char *instance,uint64_t generation,bool on,uint64_t now);
 int cat_begin_repeat(cat_client *,const char *path,const char *instance,uint64_t generation,cat_repeat mode,uint64_t now);
+int cat_begin_lyrics(cat_client *,const char *path,const char *instance,uint64_t generation,uint32_t offset,uint64_t now);
+int cat_begin_seek(cat_client *,const char *path,const char *instance,uint64_t generation,uint64_t position_ms,uint64_t now);
 int cat_begin_service(cat_client *client,const char *path,bool logout,const cat_service_state *expected,uint64_t now);
 #endif

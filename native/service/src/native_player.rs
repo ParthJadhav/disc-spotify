@@ -45,6 +45,7 @@ struct Output {
     admission_interrupted: bool,
     helper_started: bool,
     helper_stops: u64,
+    seek_baseline: u64,
 }
 struct Shared {
     output: Mutex<Output>,
@@ -119,6 +120,16 @@ impl PcmState {
         self.0.io.cancel();
         Ok(())
     }
+    // Called on the decoder thread after the matching helper FLUSH ACK, before new PCM.
+    pub fn seek_flushed(&self) -> Result<(), ()> {
+        let mut state=self.0.output.lock().map_err(|_|())?;
+        state.seek_baseline=state.samples;
+        state.pacer.stop();
+        if state.running {let epoch=state.epoch;state.pacer.start(epoch,self.0.clock.elapsed()).map_err(|_|())?;}
+        state.admission_interrupted=false;
+        Ok(())
+    }
+    pub fn seek_baseline(&self)->Result<u64,()> {Ok(self.0.output.lock().map_err(|_|())?.seek_baseline)}
     pub fn waiting_fixture(&self) -> Result<bool, ()> {
         Ok(self.0.output.lock().map_err(|_| ())?.waiting)
     }
@@ -196,6 +207,7 @@ impl Sink for PacedSink {
         self.state.0.wake.notify_all();
         Ok(())
     }
+    fn flush(&mut self) -> SinkResult<()> {self.state.seek_flushed().map_err(|_|sink_error())}
     fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
         self.write_packet(packet, converter, None)
     }
@@ -502,7 +514,7 @@ impl Sink for HelperSink {
         if self.transport.send(audio_transport::FLUSH, &[]).is_err() {
             return Err(self.paced.fail_packet());
         }
-        Ok(())
+        self.paced.state.seek_flushed().map_err(|_|self.paced.fail_packet())
     }
     fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
         self.paced

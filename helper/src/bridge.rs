@@ -182,7 +182,6 @@ const IDLE_CAP: Duration = Duration::from_secs(10);
 const ACTIVATION_CAP: Duration = Duration::from_millis(1500);
 const MODE10: &[u8; 13] = b"0657000C000A\0";
 const STEPS: usize = 131_072;
-const MAX_FLUSHES: u64 = 16;
 // OPTIONS to the stock receiver during playback; it rearms its 15 s RTSP timeout and stops a zero-timeout poll (#28)
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(5);
 const FIXTURE_SEQ: u16 = 1000;
@@ -603,6 +602,9 @@ impl Accounting {
         if !self.active || carry>351 || self.pending()?!=carry as u64 {return Err(Fault::Packetizer);}
         self.flushed=self.flushed.checked_add(carry as u64).ok_or(Fault::Bounds)?;Ok(())
     }
+    fn flush_ack(&mut self)->Result<()> {
+        self.flush_acks=self.flush_acks.checked_add(1).ok_or(Fault::Bounds)?;Ok(())
+    }
     fn abort(&mut self)->Result<()> {
         self.aborted=self.aborted.checked_add(self.pending()?).ok_or(Fault::Bounds)?;
         self.active=false;Ok(())
@@ -787,7 +789,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                 }
                 FLUSH=>{
                     if raw.state!=1||raw.frames>351||wire.counts.pending()?!=raw.frames as u64
-                        ||wire.counts.flush_acks>=MAX_FLUSHES{return Err(Fault::Packetizer);}
+                        ||wire.counts.flush_acks==u64::MAX{return Err(Fault::Packetizer);}
                     let old=raw.frames;let before=wire.control.sender_cseq();
                     let epoch=control::Epoch{generation:wire.generation,seq:wire.seq,timestamp:wire.timestamp};
                     wire.control.flush_until(epoch,end).map_err(|_|Fault::Control)?;
@@ -797,7 +799,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                     if unsafe{ffi::disc_pcm_discard(&mut *raw)}!=1||raw.frames!=0{return Err(Fault::Packetizer);}
                     wire.counts.flush(old)?;wire.marker=true;
                     helper_ack(&stream,FLUSH,end,&CANCEL)?;
-                    wire.counts.flush_acks+=1;
+                    wire.counts.flush_ack()?;
                     report(PublicState::Flushed,0,cfg.generation,completed,&wire.counts,true,true,false,start)?;
                 }
                 STOP=>{
@@ -963,6 +965,10 @@ fn pure_checks()->Result<usize> {
     c.input=u64::MAX;require(c.input(4096).is_err())?;checks+=1;
     let mut c=Accounting::default();c.begin()?;c.input(360*4)?;c=c.wire_next(0)?;
     require(c.pending()?==8)?;checks+=1;c.flush(8)?;require(c.pending()?==0&&c.padding==0)?;checks+=1;
+    // Repeated scrubbing has no 16-seek lifetime ceiling; overflow still refuses.
+    for _ in 0..32 {c.flush(0)?;c.flush_ack()?;}
+    require(c.flush_acks==32&&c.pending()?==0)?;checks+=1;
+    c.flush_acks=u64::MAX;require(c.flush_ack().is_err())?;checks+=1;
     c.abort()?;require(c.input(4).is_err()&&c.begin().is_err()&&c.stop_ack().is_err())?;checks+=1;
     Ok(checks)
 }
