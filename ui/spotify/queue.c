@@ -56,6 +56,22 @@ static void setting_settle(uint64_t now) {
         :q->has_saved&&q->saved==(bool)setting_value;
     if(done) setting_wait=CAT_STATUS;
 }
+/* native skips songs it cannot play (v8.1 queue.skipped, reset by the next user action): say so once per skip, so a
+ * jump past a song is never a mystery. Counted per queue epoch; a lower count means native reset it. */
+static uint32_t skip_seen;
+static uint64_t skip_epoch;
+static void skip_notice(void) {
+    const cat_queue *q=queue_view();
+    if(!q) return;
+    if(q->epoch!=skip_epoch||q->skipped<skip_seen) { skip_epoch=q->epoch;skip_seen=0; }
+    if(q->skipped>skip_seen) {
+        char text[48];uint32_t n=q->skipped-skip_seen;
+        if(n==1) snprintf(text,sizeof text,"Skipped an unavailable song");
+        else snprintf(text,sizeof text,"Skipped %u unavailable songs",(unsigned)n);
+        ui_toast(text);
+    }
+    skip_seen=q->skipped;
+}
 static const char *queue_label(void) {
     const cat_queue *q=queue_now();
     if(!q) return NULL;
@@ -69,6 +85,7 @@ static const char *queue_message(const char *error) {
     if(!strcmp(error,"queue_limit")) return "Queue limit reached";
     if(!strcmp(error,"playback_failed")) return "Couldn't play this track";
     if(!strncmp(error,"save_",5)) return "Couldn't update Liked Songs";
+    if(!strcmp(error,"track_unavailable")) return "These songs aren't available";
     return "Queue unavailable";
 }
 /* Keep the selected title only while it can still be the track native is loading or playing:

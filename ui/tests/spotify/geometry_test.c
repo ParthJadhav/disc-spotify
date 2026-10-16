@@ -1384,6 +1384,11 @@ static void v8_flows(void) {
     respond(1, true, true, NULL, &alb_play); aq.shuffle = true; fake_queue = aq; respond(1, true, false, NULL, NULL);
     before = sent_count; qpoll(&alb_play, &aq, false); CHECK(count_sent(CAT_SHUFFLE, before) == 0, "v8: never twice");
     fake_art = false;
+    /* native skipped an unavailable song: one toast per skip, none when nothing new was skipped */
+    int t0 = toasts; cat_queue sk = aq; sk.skipped = 1; qpoll(&alb_play, &sk, false);
+    CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Skipped an unavailable song"), "v8: a skip is announced once (%s)", last_toast);
+    qpoll(&alb_play, &sk, false); CHECK(toasts == t0 + 1, "v8: not repeated for the same count");
+    sk.skipped = 3; qpoll(&alb_play, &sk, false); CHECK(toasts == t0 + 2 && !strcmp(last_toast, "Skipped 2 unavailable songs"), "v8: more skips counted");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);

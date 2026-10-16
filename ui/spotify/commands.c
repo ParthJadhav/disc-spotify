@@ -134,6 +134,7 @@ static void tick(lv_timer_t *unused) {
             else if(valid&&client.ok) { if(queue_view()) { queue_reads++;queue_hold_latch=queue_holds(); } ownership_step(result,now); }
             release_step(command,result);   /* a lost queue read cancels a release (ambiguity holds); a disarmed view may settle it */
             queue_settle(now);setting_settle(now);
+            if(result>0) skip_notice();
             if(result>0&&!cat_busy(&client)) shuffle_after_step(now);
             lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();return;
         }
