@@ -11,10 +11,10 @@ repository = "https://github.com/librespot-org/librespot"
 edition = "2024"
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
-strip = "symbols"
+strip = true
 panic = "abort"
 
 [patch.crates-io]

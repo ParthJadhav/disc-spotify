@@ -80,3 +80,28 @@ as required by the retained fixture host guards.
 `.github/workflows/native.yml` runs the same command on Linux; it has no firmware,
 account or hardware prerequisites. See [native/README.md](../native/README.md) and
 [helper/README.md](../helper/README.md) for architecture, CLI, IPC and provenance.
+
+### Binary-size measurements
+
+Keep the checkout and output under `$HOME` for Colima. For example:
+
+```sh
+DISC_SIZE_ANALYSIS=1 scripts/build-native.sh build/size-native
+DISC_SIZE_ANALYSIS=1 scripts/build-helper.sh build/size-helper
+```
+
+Analysis mode keeps a `.unstripped` ELF beside the stripped deployment binary,
+`symbol-sizes.txt`, `top-20-symbols.txt` (decimal address, size, type, demangled
+name; largest last), `sections.txt` and `elf.txt`. The top-20 list excludes BSS;
+`top-20-memory-symbols.txt` includes it. Only the stripped binary belongs in a signed bundle.
+The symbol list attributes individual linked symbols, not whole-crate totals;
+inlined code and anonymous constants cannot be fully assigned to crates this way.
+
+`CARGO_PROFILE_RELEASE_OPT_LEVEL=s` (or `z`) and
+`CARGO_PROFILE_RELEASE_LTO=thin` (or `fat`) pass through the Docker build for
+controlled comparisons. C dependencies use `-Os`, including OpenSSL (whose
+builder otherwise selects `-O2`); `DISC_C_OPT_LEVEL=2` restores the previous C
+flags for comparison. The helper's six C units and vendored D-Bus also receive
+this flag. Keep separate copies of each binary and build log
+before reusing an output directory. Analyze ELF load segments separately from
+file size: symbol stripping saves storage, not the loaded code/data footprint.

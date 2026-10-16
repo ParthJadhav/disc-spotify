@@ -1,0 +1,392 @@
+{
+  "base_commit": "60a5b3cd71e02f73c21331986159c4454a4cf36b",
+  "issue": "https://github.com/ParthJadhav/disc-spotify/issues/32",
+  "device_accessed": false,
+  "rss_measured": false,
+  "variants": {
+    "baseline": {
+      "disc-resident-service": {
+        "bytes": 12012520,
+        "sha256": "5f8542bd684087de994cfe7d9bfff8d4f543442952dcab028770c9fc5fb4caee",
+        "load_segment_file_bytes": 11954376,
+        "load_segment_memory_bytes": 12532212,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "disc-audio": {
+        "bytes": 4486924,
+        "sha256": "eea24f369f5f8998c7562fdd24fd313180e0691107aa31aed5f8f76cf61a6a8d",
+        "load_segment_file_bytes": 3704964,
+        "load_segment_memory_bytes": 3721792,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "mq_ui": {
+        "bytes": 4114784,
+        "sha256": "f0d3a5121e58db0bdf47cc2ae8cb615d64906096af7d880f4874d757247ca266",
+        "load_segment_file_bytes": 4112856,
+        "load_segment_memory_bytes": 5358268,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "diskos-artdec": {
+        "bytes": 126240,
+        "sha256": "85afaebfaed1924ae8014bbc25b7b0195994b4283158c4e81689177cdec245b0",
+        "load_segment_file_bytes": 117516,
+        "load_segment_memory_bytes": 119072,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      }
+    },
+    "fat-s": {
+      "disc-resident-service": {
+        "bytes": 10990648,
+        "sha256": "39ea693afc42514bbb591c3c253a4c722e1a6d1af220d09467eb2a26e2da0b6c",
+        "load_segment_file_bytes": 10979340,
+        "load_segment_memory_bytes": 11557112,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "disc-audio": {
+        "bytes": 3637588,
+        "sha256": "aa4cf0867cf4133912334a810fa3287d554fbdb12ff818a7ccf671c4cf37fece",
+        "load_segment_file_bytes": 3580976,
+        "load_segment_memory_bytes": 3597788,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      }
+    },
+    "fat-z": {
+      "disc-resident-service": {
+        "bytes": 10466428,
+        "sha256": "bbb0f51e8affebab212810b952e724446457d1bc9d4981bf3a32b4fc6b8cbca8",
+        "load_segment_file_bytes": 10451028,
+        "load_segment_memory_bytes": 11028796,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "disc-audio": {
+        "bytes": 3637640,
+        "sha256": "ea0024be7c52d1db8acc930ecc610eb41013ebee8217b721129027a35375e979",
+        "load_segment_file_bytes": 3586796,
+        "load_segment_memory_bytes": 3603620,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      }
+    },
+    "fat-s-c-os": {
+      "disc-audio": {
+        "bytes": 3375532,
+        "sha256": "e5e44b1bb53b450fbc5500a1b48345548886b35875a600fd056e49b845f3bbd2",
+        "load_segment_file_bytes": 3327232,
+        "load_segment_memory_bytes": 3344036,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      }
+    },
+    "fat-z-c-os": {
+      "disc-resident-service": {
+        "bytes": 10138884,
+        "sha256": "449a518656d4ec545c47bb35a15c410d68f42768199c24d442181801871236bf",
+        "load_segment_file_bytes": 10103604,
+        "load_segment_memory_bytes": 10681364,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      }
+    },
+    "final": {
+      "disc-resident-service": {
+        "bytes": 10138884,
+        "sha256": "7e56495ecafe825c1f7f53f36e87a56d612a339b4a9f90d1c39c95eab45a67e5",
+        "load_segment_file_bytes": 10103308,
+        "load_segment_memory_bytes": 10681068,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "disc-audio": {
+        "bytes": 3375532,
+        "sha256": "06ed9f06be42c4bfd10ed413b75c9d00eb40c2bbde994650749f037ab742dd04",
+        "load_segment_file_bytes": 3327232,
+        "load_segment_memory_bytes": 3344036,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "mq_ui": {
+        "bytes": 4114784,
+        "sha256": "f0d3a5121e58db0bdf47cc2ae8cb615d64906096af7d880f4874d757247ca266",
+        "load_segment_file_bytes": 4112856,
+        "load_segment_memory_bytes": 5358268,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      },
+      "diskos-artdec": {
+        "bytes": 126240,
+        "sha256": "85afaebfaed1924ae8014bbc25b7b0195994b4283158c4e81689177cdec245b0",
+        "load_segment_file_bytes": 117516,
+        "load_segment_memory_bytes": 119072,
+        "elf_flags_hex": "0x70001407",
+        "elf_type": 2,
+        "has_interpreter": false
+      }
+    }
+  },
+  "helper_strip_only": {
+    "bytes": 3707684,
+    "sha256": "1eabc138bc85bda52af834f482532c690b6a9236e9ff7b0c8a6e167c22eedb81",
+    "load_segment_file_bytes": 3704964,
+    "load_segment_memory_bytes": 3721792,
+    "elf_flags_hex": "0x70001407",
+    "elf_type": 2,
+    "has_interpreter": false
+  },
+  "bundles": {
+    "baseline.dspu": {
+      "bytes": 20741114,
+      "sha256": "aa19a81fea12110256a2f0d3ed0fe33a2d1e0b549086e1c3a1df72efa51a7f6f"
+    },
+    "final.dspu": {
+      "bytes": 17756085,
+      "sha256": "f87264fa2e4f04151c54f6111e03d362fafa37c1730a86ed30950b7f2e4d742a"
+    },
+    "final.dspu.gz": {
+      "bytes": 7801719,
+      "sha256": "10021d2202b715cc677044cf6fb554d64541bd67f19274c37226d2ddd125769f"
+    },
+    "final.dspu.xz0": {
+      "bytes": 6598856,
+      "sha256": "a425772b03a3cdb31abb51a8c48232d92f706d4566001ee966cc8f8e2bb751f4"
+    },
+    "final.dspu.xz6": {
+      "bytes": 5163660,
+      "sha256": "bdb353b330668b391c3402d302175354b349bb857ac2b81d6c3421ea7384aecc"
+    }
+  },
+  "budget": {
+    "issue_reported_capacity_bytes": 70930432,
+    "installed_set_bytes": 17755440,
+    "song_scratch_reserve_bytes": 33554432,
+    "package_metadata_margin_bytes": 1048576,
+    "two_sets_plus_reserve_bytes": 69065312,
+    "two_sets_plus_reserve_and_margin_bytes": 70113888,
+    "raw_capacity_remaining_after_two_sets_reserve_margin": 816544,
+    "third_set_install_peak_plus_reserve_margin_bytes": 87869328,
+    "additional_existing_userdata_and_ui_copy_not_included": true,
+    "issue_preinstall_free_MiB_approx": 49.6,
+    "one_install_required_free_bytes": 52358448,
+    "two_sets_max_each_given_49_6_MiB_free_and_margin_MiB": 8.3
+  },
+  "measured_local_date": "2026-10-17",
+  "toolchain": {
+    "image": "sha256:16305cc3fad13925f6cbc1ddf87e9fd4197102f30c3d72220a15baf16d9ebf2d",
+    "rust": "1.96.1",
+    "sdk_volume": "disc-softfloat-sdk",
+    "gcc": "13.3",
+    "musl": "1.2.6",
+    "source_date_epoch": 1792108800,
+    "target": "firmware/mips/mipsel-unknown-linux-musl.json",
+    "target_changed": false,
+    "codegen_units": 1,
+    "panic_native": "abort",
+    "panic_helper": "unwind"
+  },
+  "configuration": {
+    "baseline": {
+      "opt": "s",
+      "lto": "thin",
+      "native_strip": "symbols",
+      "helper_strip": "none",
+      "c_flags": "previous flags; openssl-src -O2, helper C units -O2"
+    },
+    "fat-s": {
+      "opt": "s",
+      "lto": "fat",
+      "analysis_strip": "none, then SDK strip-all"
+    },
+    "fat-z": {
+      "opt": "z",
+      "lto": "fat",
+      "analysis_strip": "none, then SDK strip-all"
+    },
+    "fat-s-c-os": {
+      "component": "helper",
+      "opt": "s",
+      "lto": "fat",
+      "c_flags": "append -Os",
+      "analysis_strip": "none, then SDK strip-all"
+    },
+    "fat-z-c-os": {
+      "component": "native",
+      "opt": "z",
+      "lto": "fat",
+      "c_flags": "append -Os",
+      "analysis_strip": "none, then SDK strip-all"
+    },
+    "final": {
+      "native_opt": "z",
+      "helper_opt": "s",
+      "lto": "fat",
+      "strip": true,
+      "c_flags": "append -Os",
+      "analysis_mode": false
+    }
+  },
+  "ui_inputs": {
+    "rebuilt": false,
+    "source_directory": "/Users/parthjadhav/Development/disc-spotify/build/ui",
+    "same_files_reused_in_baseline_and_final": true
+  },
+  "controlled_step_savings_bytes": {
+    "helper_strip": 779240,
+    "helper_fat_lto_at_s": 70096,
+    "helper_z_instead_of_s_rejected": -52,
+    "helper_c_Os_at_s_fat": 262056,
+    "native_fat_lto_at_s": 1021872,
+    "native_z_at_fat": 524220,
+    "native_c_Os_at_z_fat": 327544
+  },
+  "analysis_attribution": {
+    "native": {
+      "variant": "fat-z-c-os",
+      "unstripped_bytes": 13268404,
+      "unstripped_sha256": "b61f513e804da638cef8cfebe8364fcc17975f140169f7d8e9ea1e770544678d",
+      "deployment_has_same_size_but_different_hash": true,
+      "symbol_addresses_apply_to_analysis_variant_only": true,
+      "file_backed_top20": "native-top-20.txt",
+      "including_BSS_top20": "native-top-20-memory.txt"
+    },
+    "helper": {
+      "variant": "fat-s-c-os",
+      "unstripped_bytes": 4181420,
+      "unstripped_sha256": "906f9492d4e48d2a0a43ac01e75a9dc591b092140bbf79e514405afc2903fc1e",
+      "deployment_has_same_size_but_different_hash": true,
+      "symbol_addresses_apply_to_analysis_variant_only": true,
+      "file_backed_top20": "helper-top-20.txt",
+      "including_BSS_top20": "helper-top-20-memory.txt"
+    }
+  },
+  "tests": {
+    "scripts/test-native.sh": {
+      "passed": true,
+      "service_tests": 190,
+      "trust_tests": 3,
+      "DACP_tests": 23,
+      "helper_pure_checks": 2495,
+      "volume_rust_tests": 4,
+      "volume_python_tests": 1,
+      "log_sha256": "033fb8eca5b904fe39c5f05580c3c432fa70739ded255bc50d5a93bbefe912eb"
+    },
+    "release_DACP_panic_diagnostic": {
+      "passed": true,
+      "tests": 1,
+      "filtered": 22,
+      "log_sha256": "953ed2d1a484c70e53b662b4632c9d93826e82c3cc71005f37421464d4935547"
+    },
+    "qemu_native_final": {
+      "all_owners_joined": true,
+      "comparisons": 475286,
+      "dither_comparisons": 4096,
+      "elapsed_ms": 506,
+      "event": "resident_pcm_conversion_fixture_summary",
+      "fixture_only": true,
+      "hardware_actions": 0,
+      "hardware_performance_qualified": false,
+      "hardware_use_allowed": false,
+      "host_simulation_only": true,
+      "mismatches": 0,
+      "production_profile": true,
+      "real_authentication": false,
+      "real_pcm_used": false,
+      "sink_admitted_samples": 10244,
+      "sink_cases": 4,
+      "sink_checks": 24,
+      "sink_compared_bytes": 20488,
+      "success": true
+    },
+    "qemu_helper_final": {
+      "self_check": true,
+      "checks": 2495,
+      "crypto": false,
+      "network": false,
+      "capture_qualified": false
+    },
+    "qemu_CPU_24Kc_attempt": {
+      "passed": false,
+      "reason": "ELF binary NaN mode not supported by this emulator CPU model",
+      "default_qemu_mipsel_passed": true
+    }
+  },
+  "final_manifest": {
+    "format": "dspu-1",
+    "version": "0.1.1-dev",
+    "epoch": "1",
+    "compat": "disc-spotify-v1-fiio257-mipsel",
+    "min_base": "1",
+    "required_free": "18804016",
+    "mq_ui.size": "4114784",
+    "mq_ui.sha256": "f0d3a5121e58db0bdf47cc2ae8cb615d64906096af7d880f4874d757247ca266",
+    "disc-resident-service.size": "10138884",
+    "disc-resident-service.sha256": "7e56495ecafe825c1f7f53f36e87a56d612a339b4a9f90d1c39c95eab45a67e5",
+    "disc-audio.size": "3375532",
+    "disc-audio.sha256": "06ed9f06be42c4bfd10ed413b75c9d00eb40c2bbde994650749f037ab742dd04",
+    "diskos-artdec.size": "126240",
+    "diskos-artdec.sha256": "85afaebfaed1924ae8014bbc25b7b0195994b4283158c4e81689177cdec245b0"
+  },
+  "signing": {
+    "version": "0.1.1-dev",
+    "epoch": 1,
+    "key_path": "~/.config/disc-spotify/signing/dev-p256.key",
+    "public_key_sha256": "1696ac35075c6025e234b6503288b9bb393ed5748b62d0300fd17738a39682ec",
+    "signature_verified_by_packager": true,
+    "ECDSA_signatures_are_randomized": true,
+    "bundle_for_size_measurement_only": true
+  },
+  "compression": {
+    "host_roundtrips_passed": true,
+    "stock_busybox_executed": false,
+    "inventory_path": "/Users/parthjadhav/Documents/Research/snowsky-disc-2026-10-07/disc-devkit/evidence/joined-native-state-v1/stock-busybox-applets-1.json",
+    "gzip": {
+      "level": 9,
+      "window_bytes": 32768
+    },
+    "xz0": {
+      "check": "CRC32",
+      "dictionary_bytes": 262144,
+      "xz_utils_decoder_memory_estimate_bytes": 328312
+    },
+    "xz6": {
+      "check": "CRC32",
+      "dictionary_bytes": 8388608,
+      "xz_utils_decoder_memory_estimate_bytes": 8454776
+    },
+    "memory_estimates_are_not_BusyBox_RSS": true,
+    "current_updater_accepts_raw_DSPU_only": true
+  },
+  "decisions": [
+    "No dependency features removed: current Tokio multithread runtime, HTTP/2, serde and codec paths retained.",
+    "OpenSSL engines already disabled on musl; openssl-sys enables openssl-src legacy additively. No crypto backend/config behavior changed.",
+    "No immediate-abort std, CPU, relocation, scratch-reserve or updater changes.",
+    "No UPX or self-unpacking stub. Runtime RSS and hardware throughput not measured.",
+    "Current updater installs before GC, creating a third-set peak. Recommend separate baseline-only rollback/SD verification policy; keep statvfs admission."
+  ],
+  "reproduction_commands": [
+    "scripts/build-native.sh build/native",
+    "scripts/build-helper.sh build/helper",
+    "DISC_SIZE_ANALYSIS=1 scripts/build-native.sh build/size-native",
+    "DISC_SIZE_ANALYSIS=1 scripts/build-helper.sh build/size-helper",
+    "scripts/test-native.sh",
+    "scripts/package-update.sh --version 0.1.1-dev --epoch 1 --build build/size-evidence/final --out build/size-evidence/final.dspu"
+  ]
+}
