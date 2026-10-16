@@ -20,6 +20,7 @@ static struct {
     int current;
     char provider[201];
 } lyr;
+static bool lyrics_anim=true;   /* host tests turn the centring animation off to measure the result */
 static void lyrics_forget(void) {
     for(unsigned i=0;i<LYR_MAX&&lyr_labels[i];i++) hidden(lyr_labels[i],true);
     memset(&lyr,0,sizeof lyr);lyr.current=-1;
@@ -112,9 +113,11 @@ static void render_lyrics(bool on) {
     if(current!=lyr.current) {
         lyr.current=current;
         if(current>=0&&now>=lyr.user_until) {   /* centre the sung line on the glass */
-            lv_obj_update_layout(lyr_list);
-            int32_t y=lv_obj_get_y(lyr_labels[current])+lv_obj_get_height(lyr_labels[current])/2-lv_obj_get_height(lyr_list)/2;
-            lv_obj_scroll_to_y(lyr_list,y<0?0:y,LV_ANIM_ON);
+            /* absolute centres, so the list's padding and the current scroll are accounted for (#44) */
+            lv_obj_update_layout(lyr_list);lv_area_t line,box_area;
+            lv_obj_get_coords(lyr_labels[current],&line);lv_obj_get_coords(lyr_list,&box_area);
+            int32_t y=lv_obj_get_scroll_y(lyr_list)+(line.y1+line.y2)/2-(box_area.y1+box_area.y2)/2;
+            lv_obj_scroll_to_y(lyr_list,y<0?0:y,lyrics_anim?LV_ANIM_ON:LV_ANIM_OFF);
         }
     }
     lyrics_scrolled(NULL);

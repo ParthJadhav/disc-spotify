@@ -125,7 +125,7 @@ static void render_context_head(bool listing) {
     hidden(head_shuffle,!on||!client.shuffle_capable);
     /* compact: cover left, name beside it, Play/Shuffle below, so the first tracks still show under the header */
     lv_obj_set_pos(head_title,on?82:8,on?12:4);lv_obj_set_width(head_title,on?COL_W-90:COL_W-16);
-    lv_obj_set_pos(head_sub,on?82:8,on?16+line:28);lv_obj_set_width(head_sub,on?COL_W-90:COL_W-16);
+    lv_obj_set_pos(head_sub,on?82:8,on?16+line:23);lv_obj_set_width(head_sub,on?COL_W-90:COL_W-16);
     lv_obj_set_style_text_align(head_title,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_style_text_align(head_sub,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER,0);
     lv_obj_set_height(list_head,on?120:HEAD_H);
@@ -170,6 +170,7 @@ static void render_list(bool in_list) {
         else if(s->playback.load_pending||s->load_queued||!strcmp(s->playback.phase,"loading")) note="Wait for the track to start";
     }
     hidden(note_label,!note);if(note) label_text(note_label,note);
+    lv_obj_set_style_text_color(note_label,sp(note&&retained_window()?SP_DANGER:SP_TEXT2),0);
     hidden(retry_row,!(listing&&retained_window()&&strcmp(s->error,"library_limit")&&strcmp(s->error,"playback_failed")));
     enabled(retry_row,can_act());
     bool lib=library_root();
@@ -196,7 +197,7 @@ static void render_list(bool in_list) {
         }
         if(lib&&list_loading()&&pending_title[0]) title=pending_title;   /* the album being opened, not the root still on file */
         label_text(head_title,title);
-        long_mode(head_title,context||pending_title[0]?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+        long_mode(head_title,LV_LABEL_LONG_DOT);   /* the compact header has no room for a marquee (#39) */
         set_range(range,sizeof range,prefix,listing?count:0);
         if(!range[0]) snprintf(range,sizeof range,"%s",context?(!strcmp(l->view,"album")?"Album":"Playlist"):"");
         label_text(head_sub,range);
@@ -212,7 +213,7 @@ static void render_home(bool home_view,bool showable) {
     enabled(home_account,can_logout());
     /* Recently played only from a native that keeps it; alone, the Account gear is centred */
     hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
-    lv_obj_set_x(home_account,client.recent_capable?182:158);
+    lv_obj_set_x(home_account,client.recent_capable?190:158);
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");
     bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);
@@ -408,6 +409,7 @@ static void render(void) {
     hidden(pill,!in_list||!showable||sheet!=SHEET_NONE);
     label_text(pill_text,sw.active?"Switching...":playback_failed()?"Couldn't play":named()?named_title():playback_text());
     lv_obj_set_style_text_color(pill_text,sp(playback_failed()?SP_DANGER:SP_TEXT),0);
+    lv_obj_set_style_text_color(pill_note,sp(playback_failed()?SP_DANGER:SP_GREEN),0);
 
     hidden(sheet_panel,sheet==SHEET_NONE);hidden(sheet_account,sheet!=SHEET_ACCOUNT);hidden(sheet_confirm,sheet!=SHEET_CONFIRM);
     if(sheet!=SHEET_NONE) lv_obj_move_foreground(sheet_panel);

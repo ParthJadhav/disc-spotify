@@ -37,7 +37,7 @@
 #define COL_H 208
 #define ROW_H 52        /* 3 whole rows under the title; the swipe guard drops a tap after 16 px */
 #define PAGE_H 44
-#define HEAD_H 52
+#define HEAD_H 44
 
 /* Spotify's own palette. Like the real app this screen does not follow the system theme, so these are
  * brand constants, not theme roles: green #1ED760 from the official logo asset; the canvas is pure black because the
@@ -83,7 +83,7 @@ static bool head_cover_wanted(void);
 static void shuffle_after_step(uint64_t now);
 static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button, *state_button_label, *next, *footer_label;
 static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE_MAX], *subtitles[CAT_PAGE_MAX], *chevrons[CAT_PAGE_MAX], *row_images[CAT_PAGE_MAX];
-static lv_obj_t *pill, *pill_text, *fade_top, *fade_bottom;
+static lv_obj_t *pill, *pill_text, *pill_note, *fade_top, *fade_bottom;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
 static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button, *title_fade_l, *title_fade_r;

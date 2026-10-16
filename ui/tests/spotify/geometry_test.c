@@ -802,7 +802,7 @@ static void library_flows(void) {
     status(&album);
     scene("B3-album-tracks");
     CHECK(shown(rows[0]) && !shown(chevrons[0]) && !strncmp(text(titles[0]), "Album Track 1", 13) && !strcmp(text(head_sub), "Album songs 1-5")
-          && lv_label_get_long_mode(head_title) == LV_LABEL_LONG_SCROLL_CIRCULAR, "album context with full title reachable");
+          && lv_label_get_long_mode(head_title) == LV_LABEL_LONG_DOT, "album context title fits the compact header");
     before = sent_count; click(rows[0]);
     CHECK(sent[before] == CAT_SELECT && sent_generation[before] == album.generation && sent_index[before] == 0 && view == VIEW_PLAYING
           && strstr(text(now_collapse_label), "Album"), "a library track selects with the catalog generation");
@@ -1343,6 +1343,9 @@ static void v8_flows(void) {
     CHECK(shown(now_ring) && !strcmp(text(now_time), "1:23 / 3:45"), "v8: ring and time from native position (%s)", text(now_time));
     /* scrubbing (v8.3 seek): the ring takes a finger, the time follows it, release sends one seek */
     CHECK(lv_obj_has_flag(now_ring, LV_OBJ_FLAG_CLICKABLE), "v8.3: the ring is a scrubber when seek is advertised");
+    { lv_point_t cover = { 180, 128 }, title = { 180, 214 }, rim = { 20, 180 };
+      lv_obj_t *on_cover = lv_indev_search_obj(screen, &cover), *on_title = lv_indev_search_obj(screen, &title), *on_rim = lv_indev_search_obj(screen, &rim);
+      CHECK(on_cover != now_ring && on_title != now_ring && on_rim == now_ring, "v8.3: only the rim band reaches the ring (#43)"); }
     lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL);
     CHECK(spotify_scrubbing(), "v8.3: a finger on the ring is a scrub (nav gestures stand down)");
     lv_arc_set_value(now_ring, 500); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
@@ -1375,7 +1378,11 @@ static void v8_flows(void) {
     uint64_t starts[3] = { 0, 80000, 90000 };
     for(int i = 0; i < 3; i++) { ly->lines[i].has_start = true; ly->lines[i].start_ms = starts[i]; snprintf(ly->lines[i].text, sizeof ly->lines[i].text, "%s", words[i]); }
     if(!(cat_busy(&client) && client.command == CAT_LYRICS)) { fake_now += 900; tick(NULL); }
+    lyrics_anim = false; lyr.current = -1;
     respond(1, true, false, NULL, NULL); render(); scene("V15-lyrics");
+    { lv_area_t sung; lv_obj_get_coords(lyr_labels[1], &sung); int mid = (sung.y1 + sung.y2) / 2;
+      CHECK(mid > 168 && mid < 192, "v8.3: the sung line is centred on the glass (centre y %d) (#44)", mid); }
+    lyrics_anim = true;
     CHECK(!shown(lyr_state) && shown(lyr_list) && shown(lyr_labels[2]) && !shown(lyr_labels[3]) && !strcmp(text(lyr_credit), "Lyrics by Musixmatch"),
           "v8.3: three lines with the provider credit");
     CHECK(lv_color_to_u32(lv_obj_get_style_text_color(lyr_labels[1], 0)) == lv_color_to_u32(sp(SP_TEXT))
@@ -1528,7 +1535,7 @@ static void v82_flows(void) {
     respond(1, true, true, NULL, &artist); vstatus(&artist);
     /* Recently played (v8.2, this DISC's session): the clock on Home opens it; entries open into one playable track */
     view = VIEW_HOME; render(); scene("H4-home-recent");
-    CHECK(shown(home_recent) && shown(home_account) && lv_obj_get_x(home_account) == 182, "v8.2: Home offers Recently played beside Account");
+    CHECK(shown(home_recent) && shown(home_account) && lv_obj_get_x(home_account) == 190, "v8.2: Home offers Recently played beside Account");
     before = sent_count; click(home_recent);
     CHECK(sent[before] == CAT_LIBRARY_RECENT && root_kind == ROOT_RECENT && view == VIEW_LIST, "v8.2: the clock opens Recently played");
     cat_state recent = artist; lib_window(&recent, "recent", "Recently played on this DISC", 2, "track", false);
