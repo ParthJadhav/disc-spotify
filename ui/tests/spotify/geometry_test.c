@@ -1534,6 +1534,7 @@ static void v82_flows(void) {
     snprintf(artist.library.entries[1].title, sizeof artist.library.entries[1].title, "Albums");
     respond(1, true, true, NULL, &artist); vstatus(&artist);
     CHECK(!strcmp(text(head_title), "fixture artist 1") && !strcmp(text(titles[0]), "Top tracks"), "v8.2: the artist page lists Top tracks and Albums");
+    CHECK(!strcmp(text(head_sub), "Artist") && !shown(footer_label), "v8.2: an artist page is a menu: subtitle Artist, no End of list (%s)", text(head_sub));
     before = sent_count; click(rows[0]);
     cat_state top = artist; with_library(&top, "tracks", "Top tracks", 0, 0, false, true); fill_tracks(&top, 5, 0, "Synthetic"); top.count = 5;
     respond(1, true, true, NULL, &top); vstatus(&top);

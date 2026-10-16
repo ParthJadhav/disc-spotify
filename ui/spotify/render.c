@@ -186,7 +186,9 @@ static void render_list(bool in_list) {
     bool show_next=listing&&count&&(lib?s->has_more:(s->paging_qualified&&s->has_more));
     hidden(next,!show_next);enabled(next,can_page(true));
     if(listing) place_after_page(count);
-    hidden(footer_label,!(listing&&count&&!s->has_more));
+    /* a fixed menu (search categories, an artist's Top tracks / Albums) has no "end": only real lists say so */
+    bool menu=root_kind==ROOT_SEARCH&&search_lib&&l->present&&(!strcmp(l->view,"search")||!strcmp(l->view,"artist"));
+    hidden(footer_label,!(listing&&count&&!s->has_more&&!menu));
     if(listing&&count) { char first[32];snprintf(first,sizeof first,"Showing the first %u",page_rows());label_text(footer_label,lib||s->paging_qualified?"End of list":first); }
     char range[64]="";
     if(search) { if(!search_lib) set_range(range,sizeof range,"",listing?count:0);label_text(range_label,range); }
@@ -207,6 +209,7 @@ static void render_list(bool in_list) {
         long_mode(head_title,LV_LABEL_LONG_DOT);   /* the compact header has no room for a marquee (#39) */
         set_range(range,sizeof range,prefix,listing?count:0);
         if(!range[0]) snprintf(range,sizeof range,"%s",context?(!strcmp(l->view,"album")?"Album":"Playlist"):"");
+        if(root_kind==ROOT_SEARCH&&search_lib&&l->present&&!strcmp(l->view,"artist")) snprintf(range,sizeof range,"Artist");
         label_text(head_sub,range);
     }
 }
