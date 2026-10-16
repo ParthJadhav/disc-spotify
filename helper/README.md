@@ -72,161 +72,138 @@ the crypto/transport support and dependencies retain their original licenses.
 
 ## DACP hardware controls (UI-8)
 
-After RECORD and the initial volume ACK, each DSCP START creates a DACP worker.
-It binds **127.0.0.1 on an ephemeral TCP port** and runs the foreground child:
+After RECORD and the initial volume ACK, **each DSCP START** creates a fresh
+worker. It waits up to 15 seconds for native STATUS to report settled
+playing/paused, nonzero playback generation and no busy/load/control/failure
+flags. INFO identity is fixed during that wait. Each catalog attempt is capped
+at 400 ms; retry backoff is 250 ms, 500 ms, 1 s, then 2 s; stop/cancellation is
+polled every 10 ms. All discovery runs outside PCM/START admission. This covers
+pre-playing and transition phases and subsequent sessions in a resident helper.
+The helper-local RTSP epoch is **not** native playback generation.
 
-```sh
-/usr/bin/avahi-publish -s iTunes_Ctrl_56B29BB6CB904862 _dacp._tcp PORT
-```
+Once pinned, the worker binds **127.0.0.1 on an ephemeral port** and starts its
+own executable as `disc-audio --dacp-publish PORT`. This isolated child uses
+vendored libdbus and the fixed stock system bus socket
+`/var/run/dbus/system_bus_socket`. It creates an Avahi EntryGroup only on
+**wlan0 / IPv4**, with service `iTunes_Ctrl_56B29BB6CB904862`, `_dacp._tcp`,
+domain `local`, the normal daemon hostname and no added address records.
+There is no fallback to `lo`, unspecified interfaces or IPv6. The stock
+`avahi-publish` has no interface/protocol flags; it is no longer used.
 
-The existing RTSP DACP-ID/Active-Remote values and **five-second OPTIONS
-keepalive remain unchanged**. There is no new device-input reader or volume
-handler. Physical keys/rim behavior and audible volume still require hardware
-qualification; see [receiver research section 4](../docs/research/receiver-spin.md#4-dacp--ui-8).
+The child pins the unique Avahi daemon owner and acknowledges actual group
+establishment to the worker on a private pipe. Lost daemon/group causes child
+exit. The worker keeps its HTTP listener and native pin during **up to 30 seconds
+per outage**, retrying with the same 250 ms–2 s backoff. A hung child also times
+out; a successful establishment resets the outage budget. The helper never
+restarts avahi-daemon. Session stop cancels/joins the worker and withdraws the
+group before RTSP TEARDOWN. Child cleanup uses TERM, a 100 ms grace, then
+KILL/reap; Linux PDEATHSIG plus the parent PID race check handles helper death.
 
-### Why loopback works for this stock receiver
+The five-second RTSP OPTIONS keepalive, DACP-ID and Active-Remote stay unchanged.
+There is no input-device reader or rim/volume handler. Physical delivery and
+mDNS behavior still need coordinator qualification. The [round-3 static
+analysis](../docs/research/dacp-avahi-round3.md) identifies mq_player's watchdog
+kill command and a conditional initialization defect. Excluding loopback
+publication is a candidate mitigation; the exact observed trigger remains
+unproven. In particular, the stock COLLISION callback's direct command only
+starts the daemon; the separate not-running watchdog kills/restarts it.
 
-Avahi resolves the service, but this `mq_player` uses **only the resolved port**;
-HTTP goes to the stored **RTSP peer IP**, which is 127.0.0.1 for this helper.
-Offline disassembly of the stock binary identified in the research confirms:
+### Why loopback HTTP works
 
-- Resolver `0x615d54` passes the ID and port to `0x60fb08` at
-  `0x615e60..0x615e68`; it does not pass the resolved address.
-- `0x60f984..0x60f9ac` copies the RTSP connection's family, scope and IP string
-  into the DACP record (`0x8b1e24` for the IP string).
-- `0x60e84c..0x60e8a8` uses that stored string and discovered port for
-  `getaddrinfo`, followed by `connect` at `0x60ea68`.
+Offline stock analysis shows the DACP resolver (`0x615d54`) passes **only ID and
+port** to `0x60fb08` at `0x615e60..0x615e68`. `0x60f984..0x60f9ac` saves the RTSP
+peer family/scope/IP, and `0x60e84c..0x60ea68` uses it for HTTP getaddrinfo/connect.
+Thus the advertised LAN address is not the HTTP destination: the RTSP peer is
+127.0.0.1 here. Discovery is still required to learn the port; a matching RTSP
+DACP-ID alone does not give it. No LAN HTTP control endpoint is opened.
 
-This also matches the [upstream port callback](https://github.com/mikebrady/shairport-sync/blob/86174aa27ebe7b098a86b0b85d32367e4feaf304/mdns_avahi.c#L85)
-and [stored sender address](https://github.com/mikebrady/shairport-sync/blob/86174aa27ebe7b098a86b0b85d32367e4feaf304/dacp.c#L168).
-The service can advertise the device's LAN hostname without the listener binding
-that address. Only 127.0.0.1 peers are accepted; there is no LAN control endpoint.
-Confirm the destination on hardware if the stock receiver/firmware changes.
+### Request bounds and fencing
 
-The extracted stock `/usr/bin/avahi-publish` is a separate ELF, **not a BusyBox
-applet**. Its embedded help and getopt string (`hVsavRd:H:f`) explicitly support
-`-s <name> <type> <port> [<txt...>]`. The supplied stock BusyBox applet inventory
-contains no Avahi applet. No daemonize/no-fail flag is used. The child owns the
-Avahi entry group through its D-Bus connection; SIGTERM/close withdraws it. A
-100 ms grace precedes kill/reap. Linux `PR_SET_PDEATHSIG=SIGKILL` plus the parent
-PID race check also closes publication if the helper aborts/is killed; RAII
-covers normal completion, cancellation and unwinding. The worker monitors child
-exit and makes at most three restart attempts (250 ms backoff) per START,
-retaining the same listener port and pinned native identity. After exhaustion it
-withdraws/closes this optional surface. Avahi startup, discovery and name-collision
-behavior still require coordinator device checks.
+One worker serializes connections without per-request threads. Headers have a
+100 ms deadline, a 2,048-byte cap and at most 16 unique headers. A **single
+400 ms total deadline** covers a request/catalog transaction/HTTP reply, with
+25 ms reserved for that reply. Only HTTP/1.1 GET, one Host and the exact
+Active-Remote `1986535575` are accepted. Duplicate headers, nonzero bodies,
+chunking, received pipelining and other endpoints are refused. Authentication
+precedes route lookup: a wrong/missing token yields **403 even for an unknown
+route**; an authenticated unknown route yields **404**. Malformed HTTP yields
+400. Replies have zero body: 204 for admission/no-op, 409 for catalog refusal,
+500 for a caught request panic. One connection handles one command and closes.
 
-### Bounds and fencing
+Catalog IPC uses one LF-terminated v8 JSON request per Unix connection (512-byte
+request and 32,768-byte reply caps), with authenticated parent PID **and UID**
+checks. INFO and STATUS are rechecked on every command. A changed instance or
+generation, loading/busy/pending/failed state or any phase except playing/paused
+gets refused. Commands send exactly `{v:8,command,instance_id,generation}`;
+there is no key-triggered re-pin or mutation retry. An already-sent mutation
+reply/HTTP ACK may drain under the original deadline during teardown, with no
+new native request after cancellation. A 204 proves admission, not completion
+or audible output.
 
-One worker serializes requests; no task/thread is spawned per connection. All
-HTTP, catalog discovery and publication work runs outside the PCM path. A
-connection has a 100 ms header deadline and a **single 400 ms total deadline**,
-10 ms cancellation polling (25 ms reserved for the HTTP reply), a 2,048-byte header cap and at most 16 unique
-headers. It accepts only HTTP/1.1 GET for the six transport paths, one Host and
-one exact Active-Remote value (`1986535575`). Duplicate headers, nonzero bodies,
-chunking, pipelining in the received header buffer and unknown routes are refused.
-One connection serves one command and closes; later bytes are never interpreted
-as another command. Replies have zero body: 204 for native admission/no-op,
-400/403/404 for invalid input, 409 for catalog failure/refusal. A 204 is not
-playback completion or proof of audible output.
-
-Native IPC uses `/usr/data/disc-spotify/catalog.sock`, one LF-terminated JSON
-request per connection, at most 512 request bytes including LF and 32,768 reply
-bytes including LF, nonblocking connect/read/write and the same deadline. Each
-connection verifies **both PID and UID** against the authenticated DSCP parent's
-private configuration. INFO pins the native `instance_id`; STATUS pins the
-nonzero **playback generation once per START**, allowing startup `load_pending`
-and `phase:"loading"` even after `load_pending` clears. Loading keys still get
-409; the worker never repins when playback becomes ready.
-This is intentional: on this baseline **`cfg.generation` is a helper-local epoch,
-not the playback generation** (`managed_audio.rs` seeds it with 1). Each command
-rechecks INFO and STATUS, refuses changed instance/generation, busy/loading/
-failed/pending playback or a phase other than playing/paused, and sends exactly
-`{v:8,command,instance_id,generation}`. It never substitutes catalog generation,
-repins on a key, retries a refused/uncertain mutation or fabricates success.
-
-| DACP path suffix | Native command |
+| DACP suffix | Native command |
 | --- | --- |
-| `playpause` | playing → `pause`; paused → `resume` |
-| `pause` | playing → `pause`; paused → no-op |
-| `play` | paused → `resume`; playing → no-op |
-| `nextitem` | `next` |
-| `previtem` | `previous` |
-| `stop` | playing → `pause`; paused → no-op |
+| `playpause` | playing -> pause; paused -> resume |
+| `pause`, `stop` | playing -> pause; paused -> no-op |
+| `play` | paused -> resume; playing -> no-op |
+| `nextitem`, `previtem` | next, previous |
 
-Mapping stop to pause retains the resumable selection and avoids native stop's
-progression-disarming semantics. Next/Previous still need native queue support
-(`DISC_SPOTIFY_QUEUE=1`) and available queue history. Catalog/publication failure
-disables this optional control surface without poisoning audio. The worker is
-canceled/joined and publication removed **before RTSP TEARDOWN**, and on all
-session error paths. An already-sent mutation reply and its HTTP ACK may drain
-under the original 400 ms deadline during session cancellation; no new native
-request is started after cancellation. Playback DATA and the OPTIONS keepalive never wait for it.
+Stop maps to pause to retain resumable selection. Next/Previous require queue
+support (`DISC_SPOTIFY_QUEUE=1`) and available history. Catalog/publication
+failure disables this optional surface without poisoning audio.
 
-### Host checks and hardware handoff
+### Host tests and diagnostics
 
-The helper `--self-check` retains its pure/no-network behavior and adds parser,
-token, stop-mapping and generation checks. The Linux integration target runs the
-production module against a fake catalog socket and fake publisher. The existing
-volume-test entrypoint also runs it, so `scripts/test-native.sh` includes it:
+`scripts/test-native.sh` includes the pure helper self-check, volume fixtures
+and the Linux integration target (`cargo test --offline --locked --test dacp
+-- --test-threads=1`). The latter compiles the production DACP module against a
+fake catalog and publisher. Coverage includes exact v8 envelopes/BusyBox wget
+bytes, all commands/no-ops, generation/instance/PID/UID fences, bounded framing,
+fragmented/slow requests, cancellation, uncertain mutations without retries,
+START transitions and fresh-session re-pinning, daemon outage recovery beyond
+the old retry limit, 30 s exhaustion, child TERM/KILL/reap/PDEATHSIG, private
+readiness, interface-scoped D-Bus message fields, auth-before-route status and
+panic/whitelisted pin diagnostics. These checks do not establish device behavior.
+Run `scripts/build-helper.sh` for the static MIPS artifact and SHA256SUMS.
 
-```sh
-# Inside the same Linux build image/registry mounts used by test-native.sh:
-cd helper
-cargo test --offline --locked --test dacp -- --test-threads=1
-```
+Failure/unwind boundaries emit bounded JSON lines on **helper stderr**:
+`event:disc_dacp_v1`, `phase:pin|publish|request|forward|worker`, static result,
+numeric code. Pin waiting/ready/refusal includes `playback_phase`, `generation`
+and busy/load/failure flags; unknown phases are replaced with `unknown`.
+Requests, replies, panic payloads and account data are never logged.
+`publish/spawned` code is the HTTP port, `publish/established` code is the wlan0
+interface index, and `publish/exited` is raw Linux wait status (exit 7 = 1792).
+`spawned` alone does not prove registration. Child publisher diagnostics also
+inherit helper stderr. Worker failure remains independent of audio.
 
-Fixtures cover malformed/duplicate/oversized input, fragmented HTTP, slow header
-expiry, exact v8 fields, command/no-op mapping, playback-vs-catalog generation,
-stale instances/generations, native refusals/uncertain replies without retry,
-peer PID/UID checks, bounded cancellation, publisher TERM/KILL/reap, helper
-exit without Drop, full source-shaped native v8 INFO/STATUS (nullable duration,
-library, artwork and capabilities), exact BusyBox wget bytes, loading-phase pin,
-post-refusal recovery, bounded publisher restart/exhaustion and panic diagnostics.
-They do not establish physical key delivery or mDNS discovery.
-Run `scripts/test-native.sh` and `scripts/build-helper.sh` as usual too.
+### Coordinator device test sequence
 
-The worker and each request have unwind boundaries (`panic="unwind"`). Failure
-logs use bounded JSON lines on **helper stderr**, with event `disc_dacp_v1`, phase
-`pin|publish|request|forward|worker`, static result and numeric `code`. No request,
-reply, panic payload or account data is logged. Request panics get HTTP 500 and
-the listener continues. Worker panics log and withdraw this session's control
-surface; audio continues independently. `publish/exited` code is Linux's raw wait
-status (exit 7 = 1792, SIGKILL = 9); `publish/spawned` code is the port. Spawn
-errors record errno. Invalid catalog JSON produces `forward/invalid_json`.
+No device was accessed during implementation. Run these in a coordinator-owned
+qualification window; keep tracing separate from final audio/timing acceptance.
 
-Round-2 baseline evidence: the full-shaped JSON + BusyBox request regression
-passed before the fix; `loading` without `load_pending` failed pin. Publisher
-exit previously ended the worker silently, and helper main's global panic hook
-suppressed thread panic messages. These are host/source findings: the exact cause
-of session A's publisher/listener disappearance remains unproven until fresh
-helper stderr distinguishes publisher exit, worker panic or another failure.
-
-Coordinator-only device plan (no device was accessed during implementation):
-
-1. Install the built helper through the usual coordinator-controlled procedure;
-   verify `sha256sum /opt/diskos/bin/disc-audio` against build output. Start native
-   with managed audio and queue enabled. Before first selection, set up capture:
-
-   Native `managed_audio.rs::drain` deliberately **discards helper stderr**.
-   For diagnosis, stage a compatible `strace` if absent, attach to the persistent
-   helper **before selecting a track**, and capture its stderr writes:
+1. Install the helper by the usual procedure and compare its SHA256. Enable
+   managed audio/queue. Native **discards helper stderr**; native.log cannot show
+   these diagnostics. Attach to the persistent helper **before selecting**:
 
    ```sh
    HELPER_PID=REPLACE_WITH_HELPER_PID
-   strace -f -e trace=write -s 256 -p "$HELPER_PID" -o /tmp/dacp-writes.log &
+   strace -f -p "$HELPER_PID" -e trace=write,exit_group,execve,wait4 -s 300 -o /tmp/dacp.strace &
    TRACE_PID=$!
    ```
 
-   Keep this capture separate from untraced timing/audio acceptance; it adds
-   ptrace overhead. `/run/disc-spotify/native.log` alone cannot show DACP events.
-2. Select a known multi-track queue in UI. During audible playback, run `avahi-browse -rpt _dacp._tcp` and
-   `netstat -lntp`. Expect `iTunes_Ctrl_56B29BB6CB904862`, one advertised ephemeral
-   port, and `127.0.0.1:PORT` listening (no LAN bind). `ps` should show the exact
-   foreground `avahi-publish -s ... PORT` child. Repeat after a track transition:
-   the previous child/port must be gone and a fresh session published.
-3. With the freshly observed port, use the coordinator's exact BusyBox request
-   **without piping output into head**, retaining headers and exit status:
+   Inspect complete `write(2,...)`/resumed writes, reassembling fragmented JSON.
+   Keep the capture time bounded and stop with `kill -INT "$TRACE_PID"`; copy it
+   off and remove `/tmp/dacp.strace` after collection. No persistent file logger
+   is added: strace captures stderr despite native's discard and has an explicit
+   operator-controlled lifetime. The tracing file itself is not size-capped.
+   Capture mq_player's existing Avahi state logs and daemon PID/age alongside it
+   to distinguish COLLISION, watchdog expiry and the initialization race.
+2. Select a multi-track queue. Expect `pin/waiting` with status fields, then
+   `pin/ready` within 15 s (or cancellation), `publish/spawned`, and
+   `publish/established`. `avahi-browse -rpt _dacp._tcp` must show this service
+   on **wlan0 IPv4 only**, with no lo entry; `netstat -lntp` must show
+   `127.0.0.1:PORT`, no LAN listener. `ps` shows `disc-audio --dacp-publish PORT`.
+   Observe daemon PID/age for at least two minutes before and after requests.
+3. On the same observed port, use BusyBox wget with captured headers/status:
 
    ```sh
    PORT=REPLACE_WITH_CURRENT_PORT
@@ -236,38 +213,28 @@ Coordinator-only device plan (no device was accessed during implementation):
    echo "wget_exit=$RC"
    ```
 
-   Expect HTTP 204, exit 0, then one native track/generation transition. A 204
-   confirms admission only. Rediscover the port after each Next/Pause because
-   they can tear down this session. Test a wrong token first (403), an unknown
-   suffix (404), then the authenticated request on the **same** port: refusals
-   must preserve the child/listener. A loading/pending request gets 409 without
-   closing the listener. BusyBox 1.36's GET sends Host (including port),
-   User-Agent: Wget, Connection: close and Active-Remote; no Accept header:
-   [upstream request writer](https://github.com/mirror/busybox/blob/1_36_stable/networking/wget.c#L1156-L1214).
-   Repeat `previtem`, `playpause`, `pause`, `play`, `stop` where the session remains
-   active; keep native admission, generation and completion evidence separate.
-
-   Select another track and watch immediately through 30 seconds: publication
-   must appear even if START initially observes `loading`. In a separate stable
-   session, record the avahi child PID/port, `kill -TERM CHILD_PID` (only that
-   child), and expect `publish/exited` followed by `publish/spawned` with a new
-   child on the **same** port within about a second. The helper/audio session
-   must survive. No more than three restart attempts occur in one START.
-   Stop only the tracer with `kill -INT "$TRACE_PID"`, then inspect
-   `/tmp/dacp-writes.log` for `write(2, ...disc_dacp_v1...)`. Retest without tracing.
-4. While playing, exercise the physical play/pause, Next and Previous keys one
-   at a time; compare UI/track and audible behavior with the deterministic request.
-   Test rim/volume separately by ear: no rim/volume event translation is added.
-   Observe native status through the UI/catalog diagnostics and the existing log
-   `/run/disc-spotify/native.log`; keep admission separate from completion.
-   If direct GET works but a key does not, physical DACP emission remains the
-   blocker. If available, capture loopback HTTP to distinguish no emission,
-   refusal and a successful command. Play for over 30 seconds and confirm that
-   the receiver CPU remains at its keepalive-fixed baseline.
-5. Pause from UI/key, wait, and check that service/port/child disappear. Resume
-   through UI: a fresh service must appear. Stop playback/native and test helper
-   SIGKILL in a separate coordinator-controlled run; the publisher must exit and
-   Avahi must remove the service (allow mDNS cache propagation).
+   First send a wrong token on **both** a supported and unsupported suffix:
+   expect HTTP/diagnostic 403. Correct token + unknown suffix -> 404. Then the
+   authenticated command must still work (204, wget exit 0); refusals must not
+   close the listener. Rediscover after Next/Pause, which can tear down RTSP.
+   Exercise previous/playpause/pause/play/stop where the session remains active.
+   Compare native admission, generation transition and audible completion.
+4. Select repeatedly, including immediately after Pause/Next and after a fresh
+   selection in the **same helper PID**. Each START must pin its current native
+   generation and publish a fresh session; old-generation keys must be refused.
+   In a separate recovery run, terminate only the publisher child: expect a new
+   child on the same port. In an explicitly controlled daemon-restart run,
+   allow several seconds of daemon downtime: listener/audio must survive and
+   publication must re-establish within the 30 s outage budget. Never interpret
+   respawn alone as mDNS success. A longer outage withdraws this optional surface;
+   the next START gets a new worker/budget. Stop during pin/backoff must promptly
+   cancel, reap and withdraw. Check helper SIGKILL cleanup separately.
+5. Exercise physical transport keys one at a time, comparing UI/native/audio
+   evidence with deterministic GETs. If GET works but a key does not, capture
+   loopback HTTP to distinguish no emission from refusal. Test rim/volume by ear
+   separately. Retest >30 s playback without tracing and check the receiver's
+   keepalive-fixed CPU baseline. On stop/pause, verify child/port/service removal;
+   resume/next selection must create a fresh service.
 
 **Open device questions:** do the actual keys emit DACP while AirPlay is active,
 and does the receiver continue emitting after TEARDOWN? This baseline's helper
