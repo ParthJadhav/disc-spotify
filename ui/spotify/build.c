@@ -172,6 +172,15 @@ static void build_list(lv_obj_t *root) {
     list_head=box(list,0,0,COL_W,HEAD_H,0,SP_BG);lv_obj_set_style_bg_opa(list_head,LV_OPA_TRANSP,0);
     head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"Liked Songs");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
     head_sub=caption(list_head,8,28,COL_W-16,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
+    /* an album or playlist opens on its cover, name, Play and Shuffle (first window only; render places them) */
+    head_cover=box(list_head,(COL_W-88)/2,2,88,88,6,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
+    head_glyph=glyph(head_cover,LV_SYMBOL_AUDIO,ui_face(20),SP_TEXT2);
+    head_image=lv_image_create(head_cover);lv_obj_set_size(head_image,88,88);lv_obj_center(head_image);
+    lv_image_set_inner_align(head_image,LV_IMAGE_ALIGN_STRETCH);lv_obj_clear_flag(head_image,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(head_image,LV_OBJ_FLAG_EVENT_BUBBLE);hidden(head_image,true);
+    head_play=primary(list_head,24,138,100,40,LV_SYMBOL_PLAY "  Play",context_play_cb,(void*)(uintptr_t)0,"spotify.context.play");
+    head_shuffle=outline(list_head,132,138,100,40,LV_SYMBOL_SHUFFLE "  Shuffle",context_play_cb,(void*)(uintptr_t)1,"spotify.context.shuffle");
+    hidden(head_cover,true);hidden(head_play,true);hidden(head_shuffle,true);
     query_row=button(list,0,0,COL_W,48,NULL,edit,NULL,"spotify.catalog.query");
     lv_obj_set_style_radius(query_row,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(query_row,sp(SP_TEXT),0);
     lv_obj_set_style_bg_color(query_row,sp(SP_TEXT2),LV_STATE_PRESSED);

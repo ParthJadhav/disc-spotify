@@ -134,6 +134,7 @@ static void tick(lv_timer_t *unused) {
             else if(valid&&client.ok) { if(queue_view()) { queue_reads++;queue_hold_latch=queue_holds(); } ownership_step(result,now); }
             release_step(command,result);   /* a lost queue read cancels a release (ambiguity holds); a disarmed view may settle it */
             queue_settle(now);setting_settle(now);
+            if(result>0&&!cat_busy(&client)) shuffle_after_step(now);
             lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();return;
         }
         if(command==CAT_PAIRING) {
@@ -359,6 +360,29 @@ static void playback_control(lv_event_t *event) {
     cancel_switch(NULL);
     control_wait=command;control_generation=client.state.playback.generation;control_deadline=sp_now_ms()+15000;
     begin(command,NULL,0,control_generation,0);
+}
+/* Play / Shuffle from an album or playlist header: the same explicit row Select a tap sends (row 1, or a random row),
+ * and for Shuffle one shuffle-on once native's queue view names the new playback. Nothing else is replayed. */
+static struct { bool active; uint64_t from_generation, deadline; } shuffle_after;
+static void context_play_cb(lv_event_t *event) {
+    bool shuffle=(bool)(uintptr_t)lv_event_get_user_data(event);
+    const cat_state *s=&client.state;
+    if(!clicked(event)||!s->count||s->offset!=0) return;
+    unsigned index=shuffle?(unsigned)(sp_now_ms()%s->count):0;
+    uint64_t before=s->playback.generation;
+    if(can_select()) select_row(index); else if(can_switch()) begin_switch(index); else return;
+    if(shuffle&&client.shuffle_capable) { shuffle_after.active=true;shuffle_after.from_generation=before;shuffle_after.deadline=sp_now_ms()+20000; }
+}
+static void shuffle_after_step(uint64_t now) {
+    if(!shuffle_after.active) return;
+    const cat_queue *q=queue_now();
+    if(now>=shuffle_after.deadline||!valid) { shuffle_after.active=false;return; }
+    if(!q||q->generation==shuffle_after.from_generation) return;
+    shuffle_after.active=false;
+    if(q->shuffle||!can_setting(CAT_SHUFFLE)) return;
+    setting_wait=CAT_SHUFFLE;setting_value=1;setting_deadline=now+6000;
+    begin(CAT_SHUFFLE,NULL,0,client.state.playback.generation,1);
+    if(!(cat_busy(&client)&&client.command==CAT_SHUFFLE)) setting_wait=CAT_STATUS;
 }
 static void setting_control(lv_event_t *event) {
     cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);

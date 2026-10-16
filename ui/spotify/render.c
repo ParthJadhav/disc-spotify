@@ -95,6 +95,28 @@ static void place_after_page(unsigned count) {
     else { lv_obj_scroll_to_y(list,LV_COORD_MAX,LV_ANIM_OFF);auto_paged_generation=client.state.generation; }   /* arriving back at the end never bounces forward */
     scroll_after_page=0;
 }
+/* the open album/playlist (a track context with a library title), on its first window */
+static bool context_header(void) {
+    const cat_library *l=library();
+    return view==VIEW_LIST&&library_root()&&l->present&&family_ok()&&!containers()&&client.state.offset==0
+        &&(!strcmp(l->view,"album")||!strcmp(l->view,"playlist"));
+}
+static bool head_cover_wanted(void) {
+    return context_header()&&list&&!lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_scroll_y(list)<92;
+}
+static void render_context_head(bool listing) {
+    bool on=listing&&context_header();
+    int line=ui_face(16)->line_height;
+    hidden(head_cover,!on);hidden(head_play,!on);
+    hidden(head_shuffle,!on||!client.shuffle_capable);
+    lv_obj_set_y(head_title,on?92:4);lv_obj_set_y(head_sub,on?94+line:28);
+    lv_obj_set_height(list_head,on?182:HEAD_H);
+    lv_obj_set_x(head_play,client.shuffle_capable?24:(COL_W-100)/2);   /* alone, Play is centred */
+    art_show(head_image,head_glyph,on?art_find_context():NULL);
+    if(!on) return;
+    bool can=client.state.count&&(can_select()||can_switch());
+    enabled(head_play,can);enabled(head_shuffle,can);
+}
 static void render_list(bool in_list) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(valid&&page_visible&&(!rendered||rendered_generation!=s->generation)) {
@@ -118,6 +140,7 @@ static void render_list(bool in_list) {
     bool box=containers();
     unsigned count=listing?(box?l->entry_count:s->count):0;
     render_rows(listing);
+    render_context_head(listing);
     /* a note under the title: a kept window's error, or why rows cannot be chosen right now */
     const char *note=NULL;
     if(listing&&retained_window()) note=!strcmp(s->error,"playback_failed")?"Couldn't play. Tap a song to try again":message(s->error);

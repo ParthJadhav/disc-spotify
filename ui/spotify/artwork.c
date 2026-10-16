@@ -14,7 +14,7 @@
 #define ART_BUDGET (512u*1024u)
 #define ART_FAILED 16
 typedef struct {
-    bool used, now;
+    bool used, now, ctx;   /* ctx: the album/playlist cover (300 -> 148), bound like a row to the catalog generation */
     char instance[33], image_id[33];
     uint64_t epoch, generation, playback_generation, stamp;
     uint8_t *pixels;
@@ -22,9 +22,9 @@ typedef struct {
 } art_entry;
 static art_entry art_cache[ART_SLOTS];
 static uint64_t art_clock, art_serial;
-static struct { bool active, now; char instance[33], image_id[33]; uint64_t serial, epoch, generation, playback_generation; } art_job;
+static struct { bool active, now, ctx; char instance[33], image_id[33]; uint64_t serial, epoch, generation, playback_generation; } art_job;
 /* wide: a Now Playing failure covers its playback generation, whatever handle names it later */
-static struct { bool used, now, wide; char instance[33], image_id[33]; uint64_t epoch, generation, playback_generation; } art_failed[ART_FAILED];
+static struct { bool used, now, wide, ctx; char instance[33], image_id[33]; uint64_t epoch, generation, playback_generation; } art_failed[ART_FAILED];
 static unsigned art_failed_next;
 static char pinned_instance[33];   /* the INFO instance the failure table was last reset for */
 static bool art_in_list, art_np, art_home;
@@ -45,7 +45,7 @@ static art_entry *art_find_row(unsigned i) {
     if(!ref) return NULL;
     for(unsigned k=0;k<ART_SLOTS;k++) {
         art_entry *e=&art_cache[k];
-        if(e->used&&!e->now&&e->epoch==client.state.art.epoch&&e->generation==client.state.generation
+        if(e->used&&!e->now&&!e->ctx&&e->epoch==client.state.art.epoch&&e->generation==client.state.generation
            &&!strcmp(e->instance,client.native_instance)&&!strcmp(e->image_id,ref->image_id)) return e;
     }
     return NULL;
@@ -59,8 +59,23 @@ static art_entry *art_find_now(void) {
     }
     return NULL;
 }
+/* the open album/playlist's own cover, only the large (300) handle */
+static const cat_art_ref *art_context_ref(void) {
+    const cat_art *a=&client.state.art;
+    return art_usable()&&a->has_context&&a->context.large?&a->context:NULL;
+}
+static art_entry *art_find_context(void) {
+    const cat_art_ref *ref=art_context_ref();
+    if(!ref) return NULL;
+    for(unsigned k=0;k<ART_SLOTS;k++) {
+        art_entry *e=&art_cache[k];
+        if(e->used&&e->ctx&&e->epoch==client.state.art.epoch&&e->generation==client.state.generation
+           &&!strcmp(e->instance,client.native_instance)&&!strcmp(e->image_id,ref->image_id)) return e;
+    }
+    return NULL;
+}
 static bool art_bound(const art_entry *e) {
-    if(e==art_find_now()) return true;
+    if(e==art_find_now()||e==art_find_context()) return true;
     for(unsigned i=0;i<CAT_PAGE_MAX;i++) if(e==art_find_row(i)) return true;
     return false;
 }
@@ -75,6 +90,7 @@ static void art_free(art_entry *e) {
     for(unsigned i=0;i<CAT_PAGE_MAX;i++) if(row_images[i]&&lv_image_get_src(row_images[i])==&e->dsc) art_show(row_images[i],row_glyphs[i],NULL);
     if(now_image&&lv_image_get_src(now_image)==&e->dsc) art_show(now_image,now_glyph,NULL);
     if(card_image&&lv_image_get_src(card_image)==&e->dsc) art_show(card_image,card_note,NULL);
+    if(head_image&&lv_image_get_src(head_image)==&e->dsc) art_show(head_image,head_glyph,NULL);
     lv_image_cache_drop(&e->dsc);
     spotify_art_free(e->pixels);
     memset(e,0,sizeof *e);
@@ -118,20 +134,21 @@ static art_entry *art_slot(size_t want) {
         art_free(oldest);
     }
 }
-static bool art_failed_match(bool now,const cat_art_ref *ref) {
+static bool art_failed_match_kind(bool now,bool ctx,const cat_art_ref *ref) {
     const cat_state *s=&client.state;
     for(unsigned k=0;k<ART_FAILED;k++) {
         const typeof(art_failed[0]) *f=&art_failed[k];
         /* a restarted native may reuse epoch and generation counters: the instance tells them apart */
-        if(!f->used||f->now!=now||f->epoch!=s->art.epoch||strcmp(f->instance,client.native_instance)) continue;
+        if(!f->used||f->now!=now||f->ctx!=ctx||f->epoch!=s->art.epoch||strcmp(f->instance,client.native_instance)) continue;
         if(now&&f->wide&&f->playback_generation==s->art.now_playback_generation) return true;
         if(f->generation==s->generation&&!strcmp(f->image_id,ref->image_id)) return true;
     }
     return false;
 }
+static bool art_failed_match(bool now,const cat_art_ref *ref) { return art_failed_match_kind(now,false,ref); }
 static void art_fail(bool wide) {
     typeof(art_failed[0]) *f=&art_failed[art_failed_next++%ART_FAILED];
-    f->used=true;f->now=art_job.now;f->wide=wide&&art_job.now;f->epoch=art_job.epoch;f->generation=art_job.generation;
+    f->used=true;f->now=art_job.now;f->ctx=art_job.ctx;f->wide=wide&&art_job.now;f->epoch=art_job.epoch;f->generation=art_job.generation;
     f->playback_generation=art_job.playback_generation;snprintf(f->image_id,sizeof f->image_id,"%s",art_job.image_id);
     snprintf(f->instance,sizeof f->instance,"%s",art_job.instance);
 }
@@ -141,6 +158,7 @@ static bool art_job_bound(void) {
     if(!art_usable()||strcmp(art_job.instance,client.native_instance)||art_job.epoch!=s->art.epoch) return false;
     if(art_job.now) return art_now_ref()&&s->art.now_playback_generation==art_job.playback_generation;
     if(art_job.generation!=s->generation) return false;
+    if(art_job.ctx) { const cat_art_ref *ref=art_context_ref();return ref&&!strcmp(ref->image_id,art_job.image_id); }
     for(unsigned i=0;i<CAT_PAGE_MAX;i++) { const cat_art_ref *ref=art_row_ref(i); if(ref&&!strcmp(ref->image_id,art_job.image_id)) return true; }
     return false;
 }
@@ -152,9 +170,9 @@ static void art_collect(void) {
         art_job.active=false;
         size_t size=(size_t)r.side*r.side*3;
         art_entry *e=NULL;
-        if(r.status==SPOTIFY_ART_DONE&&r.pixels&&r.side==(art_job.now?148u:42u)&&art_job_bound()&&(e=art_slot(size))) {
+        if(r.status==SPOTIFY_ART_DONE&&r.pixels&&r.side==(art_job.now||art_job.ctx?148u:42u)&&art_job_bound()&&(e=art_slot(size))) {
             memset(e,0,sizeof *e);
-            e->used=true;e->now=art_job.now;e->epoch=art_job.epoch;e->generation=art_job.generation;
+            e->used=true;e->now=art_job.now;e->ctx=art_job.ctx;e->epoch=art_job.epoch;e->generation=art_job.generation;
             e->playback_generation=art_job.playback_generation;e->stamp=++art_clock;e->pixels=r.pixels;
             snprintf(e->instance,sizeof e->instance,"%s",art_job.instance);snprintf(e->image_id,sizeof e->image_id,"%s",art_job.image_id);
             e->dsc.header.magic=LV_IMAGE_HEADER_MAGIC;e->dsc.header.cf=LV_COLOR_FORMAT_RGB888;
@@ -175,13 +193,16 @@ static bool art_row_on_screen(unsigned i) {
 }
 static void art_schedule(void) {
     const cat_state *s=&client.state;const cat_art_ref *ref=NULL;
-    bool now=false;unsigned index=0;
+    bool now=false,ctx=false;unsigned index=0;
     art_prune();
     if(visible&&sheet==SHEET_NONE&&!logout_pending&&art_usable()) {
         if(art_np||art_home) { ref=art_now_ref();now=true;if(ref&&(art_find_now()||art_failed_match(true,ref))) ref=NULL; }
         else if(art_in_list&&page_current()&&family_ok()) {
             unsigned count=containers()?library()->entry_count:s->count;
             lv_obj_update_layout(list);
+            /* the album/playlist cover first while the header shows it */
+            const cat_art_ref *c=head_cover_wanted()?art_context_ref():NULL;
+            if(c&&!art_find_context()&&!art_failed_match_kind(false,true,c)) { ref=c;ctx=true;index=count; }
             for(;index<count&&index<CAT_PAGE_MAX;index++) {
                 const cat_art_ref *r=art_row_ref(index);
                 if(r&&art_row_on_screen(index)&&!art_find_row(index)&&!art_failed_match(false,r)) { ref=r;break; }
@@ -189,15 +210,15 @@ static void art_schedule(void) {
         }
     }
     if(!ref) { art_stop();return; }
-    if(art_job.active&&art_job.now==now&&!strcmp(art_job.image_id,ref->image_id)&&art_job.generation==s->generation
+    if(art_job.active&&art_job.now==now&&art_job.ctx==ctx&&!strcmp(art_job.image_id,ref->image_id)&&art_job.generation==s->generation
        &&art_job.epoch==s->art.epoch&&!strcmp(art_job.instance,client.native_instance)) return;
     spotify_art_job job;memset(&job,0,sizeof job);
-    job.serial=++art_serial;job.size=now?300:64;job.generation=s->generation;job.epoch=s->art.epoch;
+    job.serial=++art_serial;job.size=now||ctx?300:64;job.generation=s->generation;job.epoch=s->art.epoch;
     job.native_inode=client.native_inode;job.native_device=client.native_device;
     snprintf(job.socket,sizeof job.socket,"%s",socket_path());snprintf(job.instance,sizeof job.instance,"%s",client.native_instance);
     snprintf(job.image_id,sizeof job.image_id,"%s",ref->image_id);
     memset(&art_job,0,sizeof art_job);
-    art_job.active=true;art_job.now=now;art_job.serial=job.serial;art_job.epoch=job.epoch;art_job.generation=job.generation;
+    art_job.active=true;art_job.now=now;art_job.ctx=ctx;art_job.serial=job.serial;art_job.epoch=job.epoch;art_job.generation=job.generation;
     art_job.playback_generation=now?s->art.now_playback_generation:0;
     snprintf(art_job.instance,sizeof art_job.instance,"%s",job.instance);snprintf(art_job.image_id,sizeof art_job.image_id,"%s",job.image_id);
     if(!spotify_art_submit(&job)) { art_fail(true);memset(&art_job,0,sizeof art_job);return; }

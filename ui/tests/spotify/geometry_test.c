@@ -1359,6 +1359,31 @@ static void v8_flows(void) {
     respond(1, true, true, NULL, &play); cat_queue failed_save = liked; snprintf(failed_save.error, sizeof failed_save.error, "save_unavailable");
     fake_queue = failed_save; respond(1, true, false, NULL, NULL);
     CHECK(setting_wait == CAT_STATUS && !strcmp(text(now_state), "Couldn't update Liked Songs"), "v8: a failed save settles and says so (%s)", text(now_state));
+    /* an album header: cover (context art), Play = row 1, Shuffle = a row + one shuffle-on for the new playback */
+    view = VIEW_LIST; root_kind = ROOT_ALBUMS; fake_art = true;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
+    cat_state alb = base_state(); with_library(&alb, "album", "Fixture Album", 5, 0, false, true);
+    alb.art.present = true; alb.art.epoch = 9; alb.art.has_context = true; alb.art.context.large = true;
+    snprintf(alb.art.context.image_id, sizeof alb.art.context.image_id, "%s", "c0ffee00c0ffee00c0ffee00c0ffee00");
+    vstatus(&alb); vstatus(&alb); page_visible = true; render();
+    scene("V7-album-header");
+    CHECK(shown(head_cover) && shown(head_play) && shown(head_shuffle) && !strcmp(text(head_title), "Fixture Album"), "v8: album header with cover, Play, Shuffle");
+    bool asked = false; for(int i = 0; i < art_sent_count && i < 64; i++) asked |= art_sent[i].size == 300 && !strcmp(art_sent[i].image_id, alb.art.context.image_id);
+    CHECK(asked, "v8: the header asks for the album cover (300)");
+    before = sent_count; click(head_play);
+    CHECK(sent[before] == CAT_SELECT && sent_index[before] == 0 && sent_generation[before] == alb.generation, "v8: Play selects the first row");
+    respond(1, true, true, NULL, &alb); vstatus(&alb); view = VIEW_LIST; render();
+    before = sent_count; click(head_shuffle);
+    CHECK(sent[before] == CAT_SELECT && shuffle_after.active, "v8: Shuffle selects a row and waits for its playback");
+    respond(1, true, true, NULL, &alb);
+    cat_state alb_play = alb; playback(&alb_play, "playing", 77, true);
+    cat_queue aq = qview("album", 77, "Album Track", true, false, false, true);
+    before = sent_count; qpoll(&alb_play, &aq, false);
+    CHECK(count_sent(CAT_SHUFFLE, before) == 1 && !shuffle_after.active, "v8: one shuffle-on for the new playback");
+    respond(1, true, true, NULL, &alb_play); aq.shuffle = true; fake_queue = aq; respond(1, true, false, NULL, NULL);
+    before = sent_count; qpoll(&alb_play, &aq, false); CHECK(count_sent(CAT_SHUFFLE, before) == 0, "v8: never twice");
+    fake_art = false;
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);

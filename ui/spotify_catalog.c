@@ -73,6 +73,9 @@ static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists,
 static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph, *card_note, *card_image, *home_idle, *idle_title, *idle_note;
 /* list column */
 static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *range_label, *note_label;
+static lv_obj_t *head_cover, *head_image, *head_glyph, *head_play, *head_shuffle;   /* album/playlist header */
+static bool head_cover_wanted(void);
+static void shuffle_after_step(uint64_t now);
 static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button, *state_button_label, *next, *footer_label;
 static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE_MAX], *subtitles[CAT_PAGE_MAX], *chevrons[CAT_PAGE_MAX], *row_images[CAT_PAGE_MAX];
 static lv_obj_t *pill, *pill_text, *fade_top, *fade_bottom;
