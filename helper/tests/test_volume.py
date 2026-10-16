@@ -57,3 +57,7 @@ if __name__ == '__main__':
         src.write_text(harness())
         subprocess.run([compiler, '--edition=2021', '--test', '-Adead_code', str(src), '-o', str(binary)], check=True, timeout=30)
         subprocess.run([str(binary), '--test-threads=1'], check=True, timeout=10)
+    # test-native.sh already invokes this helper test entrypoint. Keep the
+    # production DACP socket/child fixtures in that gate without editing scripts/.
+    subprocess.run(['cargo', 'test', '--offline', '--locked', '--test', 'dacp', '--',
+                    '--test-threads=1'], cwd=HERE.parent, check=True, timeout=120)

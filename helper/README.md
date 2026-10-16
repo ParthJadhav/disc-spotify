@@ -5,8 +5,9 @@ the stock AirPlay receiver at `127.0.0.1:5000`. The service owns the helper proc
 starts it through a held executable FD and sends private DABR v1 configuration on
 stdin (parent PID/UID, local epoch, socket path and receiver public key). The
 helper reports bounded public lifecycle JSON on stdout. It takes no ordinary CLI
-arguments; `--self-check` runs pure accounting/startup checks without network or
-crypto. See [native architecture](../native/README.md) for service CLI and IPC v7.
+arguments; `--self-check` runs pure accounting/startup/DACP checks without network
+or crypto. See [native architecture](../native/README.md) for service CLI and
+the [v8 IPC contract](../native/CONTRACT-v8.md).
 
 ## Build and test
 
@@ -15,7 +16,7 @@ scripts/build-helper.sh         # build/helper/disc-audio, build.log, SHA256SUMS
 scripts/test-native.sh          # Linux fixtures, helper self-check and volume tests
 ```
 
-`Cargo.lock` pins libc/OpenSSL/cc and their transitive dependencies. `build.rs`
+`Cargo.lock` pins libc/OpenSSL/serde/serde_json/cc and their transitive dependencies. `build.rs`
 compiles the six C units (`alac352`, `alac_tail`, `pcm_packetizer`, `rtp_audio`,
 `rtsp_parser`, `transport_value`) directly. Neither frozen rlibs nor a prebuilt
 archive is required. C sources match the frozen inputs used for the original
@@ -24,8 +25,9 @@ only its architecture guard is relaxed for host self-check builds.
 
 The Rust bridge/control files come from `functional-integration/receiver-volume`;
 crypto/transport come from the exact frozen `bridge-mips-inputs-1` bundle.
-Only include/module paths and the host-only wrapper cfg have changed. See
-`IMPORT.json` and [build comparison](../native/REPRODUCIBILITY.md).
+The original import adjusted include/module paths and the host-only wrapper cfg;
+the current helper also includes the OPTIONS keepalive and DACP controls below.
+See `IMPORT.json` and [build comparison](../native/REPRODUCIBILITY.md) for import provenance.
 
 The sender activates the stock owner through existing POSIX `/player` mqueue
 mode 10, performs RTSP setup, RSA-OAEP(SHA-1) wrapping of a fresh AES-128 key,
@@ -67,3 +69,159 @@ receiver keys require a separately reviewed public-key compatibility change.
 
 The helper's bridge, control and C units retain **GPL-3.0-or-later** notices;
 the crypto/transport support and dependencies retain their original licenses.
+
+## DACP hardware controls (UI-8)
+
+After RECORD and the initial volume ACK, each DSCP START creates a DACP worker.
+It binds **127.0.0.1 on an ephemeral TCP port** and runs the foreground child:
+
+```sh
+/usr/bin/avahi-publish -s iTunes_Ctrl_56B29BB6CB904862 _dacp._tcp PORT
+```
+
+The existing RTSP DACP-ID/Active-Remote values and **five-second OPTIONS
+keepalive remain unchanged**. There is no new device-input reader or volume
+handler. Physical keys/rim behavior and audible volume still require hardware
+qualification; see [receiver research section 4](../docs/research/receiver-spin.md#4-dacp--ui-8).
+
+### Why loopback works for this stock receiver
+
+Avahi resolves the service, but this `mq_player` uses **only the resolved port**;
+HTTP goes to the stored **RTSP peer IP**, which is 127.0.0.1 for this helper.
+Offline disassembly of the stock binary identified in the research confirms:
+
+- Resolver `0x615d54` passes the ID and port to `0x60fb08` at
+  `0x615e60..0x615e68`; it does not pass the resolved address.
+- `0x60f984..0x60f9ac` copies the RTSP connection's family, scope and IP string
+  into the DACP record (`0x8b1e24` for the IP string).
+- `0x60e84c..0x60e8a8` uses that stored string and discovered port for
+  `getaddrinfo`, followed by `connect` at `0x60ea68`.
+
+This also matches the [upstream port callback](https://github.com/mikebrady/shairport-sync/blob/86174aa27ebe7b098a86b0b85d32367e4feaf304/mdns_avahi.c#L85)
+and [stored sender address](https://github.com/mikebrady/shairport-sync/blob/86174aa27ebe7b098a86b0b85d32367e4feaf304/dacp.c#L168).
+The service can advertise the device's LAN hostname without the listener binding
+that address. Only 127.0.0.1 peers are accepted; there is no LAN control endpoint.
+Confirm the destination on hardware if the stock receiver/firmware changes.
+
+The extracted stock `/usr/bin/avahi-publish` is a separate ELF, **not a BusyBox
+applet**. Its embedded help and getopt string (`hVsavRd:H:f`) explicitly support
+`-s <name> <type> <port> [<txt...>]`. The supplied stock BusyBox applet inventory
+contains no Avahi applet. No daemonize/no-fail flag is used. The child owns the
+Avahi entry group through its D-Bus connection; SIGTERM/close withdraws it. A
+100 ms grace precedes kill/reap. Linux `PR_SET_PDEATHSIG=SIGKILL` plus the parent
+PID race check also closes publication if the helper aborts/is killed; RAII
+covers normal completion, cancellation and unwinding. The worker monitors child
+exit and closes the listener without restarting it. Avahi startup, discovery and
+name-collision behavior must be checked on the coordinator's device.
+
+### Bounds and fencing
+
+One worker serializes requests; no task/thread is spawned per connection. All
+HTTP, catalog discovery and publication work runs outside the PCM path. A
+connection has a 100 ms header deadline and a **single 400 ms total deadline**,
+10 ms cancellation polling (25 ms reserved for the HTTP reply), a 2,048-byte header cap and at most 16 unique
+headers. It accepts only HTTP/1.1 GET for the six transport paths, one Host and
+one exact Active-Remote value (`1986535575`). Duplicate headers, nonzero bodies,
+chunking, pipelining in the received header buffer and unknown routes are refused.
+One connection serves one command and closes; later bytes are never interpreted
+as another command. Replies have zero body: 204 for native admission/no-op,
+400/403/404 for invalid input, 409 for catalog failure/refusal. A 204 is not
+playback completion or proof of audible output.
+
+Native IPC uses `/usr/data/disc-spotify/catalog.sock`, one LF-terminated JSON
+request per connection, at most 512 request bytes including LF and 32,768 reply
+bytes including LF, nonblocking connect/read/write and the same deadline. Each
+connection verifies **both PID and UID** against the authenticated DSCP parent's
+private configuration. INFO pins the native `instance_id`; STATUS pins the
+nonzero **playback generation once per START**, allowing startup `load_pending`.
+This is intentional: on this baseline **`cfg.generation` is a helper-local epoch,
+not the playback generation** (`managed_audio.rs` seeds it with 1). Each command
+rechecks INFO and STATUS, refuses changed instance/generation, busy/loading/
+failed/pending playback or a phase other than playing/paused, and sends exactly
+`{v:8,command,instance_id,generation}`. It never substitutes catalog generation,
+repins on a key, retries a refused/uncertain mutation or fabricates success.
+
+| DACP path suffix | Native command |
+| --- | --- |
+| `playpause` | playing → `pause`; paused → `resume` |
+| `pause` | playing → `pause`; paused → no-op |
+| `play` | paused → `resume`; playing → no-op |
+| `nextitem` | `next` |
+| `previtem` | `previous` |
+| `stop` | playing → `pause`; paused → no-op |
+
+Mapping stop to pause retains the resumable selection and avoids native stop's
+progression-disarming semantics. Next/Previous still need native queue support
+(`DISC_SPOTIFY_QUEUE=1`) and available queue history. Catalog/publication failure
+disables this optional control surface without poisoning audio. The worker is
+canceled/joined and publication removed **before RTSP TEARDOWN**, and on all
+session error paths. An already-sent mutation reply and its HTTP ACK may drain
+under the original 400 ms deadline during session cancellation; no new native
+request is started after cancellation. Playback DATA and the OPTIONS keepalive never wait for it.
+
+### Host checks and hardware handoff
+
+The helper `--self-check` retains its pure/no-network behavior and adds parser,
+token, stop-mapping and generation checks. The Linux integration target runs the
+production module against a fake catalog socket and fake publisher. The existing
+volume-test entrypoint also runs it, so `scripts/test-native.sh` includes it:
+
+```sh
+# Inside the same Linux build image/registry mounts used by test-native.sh:
+cd helper
+cargo test --offline --locked --test dacp -- --test-threads=1
+```
+
+Fixtures cover malformed/duplicate/oversized input, fragmented HTTP, slow header
+expiry, exact v8 fields, command/no-op mapping, playback-vs-catalog generation,
+stale instances/generations, native refusals/uncertain replies without retry,
+peer PID/UID checks, bounded cancellation, publisher TERM/KILL/reap, and helper
+exit without Drop. They do not establish physical key delivery or mDNS discovery.
+Run `scripts/test-native.sh` and `scripts/build-helper.sh` as usual too.
+
+Coordinator-only device plan (no device was accessed during implementation):
+
+1. Install the built helper through the usual coordinator-controlled procedure;
+   verify `sha256sum /opt/diskos/bin/disc-audio` against build output. Start native
+   with managed audio and queue enabled; select a known multi-track queue in UI.
+2. During audible playback, run `avahi-browse -rpt _dacp._tcp` and
+   `netstat -lntp`. Expect `iTunes_Ctrl_56B29BB6CB904862`, one advertised ephemeral
+   port, and `127.0.0.1:PORT` listening (no LAN bind). `ps` should show the exact
+   foreground `avahi-publish -s ... PORT` child. Repeat after a track transition:
+   the previous child/port must be gone and a fresh session published.
+3. From the device shell (use the freshly observed port), issue a deterministic
+   test independent of physical keys. BusyBox telnet is in the stock inventory:
+
+   ```sh
+   PORT=REPLACE_WITH_CURRENT_PORT
+   (printf 'GET /ctrl-int/1/nextitem HTTP/1.1\r\nHost: 127.0.0.1\r\nActive-Remote: 1986535575\r\n\r\n'; sleep 1) | telnet 127.0.0.1 "$PORT"
+   ```
+
+   Expect 204/admission then the UI/current-track transition once. Repeat with
+   `previtem`, `playpause`, `pause`, `play`, `stop` where the session remains
+   active. A wrong token must return 403 and leave the track unchanged; an unknown
+   suffix must return 404. Do not reuse the previous port after Next/Pause.
+4. While playing, exercise the physical play/pause, Next and Previous keys one
+   at a time; compare UI/track and audible behavior with the deterministic request.
+   Test rim/volume separately by ear: no rim/volume event translation is added.
+   Observe native status through the UI/catalog diagnostics and the existing log
+   `/run/disc-spotify/native.log`; keep admission separate from completion.
+   If direct GET works but a key does not, physical DACP emission remains the
+   blocker. If available, capture loopback HTTP to distinguish no emission,
+   refusal and a successful command. Play for over 30 seconds and confirm that
+   the receiver CPU remains at its keepalive-fixed baseline.
+5. Pause from UI/key, wait, and check that service/port/child disappear. Resume
+   through UI: a fresh service must appear. Stop playback/native and test helper
+   SIGKILL in a separate coordinator-controlled run; the publisher must exit and
+   Avahi must remove the service (allow mDNS cache propagation).
+
+**Open device questions:** do the actual keys emit DACP while AirPlay is active,
+and does the receiver continue emitting after TEARDOWN? This baseline's helper
+process **persists on pause**: DSCP STOP tears down RTSP, `serve_one` returns and
+`run` prepares/listens for the next START. This implementation removes DACP at
+that STOP, so hardware play-from-pause is **not implemented**. A follow-up could
+retain a paused-generation listener/publication in the resident helper, permitting
+only fenced resume after STATUS confirms that same paused playback; replace it
+on the next START and remove it on stop/new generation/service death. That also
+requires proving the receiver retains its DACP association after TEARDOWN. If it
+does not, another stock input route or a retained RTSP session would be needed.
