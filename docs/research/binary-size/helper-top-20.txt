@@ -1,0 +1,20 @@
+07016784 00009571 r so
+04621604 00009712 t std::backtrace_rs::symbolize::gimli::elf::decompress_zlib
+06544720 00009928 T ossl_sm3_block_data_order
+04206324 00010028 t <core::cell::once::OnceCell<core::result::Result<addr2line::line::Lines, gimli::read::Error>>>::try_init::<<core::cell::once::OnceCell<core::result::Result<addr2line::line::Lines, gimli::read::Error>>>::get_or_init<<addr2line::line::LazyLines>::borrow<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>::{closure#0}>::{closure#0}, !>
+07539984 00010688 d ssl3_ciphers
+06725140 00010748 t printf_core
+04526380 00011244 t <std::backtrace_rs::symbolize::gimli::Context>::new
+04300704 00012188 t disc_audio::main
+04600984 00012764 t <gimli::read::dwarf::Dwarf<gimli::read::endian_slice::EndianSlice<gimli::endianity::LittleEndian>>>::unit
+07367256 00012980 d param_group_list
+07109504 00015360 r curve448_precomputed_base_table
+04496732 00015576 t std::backtrace_rs::symbolize::gimli::resolve
+07190488 00016464 r Cx
+06128644 00016992 T ossl_ed25519_sign
+05219212 00018836 t sha512_block_data_order
+04255216 00022468 t std::sys::backtrace::__rust_begin_short_backtrace::<<disc_audio::dacp::Server>::start_with::{closure#0}, ()>
+05342684 00023892 t blake2b_compress
+04364108 00024340 t <disc_audio::run::{closure#0} as core::ops::function::FnOnce<()>>::call_once
+07126320 00030720 r k25519Precomp
+07329292 00036024 d nid_objs

@@ -25,6 +25,8 @@ cc = "1"
 
 [profile.release]
 opt-level = "s"
-lto = "thin"
+lto = "fat"
 codegen-units = 1
+strip = true
+# DACP request/worker guards and bridge cleanup depend on catch_unwind.
 panic = "unwind"

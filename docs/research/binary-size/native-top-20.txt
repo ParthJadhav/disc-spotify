@@ -1,0 +1,20 @@
+05441444 00024000 t disc_resident_service::catalog::library_browser::load_frame::{closure#0}
+05344324 00025124 t disc_resident_service::enrollment::queue_actor::run::{closure#0}
+06959652 00026108 t <tokio::time::timeout::Timeout<librespot_core::connection::connect::{closure#0}::{closure#0}> as core::future::future::Future>::poll
+04635308 00026652 t disc_resident_service::async_dispatch::{closure#0}::{closure#11}
+08815168 00027736 t <symphonia_codec_vorbis::VorbisDecoder>::decode_inner
+06720560 00028068 t <h2::proto::connection::Connection<hyper::common::io::compat::Compat<hyper_proxy2::stream::ProxyStream<hyper_tls::stream::MaybeHttpsStream<hyper_util::rt::tokio::TokioIo<tokio::net::tcp::stream::TcpStream>>>>, h2::client::Peer, hyper::proto::h2::SendBuf<bytes::bytes::Bytes>>>::poll2
+13375040 00030720 r k25519Precomp
+06221148 00031172 t <encoding_rs::variant::VariantDecoder>::decode_to_utf8_raw
+04601960 00031524 t disc_resident_service::enrollment::worker_cycle::{closure#0}::{closure#1}::{closure#56}
+04800224 00032420 t disc_resident_service::enrollment::paging_fixtures::checks::{closure#0}::{closure#3}
+05773308 00032432 t disc_resident_service::enrollment::dispatch
+14041064 00036024 d nid_objs
+05910504 00036052 t disc_resident_service::catalog::fixture_checks
+12642406 00037680 r encoding_rs::data::BIG5_LOW_BITS
+08704064 00038140 t <symphonia_bundle_mp3::layer3::Layer3 as symphonia_bundle_mp3::common::Layer>::decode
+05706344 00039440 t disc_resident_service::enrollment::fixture_checks
+05212076 00044212 t disc_resident_service::strict_ogg_fixtures::checks::{closure#0}
+04977300 00060336 t disc_resident_service::run::{closure#0}
+04684428 00092780 t disc_resident_service::enrollment::worker_cycle::{closure#0}::{closure#1}
+04855692 00107616 t disc_resident_service::async_dispatch::{closure#0}
