@@ -708,7 +708,8 @@ its existing deadline. The whole resume is bounded to ten minutes of monotonic
 wall time from the first observed invalidation, across authentication, backoff,
 epoch changes and restore loads. Ten minutes allows a temporary router/AP restart
 while retaining the track and position. If more than two minutes have elapsed
-from that invalidation when the replacement is ready to play, it restores PAUSED
+from that invalidation (or the last explicit Play during reconnecting, whichever
+is later) when the replacement is ready to play, it restores PAUSED
 through the existing paused-load path: the user presses Play. At exactly two
 minutes or less, a playing intent resumes automatically. A paused intent stays
 paused. The ten-minute deadline still bounds authentication and paused restore. Exhaustion or expiry surfaces
@@ -716,14 +717,18 @@ paused. The ten-minute deadline still bounds authentication and paused restore. 
 250 ms epoch monitor enforces expiry even while authentication/backoff is pending;
 restore admission and publication also check the deadline. Once unpause has
 been sent, expiry no longer cancels that restore while playback confirmation is
-pending; Stop, Logout, session invalidation and normal operation bounds still apply. Session recovery keeps
+pending; every restore error and new attempt clears that exemption. A retry after
+a failed unpause again obeys both the original ten-minute deadline and the
+two-minute Play window. Stop, Logout, session invalidation and normal operation bounds still apply. Session recovery keeps
 its independent unlimited retry policy
 for retryable authentication failures; playback exhaustion never blocks later
 Search or Select. Non-retryable authentication failures retain their existing
 fatal handling. Non-network load errors (including unavailable tracks and stale
 queues) fail playback without replacing a healthy session.
 An accepted fenced Stop, Logout, or service shutdown cancels the retained intent,
-including during authentication/backoff/load. Pause and Resume edit the saved
+including during authentication/backoff/load. A successful new Select or queue load
+re-arms recovery after a previous Stop, expiry or failure; stopped playback
+is never re-armed. Pause and Resume edit the saved
 intent during reconnecting; the centre button shows Play for a paused intent and
 Pause for a playing intent. Stop remains available. These three controls also
 accept the saved intent's playback generation in the current instance if STATUS
@@ -734,7 +739,10 @@ admission lock, allowing a fenced local hand-off even without a grant. A second 
 to the next attempt. Logout still owns credential erase;
 no cancellation bypasses Player/helper retirement or `mutations_closed` checks.
 Local playback and source-mode changes use the fenced hand-off Stop and run only
-after settled release; this disarms resume even during authentication. Bluetooth
+after settled release; this disarms resume even during authentication. Tapping a
+source mode during normal Spotify playback also stops Spotify and then switches,
+matching local playback hand-off (it no longer asks “Stop Spotify first”). Source
+switch refusal checks run before requesting Stop and run again at execution. Bluetooth
 route changes still refuse while Spotify owns audio (up to the ten-minute resume
 deadline). The same BT route entry point is called by automatic polling as well
 as taps; making it issue Stop would let a background poll cancel recovery without

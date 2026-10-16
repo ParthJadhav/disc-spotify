@@ -1838,6 +1838,15 @@ static void wifi_resume_flows(void) {
     fake_queue=qview("none",0,NULL,false,false,false,false);respond(1,true,false,NULL,NULL);
     CHECK(!rel.active&&!spotify_owns_audio()&&!lh_pending()&&ran_count==ran_before+1&&ran[ran_before].kind==LH_SOURCE_MODE&&ran[ran_before].pos==1,
           "fresh disarmed queue executes retained source change once without a grant");
+    /* Normal playback uses the same source hand-off as reconnecting. */
+    s=base_state();playback(&s,"playing",5,true);status(&s);render();
+    before=sent_count;ran_before=ran_count;
+    CHECK(lh_gate(&source)==0&&lh_pending()&&sent_count==before+1&&sent[before]==CAT_STOP,
+          "normal Spotify source change requests fenced Stop");
+    playback(&s,"stopped",5,false);respond(1,true,true,NULL,&s);
+    fake_queue=qview("none",0,NULL,false,false,false,false);respond(1,true,false,NULL,NULL);
+    CHECK(!lh_pending()&&!spotify_owns_audio()&&ran_count==ran_before+1&&ran[ran_before].kind==LH_SOURCE_MODE,
+          "normal Spotify source change runs once after settled release");
     client.queue_capable=false;
     s.reconnecting=true;s.busy=true;
     playback(&s,"closed",4,false);s.playback.failed=true;status(&s);view=VIEW_PLAYING;render();

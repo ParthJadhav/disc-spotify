@@ -1962,7 +1962,6 @@ async fn worker_cycle(
                 // Authentication has succeeded; only restore work spends this budget.
                 if !c.resume_attempt() {return Err(Failure::new("session_recovery",1));}
                 let mut observed=if let Some(observed)=c.fixture_restore(&state).await? {
-                    c.fixture_restore_boundary(false).await;
                     if !c.restore_admitted(&mut state.lock().unwrap_or_else(|e|e.into_inner()),*stopping.borrow()) {return Err(Failure::new("session_recovery",1));}
                     observed
                 } else {
@@ -1984,11 +1983,20 @@ async fn worker_cycle(
                     result=async {
                         let (session,instance,generation)={let s=state.lock().unwrap_or_else(|e|e.into_inner());
                             (s.active_session.clone().ok_or_else(||Failure::new("session_recovery",9))?,s.instance.clone(),s.generation)};
-                        let prepared=playback::preflight_resident(&session,&uri,&mut cancel).await?;
+                        // Host tests replace network preflight/encoded input only;
+                        // admission, resident controls and confirmation waits stay real.
+                        #[cfg(test)]
+                        let fixture_load=c.fixture.as_ref().is_some_and(|f|f.lock().unwrap().real_restore);
+                        #[cfg(not(test))]
+                        let fixture_load=false;
+                        let prepared=if fixture_load {None}else{Some(playback::preflight_resident(&session,&uri,&mut cancel).await?)};
+                        c.fixture_restore_boundary(false).await;
                         {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
                             if !c.restore_admitted(&mut s,*stopping.borrow())||s.instance!=instance||s.generation!=generation||session.is_invalid(){return Err(Failure::new("session_recovery",1));}
                             let position=epoch_recovery::restore_position(view);
-                            p.load_restore(&uri,prepared,position,true)?;
+                            if let Some(prepared)=prepared {p.load_restore(&uri,prepared,position,true)?;}
+                            #[cfg(test)]
+                            if fixture_load {let _loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,position,true)?;}
                         }
                         p.wait_restore(true,&mut cancel).await
                     }=>result?,
@@ -2019,7 +2027,7 @@ async fn worker_cycle(
                         }
                     };
                     let Some(paused)=wait_for else {return Ok(());};
-                    if c.fixture_control().await {observed.phase=if paused {"paused"}else{"playing"};continue;}
+                    if c.fixture_control().await? {observed.phase=if paused {"paused"}else{"playing"};continue;}
                     let p=player.as_ref().unwrap();
                     let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
                     tokio::select! {biased;
@@ -2033,6 +2041,7 @@ async fn worker_cycle(
                 }
             }.await;
             if let Err(error)=restored {
+                c.restore_failed();
                 // A second AP loss has already requested local shutdown. Keep
                 // the intent for that clean handoff; only global shutdown cancels.
                 c.observe_invalid(&state);
@@ -2683,7 +2692,7 @@ async fn worker_cycle(
 fn playback_failure_diagnostic(error:&Failure) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()!=Some(std::ffi::OsStr::new("1")){return;}
     use std::io::Write;
-    let _=writeln!(std::io::stderr().lock(),"{{\"event\":\"disc_playback_contained_v1\",\"kind\":{}}}",error.kind);
+    let _=writeln!(std::io::stderr().lock(),"{{\"event\":\"disc_playback_contained_v1\",\"kind\":{},\"phase\":\"{}\"}}",error.kind,error.phase);
 }
 fn recovery(state: &Shared, counts: &Counters, reason: &'static str) {
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());

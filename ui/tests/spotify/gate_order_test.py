@@ -54,6 +54,11 @@ for sig, gate in (('static int ui_play_list_ex(int list_type', 'lh_gate('),
     g = b.find(gate) if b else -1
     e = first(b, EFFECTS) if b else None
     check(b is not None and g >= 0 and (e is None or g < e), '%s: %s before the first side effect (gate %s, effect %s)' % (sig, gate, g, e))
+source = body(main, 'int ui_set_source_mode(int mode')
+for refusal in ('ui_source_switch_pending()', 'g_sd_phase == SD_UNKNOWN', 'g_launch_verdict',
+                'g_sd_phase == SD_HOST', 'scanner_active()', 'storage_player_guarded()', 'storage_media_local()'):
+    check(source.find(refusal) >= 0 and source.find(refusal) < source.find('lh_gate('),
+          'source refusal before Spotify Stop: ' + refusal)
 check(main.count('#include "local_handoff.c"') == 1 and 'int ui_local_intent_run(const lh_intent *in)' in main, 'hand-off joins main.c once, with its executor')
 
 ui = open(OVL + '/ui.c').read()

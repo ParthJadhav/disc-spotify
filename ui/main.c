@@ -517,7 +517,6 @@ static void storage_unknown(const char *why){
 int ui_set_source_mode(int mode){
     if(modes_output_busy()){ ui_toast("Switching output - try again"); return -1; }
     if(mode < 0 || mode > 3) return -1;
-    { lh_intent in = { .kind = LH_SOURCE_MODE, .pos = mode }; if(!lh_gate(&in)) return -1; }
     if(ui_source_switch_pending()){ ui_toast("Storage is switching"); return -1; }
     if(g_sd_phase == SD_UNKNOWN || g_sd_hold || !sd_io_healthy()){ ui_toast("SD access is held this boot"); return -1; }
     /* Every source change drives the player (and USB/card ownership with it), so none may happen before this
@@ -528,6 +527,9 @@ int ui_set_source_mode(int mode){
         if(scanner_active()){ ui_toast("Let the library scan finish first"); return -1; }
         if(!storage_player_guarded()){ ui_toast("Storage protection is unavailable"); return -1; }
         if(!storage_media_local()){ ui_toast("SD card is not ready"); return -1; }
+    }
+    { lh_intent in = { .kind = LH_SOURCE_MODE, .pos = mode }; if(!lh_gate(&in)) return -1; }
+    if(mode == 3){
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += 200000000L; if(ts.tv_nsec >= 1000000000L){ ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
         if(pthread_mutex_timedlock(&g_sd_mode_mu, &ts) != 0){ ui_toast("SD card is busy - try again"); return -1; }

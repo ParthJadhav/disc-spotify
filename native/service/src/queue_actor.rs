@@ -132,7 +132,6 @@ pub fn rearm_selection_art(state:&mut State,index:u8,generation:u64)->Result<()>
     state.artwork.selected(pair,generation);Ok(())
 }
 pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::Browser>,pager:Option<&catalog::paging::Pager>)->Result<()> {
-    if let Some(c)=&state.recovery_context {let mut resume=c.resume.lock().unwrap_or_else(|e|e.into_inner());resume.canceled=false;resume.failed=None;}
     if !state.queue.enabled{return Ok(());}
     let selected=state.tracks.get(index as usize).cloned().ok_or_else(||Failure::new("queue_context",9))?;
     let rows=state.tracks.iter().map(|r|catalog::CatalogRow{art:r.art,uri:r.uri.clone(),title:r.title.clone(),artist:r.artist.clone(),duration_ms:r.duration_ms}).collect::<Vec<_>>();
@@ -147,7 +146,9 @@ pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::
     };
     let epoch=state.queue.epoch.checked_add(1).ok_or_else(||Failure::new("queue_limit",8))?;
     let model=model::Queue::new(epoch,kind,items,chosen,context.more(),state.playback.generation).map_err(|_|Failure::new("queue_context",9))?;
-    state.queue.epoch=epoch;state.queue.error=None;state.queue.owner=Some(Owner{model,context,current:selected,saved:None});Ok(())
+    state.queue.epoch=epoch;state.queue.error=None;state.queue.owner=Some(Owner{model,context,current:selected,saved:None});
+    if let Some(c)=&state.recovery_context {c.playback_started();}
+    Ok(())
 }
 pub fn membership(state:&mut State,generation:u64,saved:Option<bool>) {
     if let Some(owner)=state.queue.owner.as_mut().filter(|o|o.model.view().playback_generation==generation){owner.saved=saved;}
@@ -219,6 +220,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         owner.model=next;owner.context=context;owner.current=row.clone().into();owner.saved=saved;
         state.artwork.selected(row.art,stopped.generation);
         state.queue.error=None;state.playback=observed;
+        if let Some(c)=&state.recovery_context {c.playback_started();}
         remember(&mut state,row);
         return Ok(());
     }
