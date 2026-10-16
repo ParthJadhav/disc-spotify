@@ -1,0 +1,12 @@
+{
+  "kind": "forced affected-package rebuilds with cached dependencies; not independent cold toolchain builds",
+  "native": {
+    "sha256": "eeb0f5bdead7feffc73a021c91580b96deb3a80b95514aa63cd2b7ad4f854fd6",
+    "successful_builds_with_same_sha256": 2
+  },
+  "helper": {
+    "sha256": "648217afe6e2e401ddbc8bccadabbeddb5f138d88f60cc4542bec142c557bb4c",
+    "successful_builds_with_same_sha256": 2
+  },
+  "physical_device_accessed": false
+}

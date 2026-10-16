@@ -1,0 +1,234 @@
+{
+  "librespot-audio": [
+    {
+      "path": "Cargo.toml",
+      "upstream_sha256": "0e94811dc1c1d37b1fdb54164acc923d3f1b8822db4f65aaa6a89a7af1d93dc2",
+      "imported_sha256": "443186a2ffabcfef2938d9492b0d3739a91f2ec10ee02efe833bd3dafaa8bf11"
+    },
+    {
+      "path": "src/body.rs",
+      "upstream_sha256": null,
+      "imported_sha256": "3e7f8b8f5a71d6011cec806022e17c0741d0bdd9c6d79a35f1ac784d9bbb7caf"
+    },
+    {
+      "path": "src/fetch/mod.rs",
+      "upstream_sha256": "a246a152497a9dd0fa32d85857213d2ffecc3aa64d37caad6db48b129bda9eb2",
+      "imported_sha256": "d5c02ab68fff7d48465a0a5409a5e4fc312ab13be39f7f3accca4ce030d3fc8d"
+    },
+    {
+      "path": "src/fetch/receive.rs",
+      "upstream_sha256": "2e28310c89579e0f8918493c01a8729a21b73e71972a04f527f9cf8a042ba685",
+      "imported_sha256": "306cd8d9d82e6cb9439ee5fa754a738844c57507ba5da95197831a920e7d37cf"
+    },
+    {
+      "path": "src/lib.rs",
+      "upstream_sha256": "0438d0b46ab7d927d558f3fe596ef60168bdbef397916e20a158ffad73feee2e",
+      "imported_sha256": "c26e1f24c009773af3bac4d577f153264e6abfcd4be3dafe135d0004bb3ae568"
+    },
+    {
+      "path": "src/scratch.rs",
+      "upstream_sha256": null,
+      "imported_sha256": "5be451a915fdb586e354d43becfe79fb60d630a40233c41019196a101a9e82a4"
+    }
+  ],
+  "librespot-core": [
+    {
+      "path": "Cargo.toml",
+      "upstream_sha256": "91d13519a3da8ad276755cb467b8978391b4806007793e689520cba7862c77f3",
+      "imported_sha256": "d06089bad71eb388f14eaf63122f60625e330b0928acfbc3d7f75de28f07e4f2"
+    },
+    {
+      "path": "src/audio_key.rs",
+      "upstream_sha256": "e38f79239d6586571fefeac4408bb92daf50f9488358b3f0569c884bf75787d4",
+      "imported_sha256": "c7b711b1641edd464eb9b063c128344815674915e3cfef7bd5c0cd1417415e15"
+    },
+    {
+      "path": "src/authentication.rs",
+      "upstream_sha256": "dbf692acb30b48d48369e1f8730615221be6f53af37ed0d72d1c6a00c2a1c24a",
+      "imported_sha256": "f2f3a1d97aaf66ec7235b48fe873b03e69a54faa9ce9f9821bdaedc9937ffe72"
+    },
+    {
+      "path": "src/cache.rs",
+      "upstream_sha256": "7f0c35523cfdb385f6321a662c2ff85a772d8300dbd7b7034687c59c3e02481a",
+      "imported_sha256": "d80e2eaa28a0c2a425edaa3d1a9454e03d9f90cace85fdbcc8f4c75878d7187b"
+    },
+    {
+      "path": "src/config.rs",
+      "upstream_sha256": "5638b9389a488678d049598d2175b7eb6ff80d58cafd62b6b1032645564f418a",
+      "imported_sha256": "c477c15df6f66362eb612a4120c2b5fa22c6e3079a1b58a5400b622f64b39842"
+    },
+    {
+      "path": "src/connection/handshake.rs",
+      "upstream_sha256": "044a86f2d1d736879dd2ac5839085a6ba5fe8315fc09522b80e1280e6dbb7e35",
+      "imported_sha256": "44e9e1c54826fc6f8c8bf14395567e30ebbf01c6b87bed76e2c996f826b80cce"
+    },
+    {
+      "path": "src/connection/mod.rs",
+      "upstream_sha256": "81ead806c8436e2ee044c04662edac295d5842519810843976381743ed20dd6a",
+      "imported_sha256": "1eaea7b465a3cbbec830facda6f59dd94a7199bde35e4d66b099a7abd991516b"
+    },
+    {
+      "path": "src/dealer/manager.rs",
+      "upstream_sha256": "b4d5abaace7e379799dd271f83ed5b5b60e46c29ef95e666ddfffb989be8b82f",
+      "imported_sha256": "65d5347ebdbd73025e2701a4197ad6a721476375c6bc2bf88f1bac9270156756"
+    },
+    {
+      "path": "src/dealer/mod.rs",
+      "upstream_sha256": "166e01ee2740e5998504100bee87ac02cceedfcd6317c8970531d43ce7d710ce",
+      "imported_sha256": "d98130b04b7a23862daa1ad84d2543b5340f1d06d725984abff4cef8f9bc37c3"
+    },
+    {
+      "path": "src/diffie_hellman.rs",
+      "upstream_sha256": "6abd9297562e92076a4d97dbafdec5fd249db8c092bbc535b301128bb058d66b",
+      "imported_sha256": "205fe5847b4b1b4d00510643c9a13f46f6327ae91990fbfbfa080fdf393c471c"
+    },
+    {
+      "path": "src/http_client.rs",
+      "upstream_sha256": "cd4bc29ce25b0b820aa04ee6f4097656fbbdc69c16c02df1d6a5496616fd0852",
+      "imported_sha256": "53f00c15822c03e5573b7d45c695bd868cb8e51249ec81fa2c0dbbed746ab5e6"
+    },
+    {
+      "path": "src/login5.rs",
+      "upstream_sha256": "cf847128e13d1cb3778d1817ca8bfcec975b5729a3f4eac6e764103b750a8ba9",
+      "imported_sha256": "7c4090165a42f5ab480aa66a06eeeefe0195ef54e9f6916588bfaf8973ec3a7b"
+    },
+    {
+      "path": "src/mercury/mod.rs",
+      "upstream_sha256": "0252bd02331cd6e2940f00ebfb17fca88b235fbee14bd6fa9876d5d7fa206d30",
+      "imported_sha256": "e40304b3efc68c6d3293cdf4ee82902f709e9866488e6c23b774dcd8947e59d5"
+    },
+    {
+      "path": "src/session.rs",
+      "upstream_sha256": "f81af00b9502d6618fb4933e2bbc99333d599d3474cac6f7c5da1f5332c67f03",
+      "imported_sha256": "00743394375a61b06fa0a14b70b79d35481c5dee959375645e719b8c0f0507e9"
+    },
+    {
+      "path": "src/socket.rs",
+      "upstream_sha256": "4f5951db03fe209a71368cc793643b2f46fad14a9a175d98a49a16728b308171",
+      "imported_sha256": "99f9305c0a7349958739e3dd40c903f415245245f3845ff7dc1c41f5cf4e34d0"
+    },
+    {
+      "path": "src/spclient/audio_files.rs",
+      "upstream_sha256": null,
+      "imported_sha256": "76e441c66a6ac301f13e272a205081eae1d6dfbc12bdd8acf73d979f700e9276"
+    },
+    {
+      "path": "src/spclient.rs",
+      "upstream_sha256": "543b9c302e975186785c02de4c85d5149ddc8054f033fa2604ae0b6a811ed53e",
+      "imported_sha256": "399fdfebcfaef08374eba36a5bab7b23d19c2f7e44905597bf2a2671c3cbf9ce"
+    }
+  ],
+  "librespot-metadata": [
+    {
+      "path": "Cargo.toml",
+      "upstream_sha256": "c20a089737bcb0b5e73c30a1a41c09eeea85becc390bb660550fceea29643c7d",
+      "imported_sha256": "109643fc602b23fbfcf3d34ed173762b660bd2f2d97711ef867b352427759fa5"
+    },
+    {
+      "path": "src/audio/file.rs",
+      "upstream_sha256": "6387408756825e8414db218696e1b7c483921279ae337d5238b2b35f5c832d75",
+      "imported_sha256": "12104a30cd721a6131cc046a4e52cfdd395b9c221b1dc7d42a8d0d94e119405a"
+    },
+    {
+      "path": "src/audio/item.rs",
+      "upstream_sha256": "b8c1b6811b483d658cdd1146a66988d2d278eea6671b0daa3093fcccf337a801",
+      "imported_sha256": "b548d64b8914ad113736af2fd288fc805575e610458d24ebd85c12b457f20f37"
+    },
+    {
+      "path": "src/playlist/list.rs",
+      "upstream_sha256": "abd6e36c25a44bedc9bc7281797754bc15ccd770375aef01426c25035299c140",
+      "imported_sha256": "26b4318f8073f6b8e45ed62b40f4a3e2e90cce5dc688e979061f564a39133352"
+    }
+  ],
+  "librespot-oauth": [
+    {
+      "path": "Cargo.toml",
+      "upstream_sha256": "2b8bc136317fce816de8661765356bf4b820aff6674e96140bc372c1c914f79b",
+      "imported_sha256": "bb35cfeeb171e93eff6993cddc0ed8788106311e18a492b0fd2353ec08f09cdc"
+    }
+  ],
+  "librespot-playback": [
+    {
+      "path": "Cargo.toml",
+      "upstream_sha256": "0fa8d89f11e90609486478fde3c8b54b84d2d0bcbae3f15cd6038d17c4f599d3",
+      "imported_sha256": "c4b60f3c1fc0818f31c7db17680cf34bb6e819b536d92844ef56a522534377ef"
+    },
+    {
+      "path": "src/audio_backend/mod.rs",
+      "upstream_sha256": "e9ac06556b6db044c7491244ed69997d1742359e55d2f6f8ffe3d5afaceae858",
+      "imported_sha256": "5851b8abd184be960701617baa06afae05650b2df42a025f4f723f785e9947e9"
+    },
+    {
+      "path": "src/config.rs",
+      "upstream_sha256": "deeecfb8d71411dac3fbca71eecab7c3a72dab0b07b01fdc6f2dd6ffeb5ac267",
+      "imported_sha256": "29caea9fd3c4a7f62a512fe1296044f06831d9ad3e3bd0c2ef11f08022bf4bdb"
+    },
+    {
+      "path": "src/convert.rs",
+      "upstream_sha256": "478b84a52c2966ce3a47ebf2632f8da10090661582ddf75eb17f67e7c1ff1149",
+      "imported_sha256": "d042906913101de0824e7373ddf131dc3d342da28b6d9f474b76f8a01cc284e0"
+    },
+    {
+      "path": "src/decoder/mod.rs",
+      "upstream_sha256": "2cde3bfea5cb58600ebe0cbadb03c53ee193d41c7d98474b4ade553f14166ad6",
+      "imported_sha256": "8e91a10507e9677d4c3261df2921486dddd57997739ac30c8b80119bd55ea013"
+    },
+    {
+      "path": "src/decoder/symphonia_decoder.rs",
+      "upstream_sha256": "e4ac5792e1e6cfcdbc5c75df9daf19da7ed397d44f72fa65dd7b10ea7b49b7d3",
+      "imported_sha256": "eb8d0c1746b1967aab3e38d8d7bad4e3d47dfcd783dc8a1d84274b4c3c1adfac"
+    },
+    {
+      "path": "src/player.rs",
+      "upstream_sha256": "d18dddf2dd1d4651f82b05601f85de0ddfee3cd44d6e9e818679ac5fa00ffd9d",
+      "imported_sha256": "7bbdf20cf7e601c069c931a09f381a406ee484682ff6dbb401d1cfc8b280ee32"
+    },
+    {
+      "path": "src/audio_backend/pulseaudio.rs",
+      "upstream_sha256": "70d587611d03159c4c851f8a8fee317b4e78f22b66ebc0029ca66b49e0504afb",
+      "imported_sha256": null
+    },
+    {
+      "path": "src/audio_backend/rodio.rs",
+      "upstream_sha256": "a518bc33f64066f2869b9121eabd5fbceb2caf7f3e40e5c460899cf6c50e3fa2",
+      "imported_sha256": null
+    },
+    {
+      "path": "src/audio_backend/jackaudio.rs",
+      "upstream_sha256": "72ee60d8b2e566d7c0c3ce040d22e71c405a80bc709f112cc7defed8a4f44027",
+      "imported_sha256": null
+    },
+    {
+      "path": "src/audio_backend/portaudio.rs",
+      "upstream_sha256": "003dfc8d88716823d2d5e79720df6b71dd83269553147c4e07c6d7da06f0b6ea",
+      "imported_sha256": null
+    },
+    {
+      "path": "src/audio_backend/sdl.rs",
+      "upstream_sha256": "bcd7b876d5d1f953af9488664d26b687024145b6b413baece3e1dafd63ebed57",
+      "imported_sha256": null
+    },
+    {
+      "path": "src/audio_backend/gstreamer.rs",
+      "upstream_sha256": "a60b323d1568c0434aa57cc72d5a366e378bb65cc61f71e2531c60391fb1b3a5",
+      "imported_sha256": null
+    },
+    {
+      "path": "src/audio_backend/alsa.rs",
+      "upstream_sha256": "4b4b9d236dab57c271f5e6d0bc52a144057d4826d125d978d470e85e76aa2d95",
+      "imported_sha256": null
+    }
+  ],
+  "librespot-protocol": [
+    {
+      "path": "Cargo.toml",
+      "upstream_sha256": "2c3205cc40f57b300c10cd9f05e27fca6cf960ee077949bc9fd1d61f104831c6",
+      "imported_sha256": "77a975984b2da768c15e689d9259ce8a92101414c7a692334e350491380b282f"
+    },
+    {
+      "path": "build.rs",
+      "upstream_sha256": "4fee172f929092aa4d7d15a348836fe29a39327ae07f7b3f4ef090a77351ce50",
+      "imported_sha256": "82af5ed5ccbc4337966c1abfb28cc9a7f40b36c3a7c747a366a996f83d2fb891"
+    }
+  ]
+}

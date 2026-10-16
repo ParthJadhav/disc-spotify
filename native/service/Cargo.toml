@@ -1,0 +1,36 @@
+[package]
+name = "disc-resident-service"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Offline retained playback controller qualification"
+
+[dependencies]
+disc-trust = { path = "../third_party/disc-trust" }
+librespot-core = { path = "../third_party/librespot/core", default-features = false, features = ["native-tls"] }
+librespot-audio = { path = "../third_party/librespot/audio", default-features = false, features = ["native-tls"] }
+librespot-playback = { path = "../third_party/librespot/playback", default-features = false, features = ["native-tls"] }
+librespot-metadata = { path = "../third_party/librespot/metadata", default-features = false, features = ["native-tls"] }
+librespot-protocol = { path = "../third_party/librespot/protocol" }
+protobuf = "=3.7.2"
+protobuf-json-mapping = "=3.7.2"
+rand = { version = "=0.9.5", default-features = false, features = ["thread_rng"] }
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+zeroize = { version = "=1.9.1", features = ["serde"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "signal", "io-util", "sync"] }
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+openssl = { version = "0.10", features = ["vendored"] }
+
+[features]
+offline-native-catalog-test = ["librespot-core/__offline-http-fixture"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

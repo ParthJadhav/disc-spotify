@@ -1,0 +1,116 @@
+{
+  "reference_binary": {
+    "sha256": "1803d1aac6f99d73336e1bad07d66f9f875c85cb74cdc855007f9f845b349e3f",
+    "bytes": 4026340
+  },
+  "files": [
+    {
+      "path": "src/bridge.rs",
+      "origin": "experiments/functional-integration/receiver-volume/bridge.rs",
+      "origin_sha256": "a2af9ec808bd779b6458dc243fcb96f8cb5e74435343f8a971c0a33cdf831576",
+      "imported_sha256": "e30c27ae2e62f24275edb08f3050ad2d4499f0829fb07da70537a3ca8a02264f"
+    },
+    {
+      "path": "src/control.rs",
+      "origin": "experiments/functional-integration/receiver-volume/control.rs",
+      "origin_sha256": "c3e411453c654bb753859c78daccc1474223847f0890d616b843fcb229acb18f",
+      "imported_sha256": "c3e411453c654bb753859c78daccc1474223847f0890d616b843fcb229acb18f"
+    },
+    {
+      "path": "src/airplay_crypto.rs",
+      "origin": "evidence/joined-native-state-v1/bridge-mips-inputs-1/stages/resident-airplay-native-decoder-join-sim-v2/src/airplay_crypto.rs",
+      "origin_sha256": "67d3931b4fd769f6108037b4520eb45eb0efa3e92e4b78dc8b2730ba8c8a1380",
+      "imported_sha256": "67d3931b4fd769f6108037b4520eb45eb0efa3e92e4b78dc8b2730ba8c8a1380"
+    },
+    {
+      "path": "src/audio_transport.rs",
+      "origin": "evidence/joined-native-state-v1/bridge-mips-inputs-1/stages/resident-airplay-native-decoder-join-sim-v2/src/audio_transport.rs",
+      "origin_sha256": "dd7a30b68bcbaa7c63498a1e832d3efb5312b93e7ad14271bc75be9f1a0ce7af",
+      "imported_sha256": "dd7a30b68bcbaa7c63498a1e832d3efb5312b93e7ad14271bc75be9f1a0ce7af"
+    },
+    {
+      "path": "src/mips_entry.rs",
+      "origin": "experiments/shipping-bridge/mips_entry.rs",
+      "origin_sha256": "76a7380e4151e65fab2757b7891e39711d0bca3278e9d52beff8f75189c23f8e",
+      "imported_sha256": "6def35f4462800975fd0517f929b183daa5b2eccea9cd22c67f4d7c45066495d"
+    },
+    {
+      "path": "c/bridge-mips-abi-v1.c",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/bridge-mips-abi-v1.c",
+      "origin_sha256": "e380aaea8690051840d29d18fd0b4661644bb0c4fe0dc1d7c54103f381042094",
+      "imported_sha256": "e380aaea8690051840d29d18fd0b4661644bb0c4fe0dc1d7c54103f381042094"
+    },
+    {
+      "path": "c/rtsp_parser.h",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/rtsp_parser.h",
+      "origin_sha256": "8540e79887fad3f68f1865465a3c6c6492b0082d30135cc33f0bbfb24606b64c",
+      "imported_sha256": "8540e79887fad3f68f1865465a3c6c6492b0082d30135cc33f0bbfb24606b64c"
+    },
+    {
+      "path": "c/alac352.h",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/alac352.h",
+      "origin_sha256": "555af10cc0c544e5ffa9e6ef1630a23457d9155d5cc1a59abb320fbc1b01a7d1",
+      "imported_sha256": "555af10cc0c544e5ffa9e6ef1630a23457d9155d5cc1a59abb320fbc1b01a7d1"
+    },
+    {
+      "path": "c/rtp_audio.c",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/rtp_audio.c",
+      "origin_sha256": "7fcbc79df6d21210e83b2692a023c11b7f65c5cef02d5346fcf5079221cae458",
+      "imported_sha256": "7fcbc79df6d21210e83b2692a023c11b7f65c5cef02d5346fcf5079221cae458"
+    },
+    {
+      "path": "c/alac_tail.h",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/alac_tail.h",
+      "origin_sha256": "57e168699dcc816b31bf77b2345d7bc4413eb3461fba238d4964557139e62ac5",
+      "imported_sha256": "57e168699dcc816b31bf77b2345d7bc4413eb3461fba238d4964557139e62ac5"
+    },
+    {
+      "path": "c/pcm_packetizer.c",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/pcm_packetizer.c",
+      "origin_sha256": "9e82896abc70fe2e57a962729e1b7f971a520b67ac34d1af7504fcdc96c651f5",
+      "imported_sha256": "9e82896abc70fe2e57a962729e1b7f971a520b67ac34d1af7504fcdc96c651f5"
+    },
+    {
+      "path": "c/transport_value.c",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/transport_value.c",
+      "origin_sha256": "a2d44b9ddb358ae3962518f3c9a1d982831d990caa4d9c2bd327ac26ffeca1e5",
+      "imported_sha256": "a2d44b9ddb358ae3962518f3c9a1d982831d990caa4d9c2bd327ac26ffeca1e5"
+    },
+    {
+      "path": "c/rtsp_parser.c",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/rtsp_parser.c",
+      "origin_sha256": "4456d72f6204f7c2f4a94b4b68aebf8915b34f468d4c9d5b8107f3d478d38323",
+      "imported_sha256": "4456d72f6204f7c2f4a94b4b68aebf8915b34f468d4c9d5b8107f3d478d38323"
+    },
+    {
+      "path": "c/alac352.c",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/alac352.c",
+      "origin_sha256": "482d32d2397b30dc929fe6f134cfb22cfcfa3ad366f88e75417b9147edd8d94f",
+      "imported_sha256": "482d32d2397b30dc929fe6f134cfb22cfcfa3ad366f88e75417b9147edd8d94f"
+    },
+    {
+      "path": "c/pcm_packetizer.h",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/pcm_packetizer.h",
+      "origin_sha256": "4cf79b760a71c92e10629d6eaf5a352975d30c3e51a51a64e55c460b2cfc5704",
+      "imported_sha256": "4cf79b760a71c92e10629d6eaf5a352975d30c3e51a51a64e55c460b2cfc5704"
+    },
+    {
+      "path": "c/rtp_audio.h",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/rtp_audio.h",
+      "origin_sha256": "086361125359921f83a95b83a071eb59e0c0eb18a3ad433ad69a9a16dacc4b00",
+      "imported_sha256": "086361125359921f83a95b83a071eb59e0c0eb18a3ad433ad69a9a16dacc4b00"
+    },
+    {
+      "path": "c/alac_tail.c",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/alac_tail.c",
+      "origin_sha256": "2f24a8a19f86f1945647cd05f23190c36aeac97f151b5bf4601921228f330cfc",
+      "imported_sha256": "2f24a8a19f86f1945647cd05f23190c36aeac97f151b5bf4601921228f330cfc"
+    },
+    {
+      "path": "c/transport_value.h",
+      "origin": "evidence/joined-native-state-v1/c-build-1/inputs/transport_value.h",
+      "origin_sha256": "fabcedb7f3685f80360ee8c0afcaa6b43a01fbb6b858c60264e33faed635aabd",
+      "imported_sha256": "fabcedb7f3685f80360ee8c0afcaa6b43a01fbb6b858c60264e33faed635aabd"
+    }
+  ]
+}

@@ -1,0 +1,817 @@
+//! Five-row native library browser. Private cursors/URIs never enter diagnostics.
+//! UI: PHYSICALLY CIRCULAR 360x360 DISPLAY, NOT SQUARE.
+use super::{
+    CatalogRow, MAX_BODY, ROWS, RequestMedia, Stats, base, hydrate, metadata_body, request_media,
+    text,
+};
+use crate::{Cancellation, Failure, Result, account};
+use bytes::Bytes;
+use librespot_core::{session::Session, spotify_id::SpotifyId};
+use librespot_protocol::{
+    collection2v2::{PageRequest, PageResponse},
+    extended_metadata::{
+        BatchedEntityRequest, BatchedExtensionResponse, EntityRequest, ExtensionQuery,
+    },
+    extension_kind::ExtensionKind,
+    metadata::Album,
+    playlist4_external::SelectedListContent,
+};
+use protobuf::{EnumOrUnknown, Message, MessageFull};
+use rand::RngCore;
+use serde::Serialize;
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+use url::Url;
+use zeroize::Zeroizing;
+
+const HISTORY: usize = 64;
+const CURSOR_LIMIT: usize = 2048;
+const REQUESTS: u8 = 3;
+const SCANS: usize = 2;
+const ALBUM_TRACKS: usize = 256;
+fn fail(kind: i32) -> Failure {
+    Failure::new("library_browser", kind)
+}
+fn changed() -> Failure {
+    Failure::new("library_changed", 9)
+}
+fn limit() -> Failure {
+    Failure::new("library_limit", 8)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Playlists,
+    Albums,
+    Open(u8),
+    Next,
+    Previous,
+    Back,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Kind {
+    Playlists,
+    Albums,
+    Playlist,
+    Album,
+}
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Playlists => "playlists",
+            Self::Albums => "albums",
+            Self::Playlist => "playlist",
+            Self::Album => "album",
+        }
+    }
+    fn containers(self) -> bool {
+        matches!(self, Self::Playlists | Self::Albums)
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub struct EntryView {
+    pub title: String,
+    pub artist: String,
+    pub kind: &'static str,
+}
+#[derive(Clone, Serialize)]
+pub struct View {
+    pub view: &'static str,
+    pub title: String,
+    pub entries: Vec<EntryView>,
+    pub can_previous: bool,
+    pub can_back: bool,
+    pub scanning: bool,
+}
+#[derive(Clone)]
+struct Entry {
+    art: super::artwork::ImagePair,
+    uri: String,
+    title: String,
+    artist: String,
+    duration_ms: Option<u32>,
+}
+impl Entry {
+    fn bare(uri: String) -> Self {
+        Self {
+            uri,
+            art: Default::default(),
+            title: String::new(),
+            artist: String::new(),
+            duration_ms: None,
+        }
+    }
+    fn track(&self) -> CatalogRow {
+        CatalogRow {
+            art: self.art,
+            uri: self.uri.clone(),
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            duration_ms: self.duration_ms,
+        }
+    }
+}
+#[derive(Clone, Default)]
+struct Cursor {
+    offset: u32,
+    token: String,
+    pending: Vec<Entry>,
+    terminal: bool,
+    revision: Option<Vec<u8>>,
+    sync: String,
+}
+#[derive(Clone)]
+struct Frame {
+    art: super::artwork::ImagePair,
+    kind: Kind,
+    uri: String,
+    title: String,
+    // Checkpoints only: at most64, never all returned metadata/page bodies.
+    history: Vec<Cursor>,
+    page: usize,
+    next: Cursor,
+    rows: Vec<Entry>,
+}
+impl Frame {
+    fn new(kind: Kind, uri: String, title: String) -> Self {
+        Self {
+            kind,
+            art: Default::default(),
+            uri,
+            title,
+            history: vec![Cursor::default()],
+            page: 0,
+            next: Cursor::default(),
+            rows: Vec::new(),
+        }
+    }
+    fn more(&self) -> bool {
+        !self.next.pending.is_empty() || !self.next.terminal
+    }
+}
+#[derive(Clone)]
+pub struct Browser {
+    username: Zeroizing<String>,
+    parent: Option<Frame>,
+    current: Frame,
+}
+impl Browser {
+    // Queue owns only the current cursor, never the UI root/back history.
+    pub fn queue_snapshot(&self)->Result<(Self,String)> {
+        if self.current.kind.containers(){return Err(fail(9));}
+        let mut copy=self.clone();copy.parent=None;
+        let cursor=copy.current.history.get(copy.current.page).cloned().ok_or_else(||fail(9))?;
+        copy.current.history=vec![cursor];copy.current.page=0;
+        let origin=copy.current.uri.clone();Ok((copy,origin))
+    }
+
+    pub fn view(&self) -> View {
+        let frame = &self.current;
+        View {
+            view: frame.kind.name(),
+            title: frame.title.clone(),
+            entries: if frame.kind.containers() {
+                frame
+                    .rows
+                    .iter()
+                    .map(|row| EntryView {
+                        title: row.title.clone(),
+                        artist: row.artist.clone(),
+                        kind: if frame.kind == Kind::Albums {
+                            "album"
+                        } else {
+                            "playlist"
+                        },
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
+            can_previous: frame.page > 0,
+            can_back: self.parent.is_some(),
+            scanning: frame.rows.is_empty() && frame.more(),
+        }
+    }
+    pub fn artwork(&self) -> (Vec<super::artwork::ImagePair>, super::artwork::ImagePair) {
+        (self.current.rows.iter().map(|row|row.art).collect(),self.current.art)
+    }
+    pub fn tracks(&self) -> Vec<CatalogRow> {
+        if self.current.kind.containers() {
+            Vec::new()
+        } else {
+            self.current.rows.iter().map(Entry::track).collect()
+        }
+    }
+    pub fn offset(&self) -> u32 {
+        (self.current.page * ROWS) as u32
+    }
+    pub fn has_more(&self) -> bool {
+        self.current.more()
+    }
+}
+
+fn decode<M: Message>(body: &[u8]) -> Result<M> {
+    if body.len() > MAX_BODY {
+        return Err(limit());
+    }
+    M::parse_from_bytes(body).map_err(|_| fail(3))
+}
+fn typed_id(uri: &str, kind: &str) -> Result<SpotifyId> {
+    let prefix = format!("spotify:{kind}:");
+    let raw = uri.strip_prefix(&prefix).ok_or_else(|| fail(9))?;
+    if raw.len() != 22 || !raw.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(fail(9));
+    }
+    let id = SpotifyId::from_base62(raw).map_err(|_| fail(9))?;
+    if id.id == 0 || id.to_base62().map_err(|_| fail(9))? != raw {
+        return Err(fail(9));
+    }
+    Ok(id)
+}
+fn playlist_uri(raw: &str) -> Result<Option<String>> {
+    if raw.len() > 256 || !raw.starts_with("spotify:") || raw.chars().any(char::is_control) {
+        return Err(fail(3));
+    }
+    let uri = if raw.starts_with("spotify:playlist:") {
+        raw.to_owned()
+    } else if let Some((user, id)) = raw
+        .strip_prefix("spotify:user:")
+        .and_then(|s| s.split_once(":playlist:"))
+    {
+        if user.is_empty() || user.contains(':') {
+            return Err(fail(9));
+        }
+        format!("spotify:playlist:{id}")
+    } else {
+        return Ok(None);
+    };
+    typed_id(&uri, "playlist")?;
+    Ok(Some(uri))
+}
+fn title(raw: &str, fallback: &str) -> String {
+    let value = text(raw, 128);
+    if value.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        value
+    }
+}
+fn advance_revision(cursor: &mut Cursor, value: Option<&Vec<u8>>) -> Result<()> {
+    if value.is_some_and(|v| v.len() > 128) {
+        return Err(limit());
+    }
+    if let (Some(old), Some(new)) = (&cursor.revision, value.filter(|v| !v.is_empty())) {
+        if old != new {
+            return Err(changed());
+        }
+    }
+    if cursor.revision.is_none() {
+        cursor.revision = value.filter(|v| !v.is_empty()).cloned();
+    }
+    Ok(())
+}
+fn list_page(body: &[u8], cursor: &mut Cursor, root: bool) -> Result<Vec<Entry>> {
+    let value: SelectedListContent = decode(body)?;
+    let contents = value.contents.as_ref().ok_or_else(|| fail(3))?;
+    let position = i32::try_from(cursor.offset).map_err(|_| limit())?;
+    let count = u32::try_from(contents.items.len()).map_err(|_| limit())?;
+    let end = cursor.offset.checked_add(count).ok_or_else(limit)?;
+    if contents.pos != Some(position)
+        || contents.truncated.is_none()
+        || contents.items.len() > ROWS
+        || (contents.truncated() && contents.items.is_empty())
+        || value
+            .length
+            .is_some_and(|n| n < 0 || end > n as u32 || (!contents.truncated() && end != n as u32))
+        || contents
+            .continuation_token
+            .as_ref()
+            .is_some_and(|s| s.len() > CURSOR_LIMIT)
+        || value.multiple_heads == Some(true)
+        || value.changes_require_resync == Some(true)
+    {
+        return Err(fail(3));
+    }
+    advance_revision(cursor, value.revision.as_ref())?;
+    let aligned = contents.items.len() == contents.meta_items.len();
+    let mut rows = Vec::new();
+    for (index, item) in contents.items.iter().enumerate() {
+        let raw = item.uri();
+        if raw.len() > 256 || !raw.starts_with("spotify:") || raw.chars().any(char::is_control) {
+            return Err(fail(3));
+        }
+        if root {
+            let Some(uri) = playlist_uri(raw)? else {
+                continue;
+            }; // Folder markers consume raw positions.
+            let meta = if aligned {
+                contents.meta_items.get(index)
+            } else {
+                None
+            };
+            if meta.and_then(|m| m.status_code).is_some_and(|s| s != 200) {
+                continue;
+            }
+            let name = meta
+                .and_then(|m| m.attributes.as_ref())
+                .and_then(|a| a.name.as_deref())
+                .unwrap_or_default();
+            rows.push(Entry {
+                art: Default::default(),
+                uri,
+                title: title(name, "Playlist"),
+                artist: String::new(),
+                duration_ms: None,
+            });
+        } else if raw.starts_with("spotify:track:") {
+            typed_id(raw, "track")?;
+            rows.push(Entry::bare(raw.to_owned()));
+        }
+    }
+    cursor.offset = end;
+    cursor.terminal = !contents.truncated();
+    Ok(rows)
+}
+fn collection_page(body: &[u8], cursor: &mut Cursor, seen: &HashSet<String>) -> Result<Vec<Entry>> {
+    let value: PageResponse = decode(body)?;
+    if value.items.len() > 50
+        || value.next_page_token.len() > CURSOR_LIMIT
+        || value.sync_token.len() > CURSOR_LIMIT
+        || value.next_page_token.chars().any(char::is_control)
+        || value.sync_token.chars().any(char::is_control)
+        || (!value.next_page_token.is_empty()
+            && (value.next_page_token == cursor.token || seen.contains(&value.next_page_token)))
+    {
+        return Err(fail(3));
+    }
+    if !cursor.sync.is_empty() && !value.sync_token.is_empty() && cursor.sync != value.sync_token {
+        return Err(changed());
+    }
+    if cursor.sync.is_empty() {
+        cursor.sync = value.sync_token;
+    }
+    let mut rows = Vec::new();
+    for item in value.items {
+        if item.uri.len() > 256 || item.uri.chars().any(char::is_control) {
+            return Err(fail(3));
+        }
+        if !item.is_removed && item.uri.starts_with("spotify:album:") {
+            typed_id(&item.uri, "album")?;
+            rows.push(Entry::bare(item.uri));
+        }
+    }
+    cursor.terminal = value.next_page_token.is_empty();
+    cursor.token = value.next_page_token;
+    Ok(rows)
+}
+fn album_request(uris: &[String]) -> Result<Vec<u8>> {
+    if uris.is_empty() || uris.len() > ROWS {
+        return Err(limit());
+    }
+    let mut seen = HashSet::new();
+    let mut requests = Vec::new();
+    for uri in uris {
+        typed_id(uri, "album")?;
+        if !seen.insert(uri) {
+            return Err(fail(9));
+        }
+        requests.push(EntityRequest {
+            entity_uri: uri.clone(),
+            query: vec![ExtensionQuery {
+                extension_kind: EnumOrUnknown::new(ExtensionKind::ALBUM_V4),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+    }
+    BatchedEntityRequest {
+        entity_request: requests,
+        ..Default::default()
+    }
+    .write_to_bytes()
+    .map_err(|_| fail(3))
+}
+fn albums_from_metadata(body: &[u8], uris: &[String]) -> Result<HashMap<String, Album>> {
+    if uris.is_empty() || uris.len() > ROWS {
+        return Err(limit());
+    }
+    let value: BatchedExtensionResponse = decode(body)?;
+    if value.extended_metadata.len() != 1 {
+        return Err(fail(3));
+    }
+    let array = &value.extended_metadata[0];
+    if array.extension_kind.enum_value() != Ok(ExtensionKind::ALBUM_V4)
+        || array.header.as_ref().map(|h| h.provider_error_status) != Some(200)
+        || array.extension_data.len() != uris.len()
+    {
+        return Err(fail(7));
+    }
+    let wanted = uris.iter().collect::<HashSet<_>>();
+    if wanted.len() != uris.len() {
+        return Err(fail(9));
+    }
+    let mut result = HashMap::new();
+    for entity in &array.extension_data {
+        if !wanted.contains(&entity.entity_uri)
+            || entity.header.as_ref().map(|h| h.status_code) != Some(200)
+        {
+            return Err(fail(9));
+        }
+        let any = entity.extension_data.as_ref().ok_or_else(|| fail(3))?;
+        if any.type_url != format!("type.googleapis.com/{}", Album::descriptor().full_name()) {
+            return Err(fail(9));
+        }
+        let album: Album = decode(&any.value)?;
+        if album.gid.as_deref() != Some(typed_id(&entity.entity_uri, "album")?.to_raw().as_slice())
+        {
+            return Err(fail(9));
+        }
+        if result.insert(entity.entity_uri.clone(), album).is_some() {
+            return Err(fail(9));
+        }
+    }
+    Ok(result)
+}
+fn album_track_uris(album: &Album) -> Result<Vec<String>> {
+    if album.disc.len() > ALBUM_TRACKS {
+        return Err(limit());
+    }
+    let mut rows = Vec::new();
+    for disc in &album.disc {
+        for track in &disc.track {
+            if rows.len() == ALBUM_TRACKS {
+                return Err(limit());
+            }
+            let id = SpotifyId::from_raw(track.gid.as_deref().ok_or_else(|| fail(3))?)
+                .map_err(|_| fail(9))?;
+            if id.id == 0 {
+                return Err(fail(9));
+            }
+            rows.push(format!(
+                "spotify:track:{}",
+                id.to_base62().map_err(|_| fail(9))?
+            ));
+        }
+    }
+    Ok(rows)
+}
+fn unique(rows: &[Entry]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    rows.iter()
+        .filter(|row| seen.insert(row.uri.clone()))
+        .map(|row| row.uri.clone())
+        .collect()
+}
+fn hydrate_occurrences(rows: &mut [Entry], hydrated: Vec<CatalogRow>) -> Result<()> {
+    let by_id = hydrated
+        .into_iter()
+        .map(|row| (row.uri.clone(), row))
+        .collect::<HashMap<_, _>>();
+    for row in rows {
+        let metadata = by_id.get(&row.uri).ok_or_else(|| fail(9))?;
+        row.title = metadata.title.clone();
+        row.artist = metadata.artist.clone();
+        row.duration_ms = metadata.duration_ms;
+        row.art = metadata.art;
+    }
+    Ok(())
+}
+
+enum Target<'a> {
+    Rootlist(u32),
+    Playlist(&'a str, u32),
+    Collection,
+    Metadata,
+}
+fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> Result<Url> {
+    let mut url = base(raw, "library_browser")?;
+    match target {
+        Target::Rootlist(offset) => {
+            url.path_segments_mut()
+                .map_err(|_| fail(3))?
+                .clear()
+                .extend(["playlist", "v2", "user", username, "rootlist"]);
+            url.query_pairs_mut()
+                .append_pair(
+                    "decorate",
+                    "revision,attributes,length,owner,capabilities,status_code",
+                )
+                .append_pair("from", &offset.to_string())
+                .append_pair("length", "5");
+        }
+        Target::Playlist(uri, offset) => {
+            let id = typed_id(uri, "playlist")?
+                .to_base62()
+                .map_err(|_| fail(9))?;
+            url.set_path(&format!("/playlist/v2/playlist/{id}"));
+            url.query_pairs_mut()
+                .append_pair("decorate", "revision,length,attributes,owner")
+                .append_pair("from", &offset.to_string())
+                .append_pair("length", "5");
+        }
+        Target::Collection => url.set_path("/collection/v2/paging"),
+        Target::Metadata => {
+            if country.len() > 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+                return Err(fail(9));
+            }
+            url.set_path("/extended-metadata/v0/extended-metadata");
+            url.query_pairs_mut()
+                .append_pair("product", "0")
+                .append_pair("country", country)
+                .append_pair("salt", &rand::rng().next_u32().to_string());
+        }
+    }
+    Ok(url)
+}
+fn session_matches(session: &Session, username: &str) -> Result<()> {
+    if session.is_invalid() || session.username() != username {
+        Err(fail(9))
+    } else {
+        Ok(())
+    }
+}
+struct Budget {
+    used: u8,
+}
+async fn fetch(
+    session: &Session,
+    username: &str,
+    target: Target<'_>,
+    body: Option<Vec<u8>>,
+    budget: &mut Budget,
+) -> Result<Bytes> {
+    session_matches(session, username)?;
+    if budget.used == REQUESTS || body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
+        return Err(limit());
+    }
+    budget.used += 1;
+    let media = if matches!(target, Target::Collection) {
+        RequestMedia::Collection
+    } else {
+        RequestMedia::Protobuf
+    };
+    let operation = async {
+        let raw = session
+            .spclient()
+            .base_url()
+            .await
+            .map_err(|e| Failure::core("library_browser", e))?;
+        let url = target_url(&raw, username, &session.country(), &target)?;
+        let mut attempted = false;
+        let mut status = 0;
+        request_media(
+            session,
+            url,
+            body,
+            media,
+            "library_browser",
+            &mut attempted,
+            &mut status,
+        )
+        .await
+    };
+    let body = tokio::time::timeout(Duration::from_secs(10), operation)
+        .await
+        .map_err(|_| fail(4))??;
+    session_matches(session, username)?;
+    Ok(body)
+}
+async fn load_frame(
+    session: &Session,
+    username: &str,
+    frame: &mut Frame,
+    budget: &mut Budget,
+) -> Result<()> {
+    let mut cursor = frame
+        .history
+        .get(frame.page)
+        .cloned()
+        .ok_or_else(|| fail(9))?;
+    // Carry the newest observed revision/sync into a backwards refetch too.
+    if cursor.revision.is_none() {
+        cursor.revision = frame.next.revision.clone();
+    }
+    if cursor.sync.is_empty() {
+        cursor.sync = frame.next.sync.clone();
+    }
+    let mut rows = Vec::new();
+    if frame.kind == Kind::Album {
+        let uris = vec![frame.uri.clone()];
+        let body = fetch(
+            session,
+            username,
+            Target::Metadata,
+            Some(album_request(&uris)?),
+            budget,
+        )
+        .await?;
+        let album = albums_from_metadata(&body, &uris)?
+            .remove(&frame.uri)
+            .ok_or_else(|| fail(9))?;
+        let tracks = album_track_uris(&album)?;
+        let ordered = openssl::sha::sha256(tracks.join("\n").as_bytes()).to_vec();
+        advance_revision(&mut cursor, Some(&ordered))?;
+        let start = cursor.offset as usize;
+        if start > tracks.len() {
+            return Err(changed());
+        }
+        rows = tracks
+            .iter()
+            .skip(start)
+            .take(ROWS)
+            .cloned()
+            .map(Entry::bare)
+            .collect();
+        cursor.offset = cursor
+            .offset
+            .checked_add(rows.len() as u32)
+            .ok_or_else(limit)?;
+        cursor.terminal = cursor.offset as usize == tracks.len();
+        frame.title = title(album.name.as_deref().unwrap_or_default(), "Album");
+        frame.art = super::artwork::ImagePair::from_group(album.cover_group.as_ref());
+    } else {
+        let mut seen = frame
+            .history
+            .iter()
+            .take(frame.page + 1)
+            .map(|c| c.token.clone())
+            .filter(|t| !t.is_empty())
+            .collect::<HashSet<_>>();
+        let mut scans = 0;
+        loop {
+            let take = (ROWS - rows.len()).min(cursor.pending.len());
+            rows.extend(cursor.pending.drain(..take));
+            if rows.len() == ROWS || cursor.terminal || scans == SCANS {
+                break;
+            }
+            scans += 1;
+            cursor.pending = if frame.kind == Kind::Albums {
+                let request = PageRequest {
+                    username: username.to_owned(),
+                    set: "collection".to_owned(),
+                    pagination_token: cursor.token.clone(),
+                    limit: 50,
+                    ..Default::default()
+                }
+                .write_to_bytes()
+                .map_err(|_| fail(3))?;
+                let body =
+                    fetch(session, username, Target::Collection, Some(request), budget).await?;
+                let pending = collection_page(&body, &mut cursor, &seen)?;
+                if !cursor.token.is_empty() {
+                    seen.insert(cursor.token.clone());
+                }
+                pending
+            } else {
+                let target = if frame.kind == Kind::Playlists {
+                    Target::Rootlist(cursor.offset)
+                } else {
+                    Target::Playlist(&frame.uri, cursor.offset)
+                };
+                let body = fetch(session, username, target, None, budget).await?;
+                list_page(&body, &mut cursor, frame.kind == Kind::Playlists)?
+            };
+        }
+    }
+    if rows.len() > ROWS || cursor.pending.len() > 50 {
+        return Err(limit());
+    }
+    if frame.kind == Kind::Albums && !rows.is_empty() {
+        let uris = unique(&rows);
+        let body = fetch(
+            session,
+            username,
+            Target::Metadata,
+            Some(album_request(&uris)?),
+            budget,
+        )
+        .await?;
+        let metadata = albums_from_metadata(&body, &uris)?;
+        for row in &mut rows {
+            let album = metadata.get(&row.uri).ok_or_else(|| fail(9))?;
+            row.title = title(album.name.as_deref().unwrap_or_default(), "Album");
+            row.art = super::artwork::ImagePair::from_group(album.cover_group.as_ref());
+            row.artist = text(
+                album
+                    .artist
+                    .first()
+                    .and_then(|a| a.name.as_deref())
+                    .unwrap_or_default(),
+                96,
+            );
+        }
+    } else if !frame.kind.containers() && !rows.is_empty() {
+        let uris = unique(&rows);
+        let body = fetch(
+            session,
+            username,
+            Target::Metadata,
+            Some(metadata_body(&uris)?),
+            budget,
+        )
+        .await?;
+        hydrate_occurrences(&mut rows, hydrate(&body, &uris, &mut Stats::default())?)?;
+    }
+    frame.rows = rows;
+    frame.next = cursor;
+    Ok(())
+}
+
+fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(Browser, bool)> {
+    if matches!(action, Action::Playlists | Action::Albums) {
+        let (kind, title) = if action == Action::Playlists {
+            (Kind::Playlists, "Playlists")
+        } else {
+            (Kind::Albums, "Albums")
+        };
+        return Ok((
+            Browser {
+                username: Zeroizing::new(username.to_owned()),
+                parent: None,
+                current: Frame::new(kind, String::new(), title.to_owned()),
+            },
+            true,
+        ));
+    }
+    let mut browser = prior
+        .filter(|p| p.username.as_str() == username)
+        .cloned()
+        .ok_or_else(|| fail(9))?;
+    match action {
+        Action::Open(index) => {
+            if !browser.current.kind.containers() || browser.parent.is_some() {
+                return Err(fail(9));
+            }
+            let row = browser
+                .current
+                .rows
+                .get(index as usize)
+                .ok_or_else(|| fail(9))?;
+            let kind = if browser.current.kind == Kind::Albums {
+                Kind::Album
+            } else {
+                Kind::Playlist
+            };
+            let child = Frame::new(kind, row.uri.clone(), row.title.clone());
+            browser.parent = Some(std::mem::replace(&mut browser.current, child));
+        }
+        Action::Next => {
+            if !browser.current.more() {
+                return Err(fail(9));
+            }
+            if browser.current.page + 1 >= HISTORY {
+                return Err(limit());
+            }
+            browser.current.history.truncate(browser.current.page + 1);
+            browser.current.history.push(browser.current.next.clone());
+            browser.current.page += 1;
+        }
+        Action::Previous => {
+            browser.current.page = browser.current.page.checked_sub(1).ok_or_else(|| fail(9))?;
+        }
+        Action::Back => {
+            browser.current = browser.parent.take().ok_or_else(|| fail(9))?;
+            return Ok((browser, false));
+        }
+        _ => return Err(fail(9)),
+    }
+    Ok((browser, true))
+}
+/// Caller serializes jobs, binds instance+catalog generation and discards stale results.
+pub async fn native(
+    session: &Session,
+    action: Action,
+    prior: Option<&Browser>,
+    cancel: &mut Cancellation,
+) -> Result<Browser> {
+    let username = Zeroizing::new(session.username());
+    if !account::valid_native_username(&username) {
+        return Err(fail(9));
+    }
+    session_matches(session, &username)?;
+    let (mut browser, load) = prepare(&username, action, prior)?;
+    let operation = async {
+        if load {
+            load_frame(
+                session,
+                &username,
+                &mut browser.current,
+                &mut Budget { used: 0 },
+            )
+            .await?;
+        }
+        session_matches(session, &username)?;
+        Ok(browser)
+    };
+    tokio::select! { biased;
+        _=cancel.as_mut()=>Err(fail(1)),
+        result=tokio::time::timeout(Duration::from_secs(30),operation)=>result.map_err(|_|fail(4))?,
+    }
+}
+
+#[cfg(test)]
+#[path = "library_browser_tests.rs"]
+mod tests;

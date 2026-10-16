@@ -1,0 +1,249 @@
+{
+  "origin": "disc-shipping-native-20261016.noindex/spotify-queue-mips-1/inputs/src",
+  "reference_binary": {
+    "sha256": "6102d875fd648c017ad0d567d48ec94d6ce42ba0487b0efc5b3c55f48db51e72",
+    "bytes": 11815832
+  },
+  "service_files": [
+    {
+      "path": "service/src/account.rs",
+      "bytes": 3883,
+      "sha256": "efe06053b7eda725ca092b414388e170190cf4dd005ee36796c9e42e686120e7"
+    },
+    {
+      "path": "service/src/artwork.rs",
+      "bytes": 21605,
+      "sha256": "42490a13924eda3db0750d3d76f4676a3a3ca89fa215915bb2c1b1d3ecac0d12"
+    },
+    {
+      "path": "service/src/artwork_fixtures.rs",
+      "bytes": 5654,
+      "sha256": "02f09e5f5ad5d92ed41d7507d2bb5818a06dbc1963001735650814874835981e"
+    },
+    {
+      "path": "service/src/artwork_tests.rs",
+      "bytes": 13464,
+      "sha256": "9174a5777ffb550c7751b4fac65f259858d73762a016d172bd9ccf0c1c38a72c"
+    },
+    {
+      "path": "service/src/audio_containment_fixtures.rs",
+      "bytes": 7597,
+      "sha256": "4ef3eb8e865e93c228d7615245df6c794c757bee0ccd2d1201a603e22fccf812"
+    },
+    {
+      "path": "service/src/audio_helper_containment_tests.rs",
+      "bytes": 1851,
+      "sha256": "4f65a57112ceef3db8a662e39a0308232749002150f0617bf11232d4b0815474"
+    },
+    {
+      "path": "service/src/audio_player_containment_tests.rs",
+      "bytes": 3360,
+      "sha256": "eb92da6aaab9a93bbaec53a469c7554270faeb7be3f70614e7de2dec93f2381e"
+    },
+    {
+      "path": "service/src/audio_transport.rs",
+      "bytes": 23383,
+      "sha256": "919d35da9cc151d224283d57581c0d811bc6150bf4408b93e70e03d19d3e03e4"
+    },
+    {
+      "path": "service/src/catalog.rs",
+      "bytes": 39086,
+      "sha256": "39a0a54e90fcfc3e815ae7d28115e9ddd20258e6e81d7baad90c174d4e10dd03"
+    },
+    {
+      "path": "service/src/catalog_paging.rs",
+      "bytes": 60719,
+      "sha256": "a730294c0d05ad58dd364d610bc3d986eaef6037af53e71da071dfd0bd233d89"
+    },
+    {
+      "path": "service/src/completion_fixtures.rs",
+      "bytes": 35642,
+      "sha256": "8c4b25fa37212b24b4f15124664f2a25a16072b1c1f5644a4d690cbecc249c87"
+    },
+    {
+      "path": "service/src/controller.rs",
+      "bytes": 43532,
+      "sha256": "acf57483ceca6177b319f1423ac5af3857a2bda18580665bc1cce7484fa244f3"
+    },
+    {
+      "path": "service/src/ended_stop_fixtures.rs",
+      "bytes": 12874,
+      "sha256": "c4789bf82b722e31f4dcc0bcb0165316af9db73c3d75349d311630fcc0c40520"
+    },
+    {
+      "path": "service/src/enrollment.rs",
+      "bytes": 166981,
+      "sha256": "ce508235c5be3996d057f2974ca529b3b814110f085b0dca116aced199b7447f"
+    },
+    {
+      "path": "service/src/entropy_fixtures.rs",
+      "bytes": 12489,
+      "sha256": "325ef0a4393a0d722f6230907a959c5d0c0ea124804fee9b051463430d9e849c"
+    },
+    {
+      "path": "service/src/entropy_ready.rs",
+      "bytes": 7378,
+      "sha256": "02178b429f1c235106eeca53c95a306204f2a9be4f3cd9e90bcac104e8d2449f"
+    },
+    {
+      "path": "service/src/flow.rs",
+      "bytes": 18416,
+      "sha256": "f50551c2ae7015a764f021648a01235c73a4129dfb35a458f7ec028feade6b43"
+    },
+    {
+      "path": "service/src/generated.rs",
+      "bytes": 123,
+      "sha256": "076c6dbf027bc2a595128e206be8cb3d9487de4b3d9985765be3d9e52fc78ec9"
+    },
+    {
+      "path": "service/src/library_browser.rs",
+      "bytes": 26371,
+      "sha256": "b9f747ed36cf0b82fb9f78dca8bd1e84f5508dfd83e71824a983f4a7357cd6c5"
+    },
+    {
+      "path": "service/src/library_browser_fixtures.rs",
+      "bytes": 9045,
+      "sha256": "0817693053a0b51d0de0aa8313fad74a86baa7e806487e1f10eb22b25e2cdc86"
+    },
+    {
+      "path": "service/src/library_browser_tests.rs",
+      "bytes": 16359,
+      "sha256": "3746ccb0ce1df6b73a6eedfa9660dd2683ff27d3b7ade6dcc48c5ffa41bfcf0b"
+    },
+    {
+      "path": "service/src/library_probe.rs",
+      "bytes": 20146,
+      "sha256": "4a699fdc9efb66599f409213ba3ca2a9f00e539e149ed6971e1e43927bdee24b"
+    },
+    {
+      "path": "service/src/library_probe_tests.rs",
+      "bytes": 14386,
+      "sha256": "51c747164dae171182f46dd4e9e3107019935587d0352b8d6dd72b1ff17891c6"
+    },
+    {
+      "path": "service/src/main.rs",
+      "bytes": 45650,
+      "sha256": "e4c006931bca9edcd30a070ee957b95748d545d84761692d58fb2fa9ea442003"
+    },
+    {
+      "path": "service/src/managed_audio.rs",
+      "bytes": 20742,
+      "sha256": "7fb5528cea3b243558ced556f9fdc75470e70880c9b18056a203a6983310e0b0"
+    },
+    {
+      "path": "service/src/managed_audio_recovery.rs",
+      "bytes": 5124,
+      "sha256": "978ecd01201258f88f5d0ccb0f1939b59912c563bd4a96d172cd3ddc44c993c4"
+    },
+    {
+      "path": "service/src/metadata_wire.rs",
+      "bytes": 24847,
+      "sha256": "80161d15ec14eb356b2d914df313cb1489b5d1bec6e8d26c8886e017cba651a1"
+    },
+    {
+      "path": "service/src/native_player.rs",
+      "bytes": 62809,
+      "sha256": "9b7a166125b38876a19743a98cc6bc591f8e3b39fd463ca59e755a9acfe7013b"
+    },
+    {
+      "path": "service/src/pacing.rs",
+      "bytes": 14874,
+      "sha256": "dcbddd7aa2dfb3de135d8f5c5d55804d2b42dddb427b3d3eae336723c0e44ac1"
+    },
+    {
+      "path": "service/src/paging_fixtures.rs",
+      "bytes": 19414,
+      "sha256": "d99c542bad9f8dae85004a56b1d83171018b5e7c8f25f58adfb3a42f352dcc52"
+    },
+    {
+      "path": "service/src/pcm_conversion_fixtures.rs",
+      "bytes": 7135,
+      "sha256": "46de3fe48cd235b2fc27d27b09b74e12aab6014cf339273841414ee2ff2f421e"
+    },
+    {
+      "path": "service/src/persistence.rs",
+      "bytes": 12600,
+      "sha256": "2e7fd10a4323ba8f1d40c9dd109603ff134100cc773005077fa2eca5d106da97"
+    },
+    {
+      "path": "service/src/playback.rs",
+      "bytes": 26863,
+      "sha256": "d20e6b0f48d06daee47af8f51cfb344e51834ae6c3ad5a6e0bd35b0fa7321096"
+    },
+    {
+      "path": "service/src/queue.rs",
+      "bytes": 8357,
+      "sha256": "a6f23718792d0db2f8877b9747d6f941ac29a5da182be0ea5c8622ab47ee1e04"
+    },
+    {
+      "path": "service/src/queue_actor.rs",
+      "bytes": 10391,
+      "sha256": "c8343198ad6f073662a873e533fd10bcbe38172ef41352af23a911825da85b0c"
+    },
+    {
+      "path": "service/src/queue_actor_tests.rs",
+      "bytes": 5884,
+      "sha256": "10d7e482aa02d75b52dbbe5ba11c58e9cbdc97b8a9aea27be347e8037a1e787a"
+    },
+    {
+      "path": "service/src/queue_provider.rs",
+      "bytes": 9668,
+      "sha256": "389713f8ee037e46f32e85aaed9e047f047750e3f35514bbb281a79b30091b83"
+    },
+    {
+      "path": "service/src/queue_provider_tests.rs",
+      "bytes": 1679,
+      "sha256": "62c74022494b123ae187a4cd20e8fbdc260d9156f2866a203a49ceb27070e214"
+    },
+    {
+      "path": "service/src/queue_tests.rs",
+      "bytes": 4711,
+      "sha256": "bc18790e47d9c3efc51e8e898aae624ca4048492dee35a37c31c37f80878d717"
+    },
+    {
+      "path": "service/src/receiver-public.pem",
+      "bytes": 451,
+      "sha256": "27b5264d9ead993919bc62c241df7210fbfc507497256f9bbaaceb5741a36ea2"
+    },
+    {
+      "path": "service/src/recovery_fixtures.rs",
+      "bytes": 19472,
+      "sha256": "7ac5ba63c1f874d25de0d53bf78f9b1959a65aa7745e8fd9370da8b7980d0bd6"
+    },
+    {
+      "path": "service/src/resident_player.rs",
+      "bytes": 44319,
+      "sha256": "2d8ebd9982b0e593fd0f77217704382143604a411333336e49f1f066c841c74d"
+    },
+    {
+      "path": "service/src/service.rs",
+      "bytes": 28601,
+      "sha256": "f44d24ec9a4e429ca01bbf62379c8bf0288a8426624ef7ffd54fcd44cb3c2474"
+    },
+    {
+      "path": "service/src/service_config.rs",
+      "bytes": 25878,
+      "sha256": "ef5204a7926d5ff36a8cf7520b56b0b58d9d059c4d6239612adf637e77371071"
+    },
+    {
+      "path": "service/src/session_recovery.rs",
+      "bytes": 8919,
+      "sha256": "9984ed50391a9fdff43befdf834fd9d47f636d852c9de3f0728a26292dd6e1ea"
+    },
+    {
+      "path": "service/src/startup.rs",
+      "bytes": 15801,
+      "sha256": "af5dbdc82f415e4ca09c05dc91953846596c4e4079cecd7ecfe2a644437f9296"
+    },
+    {
+      "path": "service/src/strict_ogg_fixtures.rs",
+      "bytes": 13104,
+      "sha256": "838581bbb738caf70ae614d8fa35fdecf4d65ece7cf60bdb105e78edd659ee7f"
+    },
+    {
+      "path": "service/src/vault.rs",
+      "bytes": 29657,
+      "sha256": "e87c0a49d306543687e6298ce7393d695bbf12718272b7257e5144d63d175b4c"
+    }
+  ]
+}

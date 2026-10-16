@@ -1,0 +1,84 @@
+{
+  "reference": {
+    "bytes": 11815832,
+    "sha256": "6102d875fd648c017ad0d567d48ec94d6ce42ba0487b0efc5b3c55f48db51e72"
+  },
+  "rebuilt": {
+    "bytes": 11815836,
+    "sha256": "eeb0f5bdead7feffc73a021c91580b96deb3a80b95514aa63cd2b7ad4f854fd6"
+  },
+  "identical": false,
+  "sections": {
+    ".data": {
+      "reference": {
+        "bytes": 27360,
+        "sha256": "f377093f94d4656efb7ea3f0b46931d8435805c62d1d65b061f39fa9c64f1c4c"
+      },
+      "rebuilt": {
+        "bytes": 27360,
+        "sha256": "b0c97a0039415701aefeffec5fb7bc006d2ddd6894ba6b6c9ce2ed7ec166b9f0"
+      }
+    },
+    ".data.rel.ro": {
+      "reference": {
+        "bytes": 370872,
+        "sha256": "48ed4c0d9a76ac04b6fcd4f3232528d29f220d6ab6ac4fe6f98e5fe8e13062f4"
+      },
+      "rebuilt": {
+        "bytes": 370872,
+        "sha256": "39c65ec33eff9d05a8c56f034e553f65ed461600fa428ef27bb6a838fbc93d41"
+      }
+    },
+    ".eh_frame": {
+      "reference": {
+        "bytes": 428132,
+        "sha256": "efaa7080fbf4d2712ebb56b5c66aaacc0f26d59cbf86418d1d0f4e6f715cbcca"
+      },
+      "rebuilt": {
+        "bytes": 428184,
+        "sha256": "2e0f1b3165ae1c78a7f7660445ee4e7201820928ab02625c002f92175aeeb3c6"
+      }
+    },
+    ".eh_frame_hdr": {
+      "reference": {
+        "bytes": 109324,
+        "sha256": "00e239c64217bbe449e8ca208c3c5893088c071baec3cc2940d2a9d2b7532e4a"
+      },
+      "rebuilt": {
+        "bytes": 109332,
+        "sha256": "e87e1df00fdab83d43d46d9fefb755e0d050d5f41d1a04c404bf6508c0b34a82"
+      }
+    },
+    ".got": {
+      "reference": {
+        "bytes": 56368,
+        "sha256": "b93adad95253b6990794b16994ea958deadba3ac079f0748cac5d4029ce15b5e"
+      },
+      "rebuilt": {
+        "bytes": 56372,
+        "sha256": "afd0fc060d00583569d08a0fa1a01d05c57146140d88fabfbbd596437a370f50"
+      }
+    },
+    ".rodata": {
+      "reference": {
+        "bytes": 1541244,
+        "sha256": "32916d8a8e3eec235d1d247f776d8cd9302a184fe01ccc8cd3ba7ea30b41ca07"
+      },
+      "rebuilt": {
+        "bytes": 1545340,
+        "sha256": "e357cfb0b062682cc8e5774b6f17e459f0f51d497e1b65cb8fba274618ec5f14"
+      }
+    },
+    ".text": {
+      "reference": {
+        "bytes": 9271888,
+        "sha256": "d0a5813981405ee741614d98935a23356e7c41dc869f50673676ab41542e7962"
+      },
+      "rebuilt": {
+        "bytes": 9272528,
+        "sha256": "f33df64bbe48cef8eff26bafad9b80abf663ab17365d2ad78b1401405cf39741"
+      }
+    }
+  },
+  "artifact_executed": false
+}

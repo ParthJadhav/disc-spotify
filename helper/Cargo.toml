@@ -1,0 +1,23 @@
+[package]
+name = "disc-audio"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "disc-audio"
+path = "src/mips_entry.rs"
+test = false
+
+[dependencies]
+libc = "=0.2.190"
+openssl = { version = "=0.10.81", features = ["vendored"] }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

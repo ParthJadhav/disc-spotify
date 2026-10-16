@@ -1,0 +1,531 @@
+//! Optional direct-child ownership within the native persistent service lifetime.
+//! No stock mode changes, restart loop, capture, credential access or discard fallback.
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
+            process::CommandExt,
+        },
+    },
+    path::{Path, PathBuf},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+const PEM: &[u8] = include_bytes!("receiver-public.pem");
+const TICK: Duration = Duration::from_millis(25);
+const STARTUP: Duration = Duration::from_secs(5);
+const TERM_GRACE: Duration = Duration::from_secs(5);
+const PIPE_GRACE: Duration = Duration::from_millis(750);
+static AVAILABLE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn available() -> bool {
+    AVAILABLE.load(Ordering::Acquire)
+}
+fn fault() -> io::Error {
+    io::Error::other("managed audio helper unavailable")
+}
+
+fn config(path: &Path) -> io::Result<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = path.as_os_str().as_bytes();
+    if !path.is_absolute() || name.is_empty() || name.len() > 107 || name.contains(&0) {
+        return Err(fault());
+    }
+    let mut frame = b"DABR\x01\0\0\0".to_vec();
+    frame.extend_from_slice(&std::process::id().to_be_bytes());
+    frame.extend_from_slice(&unsafe { libc::geteuid() }.to_be_bytes());
+    frame.extend_from_slice(&1u64.to_be_bytes()); // Helper-local seed, not a Spotify generation.
+    frame.extend_from_slice(&1000u32.to_be_bytes()); // Resident accept polling window.
+    frame.extend_from_slice(&5000u32.to_be_bytes());
+    frame.extend_from_slice(&(PEM.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    frame.extend_from_slice(&[0, 0]);
+    frame.extend_from_slice(PEM);
+    frame.extend_from_slice(name);
+    Ok(frame)
+}
+
+fn executable(path: &Path) -> io::Result<File> {
+    for parent in path.ancestors().skip(1) {
+        if !fs::symlink_metadata(parent)?.is_dir() {
+            return Err(fault());
+        }
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open(path)?;
+    let m = file.metadata()?;
+    let named = fs::symlink_metadata(path)?;
+    if !m.is_file()
+        || m.nlink() != 1
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o022 != 0
+        || m.mode() & 0o100 == 0
+        || (m.dev(), m.ino()) != (named.dev(), named.ino())
+    {
+        return Err(fault());
+    }
+    Ok(file)
+}
+
+fn socket_identity(path: &Path) -> io::Result<(u64, u64)> {
+    let parent = fs::symlink_metadata(path.parent().ok_or_else(fault)?)?;
+    let m = fs::symlink_metadata(path)?;
+    if !parent.is_dir()
+        || parent.uid() != unsafe { libc::geteuid() }
+        || parent.mode() & 0o7777 != 0o700
+        || !m.file_type().is_socket()
+        || m.uid() != unsafe { libc::geteuid() }
+        || m.mode() & 0o7777 != 0o600
+        || m.nlink() != 1
+    {
+        return Err(fault());
+    }
+    Ok((m.dev(), m.ino()))
+}
+
+// Only lifecycle fields are consumed. Accounting remains the helper's protocol,
+// not a second PCM/health oracle. serde rejects duplicate lifecycle fields.
+#[derive(serde::Deserialize)]
+struct Report {
+    state: u8,
+    kind: u8,
+    entropy_ready: bool,
+    cleanup_confirmed: bool,
+    #[serde(default)] start_phase: u8,
+    #[serde(default)] start_error: u8,
+    #[serde(default)] start_elapsed_ms: u64,
+    #[serde(default)] start_completed_ms: [u64; 5],
+}
+
+fn helper_report_line(report: &Report) -> String {
+    format!("{{\"event\":\"disc_managed_helper_report_v1\",\"state\":{},\"kind\":{},\"entropy_ready\":{},\"cleanup_confirmed\":{},\"start_phase\":{},\"start_error\":{},\"start_elapsed_ms\":{},\"start_completed_ms\":[{},{},{},{},{}]}}\n",
+        report.state, report.kind, report.entropy_ready, report.cleanup_confirmed,
+        report.start_phase, report.start_error, report.start_elapsed_ms,
+        report.start_completed_ms[0], report.start_completed_ms[1], report.start_completed_ms[2], report.start_completed_ms[3], report.start_completed_ms[4])
+}
+fn helper_report_diagnostic(report: &Report) {
+    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
+    let line = helper_report_line(report);
+    if line.len() <= 512 { let _ = io::stderr().lock().write_all(line.as_bytes()); }
+}
+
+struct Owner {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: ChildStdout,
+    errors: ChildStderr,
+    _executable: Option<File>,
+    path: PathBuf,
+    frame: Vec<u8>,
+    sent: usize,
+    line: Vec<u8>,
+    nonblocking: bool,
+    eof: [bool; 2],
+    exit: Option<ExitStatus>,
+    socket: Option<(u64, u64)>,
+    ready: bool,
+    shutdown_seen: bool,
+    stopping: bool,
+    forced: bool,
+    failed: bool,
+    deadline: Instant,
+}
+
+impl Owner {
+    fn spawn(mut command: Command, path: PathBuf, file: Option<File>) -> io::Result<Self> {
+        AVAILABLE.store(false, Ordering::Release);
+        // An existing node is never adopted or removed by this owner.
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            _ => return Err(fault()),
+        }
+        let frame = config(&path)?;
+        let parent = unsafe { libc::getpid() };
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent {
+                    return Err(io::Error::from_raw_os_error(libc::ECHILD));
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        // Stdio::piped guarantees these handles on a successful spawn.
+        let input = child.stdin.take().expect("piped stdin");
+        let output = child.stdout.take().expect("piped stdout");
+        let errors = child.stderr.take().expect("piped stderr");
+        let nonblocking = [input.as_raw_fd(), output.as_raw_fd(), errors.as_raw_fd()]
+            .into_iter()
+            .all(|fd| {
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+                flags >= 0
+                    && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0
+            });
+        Ok(Self {
+            child,
+            input: Some(input),
+            output,
+            errors,
+            _executable: file,
+            path,
+            frame,
+            sent: 0,
+            line: Vec::new(),
+            nonblocking,
+            eof: [false; 2],
+            exit: None,
+            socket: None,
+            ready: false,
+            shutdown_seen: false,
+            stopping: false,
+            forced: false,
+            failed: !nonblocking,
+            deadline: Instant::now() + STARTUP,
+        })
+    }
+
+    fn report(&mut self) -> io::Result<()> {
+        let report: Report = serde_json::from_slice(&self.line).map_err(|_| fault())?;
+        helper_report_diagnostic(&report);
+        if report.kind != 0 || !(1..=6).contains(&report.state) || report.state == 5 {
+            return Err(fault());
+        }
+        match report.state {
+            1 if !self.stopping && report.entropy_ready && !report.cleanup_confirmed => {
+                let identity = socket_identity(&self.path)?;
+                if self.socket.is_some_and(|before| before != identity) {
+                    return Err(fault());
+                }
+                self.socket = Some(identity);
+                self.ready = true;
+                AVAILABLE.store(true, Ordering::Release);
+            }
+            // STOP may have queued the next LISTENING before our TERM. The
+            // helper may already have unlinked its socket when we drain it.
+            // Consume that earlier report without reopening playback admission.
+            1 if self.stopping
+                && self.ready
+                && report.entropy_ready
+                && !report.cleanup_confirmed => {}
+            6 if self.stopping && report.cleanup_confirmed => self.shutdown_seen = true,
+            2..=4 if self.ready && !report.cleanup_confirmed => {}
+            _ => return Err(fault()),
+        }
+        Ok(())
+    }
+
+    fn drain(&mut self, parse: bool) -> io::Result<()> {
+        if !self.nonblocking {
+            return Err(fault());
+        }
+        let mut block = [0u8; 1024];
+        for stream in 0..2 {
+            for _ in 0..8 {
+                // Fixed work/memory per tick; no lifetime output accumulation.
+                let result = if stream == 0 {
+                    self.output.read(&mut block)
+                } else {
+                    self.errors.read(&mut block)
+                };
+                match result {
+                    Ok(0) => {
+                        self.eof[stream] = true;
+                        break;
+                    }
+                    Ok(n) if stream == 0 && parse => {
+                        for &byte in &block[..n] {
+                            if byte == b'\n' {
+                                self.report()?;
+                                self.line.clear();
+                            } else {
+                                if self.line.len() == 2048 {
+                                    return Err(fault());
+                                }
+                                self.line.push(byte);
+                            }
+                        }
+                    }
+                    Ok(_) => {} // Stderr, including private implementation output, is discarded.
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self) -> io::Result<()> {
+        if self.failed {
+            return Err(fault());
+        }
+        if let Some(input) = self.input.as_mut() {
+            match input.write(&self.frame[self.sent..]) {
+                Ok(0) => return Err(fault()),
+                Ok(n) => self.sent += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+            if self.sent == self.frame.len() {
+                self.input.take();
+                self.frame.clear();
+            }
+        }
+        self.drain(true)?;
+        self.exit = self.child.try_wait()?;
+        if self.exit.is_some()
+            || self.eof[0]
+            || self.eof[1]
+            || (!self.ready && Instant::now() >= self.deadline)
+        {
+            return Err(fault());
+        }
+        if let Some(identity) = self.socket {
+            if socket_identity(&self.path)? != identity {
+                return Err(fault());
+            }
+        }
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> io::Result<()> {
+        AVAILABLE.store(false, Ordering::Release);
+        self.stopping = true;
+        self.input.take();
+        if self.exit.is_none() {
+            self.exit = self.child.try_wait()?;
+        }
+        if self.exit.is_none() {
+            // This still-unreaped direct child's PID cannot be reused underneath us.
+            let result = unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) };
+            if result != 0 && io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+                self.failed = true;
+            }
+        }
+        let deadline = Instant::now() + TERM_GRACE;
+        while self.exit.is_none() {
+            if self.drain(!self.failed).is_err() {
+                self.failed = true;
+            }
+            self.exit = self.child.try_wait()?;
+            if self.exit.is_none() && !self.forced && Instant::now() >= deadline {
+                self.child.kill()?;
+                self.forced = true;
+            }
+            if self.exit.is_none() {
+                tokio::time::sleep(TICK).await;
+            }
+        }
+        let pipes_end = Instant::now() + PIPE_GRACE;
+        while self.eof != [true; 2] && Instant::now() < pipes_end {
+            if self.drain(!self.failed).is_err() {
+                self.failed = true;
+            }
+            if self.eof != [true; 2] {
+                tokio::time::sleep(TICK).await;
+            }
+        }
+        if self.failed
+            || self.forced
+            || !self.exit.is_some_and(|s| s.success())
+            || self.eof != [true; 2]
+            || !self.line.is_empty()
+            || !self.shutdown_seen
+            || fs::symlink_metadata(&self.path).err().map(|e| e.kind())
+                != Some(io::ErrorKind::NotFound)
+        {
+            return Err(fault());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        AVAILABLE.store(false, Ordering::Release);
+        // Exceptional unwinding is never reported as a normal join.
+        if self.exit.is_none() {
+            let _ = self.child.kill();
+            let _ = self.child.try_wait();
+        }
+    }
+}
+
+include!("managed_audio_recovery.rs");
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    include!("audio_helper_containment_tests.rs");
+    const FAKE: &str = r#"
+import os,signal,socket,struct,sys,time
+def read(n):
+ data=b''
+ while len(data)<n:
+  block=sys.stdin.buffer.read(n-len(data))
+  if not block: raise RuntimeError('short config')
+  data+=block
+ return data
+h=read(40)
+assert h[:8]==b'DABR\1\0\0\0'
+assert struct.unpack('>II',h[8:16])==(os.getppid(),os.geteuid())
+pem=read(struct.unpack('>I',h[32:36])[0])
+assert pem.startswith(b'-----BEGIN PUBLIC KEY-----\n')
+path=os.fsdecode(read(struct.unpack('>H',h[36:38])[0]))
+os.umask(0o077); server=socket.socket(socket.AF_UNIX);server.bind(path);os.chmod(path,0o600)
+def report(state,clean):
+ print('{"state":%d,"kind":0,"entropy_ready":true,"cleanup_confirmed":%s}'%(state,str(clean).lower()),flush=True)
+def stop(*_):
+ if sys.argv[1]=='queued': report(1,False)
+ server.close();os.unlink(path);report(6,True);sys.exit(0)
+signal.signal(signal.SIGTERM,stop)
+if sys.argv[1]=='uncooperative': signal.signal(signal.SIGTERM,signal.SIG_IGN)
+if sys.argv[1]=='bad': print('{}',flush=True)
+elif sys.argv[1]!='silent': report(1,False)
+if sys.argv[1]=='early': sys.exit(0)
+while True: time.sleep(.01)
+"#;
+    fn fixture(mode: &str) -> (PathBuf, Owner) {
+        let directory = std::env::temp_dir().join(format!(
+            "disc-managed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut command = Command::new("/usr/bin/python3");
+        command.args(["-I", "-S", "-B", "-c", FAKE, mode]);
+        let owner = Owner::spawn(command, directory.join("audio.sock"), None).unwrap();
+        (directory, owner)
+    }
+    #[test]
+    fn config_binds_native_identity_and_public_asset() {
+        let frame = config(Path::new("/usr/data/disc-spotify/audio.sock")).unwrap();
+        assert_eq!(&frame[..8], b"DABR\x01\0\0\0");
+        assert_eq!(&frame[8..12], &std::process::id().to_be_bytes());
+        assert_eq!(&frame[12..16], &unsafe { libc::geteuid() }.to_be_bytes());
+        assert_eq!(&frame[40..40 + PEM.len()], PEM);
+    }
+    #[test]
+    fn managed_audio_is_explicit_and_never_discard() {
+        use crate::service_config::Settings;
+        let parse = |flags: &[&str]| Settings::parse(flags.iter().map(|s| (*s).to_owned()));
+        assert!(parse(&[]).is_ok_and(|settings| !settings.manage_audio_helper));
+        assert!(
+            parse(&["--manage-audio-helper"]).is_ok_and(|settings| settings.manage_audio_helper)
+        );
+        assert!(parse(&["--manage-audio-helper", "--manage-audio-helper"]).is_err());
+        assert!(parse(&["--manage-audio-helper", "--simulation-discard"]).is_err());
+        assert!(parse(&["--simulation-discard", "--manage-audio-helper"]).is_err());
+    }
+    #[test]
+    fn preexisting_socket_path_is_never_adopted_or_deleted() {
+        let directory =
+            std::env::temp_dir().join(format!("disc-managed-stale-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("audio.sock");
+        fs::write(&path, b"not ours").unwrap();
+        assert!(Owner::spawn(Command::new("/nonexistent"), path.clone(), None).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"not ours");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn fake_helper_readiness_and_normal_reap() {
+        for mode in ["healthy", "queued"] {
+            let (directory, mut owner) = fixture(mode);
+            while !owner.ready {
+                owner.poll().unwrap();
+                tokio::time::sleep(TICK).await;
+            }
+            assert!(available());
+            owner.shutdown().await.unwrap();
+            assert!(!available());
+            assert!(owner.exit.is_some());
+            assert!(!owner.forced);
+            drop(owner);
+            fs::remove_dir(directory).unwrap();
+        }
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn fake_helper_faults_fence_and_reap_without_restart() {
+        for mode in ["bad", "early", "silent"] {
+            let (directory, mut owner) = fixture(mode);
+            if mode == "silent" {
+                owner.deadline = Instant::now() + Duration::from_millis(150);
+            }
+            while owner.poll().is_ok() {
+                tokio::time::sleep(TICK).await;
+            }
+            owner.failed = true;
+            assert!(owner.shutdown().await.is_err());
+            assert!(!available());
+            assert!(owner.exit.is_some());
+            drop(owner);
+            // A premature helper exit may leave its own stale socket. Owner never deletes it.
+            let _ = fs::remove_file(directory.join("audio.sock"));
+            fs::remove_dir(directory).unwrap();
+        }
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn forced_cleanup_is_reaped_but_never_normal_success() {
+        let (directory, mut owner) = fixture("uncooperative");
+        while !owner.ready {
+            owner.poll().unwrap();
+            tokio::time::sleep(TICK).await;
+        }
+        assert!(owner.shutdown().await.is_err());
+        assert!(owner.forced);
+        assert!(owner.exit.is_some());
+        assert!(!available());
+        drop(owner);
+        fs::remove_file(directory.join("audio.sock")).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod playback_diagnostic_tests {
+    #[test]
+    fn start_budget_report_diagnostic_selects_only_public_fields() {
+        let report: super::Report = serde_json::from_str(r#"{"state":5,"kind":9,"entropy_ready":true,"cleanup_confirmed":false,"private_track":"not_for_output"}"#).unwrap();
+        let line = super::helper_report_line(&report);
+        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert!(line.len() <= 512 && line.ends_with('\n') && !line.contains("not_for_output") && !line.contains("private_track"));
+        assert_eq!(json.as_object().unwrap().len(), 9);
+        assert_eq!(json["state"], 5);
+        assert_eq!(json["kind"], 9);
+        assert_eq!(json["entropy_ready"], true);
+        assert_eq!(json["cleanup_confirmed"], false);
+        assert_eq!(json["start_completed_ms"], serde_json::json!([0,0,0,0,0]));
+        let report: super::Report = serde_json::from_str(r#"{"state":5,"kind":9,"entropy_ready":true,"cleanup_confirmed":true,"start_phase":4,"start_error":4,"start_elapsed_ms":4000,"start_completed_ms":[1,4,800,0,0]}"#).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&super::helper_report_line(&report)).unwrap();
+        assert_eq!(json["start_phase"], 4);
+        assert_eq!(json["start_error"], 4);
+        assert_eq!(json["start_elapsed_ms"], 4000);
+        assert_eq!(json["start_completed_ms"], serde_json::json!([1,4,800,0,0]));
+    }
+}

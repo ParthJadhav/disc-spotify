@@ -1,0 +1,517 @@
+//! DSCP v2 transport. DATA is admitted only after the matching helper ACK.
+//! No DAC claim, v1 fallback, PCM files, reconnect retry, or unbounded PCM queue.
+use std::{
+    ffi::CString,
+    fs::File,
+    io,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, net::UnixStream},
+    },
+    path::{Component, Path},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+pub const PCM_BYTES: usize = 4096;
+const HEADER: usize = 12;
+const TIMEOUT: Duration = Duration::from_millis(750);
+pub const START: u8 = 1;
+pub const DATA: u8 = 2;
+pub const FLUSH: u8 = 3;
+pub const STOP: u8 = 4;
+fn error(kind: io::ErrorKind) -> io::Error {
+    io::Error::from(kind)
+}
+pub fn header(op: u8, length: usize) -> [u8; HEADER] {
+    let mut h = [b'D', b'S', b'C', b'P', 2, op, 0, 0, 0, 0, 0, 0];
+    h[8..].copy_from_slice(&(length as u32).to_le_bytes());
+    h
+}
+#[derive(Default)]
+struct Cancellation {
+    epoch: AtomicU32,
+    exhausted: AtomicBool,
+    active: Mutex<Option<UnixStream>>,
+}
+#[derive(Clone, Default)]
+pub struct IoCancellation(Arc<Cancellation>);
+impl IoCancellation {
+    /// Only a currently active exchange is shut down. Idle streams can STOP normally.
+    pub fn epoch(&self) -> u64 {
+        u64::from(self.0.epoch.load(Ordering::SeqCst))
+    }
+    pub fn cancel(&self) {
+        let guard = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
+        if self.0.epoch.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value|value.checked_add(1)).is_err() { self.0.exhausted.store(true,Ordering::SeqCst); }
+        if let Some(stream) = guard.as_ref() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+    fn begin(&self, stream: &UnixStream, epoch: u64) -> io::Result<Active> {
+        let mut active = self
+            .0
+            .active
+            .lock()
+            .map_err(|_| error(io::ErrorKind::Other))?;
+        if self.0.exhausted.load(Ordering::SeqCst) || active.is_some() || u64::from(self.0.epoch.load(Ordering::SeqCst)) != epoch {
+            return Err(error(io::ErrorKind::ConnectionAborted));
+        }
+        *active = Some(stream.try_clone()?);
+        Ok(Active {
+            token: self.clone(),
+            epoch,
+        })
+    }
+}
+struct Active {
+    token: IoCancellation,
+    epoch: u64,
+}
+impl Active {
+    fn check(&self) -> io::Result<()> {
+        if self.token.0.exhausted.load(Ordering::SeqCst) || u64::from(self.token.0.epoch.load(Ordering::SeqCst)) != self.epoch {
+            Err(error(io::ErrorKind::ConnectionAborted))
+        } else {
+            Ok(())
+        }
+    }
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.token.0.active.lock() {
+            guard.take();
+        }
+    }
+}
+fn wait(stream: &UnixStream, events: i16, deadline: Instant, active: &Active) -> io::Result<()> {
+    loop {
+        active.check()?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(|| error(io::ErrorKind::TimedOut))?;
+        let mut fd = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events,
+            revents: 0,
+        };
+        let ms = remaining.as_millis().min(20).max(1) as i32;
+        let result = unsafe { libc::poll(&mut fd, 1, ms) };
+        active.check()?;
+        if Instant::now() >= deadline { return Err(error(io::ErrorKind::TimedOut)); }
+        if result < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if result == 0 {
+            continue;
+        }
+        if fd.revents & events != 0 {
+            return Ok(());
+        }
+        if fd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err(error(io::ErrorKind::ConnectionAborted));
+        }
+    }
+}
+fn write(
+    stream: &UnixStream,
+    mut bytes: &[u8],
+    deadline: Instant,
+    active: &Active,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        wait(stream, libc::POLLOUT, deadline, active)?;
+        let n = unsafe {
+            libc::send(
+                stream.as_raw_fd(),
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+            )
+        };
+        if n > 0 {
+            bytes = &bytes[n as usize..];
+        } else if n == 0 {
+            return Err(error(io::ErrorKind::WriteZero));
+        } else {
+            let e = io::Error::last_os_error();
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) {
+                return Err(e);
+            }
+        }
+    }
+    active.check()
+}
+fn read(
+    stream: &UnixStream,
+    mut bytes: &mut [u8],
+    deadline: Instant,
+    active: &Active,
+) -> io::Result<()> {
+    while !bytes.is_empty() {
+        wait(stream, libc::POLLIN, deadline, active)?;
+        let n = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                bytes.as_mut_ptr().cast(),
+                bytes.len(),
+                libc::MSG_DONTWAIT,
+            )
+        };
+        if n > 0 {
+            bytes = &mut bytes[n as usize..];
+        } else if n == 0 {
+            return Err(error(io::ErrorKind::UnexpectedEof));
+        } else {
+            let e = io::Error::last_os_error();
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+            ) {
+                return Err(e);
+            }
+        }
+    }
+    active.check()
+}
+fn exchange(
+    stream: &UnixStream,
+    op: u8,
+    payload: &[u8],
+    deadline: Instant,
+    active: &Active,
+) -> io::Result<()> {
+    if payload.len() > PCM_BYTES {
+        return Err(error(io::ErrorKind::InvalidInput));
+    }
+    write(stream, &header(op, payload.len()), deadline, active)?;
+    write(stream, payload, deadline, active)?;
+    let mut ack = [0; HEADER];
+    read(stream, &mut ack, deadline, active)?;
+    if Instant::now() >= deadline { return Err(error(io::ErrorKind::TimedOut)); }
+    if ack != header(op | 0x80, 0) {
+        return Err(error(io::ErrorKind::InvalidData));
+    }
+    Ok(())
+}
+fn stat_fd(fd: i32) -> io::Result<libc::stat> {
+    let mut s = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut s) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(s)
+}
+fn private_parent(path: &Path) -> io::Result<(File, CString, libc::stat)> {
+    if !path.is_absolute() {
+        return Err(error(io::ErrorKind::InvalidInput));
+    }
+    let mut components = path.components().peekable();
+    if components.next() != Some(Component::RootDir) {
+        return Err(error(io::ErrorKind::InvalidInput));
+    }
+    let root = CString::new("/").unwrap();
+    let fd = unsafe {
+        libc::open(
+            root.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut directory = unsafe { File::from_raw_fd(fd) };
+    loop {
+        let Some(Component::Normal(name)) = components.next() else {
+            return Err(error(io::ErrorKind::InvalidInput));
+        };
+        let name = CString::new(name.as_bytes()).map_err(|_| error(io::ErrorKind::InvalidInput))?;
+        if components.peek().is_none() {
+            let s = stat_fd(directory.as_raw_fd())?;
+            if s.st_uid != unsafe { libc::geteuid() } || s.st_mode & 0o7777 != 0o700 {
+                return Err(error(io::ErrorKind::PermissionDenied));
+            }
+            return Ok((directory, name, s));
+        }
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        directory = unsafe { File::from_raw_fd(fd) };
+    }
+}
+fn socket_stat(directory: &File, name: &CString) -> io::Result<libc::stat> {
+    let mut s: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            &mut s,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if s.st_mode & libc::S_IFMT != libc::S_IFSOCK
+        || s.st_uid != unsafe { libc::geteuid() }
+        || s.st_mode & 0o7777 != 0o600
+    {
+        return Err(error(io::ErrorKind::PermissionDenied));
+    }
+    Ok(s)
+}
+fn identity(a: &libc::stat, b: &libc::stat) -> bool {
+    a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_uid == b.st_uid && a.st_mode == b.st_mode
+}
+fn connect(
+    path: &Path,
+    token: &IoCancellation,
+    deadline: Instant,
+    epoch: u64,
+) -> io::Result<(UnixStream, Active)> {
+    let (directory, name, parent) = private_parent(path)?;
+    let before = socket_stat(&directory, &name)?;
+    // Address through the held parent fd, then recheck original path identity after connect.
+    let pinned = format!(
+        "/proc/self/fd/{}/{}",
+        directory.as_raw_fd(),
+        name.to_str()
+            .map_err(|_| error(io::ErrorKind::InvalidInput))?
+    );
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    address.sun_family = libc::AF_UNIX as _;
+    if pinned.len() >= address.sun_path.len() {
+        return Err(error(io::ErrorKind::InvalidInput));
+    }
+    for (out, b) in address.sun_path.iter_mut().zip(pinned.bytes()) {
+        *out = b as _;
+    }
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    let active = token.begin(&stream, epoch)?;
+    active.check()?;
+    let result = unsafe {
+        libc::connect(
+            fd,
+            (&address as *const libc::sockaddr_un).cast(),
+            std::mem::size_of_val(&address) as _,
+        )
+    };
+    if result != 0 {
+        let e = io::Error::last_os_error();
+        if !matches!(
+            e.raw_os_error(),
+            Some(libc::EINPROGRESS) | Some(libc::EAGAIN)
+        ) {
+            return Err(e);
+        }
+        wait(&stream, libc::POLLOUT, deadline, &active)?;
+        let mut status: i32 = 0;
+        let mut length = std::mem::size_of_val(&status) as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                (&mut status as *mut i32).cast(),
+                &mut length,
+            )
+        } != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status));
+        }
+    }
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut length = std::mem::size_of_val(&peer) as libc::socklen_t;
+    if unsafe {
+        libc::getsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut peer as *mut libc::ucred).cast(),
+            &mut length,
+        )
+    } != 0
+        || length as usize != std::mem::size_of_val(&peer)
+        || peer.uid != unsafe { libc::geteuid() }
+    {
+        return Err(error(io::ErrorKind::PermissionDenied));
+    }
+    let (current_directory, current_name, current_parent) = private_parent(path)?;
+    if !identity(&parent, &current_parent)
+        || !identity(&before, &socket_stat(&directory, &name)?)
+        || !identity(&before, &socket_stat(&current_directory, &current_name)?)
+    {
+        return Err(error(io::ErrorKind::PermissionDenied));
+    }
+    let bytes: i32 = 16384;
+    if unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&bytes as *const i32).cast(),
+            std::mem::size_of_val(&bytes) as _,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    active.check()?;
+    Ok((stream, active))
+}
+pub struct Transport {
+    path: std::path::PathBuf,
+    stream: Option<UnixStream>,
+    token: IoCancellation,
+}
+impl Transport {
+    pub fn new(path: std::path::PathBuf, token: IoCancellation) -> Self {
+        Self {
+            path,
+            stream: None,
+            token,
+        }
+    }
+    pub fn start(&mut self) -> io::Result<()> {
+        if self.stream.is_some() {
+            return Err(error(io::ErrorKind::AlreadyExists));
+        }
+        let epoch = self.token.epoch();
+        let deadline = Instant::now() + TIMEOUT;
+        let (stream, active) = connect(&self.path, &self.token, deadline, epoch)?;
+        exchange(
+            &stream,
+            START,
+            &[0x44, 0xac, 0, 0, 2, 0, 1, 0],
+            deadline,
+            &active,
+        )?;
+        drop(active);
+        self.stream = Some(stream);
+        Ok(())
+    }
+    pub fn is_started(&self) -> bool {
+        self.stream.is_some()
+    }
+    pub fn send(&mut self, op: u8, payload: &[u8]) -> io::Result<()> {
+        self.send_epoch(op, payload, self.token.epoch())
+    }
+    pub fn send_epoch(&mut self, op: u8, payload: &[u8], epoch: u64) -> io::Result<()> {
+        if !matches!(op, DATA | FLUSH | STOP)
+            || (op == DATA && (payload.is_empty() || payload.len() % 4 != 0))
+            || (op != DATA && !payload.is_empty())
+        {
+            return Err(error(io::ErrorKind::InvalidInput));
+        }
+        let result = (|| {
+            let stream = self
+                .stream
+                .as_ref()
+                .ok_or_else(|| error(io::ErrorKind::NotConnected))?;
+            let active = self.token.begin(stream, epoch)?;
+            exchange(stream, op, payload, Instant::now() + TIMEOUT, &active)
+        })();
+        if result.is_err() || op == STOP {
+            self.stream.take();
+        }
+        result
+    }
+    pub fn abandon(&mut self) {
+        self.stream.take();
+    }
+}
+
+/// Offline real Unix-socket checks. Synthetic bytes only; every owned worker joins.
+pub fn fixture_checks() -> io::Result<u32> {
+    use std::{fs, io::{Read,Write}, os::unix::{fs::{DirBuilderExt,PermissionsExt},net::UnixListener}, sync::mpsc, thread};
+    static SERIAL:AtomicU32=AtomicU32::new(0);
+    struct Directory(std::path::PathBuf);
+    impl Drop for Directory {fn drop(&mut self) {let _=fs::remove_file(self.0.join("audio.sock"));let _=fs::remove_file(self.0.join("alias.sock"));let _=fs::remove_dir(&self.0);}}
+    fn receive(s:&mut UnixStream)->io::Result<(u8,Vec<u8>)> {
+        s.set_read_timeout(Some(Duration::from_secs(2)))?;s.set_write_timeout(Some(Duration::from_secs(2)))?;
+        let mut h=[0;HEADER];s.read_exact(&mut h)?;
+        let length=u32::from_le_bytes(h[8..].try_into().unwrap()) as usize;
+        if h[..5]!=*b"DSCP\x02" || h[6..8]!=[0,0] || length>PCM_BYTES {return Err(error(io::ErrorKind::InvalidData));}
+        let mut bytes=vec![0;length];s.read_exact(&mut bytes)?;Ok((h[5],bytes))
+    }
+    let mut checks=0u32;
+    for case in 0..6 {
+        let directory=Directory(std::env::temp_dir().join(format!("disc-audio-fixture-{}-{}",std::process::id(),SERIAL.fetch_add(1,Ordering::SeqCst))));
+        fs::DirBuilder::new().mode(0o700).create(&directory.0)?;
+        let path=directory.0.join("audio.sock");let listener=UnixListener::bind(&path)?;fs::set_permissions(&path,fs::Permissions::from_mode(0o600))?;
+        let (ready_tx,ready_rx)=mpsc::sync_channel(1);let (release_tx,release_rx)=mpsc::sync_channel(1);
+        let helper=thread::spawn(move ||->io::Result<()> {
+            listener.set_nonblocking(true)?;
+            let deadline=Instant::now()+Duration::from_secs(2);
+            let mut stream=loop {match listener.accept() {Ok((s,_))=>break s,Err(e) if e.kind()==io::ErrorKind::WouldBlock=>{if Instant::now()>=deadline {return Err(error(io::ErrorKind::TimedOut));}thread::yield_now();},Err(e)=>return Err(e)}};
+            let (op,payload)=receive(&mut stream)?;
+            if op!=START||payload!=[0x44,0xac,0,0,2,0,1,0] {return Err(error(io::ErrorKind::InvalidData));}
+            match case {
+                1=>{let mut h=header(START|0x80,0);h[4]=1;stream.write_all(&h)?;return Ok(());},
+                2=>{stream.write_all(&header(START|0x80,0)[..6])?;return Ok(());},
+                3=>{let _=release_rx.recv_timeout(Duration::from_secs(2));return Ok(());},
+                4=>return Ok(()),
+                _=>stream.write_all(&header(START|0x80,0))?,
+            }
+            let (op,payload)=receive(&mut stream)?;
+            if op!=DATA || payload!=vec![0x12;PCM_BYTES] {return Err(error(io::ErrorKind::InvalidData));}
+            if case==5 {ready_tx.send(()).map_err(|_|error(io::ErrorKind::BrokenPipe))?;let _=release_rx.recv_timeout(Duration::from_secs(2));return Ok(());}
+            stream.write_all(&header(DATA|0x80,0))?;
+            if receive(&mut stream)?!=(FLUSH,vec![]) {return Err(error(io::ErrorKind::InvalidData));}stream.write_all(&header(FLUSH|0x80,0))?;
+            if receive(&mut stream)?!=(STOP,vec![]) {return Err(error(io::ErrorKind::InvalidData));}stream.write_all(&header(STOP|0x80,0))?;Ok(())
+        });
+        let token=IoCancellation::default();let mut transport=Transport::new(path.clone(),token.clone());
+        let started=Instant::now();
+        let result=if case==0 {transport.start().and_then(|_|transport.send(DATA,&[0x12;PCM_BYTES])).and_then(|_|transport.send(FLUSH,&[])).and_then(|_|transport.send(STOP,&[])).map(|_|true)}
+        else if case==5 {
+            transport.start().and_then(|_| {
+                let worker=thread::spawn(move || transport.send(DATA,&[0x12;PCM_BYTES]));
+                let announced=ready_rx.recv_timeout(Duration::from_secs(2)).is_ok();let begin=Instant::now();token.cancel();
+                let aborted=worker.join().map_err(|_|error(io::ErrorKind::Other))?;
+                Ok(announced && aborted.is_err_and(|e|e.kind()==io::ErrorKind::ConnectionAborted) && begin.elapsed()<Duration::from_millis(500))
+            })
+        } else {Ok(transport.start().is_err() && (case!=3 || started.elapsed()<=Duration::from_millis(1100)))};
+        let _=release_tx.send(());
+        let joined=helper.join().map_err(|_|error(io::ErrorKind::Other))?;
+        let valid=result?;joined?;if !valid {return Err(error(io::ErrorKind::InvalidData));}checks+=1;
+    }
+    // Owned mode checks fail before connect: public socket and socket symlink.
+    let directory=Directory(std::env::temp_dir().join(format!("disc-audio-fixture-{}-{}",std::process::id(),SERIAL.fetch_add(1,Ordering::SeqCst))));
+    fs::DirBuilder::new().mode(0o700).create(&directory.0)?;let path=directory.0.join("audio.sock");let _listener=UnixListener::bind(&path)?;
+    fs::set_permissions(&path,fs::Permissions::from_mode(0o666))?;
+    if Transport::new(path.clone(),IoCancellation::default()).start().is_ok() {return Err(error(io::ErrorKind::InvalidData));}checks+=1;
+    fs::set_permissions(&path,fs::Permissions::from_mode(0o600))?;let alias=directory.0.join("alias.sock");std::os::unix::fs::symlink(&path,&alias)?;
+    if Transport::new(alias,IoCancellation::default()).start().is_ok() {return Err(error(io::ErrorKind::InvalidData));}checks+=1;
+    fs::set_permissions(&directory.0,fs::Permissions::from_mode(0o755))?;
+    if Transport::new(path,IoCancellation::default()).start().is_ok() {return Err(error(io::ErrorKind::InvalidData));}checks+=1;
+    Ok(checks)
+}

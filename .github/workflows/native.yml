@@ -1,0 +1,21 @@
+name: Native and helper fixtures
+on:
+  push:
+    paths: ['native/**', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', '.github/workflows/native.yml']
+  pull_request:
+    paths: ['native/**', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', '.github/workflows/native.yml']
+jobs:
+  linux-fixtures:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t disc-spotify-rust - < firmware/mips/Dockerfile.rust
+      - run: scripts/test-native.sh
+        env:
+          DOCKER_CONTEXT: default
+          DISC_BUILD_IMAGE: disc-spotify-rust
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-fixture-log
+          path: build/native-tests/*.log
