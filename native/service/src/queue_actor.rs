@@ -12,6 +12,13 @@ pub struct QueueState {
 struct Owner {model:model::Queue,context:QueueContext,current:Row,saved:Option<bool>}
 impl QueueState {
     pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_forbidden:false,skipped:0,epoch:0,owner:None,error:None}}
+    pub fn same_resume_state(&self,other:&Self)->bool {
+        self.enabled==other.enabled && self.save_forbidden==other.save_forbidden && self.skipped==other.skipped && self.error==other.error
+            && match (&self.owner,&other.owner) {
+                (Some(a),Some(b))=>a.model.view()==b.model.view() && a.model.serial()==b.model.serial() && a.saved==b.saved,
+                (None,None)=>true,_=>false,
+            }
+    }
     pub fn reset(&mut self) {self.owner=None;self.error=None;self.skipped=0;}
     pub fn session_reset(&mut self) {self.reset();self.save_forbidden=false;}
     pub fn user_action(&mut self) {self.skipped=0;if self.error==Some("track_unavailable"){self.error=None;}}
@@ -21,7 +28,7 @@ impl QueueState {
 pub fn resumable(state:&State,view:PlaybackView)->Option<()> {
     let owner=state.queue.owner.as_ref()?;
     if !state.queue.enabled || !matches!(view.phase,"playing"|"paused") || view.failed
-        || view.load_pending || view.control_pending || state.control_queued
+        || view.load_pending || view.control_pending || state.control_queued || state.load_queued || state.work==WorkKind::Select
         || owner.model.healthy(playback(view)).is_err() {return None;}
     Some(())
 }

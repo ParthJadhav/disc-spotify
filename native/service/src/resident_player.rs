@@ -581,7 +581,7 @@ impl ResidentPlayer {
     pub fn enqueue_strict_ogg_reuse_fixture(&self,bytes:Vec<u8>,declared_len:Option<u64>)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
         self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,true,0,false)
     }
-    fn enqueue_strict_ogg_fixture_inner(&self,bytes:Vec<u8>,declared_len:Option<u64>,reuse:bool,position_ms:u32,paused:bool)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
+    pub(crate) fn enqueue_strict_ogg_fixture_inner(&self,bytes:Vec<u8>,declared_len:Option<u64>,reuse:bool,position_ms:u32,paused:bool)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
         use librespot_metadata::{audio::{AudioFileFormat,AudioFiles,AudioItem,UniqueFields},artist::ArtistsWithRole};
         crate::host_only(true)?;
         let declared_len=declared_len.unwrap_or(bytes.len() as u64);
@@ -646,6 +646,13 @@ impl ResidentPlayer {
     }
     pub fn restore_control(&self,paused:bool)->Result<()> {
         self.enqueue_control(if paused {"pause"}else{"resume"})
+    }
+    // Terminal cancellation may cross an admitted Resume. Close output admission and
+    // send Stop directly; the enrollment owner immediately closes/joins us.
+    pub fn cancel_restore(&self)->Result<()> {
+        self.handle.output.closing().map_err(|_|failure())?;
+        self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?.stop();
+        Ok(())
     }
     pub async fn wait_restore(&self,paused:bool,cancel:&mut Cancellation)->Result<()> {
         self.handle.wait_for(if paused {"paused"}else{"playing"},45,cancel).await
@@ -1156,11 +1163,24 @@ mod seek_tests;
 mod wifi_resume_decoder_tests {
     use super::*;
     #[tokio::test(flavor="current_thread")]
+    async fn canceled_restore_resume_closes_admission_before_join() {
+        let session=Session::new(librespot_core::config::SessionConfig::default(),None);
+        let mut p=ResidentPlayer::new_after(session,9).ok().unwrap();
+        let loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,1200,true).ok().unwrap();
+        loaded.await.unwrap().unwrap();
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        p.wait_restore(true,&mut cancel).await.ok().unwrap();
+        p.restore_control(false).ok().unwrap();
+        p.cancel_restore().ok().unwrap();
+        assert!(p.handle.output.recovery_status().unwrap().0);
+        p.close().await.ok().unwrap();
+        let view=p.handle.snapshot().ok().unwrap();assert!(view.join_complete&&!view.sink_running);
+    }
+    #[tokio::test(flavor="current_thread")]
     async fn restored_decoder_position_and_paused_silence() {
         for paused in [false,true] {
             let session=Session::new(librespot_core::config::SessionConfig::default(),None);
-            let mut p=ResidentPlayer::new(session);
-            p.handle.model.lock().unwrap().controller=Controller::fresh_after(9).unwrap();
+            let mut p=ResidentPlayer::new_after(session,9).ok().unwrap();
             let loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,1200,paused).ok().unwrap();
             loaded.await.unwrap().unwrap();
             let mut cancel:Cancellation=Box::pin(std::future::pending());
@@ -1168,6 +1188,12 @@ mod wifi_resume_decoder_tests {
             let v=p.handle.snapshot().ok().unwrap();
             assert_eq!(v.generation,11);assert!(v.position_ms>=1200);assert!(!v.load_pending&&!v.failed);
             if paused {assert!(!v.sink_running);assert_eq!(v.pcm_samples,0);}
+            if paused {
+                p.restore_control(false).ok().unwrap();
+                assert!(p.handle.model.lock().unwrap().controller.snapshot().resume_pending);
+                p.wait_restore(false,&mut cancel).await.ok().unwrap();
+                assert_eq!(p.handle.snapshot().ok().unwrap().phase,"playing");
+            }
             p.close().await.ok().unwrap();
         }
     }

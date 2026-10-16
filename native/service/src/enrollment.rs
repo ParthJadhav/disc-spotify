@@ -120,6 +120,8 @@ struct State {
     playback: PlaybackView,
     #[serde(skip)]
     last_active: Option<(PlaybackView, queue_actor::QueueState)>,
+    #[serde(skip)]
+    first_failed: Option<Instant>,
     #[serde(skip_serializing_if="std::ops::Not::not")]
     reconnecting: bool,
     #[serde(skip)]
@@ -181,7 +183,7 @@ impl State {
             paging_root: None,
             catalog_geometry: None,
             paging_enabled: false,
-            playback: PlaybackView::default(),last_active:None,reconnecting:false,
+            playback: PlaybackView::default(),last_active:None,first_failed:None,reconnecting:false,
             playback_handle: None,
             playback_enabled: false,
             work: WorkKind::Restore,
@@ -283,8 +285,6 @@ impl State {
         if let Some(handle) = &self.playback_handle {
             match handle.snapshot() {
                 Ok(view) => {
-                    if queue_actor::resumable(self,view).is_some() {self.last_active=Some((view,self.queue.clone()));}
-                    else if !view.failed {self.last_active=None;}
                     self.playback = view;
                 },
                 Err(_) => self.playback.failed = true,
@@ -298,7 +298,22 @@ impl State {
         } else if !self.playback.failed {
             self.playback.control_pending = false;
         }
+        if queue_actor::resumable(self,self.playback).is_some() {
+            self.first_failed=None;
+            if let Some((view,queue))=&mut self.last_active {
+                if view.generation!=self.playback.generation || !queue.same_resume_state(&self.queue) {*queue=self.queue.clone();}
+                *view=self.playback;
+            } else {self.last_active=Some((self.playback,self.queue.clone()));}
+        } else if self.playback.failed {
+            let first=self.first_failed.get_or_insert_with(Instant::now);
+            if first.elapsed()>Duration::from_secs(5) {self.last_active=None;}
+        } else {self.last_active=None;self.first_failed=None;}
         if self.playback.failed && !self.active_session.as_ref().is_some_and(|s|s.is_invalid()) && self.work!=WorkKind::Recovery {self.queue.failed("playback_failed");}
+        if self.reconnecting {
+            if let Some(c)=&self.recovery_context {
+                if let Some(saved)=&c.resume.lock().unwrap_or_else(|e|e.into_inner()).saved {self.playback.phase=saved.view.phase;}
+            }
+        }
         self.playback.control_pending |= self.control_queued;
         self.authorization.remaining_ms = self.private.as_ref().map_or(0, |pair| {
             pair.deadline
@@ -749,7 +764,8 @@ fn dispatch(
     if request.command == Command::Info {
         let info=if valid.is_ok() {
             let mut info=json!({"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair","backend":"native","instance_id":state.instance});
-            info["capabilities"]=json!({"page":catalog::ROWS,"position":1,"lyrics":1,"seek":1,"wifi_resume":1});
+            info["capabilities"]=json!({"page":catalog::ROWS,"position":1,"lyrics":1,"seek":1});
+            if state.queue.enabled {info["capabilities"]["wifi_resume"]=1.into();}
             info["capabilities"]["search_categories"]=1.into();
             info["capabilities"]["recent"]=1.into();
             if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
@@ -814,7 +830,7 @@ fn dispatch(
             if request.instance_id.as_deref() != Some(state.instance.as_str()) {
                 return Err("stale_instance");
             }
-            if !matches!(request.command, Command::Pause | Command::Stop | Command::Logout) {
+            if !matches!(request.command, Command::Pause | Command::Resume | Command::Stop | Command::Logout) {
                 return Err("busy");
             }
             let context = state.recovery_context.as_ref().ok_or("recovery_required")?;
@@ -822,19 +838,25 @@ fn dispatch(
             // identities refer to this one retained intent, within this instance.
             let saved_generation=context.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref().map(|s|s.view.generation);
             if request.generation != Some(state.playback.generation)
-                && !(request.command==Command::Stop && request.generation.is_some() && request.generation==saved_generation) {
+                && !(matches!(request.command,Command::Pause|Command::Resume|Command::Stop) && request.generation.is_some() && request.generation==saved_generation) {
                 return Err("stale_playback");
             }
-            if request.command==Command::Pause {
-                let changed=context.pause_resume()?;
+            if matches!(request.command,Command::Pause|Command::Resume) {
+                let changed=context.set_resume_paused(request.command==Command::Pause)?;
+                state.playback.phase=if request.command==Command::Pause {"paused"}else{"playing"};
                 return Ok(changed);
             }
             return if request.command == Command::Logout {
                 Ok(context.request_logout())
             } else {
                 let pending=context.resume_pending();context.request_stop();
-                // Quiescence acknowledgement never invents a native Stopped event.
-                Ok(pending || state.playback.sink_running || state.playback.control_pending)
+                let no_player=state.playback_handle.is_none();
+                if no_player {
+                    state.playback=PlaybackView{phase:"stopped",generation:state.playback.generation,..Default::default()};
+                    state.queue.reset();state.last_active=None;state.reconnecting=false;state.load_queued=false;
+                    state.busy=false;
+                }
+                Ok(pending || no_player || state.playback.sink_running || state.playback.control_pending)
             };
         }
         if (state.generation_exhausted
@@ -1958,7 +1980,7 @@ async fn worker_cycle(
                         {let s=state.lock().unwrap_or_else(|e|e.into_inner());
                             if s.mutations_closed||!s.grant_present||s.work!=WorkKind::Recovery||s.instance!=instance||s.generation!=generation||session.is_invalid()
                                 ||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
-                            let position=view.position_ms.min(view.duration_ms.map_or(u32::MAX,|d|d.saturating_sub(1)) as u64) as u32;
+                            let position=epoch_recovery::restore_position(view);
                             p.load_restore(&uri,prepared,position,true)?;
                         }
                         p.wait_restore(true,&mut cancel).await
@@ -1989,7 +2011,13 @@ async fn worker_cycle(
                     let Some(paused)=wait_for else {return Ok(());};
                     let p=player.as_ref().unwrap();
                     let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
-                    p.wait_restore(paused,&mut cancel).await?;
+                    tokio::select! {biased;
+                        _=async {while c.resume_pending()&&!c.logout(){tokio::time::sleep(Duration::from_millis(20)).await;}}=>{
+                            let _=p.cancel_restore();
+                            return Err(Failure::new("session_recovery",1));
+                        },
+                        result=p.wait_restore(paused,&mut cancel)=>result?,
+                    }
                     observed=p.handle().snapshot()?;
                 }
             }.await;
@@ -2925,7 +2953,7 @@ pub(super) fn completion_wire_fixture_checks() -> Result<u32> {
             check(response == json!({"v":7,"ok":true,"accepted":false,"error":null,
                 "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
                     "backend":"native","instance_id":"0123456789abcdef0123456789abcdef",
-                    "capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"lyrics":1,"seek":1,"wifi_resume":1}}}))?;
+                    "capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"lyrics":1,"seek":1}}}))?;
         } else {
             let fields = ["phase","busy","generation","query","offset","tracks","has_more",
                 "error","load_queued","grant_present","authorization","paging_qualified",

@@ -674,7 +674,7 @@ stock receiver FLUSH behavior have not been tested here. No device was touched.
 
 ## v8.4 Wi-Fi playback recovery
 
-INFO adds `capabilities.wifi_resume:1`. STATUS may include the optional boolean
+When the queue is enabled, INFO adds `capabilities.wifi_resume:1`. STATUS may include the optional boolean
 `state.reconnecting` (absence means false). It is true while native retains a
 playback resume intent across an invalid AP session and while loading its
 replacement. Existing playback phases and output ownership flags retain their
@@ -691,7 +691,10 @@ loaders must positively join before a new session/Player is installed. A new
 instance id and catalog generation invalidate old requests. The replacement
 Player starts after the retained playback generation, and its real Load creates
 a new generation; the queue rebinds only after matching playback confirmation.
-Paused recovery loads paused without starting the sink.
+Paused recovery loads paused without starting the sink. A failed Player's last
+active snapshot is eligible only within five seconds of its first observed failure;
+an admitted Select or queued load excludes it. STATUS updates position without
+cloning an unchanged queue snapshot.
 
 A resume gets at most three session/load attempts with the existing exponential
 session backoff (1 s, 2 s, 4 s); each authentication and load remains bounded by
@@ -702,14 +705,14 @@ Search or Select. Non-retryable authentication failures retain their existing
 fatal handling. Non-network load errors (including unavailable tracks and stale
 queues) fail playback without replacing a healthy session.
 An accepted fenced Stop, Logout, or service shutdown cancels the retained intent,
-including during authentication/backoff/load. Pause is also admitted during
-reconnecting with the current instance/playback generation: it changes the saved
-intent to paused, including during a restore load. The centre button offers Pause;
-Stop remains available. Resume and other playback/catalog mutations remain busy
-until recovery settles; Resume can then start the paused track normally. During
-recovery, Stop also accepts the saved intent's playback generation in the current
-instance if STATUS already exposed the replacement Load generation. Other commands
-keep their usual generation fences. A second session loss carries the same intent
+including during authentication/backoff/load. Pause and Resume edit the saved
+intent during reconnecting; the centre button shows Play for a paused intent and
+Pause for a playing intent. Stop remains available. These three controls also
+accept the saved intent's playback generation in the current instance if STATUS
+already exposed the replacement Load generation. Other commands keep their usual
+generation fences and remain busy until recovery settles. Stop before a replacement
+Player exists publishes a settled stopped view and resets the queue under the
+admission lock, allowing a fenced local hand-off even without a grant. A second session loss carries the same intent
 to the next attempt. Logout still owns credential erase;
 no cancellation bypasses Player/helper retirement or `mutations_closed` checks.
 Diagnostics contain no media identities, metadata, account data or tokens.

@@ -102,10 +102,11 @@ impl Context {
         if let Some(saved)=&mut resume.saved {if saved.attempts>=3 {return false;}saved.attempts+=1;}
         true
     }
-    pub fn pause_resume(&self)->std::result::Result<bool,&'static str> {
+    pub fn set_resume_paused(&self,paused:bool)->std::result::Result<bool,&'static str> {
         let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());
         let saved=resume.saved.as_mut().ok_or("playback_state")?;
-        let changed=saved.view.phase!="paused";saved.view.phase="paused";Ok(changed)
+        let phase=if paused {"paused"}else{"playing"};
+        let changed=saved.view.phase!=phase;saved.view.phase=phase;Ok(changed)
     }
     pub fn resume_exhausted(&self)->bool {
         self.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref().is_some_and(|s|s.attempts>=3)
@@ -181,8 +182,10 @@ impl Context {
             let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());
             if resume.saved.is_none() && !resume.canceled {
                 let view=s.playback_handle.as_ref().and_then(|h|h.snapshot().ok()).unwrap_or(s.playback);
+                if view.failed {s.first_failed.get_or_insert_with(tokio::time::Instant::now);}
                 let candidate=if super::queue_actor::resumable(&s,view).is_some() {Some((view,s.queue.clone()))}
-                    else if view.failed {s.last_active.as_ref().filter(|(v,_)|v.generation==view.generation && !s.control_queued).cloned()}
+                    else if view.failed {s.last_active.as_ref().filter(|(v,_)|v.generation==view.generation && !s.control_queued && !s.load_queued && s.work!=WorkKind::Select
+                        && s.first_failed.is_some_and(|first|first.elapsed()<=Duration::from_secs(5))).cloned()}
                     else {None};
                 if let Some((view,queue))=candidate {resume.saved=Some(Resume{queue,view,attempts:0});}
             }
@@ -229,6 +232,9 @@ impl Context {
             }
         }
     }
+}
+pub(super) fn restore_position(view:super::PlaybackView)->u32 {
+    view.position_ms.min(view.duration_ms.map_or(u32::MAX,|d|d.saturating_sub(1)) as u64) as u32
 }
 pub(super) fn recovering(s: &mut State) {
     s.clear(); s.grant_present=false; s.enrollment_allowed=false;
@@ -316,6 +322,11 @@ mod wifi_resume_tests {
             let(s,c,_global)=fixture(false);s.lock().unwrap().playback.phase=phase;
             assert!(c.observe_invalid(&s));assert!(!c.resume_pending());
         }
+        for load_queued in [false,true] {
+            let(s,c,_global)=fixture(false);
+            {let mut state=s.lock().unwrap();state.load_queued=load_queued;if !load_queued {state.work=WorkKind::Select;}}
+            assert!(c.observe_invalid(&s));assert!(!c.resume_pending());
+        }
     }
     #[tokio::test(flavor="current_thread")]
     async fn wifi_pause_and_stop_keep_instance_generation_and_shutdown_fences() {
@@ -332,7 +343,9 @@ mod wifi_resume_tests {
         assert_eq!(send("pause",&"a".repeat(32),7)["accepted"],true);
         assert_eq!(c.resume.lock().unwrap().saved.as_ref().unwrap().view.phase,"paused");
         s.lock().unwrap().playback.generation=8;
-        assert_eq!(send("pause",&"a".repeat(32),7)["error"],"stale_playback");
+        assert_eq!(send("resume",&"a".repeat(32),7)["accepted"],true);
+        assert_eq!(send("pause",&"a".repeat(32),7)["accepted"],true);
+        assert_eq!(send("pause",&"a".repeat(32),6)["error"],"stale_playback");
         assert_eq!(send("stop",&"a".repeat(32),7)["accepted"],true);
         assert!(!c.resume_pending());
         s.lock().unwrap().mutations_closed=true;
@@ -344,15 +357,60 @@ mod wifi_resume_tests {
             let(s,c,_global)=fixture(false);
             if player_first {
                 let mut state=s.lock().unwrap();
-                state.last_active=Some((state.playback,state.queue.clone()));
+                state.refresh();
                 state.playback.failed=true;state.playback.phase="failed";
-                state.queue.failed("playback_failed");
+                state.refresh();
             }
             assert!(c.observe_invalid(&s));
             let mut resume=c.resume.lock().unwrap();let saved=resume.saved.as_mut().unwrap();
             assert_eq!(saved.view.position_ms,12345);
             assert!(queue_actor::restored(&mut saved.queue,8).is_ok());
         }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_refresh_expires_failed_snapshot_and_rejects_select() {
+        for (age,selected,resumes) in [(0,false,true),(6,false,false),(0,true,false)] {
+            let(s,c,_global)=fixture(true);
+            let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
+            let mut player=super::super::ResidentPlayer::new_after(session.clone(),5).ok().unwrap();
+            let loaded=player.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,1200,true).ok().unwrap();
+            loaded.await.unwrap().unwrap();
+            let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
+            player.wait_restore(true,&mut cancel).await.ok().unwrap();
+            {
+                let mut state=s.lock().unwrap();state.active_session=Some(session.clone());state.playback_handle=Some(player.handle());
+                state.playback=player.handle().snapshot().ok().unwrap();
+                state.tracks[0].uri=crate::playback::TRACK.into();queue_actor::seed(&mut state,0,None,None).ok().unwrap();
+                state.refresh();assert!(state.last_active.is_some());
+                player.handle().latch_failure();state.refresh();
+                assert!(state.first_failed.is_some());
+                state.first_failed=Some(tokio::time::Instant::now()-Duration::from_secs(age));
+                state.refresh();
+                if age>5 {assert!(state.last_active.is_none());}
+                if selected {state.load_queued=true;state.work=WorkKind::Select;}
+            }
+            session.shutdown();assert!(c.observe_invalid(&s));assert_eq!(c.resume_pending(),resumes);
+            player.close_invalidated().await.ok().unwrap();
+        }
+    }
+    #[test]
+    fn wifi_restore_position_is_bounded() {
+        for (position,duration,want) in [(12345,Some(30000),12345),(30000,Some(30000),29999),
+            (u64::MAX,Some(0),0),(u64::MAX,None,u32::MAX)] {
+            assert_eq!(restore_position(PlaybackView{position_ms:position,duration_ms:duration,..Default::default()}),want);
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_stop_without_replacement_settles_and_disarms() {
+        let(s,c,_global)=fixture(false);assert!(c.observe_invalid(&s));let c=Arc::new(c);
+        s.lock().unwrap().recovery_context=Some(c.clone());
+        let(jobs,_)=tokio::sync::mpsc::channel(1);let(controls,_)=tokio::sync::mpsc::channel(1);let(cancel,_)=watch::channel(None);
+        let stats=Arc::new(Mutex::new(Stats::default()));
+        let req:Request=serde_json::from_value(serde_json::json!({"v":8,"command":"stop","instance_id":"a".repeat(32),"generation":7})).unwrap();
+        assert_eq!(dispatch(req,&s,&jobs,&controls,&cancel,&stats)["accepted"],true);
+        let mut state=s.lock().unwrap();state.refresh();
+        assert_eq!(state.playback.phase,"stopped");assert!(!state.busy&&!state.reconnecting&&!state.playback.sink_running);
+        assert!(queue_actor::resume_uri(&state.queue).is_none());assert!(!c.resume_pending());
     }
     #[test]
     fn wifi_restore_only_retries_network_failures() {
@@ -369,6 +427,7 @@ mod wifi_resume_tests {
             let result=std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact","enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls","--nocapture"])
                 .env("DISC_WIFI_TEST_CHILD","1").output().unwrap();
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"),"{}",String::from_utf8_lossy(&result.stdout));
             assert!(result.status.success(),"{}\n{}",String::from_utf8_lossy(&result.stdout),String::from_utf8_lossy(&result.stderr));return;
         }
         use std::os::unix::fs::PermissionsExt;

@@ -349,7 +349,7 @@ static void render_playing(bool np) {
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
-    hidden(pause_button,failed||(!s->reconnecting&&paused)||gap);hidden(resume_button,failed||s->reconnecting||!paused||gap);
+    hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
 static void render(void) {
