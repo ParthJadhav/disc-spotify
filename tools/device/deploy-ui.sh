@@ -8,17 +8,25 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 LABEL=$1; BIN=${2:-$ROOT/build/ui/mq_ui}
 HOST=${DISC_HOST:-root@192.168.1.63}; CTL=${DISC_CONTROL:?set DISC_CONTROL to the ssh control socket}; RUN=${DISC_RUN:-/tmp/disc-wired-2}
 ssh_() { ssh -S "$CTL" -o BatchMode=yes "$HOST" "$@"; }
+# The UI's receiver guard recognises the audio helper by this exact path: take it from the running player's
+# --audio-helper argument, or a hot restart mid-song will run local init and tear the receiver down.
+HELPER=$(ssh_ 'for p in /proc/[0-9]*; do case "$(readlink $p/exe 2>/dev/null)" in */disc-resident-service) tr "\0" "\n" < $p/cmdline | grep -A1 -x -- --audio-helper | tail -1; break;; esac; done')
+HELPER=${HELPER:-$RUN/disc-audio}; echo "audio helper: $HELPER"
 read -r UI_PID UI_START UI_COMM OLD_SHA WATCH_PID WATCH_START HELPER_SHA ART_SHA < <(ssh_ '
   for p in /proc/[0-9]*; do c=$(tr "\0" " " < $p/cmdline 2>/dev/null)
     case "$c" in "/bin/sh /usr/project/fiio_init.sh "*) w=${p#/proc/}; ws=$(cut -d" " -f22 $p/stat);; esac
     [ "$(readlink $p/exe 2>/dev/null)" = /usr/data/mq_ui ] && { u=${p#/proc/}; us=$(cut -d" " -f22 $p/stat); uc=$(cat $p/comm); }
   done
-  echo $u $us $uc $(sha256sum /usr/data/mq_ui | cut -d" " -f1) $w $ws $(sha256sum '"$RUN"'/disc-audio | cut -d" " -f1) $(sha256sum '"$RUN"'/diskos-artdec | cut -d" " -f1)')
+  echo $u $us $uc $(sha256sum /usr/data/mq_ui | cut -d" " -f1) $w $ws $(sha256sum '"$HELPER"' | cut -d" " -f1) $(sha256sum '"$RUN"'/diskos-artdec | cut -d" " -f1)')
 NEW_SHA=$(shasum -a 256 "$BIN" | cut -d' ' -f1)
 echo "ui pid=$UI_PID start=$UI_START comm=$UI_COMM old=${OLD_SHA:0:8} new=${NEW_SHA:0:8} watcher=$WATCH_PID"
-OLD_ENV=(); [ "$UI_COMM" = mq_ui ] && OLD_ENV=(--old-audio-helper "$RUN/disc-audio" --old-audio-helper-sha256 "$HELPER_SHA" --old-art-decoder "$RUN/diskos-artdec" --old-art-decoder-sha256 "$ART_SHA")
+# the running UI's own bindings (what the hot-replace check compares against), from its environment
+read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/environ; h=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); a=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); echo \${h:--} \$([ -n \"\$h\" ] && sha256sum \$h | cut -d' ' -f1 || echo -) \${a:--} \$([ -n \"\$a\" ] && sha256sum \$a | cut -d' ' -f1 || echo -)")
+OLD_ENV=()
+[ "$OLD_HELPER" != - ] && OLD_ENV+=(--old-audio-helper "$OLD_HELPER" --old-audio-helper-sha256 "$OLD_HELPER_SHA")
+[ "$OLD_ART" != - ] && OLD_ENV+=(--old-art-decoder "$OLD_ART" --old-art-decoder-sha256 "$OLD_ART_SHA")
 exec python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$CTL" --stage "/usr/data/.disc-ui-hotreplace-$LABEL" \
   --sha256 "$NEW_SHA" --old-sha "$OLD_SHA" --ui-comm "$UI_COMM" --ui-pid "$UI_PID" --ui-start "$UI_START" \
   --watcher-pid "$WATCH_PID" --watcher-start "$WATCH_START" --binary "$BIN" \
-  --audio-helper "$RUN/disc-audio" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$RUN/diskos-artdec" --art-decoder-sha256 "$ART_SHA" \
+  --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$RUN/diskos-artdec" --art-decoder-sha256 "$ART_SHA" \
   "${OLD_ENV[@]}" --execute
