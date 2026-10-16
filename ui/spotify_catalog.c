@@ -68,7 +68,7 @@ static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph
 /* list column */
 static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *range_label, *note_label;
 static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button, *state_button_label, *next, *footer_label;
-static lv_obj_t *rows[5], *row_glyphs[5], *titles[5], *subtitles[5], *chevrons[5], *row_images[5];
+static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE_MAX], *subtitles[CAT_PAGE_MAX], *chevrons[CAT_PAGE_MAX], *row_images[CAT_PAGE_MAX];
 static lv_obj_t *pill, *pill_text, *fade_top, *fade_bottom;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
@@ -124,7 +124,12 @@ static struct {
     list_root root;
 } sw;
 typedef struct { bool pressed; uint64_t generation; uint32_t offset; char instance[33]; } catalog_gesture;
-static catalog_gesture row_gestures[5], page_gestures[2];
+static catalog_gesture row_gestures[CAT_PAGE_MAX], page_gestures[2];
+/* rows per window: what INFO advertised (v8 page), or the legacy 5 */
+static unsigned page_rows(void) { return client.page_size&&client.page_size<=CAT_PAGE_MAX?client.page_size:5; }
+static uint64_t auto_paged_generation;   /* the window whose end already asked for the next one (commands.c) */
+static bool user_scroll;   /* the current list scroll began under a finger */
+static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
 static void clear_page(void) {
     page_visible=false;rendered=false;rendered_generation=0;peek=-1;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
@@ -258,7 +263,7 @@ static bool can_page(bool forward) {
     const cat_state *s=&client.state;
     if(!page_current()||!family_ok()||!can_act()||!client.native_pinned) return false;
     if(library_root()) return s->library.present&&(forward?s->has_more:s->library.can_previous);
-    return s->paging_qualified&&!s->error[0]&&(forward?(s->has_more&&s->offset<=UINT32_MAX-5):s->offset>=5);
+    return s->paging_qualified&&!s->error[0]&&(forward?(s->has_more&&s->offset<=UINT32_MAX-page_rows()):s->offset>=page_rows());
 }
 static bool gesture_current(catalog_gesture *gesture) {
     bool current=gesture->pressed&&client.native_pinned&&gesture->generation==client.state.generation

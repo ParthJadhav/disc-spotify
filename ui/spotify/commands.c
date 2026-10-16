@@ -292,7 +292,7 @@ static void begin_switch(unsigned index) {
 }
 static void row_tap(lv_event_t *event) {
     unsigned index=(unsigned)(uintptr_t)lv_event_get_user_data(event);
-    if(lv_event_get_code(event)!=LV_EVENT_SHORT_CLICKED||index>=5) return;
+    if(lv_event_get_code(event)!=LV_EVENT_SHORT_CLICKED||index>=CAT_PAGE_MAX) return;
     bool current=gesture_current(&row_gestures[index]);
     if(!current||lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED)) return;
     if(containers()) { if(can_open(index)) library_action(CAT_LIBRARY_OPEN,index);return; }
@@ -305,16 +305,38 @@ static void row_peek(lv_event_t *event) {
     if(lv_event_get_code(event)!=LV_EVENT_LONG_PRESSED) return;
     peek=(int)(uintptr_t)lv_event_get_user_data(event);render();
 }
+static void page_go(bool forward) {
+    cancel_switch(NULL);page_direction=forward?1:-1;
+    if(library_root()) { library_action(forward?CAT_LIBRARY_NEXT:CAT_LIBRARY_PREVIOUS,0);return; }
+    const cat_state *s=&client.state;
+    uint32_t offset=forward?s->offset+page_rows():s->offset-page_rows();
+    begin(s->query[0]?CAT_SEARCH:CAT_SAVED_TRACKS,s->query[0]?s->query:NULL,offset,s->generation,0);
+}
 static void page_turn(lv_event_t *event) {
     bool forward=(bool)(uintptr_t)lv_event_get_user_data(event);
     if(lv_event_get_code(event)!=LV_EVENT_CLICKED) return;
     bool current=gesture_current(&page_gestures[forward?1:0]);
     if(!current||!can_page(forward)||lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED)) return;
-    cancel_switch(NULL);
-    if(library_root()) { library_action(forward?CAT_LIBRARY_NEXT:CAT_LIBRARY_PREVIOUS,0);return; }
+    page_go(forward);
+}
+/* Scrolling to the end of a window asks for the next one by itself, once per window: the user's own scroll is the
+ * gesture, fenced like a tap to the window it ended on (instance, catalog generation, offset). A refusal or error
+ * leaves the Show more button for an explicit retry. */
+static bool touch_down(void) {
+    for(lv_indev_t *in=lv_indev_get_next(NULL);in;in=lv_indev_get_next(in))
+        if(lv_indev_get_type(in)==LV_INDEV_TYPE_POINTER&&lv_indev_get_state(in)==LV_INDEV_STATE_PRESSED) return true;
+    return false;
+}
+/* only a scroll that began under the user's finger (a drag and its momentum) may page; code-driven scrolls never do */
+static void list_scroll_begin(lv_event_t *event) { (void)event;user_scroll=touch_down(); }
+static void list_scroll_end(lv_event_t *event) {
+    (void)event;
     const cat_state *s=&client.state;
-    uint32_t offset=forward?s->offset+5:s->offset-5;
-    begin(s->query[0]?CAT_SEARCH:CAT_SAVED_TRACKS,s->query[0]?s->query:NULL,offset,s->generation,0);
+    if(!user_scroll) return;
+    user_scroll=false;
+    if(!list||lv_obj_has_flag(list,LV_OBJ_FLAG_HIDDEN)||lv_obj_has_flag(next,LV_OBJ_FLAG_HIDDEN)) return;
+    if(lv_obj_get_scroll_bottom(list)>8||auto_paged_generation==s->generation||!can_page(true)) return;
+    auto_paged_generation=s->generation;page_go(true);
 }
 static void authorize(lv_event_t *event) {
     if(!clicked(event)||!can_enroll()) return;

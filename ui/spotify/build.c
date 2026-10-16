@@ -167,6 +167,8 @@ static void build_list(lv_obj_t *root) {
     lv_obj_add_flag(list,LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_add_event_cb(list,art_scrolled,LV_EVENT_SCROLL_END,NULL);   /* rows that scroll into view may want art */
     lv_obj_add_event_cb(list,list_scrolling,LV_EVENT_SCROLL,NULL);
+    lv_obj_add_event_cb(list,list_scroll_begin,LV_EVENT_SCROLL_BEGIN,NULL);
+    lv_obj_add_event_cb(list,list_scroll_end,LV_EVENT_SCROLL_END,NULL);   /* the end of a window loads the next */
     list_head=box(list,0,0,COL_W,HEAD_H,0,SP_BG);lv_obj_set_style_bg_opa(list_head,LV_OPA_TRANSP,0);
     head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"Liked Songs");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
     head_sub=caption(list_head,8,28,COL_W-16,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
@@ -183,7 +185,7 @@ static void build_list(lv_obj_t *root) {
     lv_obj_set_style_text_font(note_label,user_face(14),0); lv_obj_set_style_text_color(note_label,sp(SP_TEXT2),0);
     lv_obj_set_style_text_align(note_label,LV_TEXT_ALIGN_CENTER,0); lv_label_set_text(note_label,"");
     retry_row=outline(list,0,0,160,PAGE_H,"Try again",retry_list,NULL,"spotify.catalog.retry");
-    previous=page_button(LV_SYMBOL_UP "  Previous 5",false,"spotify.catalog.previous",COL_W);
+    previous=page_button(LV_SYMBOL_UP "  Previous",false,"spotify.catalog.previous",COL_W);
     /* the card grows with its text, so its one action stays in view under one to three lines */
     state_card=box(list,0,0,COL_W,LV_SIZE_CONTENT,0,SP_BG);lv_obj_set_style_bg_opa(state_card,LV_OPA_TRANSP,0);lv_obj_remove_flag(state_card,LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_set_flex_flow(state_card,LV_FLEX_FLOW_COLUMN);lv_obj_set_flex_align(state_card,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
@@ -195,7 +197,7 @@ static void build_list(lv_obj_t *root) {
     lv_obj_set_style_text_font(state_button_label,ui_face(16),0);lv_obj_set_style_text_color(state_button_label,sp(SP_TEXT),0);lv_obj_center(state_button_label);
     int title_height=user_face(16)->line_height, sub_height=user_face(14)->line_height;
     int top=(ROW_H-title_height-sub_height-2)/2;
-    for(unsigned i=0;i<5;i++) {
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) {
         rows[i]=button(list,0,0,COL_W,ROW_H,NULL,NULL,NULL,NULL);
         lv_obj_set_style_bg_opa(rows[i],LV_OPA_TRANSP,0);lv_obj_set_style_bg_opa(rows[i],LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_style_radius(rows[i],8,0);
         ui_on(rows[i],row_tap,LV_EVENT_SHORT_CLICKED,(void*)(uintptr_t)i,"spotify.catalog.result",UI_CORE);
@@ -211,7 +213,7 @@ static void build_list(lv_obj_t *root) {
         lv_obj_set_style_text_font(subtitles[i],user_face(14),0); lv_obj_set_style_text_color(subtitles[i],sp(SP_TEXT2),0); lv_label_set_long_mode(subtitles[i],LV_LABEL_LONG_DOT); lv_label_set_text(subtitles[i],"");
         chevrons[i]=glyph(rows[i],LV_SYMBOL_RIGHT,ui_face(16),SP_TEXT2);lv_obj_align(chevrons[i],LV_ALIGN_RIGHT_MID,-12,0);
     }
-    next=page_button("Show 5 more",true,"spotify.catalog.next",200);
+    next=page_button("Show more",true,"spotify.catalog.next",200);
     footer_label=lv_label_create(list); lv_obj_set_width(footer_label,COL_W); lv_label_set_text(footer_label,"");
     lv_obj_set_style_text_font(footer_label,user_face(14),0); lv_obj_set_style_text_color(footer_label,sp(SP_TEXT2),0);
     lv_obj_set_style_text_align(footer_label,LV_TEXT_ALIGN_CENTER,0); lv_obj_set_style_pad_ver(footer_label,8,0);

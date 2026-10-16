@@ -103,12 +103,12 @@ void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) 
 }
 void screen_back(void) { screen_backs++; }
 static uint64_t fake_now = 1000000;
-static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap;
+static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8; static unsigned fake_page;
 static cat_queue fake_queue;   /* the scripted queue_status view (instance filled from the pinned native unless set) */
 uint64_t sp_now_ms(void) { return fake_now; }
 
 /* ---------------- the cat_* seam: records commands, replies with scripted state ---------------- */
-#define SENT_MAX 512
+#define SENT_MAX 4096
 static cat_command sent[SENT_MAX]; static unsigned sent_index[SENT_MAX]; static uint32_t sent_offset[SENT_MAX]; static uint64_t sent_generation[SENT_MAX];
 static int sent_count;
 static struct { bool pending; int result; bool ok, accepted; char error[48]; cat_state state; } reply;
@@ -146,7 +146,7 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -304,8 +304,8 @@ static void no_fake_progress(const char *scene, lv_obj_t *o) {
     bool progress = lv_obj_check_type(o, &lv_arc_class) || lv_obj_check_type(o, &lv_bar_class) || lv_obj_check_type(o, &lv_slider_class);
     CHECK(!progress || o == now_ring, "%s: a progress-style widget exists", scene);
     if(o == now_ring || o == now_time) {
-        const cat_queue *q = queue_now();
-        CHECK(!shown(o) || (q && q->has_duration && q->duration_ms >= 1000), "%s: progress shown without a native duration", scene);
+        uint64_t at, length;
+        CHECK(!shown(o) || progress_numbers(&at, &length), "%s: progress shown without a native duration", scene);
     }
     if(lv_obj_check_type(o, &lv_label_class) && shown(o) && o != auth_time && o != now_time) {
         const char *t = lv_label_get_text(o);
@@ -577,11 +577,15 @@ static void liked_flows(void) {
     CHECK(!shown(previous) && shown(next), "first page: no Previous, Show more present");
     CHECK(lv_obj_get_scroll_dir(list) == LV_DIR_VER && spotify_scroller() == list, "one vertical scroller, rim scroll drives it");
     for(unsigned i = 0; i < 5; i++) CHECK(!lv_obj_has_flag(rows[i], LV_OBJ_FLAG_SCROLLABLE), "rows do not scroll (no nested scroll)");
+    /* scrolling to the end of the window asks for the next one by itself, once, fenced to that window */
+    int before = sent_count; auto_paged_generation = 0;
     lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF); lv_obj_update_layout(screen);
-    CHECK(fully_visible(next) && fully_visible(rows[4]), "scrolled to the end: last row and Show 5 more fully reachable");
+    CHECK(fully_visible(rows[4]) && sent_count == before, "scrolled to the end by code: reachable, nothing sent");
+    user_scroll = true; lv_obj_send_event(list, LV_EVENT_SCROLL_END, NULL);   /* the same end reached by a finger */
+    CHECK(sent_count == before + 1 && sent[before] == CAT_SAVED_TRACKS && sent_offset[before] == 5 && sent_generation[before] == liked.generation,
+          "the end of the window pages forward by itself with the window generation");
+    user_scroll = true; lv_obj_send_event(list, LV_EVENT_SCROLL_END, NULL); CHECK(sent_count == before + 1, "only once per window");
     scene("L3-liked-end");
-    int before = sent_count; click(next);
-    CHECK(sent_count == before + 1 && sent[before] == CAT_SAVED_TRACKS && sent_offset[before] == 5 && sent_generation[before] == liked.generation, "Show 5 more pages forward with the window generation");
     cat_state page2 = base_state(); page2.generation = liked.generation; with_tracks(&page2, 4, 5, false, NULL);
     respond(1, true, true, NULL, &page2); status(&page2);
     scene("L4-liked-page2");
@@ -736,10 +740,9 @@ static void library_flows(void) {
     scene("B1-albums");
     CHECK(shown(rows[0]) && shown(chevrons[0]) && !strncmp(text(titles[0]), "Synthetic Album 1", 17) && !strcmp(text(subtitles[0]), "Fixture Band 1")
           && !strcmp(text(head_sub), "Saved albums 1-5") && !lv_obj_has_state(rows[0], LV_STATE_DISABLED), "album root rows");
-    lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF); lv_obj_update_layout(screen);
-    CHECK(shown(next) && fully_visible(next), "Show 5 more reachable");
-    before = sent_count; click(next);
-    CHECK(sent[before] == CAT_LIBRARY_NEXT && sent_generation[before] == root.generation, "library Next with the window generation");
+    before = sent_count;
+    lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF); lv_obj_update_layout(screen); user_scroll = true; lv_obj_send_event(list, LV_EVENT_SCROLL_END, NULL);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_LIBRARY_NEXT && sent_generation[before] == root.generation, "library: the end of the window loads the next");
     cat_state more = admitted(&root); respond(1, true, true, NULL, &more);
     CHECK(!strcmp(text(state_label), "Loading more..."), "loading more");
     cat_state root2 = more; with_library(&root2, "albums", "Albums", 3, 5, false, false);
@@ -1253,6 +1256,60 @@ static void qpoll(const cat_state *s, const cat_queue *q, bool hidden_poll) {
     CHECK(cat_busy(&client) && client.command == CAT_QUEUE_STATUS, "queue_status chained after STATUS");
     fake_queue = *q; respond(1, true, false, NULL, NULL);
 }
+/* A v8 native (native/CONTRACT-v8.md): 20-row windows, position/duration in playback. */
+/* one poll on a queue-capable native: STATUS, then the chained queue read answered with "no queue" */
+static void vstatus(const cat_state *st) {
+    status(st);
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
+}
+static void v8_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); status(&idle);
+    if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
+    fake_queue_cap = true; fake_v8 = true; fake_page = 20;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "v8: re-INFO"); respond(1, true, false, NULL, NULL);
+    CHECK(client.page_size == 20 && page_rows() == 20 && client.position_capable, "v8: 20-row windows and position advertised");
+    cat_state w1 = base_state(); with_tracks(&w1, 20, 0, true, NULL);
+    respond(1, true, false, NULL, &w1); fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL);
+    int before = sent_count; click(home_liked); respond(1, true, true, NULL, &w1); vstatus(&w1);
+    CHECK(view == VIEW_LIST && sent[before] == CAT_SAVED_TRACKS && !strcmp(text(head_sub), "Songs 1-20"), "v8: Liked opens on a 20-row window");
+    unsigned shown_rows = 0; for(unsigned i = 0; i < CAT_PAGE_MAX; i++) shown_rows += shown(rows[i]);
+    CHECK(shown_rows == 20 && !strncmp(text(titles[19]), "Synthetic Track 20", 18), "v8: all 20 rows built and named (%u)", shown_rows);
+    scene("V1-liked-20");
+    lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF); lv_obj_update_layout(screen);
+    CHECK(fully_visible(rows[19]), "v8: the 20th row is reachable");
+    before = sent_count; user_scroll = true; lv_obj_send_event(list, LV_EVENT_SCROLL_END, NULL);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_SAVED_TRACKS && sent_offset[before] == 20 && sent_generation[before] == w1.generation,
+          "v8: the end of the window asks for offset 20 with its generation");
+    cat_state w2 = base_state(); w2.generation = w1.generation; with_tracks(&w2, 20, 20, true, NULL);
+    respond(1, true, true, NULL, &w2); vstatus(&w2); lv_obj_update_layout(screen);
+    lv_area_t r0, col; lv_obj_get_coords(rows[0], &r0); lv_obj_get_coords(list, &col);
+    CHECK(!strcmp(text(head_sub), "Songs 21-40") && shown(previous) && r0.y1 >= col.y1 && r0.y1 <= col.y1 + 8,
+          "v8: the next window opens on its first row (y %d, column %d), Previous above", (int)r0.y1, (int)col.y1);
+    scene("V2-liked-window-2");
+    /* Previous lands on the last row of the earlier window and never bounces forward */
+    lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF); before = sent_count; click(previous);
+    CHECK(sent[before] == CAT_SAVED_TRACKS && sent_offset[before] == 0, "v8: Previous asks for offset 0");
+    cat_state w3 = base_state(); w3.generation = w2.generation; with_tracks(&w3, 20, 0, true, NULL);
+    respond(1, true, true, NULL, &w3); vstatus(&w3); lv_obj_update_layout(screen);
+    before = sent_count; user_scroll = true; lv_obj_send_event(list, LV_EVENT_SCROLL_END, NULL);
+    CHECK(lv_obj_get_scroll_bottom(list) <= 8 && sent_count == before, "v8: back at the end of window 1, no automatic forward");
+    /* native position and duration drive the ring (no queue duration needed) */
+    cat_state play = w3; playback(&play, "playing", 41, true);
+    play.playback.has_position = true; play.playback.position_ms = 83000; play.playback.has_duration = true; play.playback.duration_ms = 225000;
+    play.playback.pcm_samples = 88200ull * 90;   /* the raw counter runs ahead; it must not be used */
+    cat_queue qp = qview("liked", 41, "Native Position", true, true, false, true);
+    forget_now(); qpoll(&play, &qp, false); view = VIEW_PLAYING; render();
+    scene("V3-native-position");
+    CHECK(shown(now_ring) && !strcmp(text(now_time), "1:23 / 3:45"), "v8: ring and time from native position (%s)", text(now_time));
+    /* back to the legacy native the next font pass starts from */
+    fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
+    if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
+    CHECK(client.page_size == 5 && !client.position_capable, "legacy native restored");
+}
 static void queue_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE;
     cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL);
@@ -1483,6 +1540,7 @@ static void pass(void) {
     art_flows();
     global_flows();
     queue_flows();
+    v8_flows();
 
     /* points for ROOT's touch automation (screen coordinates, this font size) */
     char path[64]; snprintf(path, sizeof path, "points-%d.json", font_size_setting);

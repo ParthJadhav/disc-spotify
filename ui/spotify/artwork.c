@@ -10,7 +10,7 @@
  * bindings can never return are freed at once, unbound ones go oldest first. One worker job at a time: Now Playing
  * first, then the visible rows top-down, no prefetch. A failure is remembered for its binding and never retried
  * automatically; a new page (new handles) or reopening Now Playing asks again. */
-#define ART_SLOTS 12
+#define ART_SLOTS (CAT_PAGE_MAX+4)   /* every row of a full window, the cover, and a little reuse */
 #define ART_BUDGET (512u*1024u)
 #define ART_FAILED 16
 typedef struct {
@@ -34,7 +34,7 @@ static bool art_usable(void) {
 }
 static const cat_art_ref *art_row_ref(unsigned i) {
     const cat_art *a=&client.state.art;
-    return art_usable()&&i<5&&a->row[i]&&a->rows[i].small?&a->rows[i]:NULL;
+    return art_usable()&&i<CAT_PAGE_MAX&&a->row[i]&&a->rows[i].small?&a->rows[i]:NULL;
 }
 static const cat_art_ref *art_now_ref(void) {
     const cat_art *a=&client.state.art;
@@ -61,7 +61,7 @@ static art_entry *art_find_now(void) {
 }
 static bool art_bound(const art_entry *e) {
     if(e==art_find_now()) return true;
-    for(unsigned i=0;i<5;i++) if(e==art_find_row(i)) return true;
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) if(e==art_find_row(i)) return true;
     return false;
 }
 /* show e in image (hiding the placeholder glyph), or the placeholder */
@@ -72,7 +72,7 @@ static void art_show(lv_obj_t *image,lv_obj_t *placeholder,art_entry *e) {
     hidden(image,!e);if(placeholder) hidden(placeholder,e!=NULL);
 }
 static void art_free(art_entry *e) {
-    for(unsigned i=0;i<5;i++) if(row_images[i]&&lv_image_get_src(row_images[i])==&e->dsc) art_show(row_images[i],row_glyphs[i],NULL);
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) if(row_images[i]&&lv_image_get_src(row_images[i])==&e->dsc) art_show(row_images[i],row_glyphs[i],NULL);
     if(now_image&&lv_image_get_src(now_image)==&e->dsc) art_show(now_image,now_glyph,NULL);
     if(card_image&&lv_image_get_src(card_image)==&e->dsc) art_show(card_image,card_note,NULL);
     lv_image_cache_drop(&e->dsc);
@@ -141,7 +141,7 @@ static bool art_job_bound(void) {
     if(!art_usable()||strcmp(art_job.instance,client.native_instance)||art_job.epoch!=s->art.epoch) return false;
     if(art_job.now) return art_now_ref()&&s->art.now_playback_generation==art_job.playback_generation;
     if(art_job.generation!=s->generation) return false;
-    for(unsigned i=0;i<5;i++) { const cat_art_ref *ref=art_row_ref(i); if(ref&&!strcmp(ref->image_id,art_job.image_id)) return true; }
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) { const cat_art_ref *ref=art_row_ref(i); if(ref&&!strcmp(ref->image_id,art_job.image_id)) return true; }
     return false;
 }
 /* main thread: take the worker's answer; only a still-bound success is stored */
@@ -182,7 +182,7 @@ static void art_schedule(void) {
         else if(art_in_list&&page_current()&&family_ok()) {
             unsigned count=containers()?library()->entry_count:s->count;
             lv_obj_update_layout(list);
-            for(;index<count&&index<5;index++) {
+            for(;index<count&&index<CAT_PAGE_MAX;index++) {
                 const cat_art_ref *r=art_row_ref(index);
                 if(r&&art_row_on_screen(index)&&!art_find_row(index)&&!art_failed_match(false,r)) { ref=r;break; }
             }

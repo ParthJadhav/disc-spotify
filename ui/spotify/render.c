@@ -62,7 +62,7 @@ static void render_rows(bool listing) {
     bool box=containers();
     unsigned count=listing?(box?l->entry_count:s->count):0;
     bool selectable=can_select(), switchable=can_switch();
-    for(unsigned i=0;i<5;i++) {
+    for(unsigned i=0;i<CAT_PAGE_MAX;i++) {
         bool present=i<count;
         hidden(rows[i],!present);
         art_show(row_images[i],row_glyphs[i],present?art_find_row(i):NULL);
@@ -86,11 +86,21 @@ static void render_rows(bool listing) {
         long_mode(subtitles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
     }
 }
+/* continuity across windows: forward lands on the first new row (past the header and Previous), back on the last */
+static int scroll_after_page;
+static void place_after_page(unsigned count) {
+    if(!scroll_after_page||!count) return;
+    lv_obj_update_layout(list);
+    if(scroll_after_page>0) lv_obj_scroll_to_y(list,lv_obj_get_y(rows[0])-4,LV_ANIM_OFF);
+    else { lv_obj_scroll_to_y(list,LV_COORD_MAX,LV_ANIM_OFF);auto_paged_generation=client.state.generation; }   /* arriving back at the end never bounces forward */
+    scroll_after_page=0;
+}
 static void render_list(bool in_list) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(valid&&page_visible&&(!rendered||rendered_generation!=s->generation)) {
         memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);peek=-1;
         lv_obj_scroll_to_y(list,0,LV_ANIM_OFF); rendered_generation=s->generation; rendered=true;
+        scroll_after_page=page_direction;page_direction=0;
     }
     bool search=in_list&&root_kind==ROOT_SEARCH;
     hidden(query_row,!search);enabled(query_row,can_act());
@@ -119,12 +129,13 @@ static void render_list(bool in_list) {
     hidden(retry_row,!(listing&&retained_window()&&strcmp(s->error,"library_limit")&&strcmp(s->error,"playback_failed")));
     enabled(retry_row,can_act());
     bool lib=library_root();
-    bool show_previous=lib?(in_list&&!list_loading()&&valid&&family_ok()&&l->present&&l->can_previous&&(listing||card)):(listing&&s->paging_qualified&&s->offset>=5);
+    bool show_previous=lib?(in_list&&!list_loading()&&valid&&family_ok()&&l->present&&l->can_previous&&(listing||card)):(listing&&s->paging_qualified&&s->offset>=page_rows());
     hidden(previous,!show_previous);enabled(previous,can_page(false));
     bool show_next=listing&&count&&(lib?s->has_more:(s->paging_qualified&&s->has_more));
     hidden(next,!show_next);enabled(next,can_page(true));
+    if(listing) place_after_page(count);
     hidden(footer_label,!(listing&&count&&!s->has_more));
-    if(listing&&count) label_text(footer_label,lib||s->paging_qualified?"End of list":"Showing the first 5");
+    if(listing&&count) { char first[32];snprintf(first,sizeof first,"Showing the first %u",page_rows());label_text(footer_label,lib||s->paging_qualified?"End of list":first); }
     char range[64]="";
     if(search) { set_range(range,sizeof range,"",listing?count:0);label_text(range_label,range); }
     else if(in_list) {
@@ -166,21 +177,31 @@ static void render_home(bool home_view,bool showable) {
     else if(catalog_request()||s->busy) note="Please wait";
     label_text(idle_note,note);
 }
-/* Progress from native's own counters: the queue view's duration for this playback generation and the PCM samples
- * native has handed to the sink for it (44.1 kHz stereo, interleaved). The sink runs slightly ahead of the ear, so this
- * is a display estimate, never a seek position. Hidden whenever either side is unknown. */
+/* Progress from native's own numbers. A v8 native (capabilities.position) reports the audible position and the track
+ * length for the current playback generation; an older one only counts the PCM handed to the sink (44.1 kHz stereo,
+ * interleaved), which runs ahead of the ear, and names the length in its queue view. Hidden whenever either is unknown. */
 #define SP_PCM_RATE 88200u
 static void clock_text(char *out,size_t size,uint64_t ms) {
     unsigned s=(unsigned)(ms/1000);snprintf(out,size,"%u:%02u",s/60,s%60);
 }
-static void render_progress(bool failed) {
+static bool progress_numbers(uint64_t *at,uint64_t *length) {
     const cat_playback *p=&client.state.playback;const cat_queue *q=queue_now();
-    bool known=!failed&&q&&q->has_duration&&q->duration_ms>=1000&&(playback_active(p)||!strcmp(p->phase,"paused"));
+    bool v8=client.position_capable&&p->has_position;
+    if(client.position_capable&&p->has_duration) *length=p->duration_ms;
+    else if(q&&q->has_duration) *length=q->duration_ms;
+    else return false;
+    if(*length<1000) return false;
+    *at=v8?p->position_ms:p->pcm_samples*1000u/SP_PCM_RATE;
+    if(*at>*length) *at=*length;
+    return true;
+}
+static void render_progress(bool failed) {
+    const cat_playback *p=&client.state.playback;uint64_t at=0,length=0;
+    bool known=!failed&&(playback_active(p)||!strcmp(p->phase,"paused"))&&progress_numbers(&at,&length);
     hidden(now_ring,!known);hidden(now_time,!known);
     if(!known) return;
-    uint64_t at=p->pcm_samples*1000u/SP_PCM_RATE;if(at>q->duration_ms) at=q->duration_ms;
-    lv_arc_set_value(now_ring,(int32_t)(at*1000u/q->duration_ms));
-    char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,q->duration_ms);
+    lv_arc_set_value(now_ring,(int32_t)(at*1000u/length));
+    char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,length);
     snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
 }
 static void render_playing(bool np) {
