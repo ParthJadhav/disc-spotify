@@ -531,6 +531,36 @@ static void v82_cases(void) {
     close(listener);unlink(path);rmdir(dir);listener=-1;
 }
 
+
+#define LYREPLY(state,sync,total,lines,provider,colors,rtl) "{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"lyrics\":{\"instance_id\":\"" INST "\",\"generation\":7,\"state\":\"" state "\",\"sync\":\"" sync "\",\"offset\":0,\"total\":" total ",\"has_more\":false,\"lines\":" lines ",\"provider\":" provider ",\"colors\":" colors ",\"rtl\":" rtl "}}"
+static void v83_cases(void) {
+    const char *info=INFO_CAP("{\"page\":20,\"position\":1,\"lyrics\":1,\"seek\":1}");
+    cat_client c;cat_init(&c);CHECK(parse_raw(&c,CAT_INFO,info)==0&&c.lyrics_capable&&c.seek_capable,"v83 capabilities");
+    c.lyrics_generation=7;c.lyrics_offset=0;
+    const char *available=LYREPLY("available","line","2","[{\"start_ms\":0,\"text\":\"مرحبا\"},{\"start_ms\":1000,\"text\":\"\"}]","\"Musixmatch\"","{\"background\":16777215,\"text\":0,\"highlight\":16711680}","true");
+    CHECK(parse_raw(&c,CAT_LYRICS,available)==0&&c.lyrics.present&&c.lyrics.synced&&c.lyrics.rtl&&c.lyrics.has_colors&&c.lyrics.count==2&&!strcmp(c.lyrics.provider,"Musixmatch"),"synced RTL attribution and RGB");
+    CHECK(!strcmp(c.lyrics.lines[0].text,"مرحبا")&&c.lyrics.lines[1].has_start&&c.lyrics.lines[1].start_ms==1000,"timed lines preserve empty separators");
+    CHECK(parse_raw(&c,CAT_LYRICS,LYREPLY("available","none","1","[{\"start_ms\":null,\"text\":\"plain\"}]","\"\"","null","false"))==0&&!c.lyrics.synced&&!c.lyrics.lines[0].has_start,"unsynced has no fabricated time");
+    const char *states[]={"loading","unavailable","forbidden","error"};
+    for(unsigned i=0;i<4;i++) {
+        char reply[700];snprintf(reply,sizeof reply,"{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"lyrics\":{\"instance_id\":\"" INST "\",\"generation\":7,\"state\":\"%s\",\"sync\":\"none\",\"offset\":0,\"total\":0,\"has_more\":false,\"lines\":[],\"provider\":\"\",\"colors\":null,\"rtl\":false}}",states[i]);
+        CHECK(parse_raw(&c,CAT_LYRICS,reply)==0&&c.lyrics.present&&!c.lyrics.count,"explicit lyrics state %s",states[i]);
+    }
+    c.lyrics_generation=8;CHECK(parse_raw(&c,CAT_LYRICS,available)<0,"stale lyrics generation rejected");c.lyrics_generation=7;
+    c.lyrics_offset=40;CHECK(parse_raw(&c,CAT_LYRICS,available)<0,"wrong lyrics window rejected");c.lyrics_offset=0;
+    CHECK(parse_raw(&c,CAT_LYRICS,LYREPLY("available","line","1","[{\"start_ms\":null,\"text\":\"bad\"}]","\"x\"","null","false"))<0,"malformed synced timestamp refused");
+    CHECK(parse_raw(&c,CAT_LYRICS,LYREPLY("available","none","513","[]","\"x\"","null","false"))<0,"huge lyric count refused");
+    CHECK(parse_raw(&c,CAT_LYRICS,LYREPLY("forbidden","none","1","[{\"start_ms\":null,\"text\":\"bad\"}]","\"x\"","null","false"))<0,"forbidden cannot carry fabricated lines");
+    CHECK(parse_raw(&c,CAT_LYRICS,"{\"v\":8,\"ok\":false,\"accepted\":false,\"error\":\"stale_playback\",\"lyrics\":null}")==0&&!c.ok&&!c.lyrics.present,"refusal clears stale lyrics");
+    serve();struct stat st;stat(path,&st);cat_init(&c);parse_raw(&c,CAT_INFO,info);c.native_inode=st.st_ino;c.native_device=st.st_dev;
+    CHECK(cat_begin_lyrics(&c,path,INST,7,40,1000)==0&&strstr(c.request,"\"command\":\"lyrics\"")&&strstr(c.request,"\"offset\":40"),"lyrics request playback binding");cat_cancel(&c);
+    CHECK(cat_begin_seek(&c,path,INST,7,12345,1000)==0&&strstr(c.request,"\"position_ms\":12345"),"seek request playback binding");cat_cancel(&c);
+    CHECK(cat_begin_seek(&c,path,INST,7,UINT64_MAX,1000)<0,"seek overflow refused");
+    parse_raw(&c,CAT_INFO,INFO_LEGACY);c.native_inode=st.st_ino;c.native_device=st.st_dev;
+    CHECK(!c.lyrics_capable&&!c.seek_capable&&cat_begin_lyrics(&c,path,INST,7,0,1000)<0,"legacy does not request lyrics");
+    close(listener);unlink(path);rmdir(dir);listener=-1;
+}
+
 int main(void) {
     parser_cases();
     request_cases();
@@ -541,6 +571,7 @@ int main(void) {
     queue_cases();
     v8_cases();
     v82_cases();
+    v83_cases();
     printf("catalog library+art+queue checks %d, failures %d. %s\n", checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

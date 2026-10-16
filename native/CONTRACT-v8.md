@@ -34,8 +34,7 @@ and `capabilities`. Values are integer feature versions, never booleans:
   result has withdrawn it for this authenticated session (v8.2). Transient
   `save_unavailable` / `save_unconfirmed` failures leave it advertised.
 - `search_categories:1`, `recent:1`: v8.2 discovery roots described below.
-- `seek` is absent: the Player has a seek operation, but this adapter has no
-  qualified controller/flush/rebase transaction. `seek` requests are refused.
+- `lyrics:1`, `seek:1`: v8.3 current-playback operations described below.
 
 Twenty rows amortize the IPC/UI paging overhead while keeping allocations
 bounded. Names are UTF-8 truncated at code-point boundaries: title 128 bytes,
@@ -525,3 +524,145 @@ accessed by this implementation.
 **11,946,976 bytes**, SHA-256
 `4d1694c94c7f15364db156d9419c3c4779b8757ec73facec98cbd57234c7aa05`.
 These are fixture/build results only; new Spotify routes are not live-qualified.
+
+
+## v8.3: current lyrics and in-stream seek
+
+INFO adds integer `lyrics:1` and `seek:1`. Both requests require `v:8`, the
+pinned instance and a nonzero **playback** generation. Catalog navigation never
+changes this binding. No URI, browser index, URL or account field is accepted.
+These are implemented protocol capabilities; fixture qualification is not a
+live-account availability or stock receiver/acoustic qualification.
+
+### Lyrics (N-5)
+
+Exact request (repeat it to poll loading; offsets are line indexes, 0..512):
+
+```json
+{"v":8,"command":"lyrics","instance_id":"0123456789abcdef0123456789abcdef","generation":7,"offset":0}
+```
+
+Exact available reply, with a synthetic lyric line:
+
+```json
+{"v":8,"ok":true,"accepted":false,"error":null,"lyrics":{"instance_id":"0123456789abcdef0123456789abcdef","generation":7,"state":"available","sync":"line","offset":0,"total":1,"has_more":false,"lines":[{"start_ms":1000,"text":"Synthetic fixture line"}],"provider":"Musixmatch","colors":{"background":1122867,"text":16777215,"highlight":16776960},"rtl":false}}
+```
+
+Exact loading reply:
+
+```json
+{"v":8,"ok":true,"accepted":false,"error":null,"lyrics":{"instance_id":"0123456789abcdef0123456789abcdef","generation":7,"state":"loading","sync":"none","offset":0,"total":0,"has_more":false,"lines":[],"provider":"","colors":null,"rtl":false}}
+```
+
+`unavailable`, `forbidden`, and `error` have the identical empty shape with that
+`state` string. A stale/refused request instead returns, for example:
+
+```json
+{"v":8,"ok":false,"accepted":false,"error":"stale_playback","lyrics":null}
+```
+
+`sync:"none"` available lyrics use `start_ms:null` on every line. Preserve empty
+separators. `rtl` reflects Spotify's flag; the UI must provide appropriate text
+layout/fonts. Highlight line groups against STATUS's playback position, never
+a fetch-completion timer. **Display `provider` alongside the lyrics whenever
+nonempty**: `providerDisplayName` is preferred, otherwise `provider` is used.
+Attribution is retained in full (over 200 UTF-8 bytes is an error). Colors are
+optional 24-bit RGB integers, converted from Spotify's signed ARGB fields.
+
+One explicit fetch per retained current track uses native Login5 + client-token,
+validated Spotify HTTPS spclient base and `/color-lyrics/v2/track/{base62}`.
+There is no separate login, cookie, scraping/fallback service, retry, or disk
+cache. Resolver, token acquisition, request and bounded body collection share
+one 10-second deadline. HTTP 204/404 or valid empty text => `unavailable`;
+401/403 => `forbidden`; timeout, 429, other statuses, malformed schema, invalid
+line timings or exceeded limits => `error`. Terminal results are cached, so
+polling or changing offsets never retries. Only the current track is cached;
+changing tracks/session aborts the one outstanding task and drops its data.
+The next-track cache/prefetch is intentionally omitted. Read admission requires
+healthy playing/paused playback and refuses load/queued-control pending states.
+
+Bounds: HTTP body <=65,536 bytes, <=512 lines in RAM, <=40 lines per reply,
+each line <=200 UTF-8 bytes after control characters are normalized to spaces
+and truncation at a code-point boundary. NUL is refused. Provider controls are
+refused. Unsynced timing is never invented; line-synced starts must be decimal,
+nondecreasing, and <=86,400,000ms. Quotes/backslashes expand at most 2x in JSON;
+`40*(400+64)+400+1024 = 19,984` bytes is a conservative reply ceiling, below
+32,767. Worst-escaping and multibyte fixtures verify the bound. A window beyond
+`total` is empty with `has_more:false`. A 513-line or >64KiB response is `error`,
+never silently reported as unavailable.
+
+C additions: `CAT_LYRICS`, `CAT_SEEK`, `client.lyrics_capable`, and
+`client.lyrics` (`cat_lyrics`, `CAT_LYRICS_LINES=40`, `CAT_LYRICS_TEXT=200`).
+`cat_lyrics` contains phase, generation/instance, offset/total/count/has_more,
+synced/rtl, provider, optional RGB colors and lines with `has_start/start_ms/text`.
+Use `cat_begin_lyrics(client,path,instance,playback_generation,offset,now)`;
+advance by the returned count while `has_more`. `cat_step` uses the existing
+nonblocking transport. Each reply is checked against the requested generation,
+instance and offset. Accepted STATUS clears cached C lyrics on sign-out or a
+new playback generation. The UI must also discard a displayed view when its
+playback generation changes.
+
+### Seek and scrubbing
+
+Exact request:
+
+```json
+{"v":8,"command":"seek","instance_id":"0123456789abcdef0123456789abcdef","generation":7,"position_ms":45000}
+```
+
+It uses the existing `{v:8,ok,accepted,error,state}` mutation reply. `ok:true,
+accepted:true` means admitted; poll STATUS for completion. `state.busy` stays
+true during scrubbing; playback `control_pending` is true while waiting for the
+native Seeked acknowledgement. Stale identity, idle/stopped/ended/failed,
+unknown duration, load pending, queue transition or other actor work is refused.
+`position_ms` is u32 and clamped to `[0,duration_ms-1]`; negative/null/overflow
+values are refused. `cat_begin_seek(client,path,instance,playback_generation,
+position_ms,now)` builds the request and requires advertised `seek:1`.
+
+Mechanism: **in-stream decoder seek**, retaining playback generation, queue
+occurrence, saved/shuffle/repeat state and lyrics binding. Reload was rejected
+because it would unnecessarily replace all those identities and introduce a
+paused-load transition. Native PCM admission is interrupted before enqueuing
+seek. The decoder serializes seek after any in-flight PCM exchange; HelperSink
+sends DSCP FLUSH, helper drops packetizer carry, sends RTSP FLUSH with next
+sequence/timestamp RTP-Info and awaits its exact ACK before new PCM. Only then
+does the sink restart its pacer. The decoder emits the same-request Seeked
+callback with its actual packet-aligned position. While paused, Pause already
+closed/acknowledged the helper stream; seeking stays paused and emits no PCM.
+Resume starts a fresh stream at the new decoder position.
+
+A single 30ms-debounced pending slot coalesces bursts; the latest target wins.
+Requests arriving during the current seek replace that slot rather than
+creating additional workers or an unbounded command queue. Other load/control
+pending requests remain refused. A seek failure or 10-second acknowledgement
+timeout latches playback failure; it does not invent a successful rebase.
+The helper's old 16-FLUSH qualification cap is replaced by checked u64 counters.
+No DACP paths change. The stock receiver source research supports the FLUSH
+control path but does not establish audible buffer clearing on hardware;
+coordinator hardware testing remains required.
+
+Position accounting retains cumulative PCM/completion counters. After FLUSH,
+record the admitted-sample baseline before new PCM; on the fenced Seeked
+callback set the base to the actual decoder position. STATUS reports:
+`base_ms + max(0,(samples-baseline)/2 - (352+7056*2))*1000/44100`, clamped to
+duration. This retains v8's nominal downstream compensation. Paused position
+freezes. It is not a measured DAC clock. Acknowledged seeks invalidate old
+completion/structural snapshots. No seek is represented as a new track load.
+
+Natural completion after an explicit acknowledged seek still requires genuine
+decoder exhaustion, the current request/proof epoch, positive admitted PCM,
+legal EOS, drained actual decoder packet queue, full declared-source span and
+EOF proof, plus matching sink/helper STOP ACKs. The strict reader replays and
+validates pages from BOS during seek but does not decode the skipped prefix.
+Its `prefix_verified:false` / `complete_for():false` negative evidence remains
+intact: the suffix-exhaustion predicate is separate, gated by the real Seeked
+acknowledgement. It never claims continuous-prefix decoding or codec integrity.
+Initial nonzero loads and failed/unacknowledged seeks do not gain this predicate.
+Queue completion is still consumed once per playback generation.
+
+Validation is synthetic/host-only: JSON fixtures (synced, unsynced, RTL,
+malformed, limits and HTTP status classification), C request/parser fixtures,
+real strict encoded Ogg decoding through a synthetic DSCP peer, forward/backward
+seek, paused seek/resume, near-end natural exhaustion, pending/stale admission,
+coalescing and rebase arithmetic. Live lyrics rights/availability and audible
+stock receiver FLUSH behavior have not been tested here. No device was touched.

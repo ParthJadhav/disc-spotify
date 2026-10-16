@@ -61,7 +61,7 @@ fn v8_capabilities_reflect_runtime_qualification_and_queue_controls() {
     let shared=state();let(tx,_)=mpsc::channel(1);
     let info=||send(json!({"v":8,"command":"info"}),&shared,&tx)["info"]["capabilities"].clone();
     let caps=info();assert_eq!(caps["page"],20);assert_eq!(caps["position"],1);assert_eq!(caps["shuffle"],1);assert_eq!(caps["repeat"],1);
-    assert_eq!(caps["save"],1);assert!(caps.get("seek").is_none());
+    assert_eq!(caps["save"],1);assert_eq!(caps["seek"],1);assert_eq!(caps["lyrics"],1);
     shared.lock().unwrap().queue.save_forbidden=true;assert!(info().get("save").is_none());
     shared.lock().unwrap().queue.reset();assert!(info().get("save").is_none());
     shared.lock().unwrap().queue.session_reset();assert_eq!(info()["save"],1);

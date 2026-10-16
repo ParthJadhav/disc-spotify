@@ -1093,3 +1093,6 @@ mod duration_tests {
         }
     }
 }
+
+#[path="lyrics.rs"]
+pub mod lyrics;

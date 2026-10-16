@@ -37,6 +37,8 @@ mod paging_fixtures;
 
 #[path="queue_actor.rs"]
 mod queue_actor;
+#[path="lyrics_seek.rs"]
+mod lyrics_seek;
 
 const CLIENT: &str = "65b708073fc0480ea92a077233ca87bd";
 const MAX_JOBS: u32 = 1000;
@@ -80,6 +82,10 @@ struct Authorization {
 }
 #[derive(Serialize)]
 struct State {
+    #[serde(skip)]
+    lyrics: catalog::lyrics::Engine,
+    #[serde(skip)]
+    seek_target: Option<(u64,u32)>,
     #[serde(skip)]
     queue:queue_actor::QueueState,
     #[serde(skip)]
@@ -142,6 +148,7 @@ struct State {
 impl State {
     fn new(instance: String, generation: u64) -> Self {
         Self {
+            lyrics:Default::default(),seek_target:None,
             queue:queue_actor::QueueState::new(),
             recent: Vec::new(),
             artwork: catalog::artwork::Engine::new(std::env::var("DISC_SPOTIFY_ART").as_deref()==Ok("1")),
@@ -206,6 +213,7 @@ impl State {
         }
     }
     fn fence_shutdown(&mut self) {
+        self.lyrics.reset();self.seek_target=None;
         self.queue.session_reset();
         self.recent.clear();
         // Dispatch holds this same mutex until both queue admission and Logout
@@ -253,6 +261,9 @@ impl State {
         // observed (or last known) ownership flags and any queued Control.
     }
     fn refresh(&mut self) {
+        let uri=self.playback_handle.as_ref().and_then(|h|h.current_track().ok());
+        if self.active_session.as_ref().is_none_or(|s|s.is_invalid()) || self.mutations_closed {self.lyrics.reset();}
+        else {self.lyrics.retain(uri.as_deref());}
         if self.generation_exhausted {
             self.native_next_link_body_validated = false;
             self.catalog_geometry = None;
@@ -301,6 +312,8 @@ enum Command {
     QueueStatus,
     Save,
     Shuffle,
+    Seek,
+    Lyrics,
     Repeat,
     Next,
     Previous,
@@ -354,12 +367,15 @@ struct Request {
     on: Option<bool>,
     #[serde(default, deserialize_with = "non_null")]
     mode: Option<queue_actor::model::Repeat>,
+    #[serde(default, deserialize_with = "non_null")]
+    position_ms: Option<u32>,
 }
 impl Request {
     fn validate(&self) -> std::result::Result<(), &'static str> {
         if !matches!(self.v,7|8) {
             return Err("unsupported_version");
         }
+        if self.command!=Command::Seek && self.position_ms.is_some(){return Err("invalid_parameters");}
         let setting = matches!(self.command, Command::Save|Command::Shuffle|Command::Repeat);
         if !setting && (self.saved.is_some() || self.on.is_some() || self.mode.is_some()) {
             return Err("invalid_parameters");
@@ -376,6 +392,11 @@ impl Request {
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         });
         match self.command {
+            Command::Lyrics | Command::Seek
+                if self.v==8 && instance && self.authorization_id.is_none() && self.query.is_none()
+                    && self.index.is_none() && self.generation.is_some_and(|g|g>0)
+                    && if self.command==Command::Lyrics {self.offset.is_some_and(|o|o<=512)}
+                       else {self.offset.is_none() && self.position_ms.is_some()} => Ok(()),
             Command::Save | Command::Shuffle | Command::Repeat
                 if instance && self.authorization_id.is_none() && self.query.is_none()
                     && self.offset.is_none() && self.index.is_none() && self.generation.is_some_and(|g|g>0)
@@ -464,6 +485,7 @@ impl Request {
 }
 #[derive(Clone, Copy, PartialEq)]
 enum WorkKind {
+    Seek,
     None,
     Restore,
     Recovery,
@@ -491,6 +513,7 @@ enum Operation<T> {
     Logout,
 }
 enum Job {
+    Seek,
     Authorize(u64),
     Search(String),
     Collection,
@@ -691,6 +714,7 @@ fn dispatch(
             counts.checks.saturating_add(1).min(MAX_JOBS)
         };
     }
+    if request.command==Command::Lyrics {return lyrics_seek::lyrics_reply(&request,&mut state);}
     if request.command==Command::QueueStatus {return queue_actor::reply(&request,&state);}
     if request.command == Command::CatalogGeometry {
         return catalog_geometry_reply(&request, &state);
@@ -712,7 +736,7 @@ fn dispatch(
     if request.command == Command::Info {
         let info=if valid.is_ok() {
             let mut info=json!({"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair","backend":"native","instance_id":state.instance});
-            info["capabilities"]=json!({"page":catalog::ROWS,"position":1});
+            info["capabilities"]=json!({"page":catalog::ROWS,"position":1,"lyrics":1,"seek":1});
             info["capabilities"]["search_categories"]=1.into();
             info["capabilities"]["recent"]=1.into();
             if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
@@ -799,6 +823,7 @@ fn dispatch(
         {
             return Err("operation_limit");
         }
+        if request.command==Command::Seek {return lyrics_seek::admit_seek(&request,&mut state,jobs);}
         if matches!(request.command,Command::Save|Command::Shuffle|Command::Repeat) {
             return queue_actor::setting(&request,&mut state,jobs);
         }
@@ -1848,7 +1873,7 @@ async fn worker_cycle(
             if context.as_ref().is_some_and(|c|c.logout() || *c.global_stop.borrow()) {return Ok(());}
             let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
             if owner.is_some() {
-                status.artwork.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
+                status.artwork.reset();status.lyrics.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
                 status.grant_present = true;
                 status.auth_phase("complete", false);
                 status.phase = "signed_in";
@@ -2002,7 +2027,7 @@ async fn worker_cycle(
                         {
                             owner = Some(Owner { auth, vault });
                             let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
-                            status.artwork.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
+                            status.artwork.reset();status.lyrics.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
                             status.queue.session_reset();status.recent.clear();
                             status.grant_present = true;
                             status.auth_phase("complete", false);
@@ -2048,6 +2073,20 @@ async fn worker_cycle(
         let mut pending_library = None;
         if matches!(job,Job::Search(_) | Job::Collection | Job::Page(_)) {drop(library_browser.take());}
         let operation: Result<Operation<Option<Vec<Row>>>> = match &job {
+            Job::Seek => {
+                let result=during(lyrics_seek::run_seek(player.as_ref(),&state,&mut cancel),true,player.as_ref(),
+                    &state,&counts,&mut playback_controls,&stopping,&control,budget).await;
+                match result {
+                    Ok(Operation::Logout)=>Ok(Operation::Logout),
+                    Ok(Operation::Complete(()))=>continue,
+                    other=>{
+                        let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+                        status.seek_target=None;status.busy=false;status.work=WorkKind::None;
+                        if let Err(error)=other {playback_failure_diagnostic(&error);status.playback_failed();}
+                        continue;
+                    }
+                }
+            },
             Job::Save { generation,uri,saved } => {
                 let result=if let Some(Owner {auth:Authenticated {session:Some(session),..},..})=&owner {
                     during(catalog::collection::save(&session.0,uri,*saved,&mut cancel),false,player.as_ref(),
@@ -2266,7 +2305,7 @@ async fn worker_cycle(
                 drop(library_browser.take());
                 async {
                 {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-                    status.active_session=None;status.artwork.reset();status.queue.session_reset();status.recent.clear();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
+                    status.active_session=None;status.lyrics.reset();status.artwork.reset();status.queue.session_reset();status.recent.clear();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
                 artwork_join(&state).await;
                 if let Some(retained) = player.as_mut() {
                     retained.close().await?;
@@ -2357,7 +2396,7 @@ async fn worker_cycle(
                 }
             }
             Err(error) => {
-                if matches!(job,Job::Select(_,_) | Job::Pause | Job::Resume | Job::Stop) {
+                if matches!(job,Job::Seek | Job::Select(_,_) | Job::Pause | Job::Resume | Job::Stop) {
                     playback_failure_diagnostic(&error);status.playback_failed();
                     counts.lock().unwrap_or_else(|e|e.into_inner()).failed=true;
                     continue;
@@ -2387,7 +2426,7 @@ async fn worker_cycle(
     }.await;
     if let Some(context)=&context { context.observe_invalid(&state); }
     {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-        status.active_session=None;status.artwork.reset();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
+        status.active_session=None;status.lyrics.reset();status.artwork.reset();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
                 artwork_join(&state).await;
     if let Some(context)=&context {context.fixture_shutdown_hold().await;}
     let invalidated=context.as_ref().is_some_and(|c|c.invalidating());

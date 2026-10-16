@@ -37,7 +37,7 @@ bool cat_library_is_container(const cat_library *l) {
 }
 bool cat_busy(const cat_client *c) { return c->fd>=0; }
 static int fail(cat_client *c,const char *error) {
-    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=false;c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
     snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
 }
 static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
@@ -211,13 +211,62 @@ static int queue_reply(cat_client *c,const char *js,size_t length) {
     if(!strcmp(q.kind,"none")&&(q.skipped||q.epoch||q.generation||q.pending||q.auto_enabled||q.can_next||q.can_previous||q.has_current||q.has_saved||q.shuffle||q.repeat!=CAT_REPEAT_OFF)) return -1;
     q.present=true;c->queue=q;c->ok=true;c->accepted=false;c->error[0]=0;return 0;
 }
+static int lyrics_reply(cat_client *c,const char *js,size_t length) {
+    static const char *const roots[]={"v","ok","accepted","error","lyrics"};
+    static const char *const names[]={"instance_id","generation","state","sync","offset","total","has_more","lines","provider","colors","rtl"};
+    static const char *const phases[]={"loading","available","unavailable","forbidden","error"};
+    static const char *const line_fields[]={"start_ms","text"};
+    static const char *const colors[]={"background","text","highlight"};
+    jsmn_parser parser; jsmntok_t tk[400]; int root[5],f[11],k[3]; uint32_t version; bool ok,accepted; char error[48],phase[16],sync[8];
+    cat_lyrics q={0};
+    if(!length||length>=sizeof c->response) return -1;
+    jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,400);
+    if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)
+       ||number(js,&tk[root[0]],&version)||version!=8||boolean(js,&tk[root[1]],&ok)||boolean(js,&tk[root[2]],&accepted)||accepted
+       ||optional_error(js,&tk[root[3]],error,sizeof error)||ok!=(error[0]==0)) return -1;
+    if(!ok) {
+        if(tk[root[4]].type!=JSMN_PRIMITIVE||!equal(js,&tk[root[4]],"null")) return -1;
+        memset(&c->lyrics,0,sizeof c->lyrics);c->ok=c->accepted=false;snprintf(c->error,sizeof c->error,"%s",error);return 0;
+    }
+    if(!c->lyrics_capable||!c->native_pinned||fields(js,tk,nt,root[4],names,11,f)
+       ||text(js,&tk[f[0]],q.instance,sizeof q.instance)||strcmp(q.instance,c->native_instance)
+       ||number64(js,&tk[f[1]],&q.generation)||!q.generation||q.generation!=c->lyrics_generation
+       ||text(js,&tk[f[2]],phase,sizeof phase)||!member(phase,phases,5)
+       ||text(js,&tk[f[3]],sync,sizeof sync)||(strcmp(sync,"line")&&strcmp(sync,"none"))
+       ||number(js,&tk[f[4]],&q.offset)||q.offset!=c->lyrics_offset||q.offset>512
+       ||number(js,&tk[f[5]],&q.total)||q.total>512||boolean(js,&tk[f[6]],&q.has_more)
+       ||text(js,&tk[f[8]],q.provider,sizeof q.provider)||boolean(js,&tk[f[10]],&q.rtl)) return -1;
+    for(int i=0;i<5;i++) if(!strcmp(phase,phases[i])) q.phase=(cat_lyrics_phase)i;
+    q.synced=!strcmp(sync,"line");
+    int array=f[7];if(tk[array].type!=JSMN_ARRAY||tk[array].size>CAT_LYRICS_LINES) return -1;
+    int at=array+1;uint64_t previous=0;
+    q.count=(uint32_t)tk[array].size;
+    for(unsigned i=0;i<q.count;i++) {
+        if(fields(js,tk,nt,at,line_fields,2,k)||text(js,&tk[k[1]],q.lines[i].text,sizeof q.lines[i].text)) return -1;
+        if(q.synced) {if(number64(js,&tk[k[0]],&q.lines[i].start_ms)||q.lines[i].start_ms>86400000||(i&&q.lines[i].start_ms<previous)) return -1;
+            q.lines[i].has_start=true;previous=q.lines[i].start_ms;
+        } else if(tk[k[0]].type!=JSMN_PRIMITIVE||!equal(js,&tk[k[0]],"null")) return -1;
+        int end=tk[at].end;at++;while(at<nt&&tk[at].start<end) at++;
+    }
+    if(tk[f[9]].type==JSMN_PRIMITIVE&&equal(js,&tk[f[9]],"null")) q.has_colors=false;
+    else {
+        if(fields(js,tk,nt,f[9],colors,3,k)||number(js,&tk[k[0]],&q.background)||q.background>0xffffff
+           ||number(js,&tk[k[1]],&q.text)||q.text>0xffffff||number(js,&tk[k[2]],&q.highlight)||q.highlight>0xffffff) return -1;
+        q.has_colors=true;
+    }
+    uint32_t remaining=q.offset<q.total?q.total-q.offset:0,expected=remaining<CAT_LYRICS_LINES?remaining:CAT_LYRICS_LINES;
+    if(q.count!=expected||q.has_more!=(q.offset+q.count<q.total)) return -1;
+    if(q.phase!=CAT_LYRICS_AVAILABLE&&(q.total||q.count||q.synced||q.provider[0]||q.has_colors||q.rtl)) return -1;
+    if(q.phase==CAT_LYRICS_AVAILABLE&&!q.total) return -1;
+    q.present=true;c->lyrics=q;c->ok=true;c->accepted=false;c->error[0]=0;return 0;
+}
 int cat_parse(cat_client *c,const char *js,size_t length) {
     if(c->command==CAT_INFO) {
         static const char *const roots[]={"v","ok","accepted","error","info"};
         /* legacy native: exactly four fields; a capable native adds "capabilities" with "art":1 and/or "queue":1 */
         static const char *const names[]={"client_id","pairing_url","backend","instance_id","capabilities"};
-        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent"};
-        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[10]; uint32_t levels[10]={0};
+        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent","lyrics"};
+        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[11]; uint32_t levels[11]={0};
         if(!length||length>=sizeof c->response) return -1;
         jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,64);
         if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
@@ -225,8 +274,8 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         if(fields(js,tk,nt,root[4],names,info_fields,values)) return -1;
         if(info_fields==5) {
             int object=values[4],count=object<nt&&tk[object].type==JSMN_OBJECT?tk[object].size:0;
-            const char *wanted[10];int which[10],n=0;
-            for(int i=0;i<10;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
+            const char *wanted[11];int which[11],n=0;
+            for(int i=0;i<11;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
             if(count<1||count!=n||fields(js,tk,nt,object,wanted,n,cap)) return -1;
             for(int i=0;i<n;i++) {
                 uint32_t level;
@@ -246,7 +295,7 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         c->native_inode=c->observed_inode;c->native_device=c->observed_device;
         c->native_pinned=true;c->art_capable=levels[0];c->queue_capable=levels[1];
         c->page_size=levels[2]?levels[2]:CAT_LEGACY_PAGE;c->position_capable=levels[3];
-        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];memset(&c->queue,0,sizeof c->queue);
+        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];c->lyrics_capable=levels[10];memset(&c->lyrics,0,sizeof c->lyrics);memset(&c->queue,0,sizeof c->queue);
         c->ok=true;c->accepted=false;c->error[0]=0;return 0;
     }
     if(c->command==CAT_PAIRING) {
@@ -274,6 +323,7 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     if(c->command==CAT_SERVICE_STATUS||c->command==CAT_SERVICE_LOGOUT) return -1;
     if(c->command==CAT_ART_GET||c->command==CAT_ART_CANCEL) return art_reply(c,js,length);
     if(c->command==CAT_QUEUE_STATUS) return queue_reply(c,js,length);
+    if(c->command==CAT_LYRICS) return lyrics_reply(c,js,length);
     static const char *const roots[]={"v","ok","accepted","error","state"};
     /* "library" is optional (native serializes it only while the library browser holds a view); "art" is
      * optional and only from a native that advertised it (enrollment.rs reply(): grant and session only) */
@@ -407,6 +457,7 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     if(!strcmp(s.phase,"recovering")&&(s.grant_present||s.error[0]||s.count||s.has_more||s.load_queued||lib->present||strcmp(s.authorization.phase,"idle"))) return -1;
     if(art_at>=0&&(!c->art_capable||art_manifest(js,tk,nt,v[art_at],&s))) return -1;
     if(!awaiting) cat_clear_pairing(c);
+    if(c->lyrics.present&&(!s.grant_present||s.playback.generation!=c->lyrics.generation)) memset(&c->lyrics,0,sizeof c->lyrics);
     c->state=s; c->ok=ok; c->accepted=accepted; snprintf(c->error,sizeof c->error,"%s",error); return 0;
 }
 static int peer(int fd) {
@@ -558,6 +609,19 @@ int cat_begin_queue(cat_client *c,const char *path,cat_command command,const cha
     } else return fail(c,"invalid_command");
     if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
     return connect_request(c,path,command,n,now);
+}
+int cat_begin_lyrics(cat_client *c,const char *path,const char *instance,uint64_t generation,uint32_t offset,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(!c->native_pinned||!c->lyrics_capable||!instance||strcmp(instance,c->native_instance)||!generation||offset>512) return fail(c,"playback_identity_required");
+    memset(&c->lyrics,0,sizeof c->lyrics);c->lyrics_generation=generation;c->lyrics_offset=offset;
+    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"lyrics\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"offset\":%" PRIu32 "}\n",instance,generation,offset);
+    return connect_request(c,path,CAT_LYRICS,n,now);
+}
+int cat_begin_seek(cat_client *c,const char *path,const char *instance,uint64_t generation,uint64_t position_ms,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(!c->native_pinned||!c->seek_capable||!instance||strcmp(instance,c->native_instance)||!generation||position_ms>UINT32_MAX) return fail(c,"playback_identity_required");
+    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"seek\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"position_ms\":%" PRIu64 "}\n",instance,generation,position_ms);
+    return connect_request(c,path,CAT_SEEK,n,now);
 }
 static int begin_setting(cat_client *c,const char *path,const char *instance,uint64_t generation,
                          cat_command command,const char *field,const char *value,bool capable,uint64_t now) {
