@@ -137,6 +137,13 @@ int cat_begin_library(cat_client *c, const char *path, cat_command command, cons
 int cat_begin_queue(cat_client *c, const char *path, cat_command command, const char *instance, uint64_t generation, uint64_t now) {
     (void)path; (void)instance; (void)now; return record(c, command, 0, generation, 0);
 }
+/* v8 settings: the asked value is recorded in sent_index (shuffle on = 1, repeat = cat_repeat) */
+int cat_begin_shuffle(cat_client *c, const char *path, const char *instance, uint64_t generation, bool on, uint64_t now) {
+    (void)path; (void)instance; (void)now; return c->shuffle_capable ? record(c, CAT_SHUFFLE, 0, generation, on) : -1;
+}
+int cat_begin_repeat(cat_client *c, const char *path, const char *instance, uint64_t generation, cat_repeat mode, uint64_t now) {
+    (void)path; (void)instance; (void)now; return c->repeat_capable ? record(c, CAT_REPEAT, 0, generation, (unsigned)mode) : -1;
+}
 int cat_begin_service(cat_client *c, const char *path, bool logout, const cat_service_state *expected, uint64_t now) {
     (void)c; (void)path; (void)logout; (void)expected; (void)now; return -1;
 }
@@ -1303,6 +1310,34 @@ static void v8_flows(void) {
     forget_now(); qpoll(&play, &qp, false); view = VIEW_PLAYING; render();
     scene("V3-native-position");
     CHECK(shown(now_ring) && !strcmp(text(now_time), "1:23 / 3:45"), "v8: ring and time from native position (%s)", text(now_time));
+    /* shuffle and repeat: native's state, one fenced setting at a time, settled by a fresh view */
+    CHECK(shown(shuffle_button) && shown(repeat_button) && !shown(shuffle_dot) && !shown(repeat_dot), "v8: shuffle/repeat offered, both off");
+    before = sent_count; click(shuffle_button);
+    CHECK(sent[before] == CAT_SHUFFLE && sent_index[before] == 1 && sent_generation[before] == 41 && setting_wait == CAT_SHUFFLE, "v8: shuffle on, fenced to playback 41");
+    CHECK(lv_obj_has_state(repeat_button, LV_STATE_DISABLED), "v8: one setting at a time");
+    respond(1, true, true, NULL, &play);
+    CHECK(cat_busy(&client) && client.command == CAT_QUEUE_STATUS, "v8: a fresh queue view follows the setting");
+    cat_queue qs = qp; qs.shuffle = true; fake_queue = qs; respond(1, true, false, NULL, NULL);
+    CHECK(setting_wait == CAT_STATUS && shown(shuffle_dot), "v8: the view shows shuffle on; settled");
+    scene("V4-shuffle-on");
+    before = sent_count; click(repeat_button);
+    CHECK(sent[before] == CAT_REPEAT && sent_index[before] == CAT_REPEAT_CONTEXT, "v8: repeat off -> context");
+    respond(1, true, true, NULL, &play); qs.repeat = CAT_REPEAT_CONTEXT; fake_queue = qs; respond(1, true, false, NULL, NULL);
+    before = sent_count; click(repeat_button);
+    CHECK(sent[before] == CAT_REPEAT && sent_index[before] == CAT_REPEAT_TRACK, "v8: context -> track");
+    respond(1, true, true, NULL, &play); qs.repeat = CAT_REPEAT_TRACK; fake_queue = qs; respond(1, true, false, NULL, NULL);
+    CHECK(shown(repeat_one) && shown(repeat_dot), "v8: repeat one shows its badge");
+    scene("V5-repeat-one");
+    /* a refusal settles at once and changes nothing */
+    before = sent_count; click(repeat_button); respond(1, false, false, "playback_busy", &play);
+    CHECK(setting_wait == CAT_STATUS && shown(repeat_one), "v8: a refused setting settles, state unchanged");
+    if(cat_busy(&client)) { fake_queue = qs; respond(1, true, false, NULL, NULL); }
+    /* radio has no finite context: off <-> track */
+    cat_queue radio = qview("radio", 41, "Radio Song", true, true, false, true); qpoll(&play, &radio, false);
+    before = sent_count; click(repeat_button); CHECK(sent[before] == CAT_REPEAT && sent_index[before] == CAT_REPEAT_TRACK, "v8: radio repeat skips context");
+    respond(1, true, true, NULL, &play); fake_queue = radio; respond(1, true, false, NULL, NULL);
+    fake_now += 7000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, &play); if(cat_busy(&client)) { fake_queue = radio; respond(1, true, false, NULL, NULL); }
+    CHECK(setting_wait == CAT_STATUS, "v8: an unconfirmed setting expires");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);

@@ -16,12 +16,15 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
+        command==CAT_SHUFFLE?cat_begin_shuffle(&client,socket_path(),client.native_instance,generation,index!=0,now):
+        command==CAT_REPEAT?cat_begin_repeat(&client,socket_path(),client.native_instance,generation,(cat_repeat)index,now):
         cat_begin(&client,socket_path(),command,text,offset,generation,index,now);
     if(started) {
         ownership_step(-1,now);release_cancel("Spotify isn't responding. Try again");   /* no exchange happened: ambiguous */
         valid=false;control_wait=CAT_STATUS;clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
         if(command==CAT_LOGOUT) logout_pending=false;
         if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
+        if(command==CAT_SHUFFLE||command==CAT_REPEAT) setting_wait=CAT_STATUS;
         if(!poll_command(command)) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":"Spotify unavailable. Try again");
     } else lv_timer_set_period(timer,20);
     render();
@@ -129,7 +132,7 @@ static void tick(lv_timer_t *unused) {
             /* a successful view joins the retained verdict (armed progression is Spotify's audio); a failed read never clears it */
             else if(valid&&client.ok) { if(queue_view()) { queue_reads++;queue_hold_latch=queue_holds(); } ownership_step(result,now); }
             release_step(command,result);   /* a lost queue read cancels a release (ambiguity holds); a disarmed view may settle it */
-            queue_settle(now);
+            queue_settle(now);setting_settle(now);
             lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();return;
         }
         if(command==CAT_PAIRING) {
@@ -174,6 +177,9 @@ static void tick(lv_timer_t *unused) {
         if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
         bool queue_command=command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS;
         if(queue_command&&(result<0||!client.ok||!client.accepted)) queue_wait=CAT_STATUS;   /* refused or unanswered: nothing queued */
+        bool setting=command==CAT_SHUFFLE||command==CAT_REPEAT;
+        if(setting&&(result<0||!client.ok||!client.accepted)) setting_wait=CAT_STATUS;
+        setting_settle(now);
         queue_settle(now);
         update_now();
         if(result>0) ownership_step(result,now);
@@ -193,7 +199,7 @@ static void tick(lv_timer_t *unused) {
         if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
         else if(visible) reload_once();
         /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native */
-        if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||control)) begin(CAT_QUEUE_STATUS,NULL,0,0,0);
+        if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||setting||control)) begin(CAT_QUEUE_STATUS,NULL,0,0,0);
     } else if(now-last_poll>=(visible||rel.active?500u:1000u)) { last_poll=now;begin(CAT_STATUS,NULL,0,0,0); }
     else if(shown_code[0]) render();
 }
@@ -352,6 +358,16 @@ static void playback_control(lv_event_t *event) {
     cancel_switch(NULL);
     control_wait=command;control_generation=client.state.playback.generation;control_deadline=sp_now_ms()+15000;
     begin(command,NULL,0,control_generation,0);
+}
+static void setting_control(lv_event_t *event) {
+    cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);
+    const cat_queue *q=queue_now();
+    if(!clicked(event)||!q||!can_setting(command)) return;
+    int value=command==CAT_SHUFFLE?!q->shuffle:(int)next_repeat(q);
+    setting_wait=command;setting_value=value;setting_deadline=sp_now_ms()+6000;
+    begin(command,NULL,0,client.state.playback.generation,(unsigned)value);
+    if(!(cat_busy(&client)&&client.command==command)) setting_wait=CAT_STATUS;
+    render();
 }
 static void queue_control(lv_event_t *event) {
     cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);

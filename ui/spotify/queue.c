@@ -30,6 +30,29 @@ static bool can_queue(cat_command command) {
     if(!q||q->pending||queue_wait!=CAT_STATUS||!can_interrupt()||p->failed||p->join_complete||catalog_request()) return false;
     return command==CAT_QUEUE_NEXT?q->can_next:command==CAT_QUEUE_PREVIOUS?q->can_previous:false;
 }
+/* Shuffle and repeat (v8, capabilities.shuffle/repeat): one setting in flight at a time, fenced like next/previous,
+ * settled when a fresh queue view shows the asked value, a refusal, or after 6 s. The buttons show native's state. */
+static cat_command setting_wait=CAT_STATUS;
+static int setting_value;
+static uint64_t setting_deadline;
+static bool can_setting(cat_command command) {
+    const cat_queue *q=queue_now();const cat_playback *p=&client.state.playback;
+    bool capable=command==CAT_SHUFFLE?client.shuffle_capable:client.repeat_capable;
+    return capable&&q&&!q->pending&&setting_wait==CAT_STATUS&&queue_wait==CAT_STATUS&&control_wait==CAT_STATUS
+        &&can_interrupt()&&!p->failed&&!catalog_request();
+}
+/* off -> context -> track -> off; radio has no finite context, so off <-> track there */
+static cat_repeat next_repeat(const cat_queue *q) {
+    bool radio=!strcmp(q->kind,"radio");
+    if(q->repeat==CAT_REPEAT_OFF) return radio?CAT_REPEAT_TRACK:CAT_REPEAT_CONTEXT;
+    return q->repeat==CAT_REPEAT_CONTEXT?CAT_REPEAT_TRACK:CAT_REPEAT_OFF;
+}
+static void setting_settle(uint64_t now) {
+    if(setting_wait==CAT_STATUS||(cat_busy(&client)&&client.command==setting_wait)) return;
+    const cat_queue *q=queue_now();
+    if(!valid||now>=setting_deadline||!q) { setting_wait=CAT_STATUS;return; }
+    if(setting_wait==CAT_SHUFFLE?q->shuffle==(bool)setting_value:(int)q->repeat==setting_value) setting_wait=CAT_STATUS;
+}
 static const char *queue_label(void) {
     const cat_queue *q=queue_now();
     if(!q) return NULL;

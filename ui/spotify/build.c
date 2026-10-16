@@ -279,6 +279,14 @@ static void build_playing(lv_obj_t *root) {
     prev_button=transport(now_panel,88,264,48,LV_SYMBOL_PREV,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_PREVIOUS,"spotify.queue.previous");
     next_button=transport(now_panel,224,264,48,LV_SYMBOL_NEXT,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_NEXT,"spotify.queue.next");
     hidden(prev_button,true);hidden(next_button,true);
+    /* shuffle and repeat flank the cover, where the circle is widest; native's state, with a dot when on */
+    shuffle_button=transport(now_panel,46,108,44,LV_SYMBOL_SHUFFLE,ui_face(20),setting_control,(void*)(uintptr_t)CAT_SHUFFLE,"spotify.queue.shuffle");
+    shuffle_dot=box(shuffle_button,20,38,4,4,LV_RADIUS_CIRCLE,SP_GREEN);
+    repeat_button=transport(now_panel,270,108,44,LV_SYMBOL_LOOP,ui_face(20),setting_control,(void*)(uintptr_t)CAT_REPEAT,"spotify.queue.repeat");
+    repeat_dot=box(repeat_button,20,38,4,4,LV_RADIUS_CIRCLE,SP_GREEN);
+    repeat_one=lv_label_create(repeat_button);lv_label_set_text(repeat_one,"1");
+    lv_obj_set_style_text_font(repeat_one,ui_face(14),0);lv_obj_set_style_text_color(repeat_one,sp(SP_GREEN),0);lv_obj_align(repeat_one,LV_ALIGN_TOP_RIGHT,-2,0);
+    hidden(shuffle_button,true);hidden(repeat_button,true);
     /* elapsed / length under the transport row, only while both are known */
     now_time=caption(now_panel,130,322,100,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");hidden(now_time,true);
     now_back=outline(now_panel,116,266,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");

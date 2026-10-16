@@ -204,6 +204,19 @@ static void render_progress(bool failed) {
     char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,length);
     snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
 }
+static void setting_look(lv_obj_t *button,lv_obj_t *dot,bool on,bool pending) {
+    lv_obj_set_style_text_color(lv_obj_get_child(button,0),sp(on?SP_GREEN:SP_TEXT),0);
+    hidden(dot,!on);lv_obj_set_style_opa(button,pending?LV_OPA_60:LV_OPA_COVER,0);
+}
+static void render_settings(bool failed) {
+    const cat_queue *q=failed?NULL:queue_now();
+    hidden(shuffle_button,!q||!client.shuffle_capable);hidden(repeat_button,!q||!client.repeat_capable);
+    if(!q) return;
+    setting_look(shuffle_button,shuffle_dot,q->shuffle,setting_wait==CAT_SHUFFLE);
+    setting_look(repeat_button,repeat_dot,q->repeat!=CAT_REPEAT_OFF,setting_wait==CAT_REPEAT);
+    hidden(repeat_one,q->repeat!=CAT_REPEAT_TRACK);
+    enabled(shuffle_button,can_setting(CAT_SHUFFLE));enabled(repeat_button,can_setting(CAT_REPEAT));
+}
 static void render_playing(bool np) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     hidden(now_panel,!np);
@@ -239,6 +252,7 @@ static void render_playing(bool np) {
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
     hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
     render_progress(failed);
+    render_settings(failed);
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
