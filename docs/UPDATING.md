@@ -97,8 +97,8 @@ absolute commands with a clean environment and checks exit status.
 
 This branch includes a **DEVELOPMENT public key only**. Its private P-256 key
 was generated outside the repository at
-`~/.config/disc-spotify/signing/dev-p256.key`, mode 0600. The requested filename
-is retained, but **the key is P-256, not Ed25519**. Do not treat this key as a
+`~/.config/disc-spotify/signing/dev-p256.key`, mode 0600 (P-256, the curve the
+stock OpenSSL 1.1.1f verifies). Do not treat this key as a
 production release authority. It is never baked into an image, bundle or source
 archive. The build never generates or silently replaces private keys.
 
