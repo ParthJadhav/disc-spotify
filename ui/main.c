@@ -528,7 +528,7 @@ int ui_set_source_mode(int mode){
         if(!storage_player_guarded()){ ui_toast("Storage protection is unavailable"); return -1; }
         if(!storage_media_local()){ ui_toast("SD card is not ready"); return -1; }
     }
-    { lh_intent in = { .kind = LH_SOURCE_MODE, .pos = mode }; if(!lh_gate(&in)) return -1; }
+    { lh_intent in = { .kind = LH_SOURCE_MODE, .pos = mode }; if(!lh_gate(&in)) return lh_pending() ? -2 : -1; }   /* -2: queued behind the Spotify Stop */
     if(mode == 3){
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += 200000000L; if(ts.tv_nsec >= 1000000000L){ ts.tv_sec++; ts.tv_nsec -= 1000000000L; }

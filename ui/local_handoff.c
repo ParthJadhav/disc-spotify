@@ -33,7 +33,7 @@ int lh_gate(lh_intent *in) {
         if(!serial) { lh_drop(); return 0; }   /* refused: already toasted */
     }
     lh_serial = serial;
-    ui_toast("Stopping Spotify...");
+    ui_toast(lh_held.kind == LH_SOURCE_MODE ? "Stopping Spotify to switch..." : "Stopping Spotify...");
     return 0;
 }
 void ui_local_intent_ready(uint64_t serial) {
@@ -47,6 +47,8 @@ void ui_local_intent_ready(uint64_t serial) {
 }
 void ui_local_intent_cancel(uint64_t serial, const char *why) {
     if(!serial || serial != lh_serial || lh_held.kind == LH_NONE) return;
+    int source = lh_held.kind == LH_SOURCE_MODE;
     lh_drop();
+    if(source) modes_spotify_source_cancel();   /* un-mark the row that was shown switching */
     ui_toast(why && *why ? why : "Couldn't stop Spotify. Try again");
 }

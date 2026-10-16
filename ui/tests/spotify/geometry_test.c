@@ -102,6 +102,8 @@ static const char *action_of(const lv_obj_t *obj) {
 }
 static int toasts; static char last_toast[96];
 void ui_toast(const char *msg) { toasts++; snprintf(last_toast, sizeof last_toast, "%s", msg); }
+static int source_cancels;
+void modes_spotify_source_cancel(void) { source_cancels++; }   /* modes.c is not linked here */
 static int screen_backs;
 void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) {   /* the stock keyboard: Spotify never opens it */
     (void)title; (void)initial; (void)cb; CHECK(false, "the stock kbinput keyboard was opened");

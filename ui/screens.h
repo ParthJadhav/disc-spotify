@@ -59,9 +59,10 @@ void colorpick_create(lv_obj_t *root);    /* accent colour picker screen */
 void colorpick_open(void);                /* seed sliders from cfg + show */
 void modes_create(lv_obj_t *root);        /* Working Mode (audio source) picker screen */
 void modes_spotify_source_pending(int mode); /* source frames queued after Spotify released */
+void modes_spotify_source_cancel(void);      /* the hand-off Stop failed: show the real source again */
 void modes_open(void);                     /* refresh selection + show SCR_WORKMODE */
 /* source/working mode: 0=Local 1=USB-DAC 2=BT-Receiving 3=USB-Storage */
-int  ui_set_source_mode(int mode);         /* replay the stock V2.28 switch sequence; 0=ok -1=bad arg */
+int  ui_set_source_mode(int mode);         /* replay the stock V2.28 switch sequence; 0=ok -1=refused -2=after the Spotify Stop */
 int  ui_get_source_mode(void);
 int  ui_source_switch_pending(void);
 int  ui_source_switch_failed(void);

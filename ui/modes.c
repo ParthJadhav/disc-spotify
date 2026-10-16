@@ -294,8 +294,9 @@ static void row_cb(lv_event_t *e){
         }
         return;
     }
-    if(ui_set_source_mode(m) == 0) modes_spotify_source_pending(m);
+    { int r = ui_set_source_mode(m); if(r == 0) modes_spotify_source_pending(m); else if(r == -2){ g_pending_mode = m; mark_pending(m); } }   /* -2: waiting for the Spotify Stop (#54) */
 }
+void modes_spotify_source_cancel(void){ if(g_settle){ lv_timer_del(g_settle); g_settle = NULL; } g_pending_mode = -1; mark_selected(); }   /* Spotify Stop failed: show the real source */
 
 void modes_spotify_source_pending(int m){   /* same settled-selection feedback for a Spotify hand-off */
     if(m >= 0 && m < N_MODES){   /* validate the retained Spotify hand-off mode */
