@@ -1,0 +1,5 @@
+# Preserve the pinned upstream bytes, including verbatim license formatting.
+/firmware/image/upstream/** -text -whitespace
+/firmware/init/* text eol=lf
+/scripts/build-image.sh text eol=lf
+/scripts/package-release.sh text eol=lf

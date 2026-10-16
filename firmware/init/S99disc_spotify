@@ -1,5 +1,5 @@
 #!/bin/sh
-# Candidate only: stock rcS/rcK dispatch; no supervisor or automatic restart.
+# Stock rcS/rcK dispatch; no supervisor or automatic restart.
 # STOP_OBSERVED means PID retirement, not a waitpid/exit-status or audio verdict.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -7,6 +7,12 @@ export PATH LC_ALL
 umask 077
 set -f
 DAEMON=/opt/diskos/bin/disc-resident-service
+HELPER=/opt/diskos/bin/disc-audio
+# These are shipping capabilities. Diagnostic observations remain opt-in.
+DISC_SPOTIFY_ART=1
+DISC_SPOTIFY_QUEUE=1
+export DISC_SPOTIFY_ART DISC_SPOTIFY_QUEUE
+unset DISC_PLAYBACK_DIAGNOSTIC
 SSD=/sbin/start-stop-daemon
 BB=/bin/busybox
 SELECTED=/opt/diskos/bin/diskos-selected
@@ -19,6 +25,8 @@ ROOT_UID=0
 PIDFILE=$RUN/native.pid
 OWNER=$RUN/native.owner
 LOCK=$RUN/control.lock
+LOG=$RUN/native.log
+PIPE=$RUN/native.output
 
 say() { printf 'disc_spotify: %s\n' "$1"; }
 fail() { say "$1" >&2; exit 1; }
@@ -58,11 +66,17 @@ read_pid() {
     case "$PID" in ''|*[!0-9]*) return 1;; esac
     [ "${#PID}" -le 10 ] && [ "$PID" -gt 1 ] && [ "$PID" -le 2147483647 ]
 }
+# A process can retire between any two procfs reads. Treat confirmed absence as
+# retirement; retain refusal for an unreadable or changed live owner.
+proc_failure() {
+    [ ! -d "$PROC/$PID" ] && return 2
+    return 1
+}
 process_start() {
     [ -d "$PROC/$PID" ] || return 2
     [ ! -L "$PROC/$PID" ] || return 1
-    metadata "$PROC/$PID" && [ "$META_UID" = "$ROOT_UID" ] || return 1
-    raw=$("$BB" cat "$PROC/$PID/stat") || return 1
+    metadata "$PROC/$PID" && [ "$META_UID" = "$ROOT_UID" ] || { proc_failure; return $?; }
+    raw=$("$BB" cat "$PROC/$PID/stat" 2>/dev/null) || { proc_failure; return $?; }
     case "$raw" in "$PID ("*") "*) ;; *) return 1;; esac
     # Discard the parenthesized comm, then field22 is token20 of the suffix.
     set -- ${raw##*) }
@@ -79,7 +93,7 @@ snapshot() {
     [ "$PROC/$PID/exe" -ef "$DAEMON" ] || return 1
     inode "$PROC/$PID/exe" || return 1
     argv=$("$BB" tr '\000' '\n' < "$PROC/$PID/cmdline") || return 1
-    [ "$argv" = "$(printf '%s\n' "$DAEMON" --resident-service --manage-audio-helper)" ] || return 1
+    [ "$argv" = "$(printf '%s\n' "$DAEMON" --resident-service --manage-audio-helper --audio-helper "$HELPER")" ] || return 1
     SNAPSHOT="$PID $STARTTIME $INODE"
 }
 owned() {
@@ -183,14 +197,40 @@ while ! queue_exists "$QUEUES/ui" || ! queue_exists "$QUEUES/player"; do
     "$BB" sleep 1 || fail WAIT_FAILED
     count=$((count + 1))
 done
-"$SSD" -S -b -m -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" -- --resident-service --manage-audio-helper || fail START_FAILED
+# Runtime-only logs contain native/helper public events, never the login vault.
+# A FIFO reader caps every line and truncates before 64 KiB. Unlike rotating a
+# file descriptor under the daemon this stays bounded for the whole run.
+# The reader retires at writer EOF; ordinary stop only signals the owned native.
+[ ! -e "$PIPE" ] && [ ! -L "$PIPE" ] || fail LOG_PIPE_REFUSED
+[ ! -L "$LOG" ] && { [ ! -e "$LOG" ] || private_file "$LOG"; } || fail LOG_FILE_REFUSED
+: > "$LOG" || fail LOG_FILE_REFUSED
+"$BB" mkfifo -m 600 "$PIPE" || fail LOG_PIPE_REFUSED
+bounded_log() {
+    _bytes=0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        # Native emits line-oriented public events; cap even unexpected lines.
+        _line=$(printf '%.2048s' "$_line")
+        _next=$(( _bytes + ${#_line} + 1 ))
+        if [ "$_next" -gt 65536 ]; then : > "$LOG"; _bytes=0; fi
+        printf '%s\n' "$_line" >> "$LOG"
+        _bytes=$(( _bytes + ${#_line} + 1 ))
+    done
+}
+bounded_log < "$PIPE" &
+# Without -b start-stop-daemon execs the native in this background process;
+# -m records that same PID, and stdout/stderr remain attached to the logger.
+"$SSD" -S -m -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" -- \
+    --resident-service --manage-audio-helper --audio-helper "$HELPER" > "$PIPE" 2>&1 &
+
 count=0
 while [ "$count" -lt 5 ]; do
     if read_pid && snapshot; then
         (set -C; printf '%s\n' "$SNAPSHOT" > "$OWNER") || fail OWNER_PUBLICATION_FAILED
+        "$BB" rm "$PIPE" || fail LOG_PIPE_CLEANUP_FAILED
         say STARTED_OWNED_ONLY; exit 0
     fi
     "$BB" sleep 1 || fail WAIT_FAILED
     count=$((count + 1))
 done
+"$BB" rm "$PIPE" 2>/dev/null
 fail START_UNCERTAIN

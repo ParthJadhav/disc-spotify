@@ -123,3 +123,20 @@ to select the SDK's GCC unwind implementation; `build/use-gcc-unwind.py` records
 that change. Google Chrome is the externally installed browser used for the
 synthetic phone test. Playwright is installed outside the project solely for
 verification and is not a firmware dependency.
+
+## Firmware recipe and portable installer (2026-10-16)
+
+`firmware/image/upstream/` vendors diskOS installer 1.2.1 from
+`b0hemia/diskos` commit `4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9`.
+Its Python installer is MIT; the unchanged source, LICENSE, NOTICE.md and license
+texts are retained. `UPSTREAM.json` identifies every vendored input. The original
+mq_ui/artdec/OTA key are omitted in favor of this repository's matching builds
+with OTA disabled. The DISC extension is `firmware/image/recipe.py`.
+
+Release packaging verifies pinned diskOS host-tool archives and carries their
+complete corresponding source, recipes, licenses and SPL source alongside the
+native tools. See upstream NOTICE.md for GPL/LGPL source and relink obligations,
+including static Linux libraries, private macOS dylibs and Windows MSYS runtime.
+`installer/requirements.txt` pins PyUSB and PyCryptodome versions and distribution
+hashes. Our UI/helper GPL source travels in the source tarball with each release.
+FiiO firmware is supplied/downloaded by each user and is never redistributed.

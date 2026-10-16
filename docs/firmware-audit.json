@@ -1,0 +1,467 @@
+{
+  "components": {
+    "etc/init.d/S97diskos_install": {
+      "bytes": 34018,
+      "sha256": "8589ec84fe9d7eeba67f8f0c3872be39efc190c00700656f81f564cea54f93ae",
+      "source": "firmware/init/S97diskos_install"
+    },
+    "etc/init.d/S99disc_spotify": {
+      "bytes": 9545,
+      "sha256": "c280f8301aa4ac4f516cbf663767276fa7b77ff81307a4f80fa7576acccbee70",
+      "source": "firmware/init/S99disc_spotify"
+    },
+    "opt/diskos/bin/disc-audio": {
+      "bytes": 3865180,
+      "sha256": "648217afe6e2e401ddbc8bccadabbeddb5f138d88f60cc4542bec142c557bb4c",
+      "source": "build/helper/disc-audio"
+    },
+    "opt/diskos/bin/disc-resident-service": {
+      "bytes": 11815836,
+      "sha256": "eeb0f5bdead7feffc73a021c91580b96deb3a80b95514aa63cd2b7ad4f854fd6",
+      "source": "build/native/disc-resident-service"
+    },
+    "opt/diskos/bin/diskos-artdec": {
+      "bytes": 126240,
+      "sha256": "85afaebfaed1924ae8014bbc25b7b0195994b4283158c4e81689177cdec245b0",
+      "source": "build/ui/diskos-artdec"
+    },
+    "opt/diskos/mq_ui": {
+      "bytes": 4081668,
+      "sha256": "9f9d92a84b5ceabb7b0d9a9446e5d21f89f7bf217e5cbbaff882d651a921704e",
+      "source": "build/ui/mq_ui"
+    }
+  },
+  "diskos_commit": "4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9",
+  "firmware_zip_sha256": "2bfad000609440bcbf492468e9e5f8f3d5e0bade797323431a15b5755688bfcf",
+  "hardware_access": false,
+  "image": {
+    "bytes": 100663296,
+    "headroom_bytes": 10571776,
+    "sha256": "1afdccf0fb053c0efda5394632fcd0fca216fe424c9f9209cf25228c51ec764a",
+    "squashfs_bytes_used": 90090843,
+    "squashfs_padded_bytes": 90091520
+  },
+  "rootfs_delta": [
+    {
+      "change": "changed",
+      "image": {
+        "bytes": 2015,
+        "gid": 0,
+        "links": [
+          "bin/rm"
+        ],
+        "mode": "0755",
+        "sha256": "65f54dfa1c61954da5da786c8febd9e517abe61c2193b670381b28e60e520c00",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "bin/rm",
+      "stock": {
+        "gid": 0,
+        "links": [
+          "bin/rm"
+        ],
+        "mode": "0777",
+        "target": "busybox",
+        "type": "S",
+        "uid": 0,
+        "xattrs": {}
+      }
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 140,
+        "gid": 0,
+        "links": [
+          "etc/diskos_manifest"
+        ],
+        "mode": "0644",
+        "sha256": "823142fd26b2b6e14ce189f6ce8270e590c31085e2ba1ddbbce69519c325571d",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "etc/diskos_manifest",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 4707,
+        "gid": 0,
+        "links": [
+          "etc/init.d/S96diskos_select"
+        ],
+        "mode": "0755",
+        "sha256": "6f16dc44390ecf2a27fe07502d3b29bd114a2f2cfd1ee11b9975c60882af2bec",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "etc/init.d/S96diskos_select",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 34018,
+        "gid": 0,
+        "links": [
+          "etc/init.d/S97diskos_install"
+        ],
+        "mode": "0755",
+        "sha256": "8589ec84fe9d7eeba67f8f0c3872be39efc190c00700656f81f564cea54f93ae",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "etc/init.d/S97diskos_install",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 9545,
+        "gid": 0,
+        "links": [
+          "etc/init.d/S99disc_spotify"
+        ],
+        "mode": "0755",
+        "sha256": "c280f8301aa4ac4f516cbf663767276fa7b77ff81307a4f80fa7576acccbee70",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "etc/init.d/S99disc_spotify",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "gid": 0,
+        "links": [
+          "opt/disc-spotify-resident"
+        ],
+        "mode": "0755",
+        "type": "D",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/disc-spotify-resident",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 196,
+        "gid": 0,
+        "links": [
+          "opt/disc-spotify-resident/README.txt"
+        ],
+        "mode": "0644",
+        "sha256": "bafebdeaf9b62c805943cf8343ef9593bbb9a7d5835765b4ed06b0859b7a0173",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/disc-spotify-resident/README.txt",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 1378,
+        "gid": 0,
+        "links": [
+          "opt/disc-spotify-resident/manifest.json"
+        ],
+        "mode": "0644",
+        "sha256": "27c2e659a07ee626488b58f23bc715d6516b87b590c09b05c1406b2ec1eec687",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/disc-spotify-resident/manifest.json",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "gid": 0,
+        "links": [
+          "opt/diskos"
+        ],
+        "mode": "0755",
+        "type": "D",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin"
+        ],
+        "mode": "0755",
+        "type": "D",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 3865180,
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin/disc-audio"
+        ],
+        "mode": "0755",
+        "sha256": "648217afe6e2e401ddbc8bccadabbeddb5f138d88f60cc4542bec142c557bb4c",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin/disc-audio",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 11815836,
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin/disc-resident-service"
+        ],
+        "mode": "0755",
+        "sha256": "eeb0f5bdead7feffc73a021c91580b96deb3a80b95514aa63cd2b7ad4f854fd6",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin/disc-resident-service",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 126240,
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin/diskos-artdec"
+        ],
+        "mode": "0755",
+        "sha256": "85afaebfaed1924ae8014bbc25b7b0195994b4283158c4e81689177cdec245b0",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin/diskos-artdec",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 51340,
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin/diskos-bootprobe"
+        ],
+        "mode": "0755",
+        "sha256": "e96acbade589486c6e04c80ebd67c30c2c70eb0d75726ce2b5a2258dbf6e4394",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin/diskos-bootprobe",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 59916,
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin/diskos-launch"
+        ],
+        "mode": "0755",
+        "sha256": "4d90fc630d6590ea573101d6d94b9ac194c4add1efb72e576c4702f7e67207f5",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin/diskos-launch",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 1669,
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin/diskos-selected"
+        ],
+        "mode": "0755",
+        "sha256": "2aefc31ef17201c44526589625b700667e0a8f27f6b44050ba9d4d8b228e19cd",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin/diskos-selected",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 2015,
+        "gid": 0,
+        "links": [
+          "opt/diskos/bin/rm"
+        ],
+        "mode": "0755",
+        "sha256": "65f54dfa1c61954da5da786c8febd9e517abe61c2193b670381b28e60e520c00",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/bin/rm",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 4081668,
+        "gid": 0,
+        "links": [
+          "opt/diskos/mq_ui"
+        ],
+        "mode": "0755",
+        "sha256": "9f9d92a84b5ceabb7b0d9a9446e5d21f89f7bf217e5cbbaff882d651a921704e",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "opt/diskos/mq_ui",
+      "stock": null
+    },
+    {
+      "change": "changed",
+      "image": {
+        "gid": 0,
+        "links": [
+          "run/dbus"
+        ],
+        "mode": "0755",
+        "type": "D",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "run/dbus",
+      "stock": {
+        "gid": 1001,
+        "links": [
+          "run/dbus"
+        ],
+        "mode": "0755",
+        "type": "D",
+        "uid": 1001,
+        "xattrs": {}
+      }
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 10401,
+        "gid": 0,
+        "links": [
+          "usr/project/diskos-debug.sh"
+        ],
+        "mode": "0755",
+        "sha256": "267f4a44961e820d0e5a8615a98e893ccbbca1790d4112414d1195ec590c7f54",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "usr/project/diskos-debug.sh",
+      "stock": null
+    },
+    {
+      "change": "added",
+      "image": {
+        "bytes": 464360,
+        "gid": 0,
+        "links": [
+          "usr/project/dropbearmulti"
+        ],
+        "mode": "0755",
+        "sha256": "0e14b49e424833bd9bed1b7ff2ccc4ad14a746b7d1589a4bb50f390382fbff3c",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "usr/project/dropbearmulti",
+      "stock": null
+    },
+    {
+      "change": "changed",
+      "image": {
+        "bytes": 7962,
+        "gid": 0,
+        "links": [
+          "usr/project/fiio_init.sh"
+        ],
+        "mode": "0775",
+        "sha256": "e9066a70ce6d3d1dd2aab6f2e8dcb925c2a67f7f7bcf7b64b215492e26e5d47c",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "usr/project/fiio_init.sh",
+      "stock": {
+        "bytes": 3993,
+        "gid": 0,
+        "links": [
+          "usr/project/fiio_init.sh"
+        ],
+        "mode": "0775",
+        "sha256": "ad8455ad0a3d9577260419a06ad2e0802c24bc6bb8e9ed4b64637b7bd968ccf2",
+        "type": "R",
+        "uid": 0,
+        "xattrs": {}
+      }
+    },
+    {
+      "change": "changed",
+      "image": {
+        "gid": 0,
+        "links": [
+          "var/www"
+        ],
+        "mode": "0755",
+        "type": "D",
+        "uid": 0,
+        "xattrs": {}
+      },
+      "path": "var/www",
+      "stock": {
+        "gid": 33,
+        "links": [
+          "var/www"
+        ],
+        "mode": "0755",
+        "type": "D",
+        "uid": 33,
+        "xattrs": {}
+      }
+    }
+  ],
+  "version": "0.1.0-dev"
+}

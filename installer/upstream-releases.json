@@ -1,0 +1,9 @@
+{
+  "version": "1.2.1",
+  "url_prefix": "https://github.com/b0hemia/diskos/releases/download/v1.2.1/",
+  "assets": {
+    "linux-x86_64": {"name": "diskos-installer-linux-x86_64.tar.gz", "sha256": "d4e0a37a01061235810a0ff817868faacbf692ccd67a4588c868d4b91267bca9"},
+    "macos-arm64": {"name": "diskos-installer-macos-arm64.tar.gz", "sha256": "0db005aabef646e4947f016f003f9f162420a1534bf9823c38d659e9eb6db228"},
+    "windows-x86_64": {"name": "diskos-installer-windows-x86_64.zip", "sha256": "d4d75eb3d4eba4696cf5959e7cfed766579d642e13286f95509a3ca87a313206"}
+  }
+}
