@@ -144,7 +144,7 @@ static void clear_page(void) {
     page_visible=false;rendered=false;rendered_generation=0;peek=-1;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
 }
-static bool library_command(cat_command command) { return command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK; }
+static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT; }
 static bool catalog_request(void) {
     return cat_busy(&client)&&(client.command==CAT_SEARCH||client.command==CAT_SAVED_TRACKS||library_command(client.command));
 }
@@ -213,15 +213,20 @@ static bool can_control(cat_command command) {
 }
 /* ---- what the current state is: list family, library view ---- */
 static const cat_library *library(void) { return &client.state.library; }
-static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS; }
-static bool containers(void) {
-    const cat_library *l=library();
-    return l->present&&(!strcmp(l->view,"playlists")||!strcmp(l->view,"albums"));
-}
+/* search_lib: this Search runs on native's categorized search (v8.2 search_categories), so it browses like the
+ * library (categories, artists, albums, playlists, Back), not the legacy track-only window */
+static bool search_lib;
+static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS||(root_kind==ROOT_SEARCH&&search_lib); }
+static bool containers(void) { return cat_library_is_container(library()); }
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(root_kind==ROOT_LIKED) return !l->present&&!s->query[0];
+    if(root_kind==ROOT_SEARCH&&search_lib) {
+        static const char *const views[]={"search","tracks","artists","albums","playlists","artist","album","playlist","track"};
+        for(unsigned i=0;l->present&&i<sizeof views/sizeof *views;i++) if(!strcmp(l->view,views[i])) return true;
+        return false;
+    }
     if(root_kind==ROOT_SEARCH) return !l->present&&s->query[0];
     if(!l->present) return false;
     return root_kind==ROOT_ALBUMS?(!strcmp(l->view,"albums")||!strcmp(l->view,"album")):(!strcmp(l->view,"playlists")||!strcmp(l->view,"playlist"));

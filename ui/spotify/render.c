@@ -68,10 +68,18 @@ static void render_rows(bool listing) {
         art_show(row_images[i],row_glyphs[i],present?art_find_row(i):NULL);
         if(!present) continue;
         const char *title,*sub;
+        const char *glyph_text=LV_SYMBOL_AUDIO;bool round=false;char initial[2]="?";
         if(box) {
-            const cat_entry *e=&l->entries[i];
-            title=e->title[0]?e->title:(!strcmp(l->view,"albums")?"Untitled album":"Untitled playlist");
-            sub=e->artist[0]?e->artist:(!strcmp(l->view,"albums")?"Album":"Playlist");
+            const cat_entry *e=&l->entries[i];const char *k=e->kind;
+            /* v8.2 entry kinds: categories (tracks/artists/albums/playlists), artist, album, playlist, track */
+            bool artist=!strcmp(k,"artist"),album=!strcmp(k,"album")||!strcmp(k,"albums"),track=!strcmp(k,"track")||!strcmp(k,"tracks");
+            title=e->title[0]?e->title:artist?"Unknown artist":album?"Untitled album":track?"Untitled":"Untitled playlist";
+            sub=e->artist[0]?e->artist:artist?"Artist":album?"Album":track?"Song":!strcmp(k,"playlist")||!strcmp(k,"playlists")?"Playlist":"";
+            if(!strcmp(k,"tracks")||!strcmp(k,"artists")||!strcmp(k,"albums")||!strcmp(k,"playlists")) sub="";   /* a category row */
+            round=artist||!strcmp(k,"artists");
+            if(artist) { unsigned char c=(unsigned char)title[0];initial[0]=(char)(c<128&&c>='a'&&c<='z'?c-32:c<128&&c>' '?c:'?');glyph_text=initial; }
+            else if(!strcmp(k,"artists")) glyph_text="A";
+            else glyph_text=album?LV_SYMBOL_IMAGE:track?LV_SYMBOL_AUDIO:LV_SYMBOL_LIST;
             enabled(rows[i],can_open(i));
         } else {
             title=s->tracks[i].title[0]?s->tracks[i].title:"Untitled";
@@ -79,7 +87,11 @@ static void render_rows(bool listing) {
             enabled(rows[i],selectable||switchable);
         }
         label_text(titles[i],title);label_text(subtitles[i],sub);
-        label_text(row_glyphs[i],box?(!strcmp(l->view,"albums")?LV_SYMBOL_IMAGE:LV_SYMBOL_LIST):LV_SYMBOL_AUDIO);
+        /* a one-line row (a category) centres its title; two-line rows keep the title above the subtitle */
+        int th=lv_font_get_line_height(lv_obj_get_style_text_font(titles[i],0)),sh=lv_font_get_line_height(lv_obj_get_style_text_font(subtitles[i],0));
+        lv_obj_set_y(titles[i],sub[0]?(ROW_H-th-sh-2)/2:(ROW_H-th)/2);hidden(subtitles[i],!sub[0]);
+        label_text(row_glyphs[i],glyph_text);
+        lv_obj_set_style_radius(lv_obj_get_parent(row_glyphs[i]),round?LV_RADIUS_CIRCLE:4,0);   /* artists are round, as in Spotify */
         hidden(chevrons[i],!box);
         lv_obj_set_width(titles[i],box?COL_W-60-34:COL_W-60-12);lv_obj_set_width(subtitles[i],box?COL_W-60-34:COL_W-60-12);
         long_mode(titles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
@@ -124,7 +136,8 @@ static void render_list(bool in_list) {
         lv_obj_scroll_to_y(list,0,LV_ANIM_OFF); rendered_generation=s->generation; rendered=true;
         scroll_after_page=page_direction;page_direction=0;
     }
-    bool search=in_list&&root_kind==ROOT_SEARCH;
+    /* the white query pill heads the search root; inside a category/artist/album the list title names it instead */
+    bool search=in_list&&root_kind==ROOT_SEARCH&&(!search_lib||!l->present||!strcmp(l->view,"search"));
     hidden(query_row,!search);enabled(query_row,can_act());
     hidden(list_head,!in_list||search);
     const char *card_text=NULL;card_action action=CARD_NONE;
@@ -160,13 +173,18 @@ static void render_list(bool in_list) {
     hidden(footer_label,!(listing&&count&&!s->has_more));
     if(listing&&count) { char first[32];snprintf(first,sizeof first,"Showing the first %u",page_rows());label_text(footer_label,lib||s->paging_qualified?"End of list":first); }
     char range[64]="";
-    if(search) { set_range(range,sizeof range,"",listing?count:0);label_text(range_label,range); }
+    if(search) { if(!search_lib) set_range(range,sizeof range,"",listing?count:0);label_text(range_label,range); }
     else if(in_list) {
         const char *title="Liked Songs",*prefix="Songs ";
         bool context=l->present&&family_ok()&&!box;
         if(root_kind==ROOT_ALBUMS) { title="Albums";prefix="Saved albums "; }
         if(root_kind==ROOT_PLAYLISTS) { title="Playlists";prefix="Your playlists "; }
         if(context) { title=l->title[0]?l->title:(!strcmp(l->view,"album")?"Album":"Playlist");prefix=!strcmp(l->view,"album")?"Album songs ":"Playlist songs "; }
+        if(root_kind==ROOT_SEARCH&&search_lib&&l->present) {   /* categorized search: name the category or artist */
+            const char *v=l->view;
+            title=l->title[0]?l->title:!strcmp(v,"tracks")?"Songs":!strcmp(v,"artists")?"Artists":!strcmp(v,"albums")?"Albums":!strcmp(v,"playlists")?"Playlists":"Search";
+            prefix=!strcmp(v,"tracks")?"Songs ":!strcmp(v,"artists")?"Artists ":!strcmp(v,"albums")?"Albums ":!strcmp(v,"playlists")?"Playlists ":!strcmp(v,"artist")?"":prefix;
+        }
         if(lib&&list_loading()&&pending_title[0]) title=pending_title;   /* the album being opened, not the root still on file */
         label_text(head_title,title);
         long_mode(head_title,context||pending_title[0]?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);

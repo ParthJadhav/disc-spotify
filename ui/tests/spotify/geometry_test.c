@@ -140,6 +140,18 @@ int cat_begin_library(cat_client *c, const char *path, cat_command command, cons
 int cat_begin_queue(cat_client *c, const char *path, cat_command command, const char *instance, uint64_t generation, uint64_t now) {
     (void)path; (void)instance; (void)now; return record(c, command, 0, generation, 0);
 }
+/* v8.2: the real container rule (catalog_ipc.c) and a recorded categorized search */
+bool cat_library_is_container(const cat_library *l) {
+    static const char *const views[] = { "playlists", "albums", "search", "artists", "artist", "recent" };
+    if(!l->present) return false;
+    for(unsigned i = 0; i < 6; i++) if(!strcmp(l->view, views[i])) return true;
+    return false;
+}
+
+int cat_begin_search_categories(cat_client *c, const char *path, const char *instance, uint64_t generation, const char *query, uint64_t now) {
+    (void)path; (void)instance; (void)now; snprintf(sent_query, sizeof sent_query, "%s", query ? query : "");
+    return c->search_categories_capable ? record(c, CAT_SEARCH_CATEGORIES, 0, generation, 0) : -1;
+}
 /* v8 settings: the asked value is recorded in sent_index (shuffle on = 1, repeat = cat_repeat, saved = 1) */
 int cat_begin_save(cat_client *c, const char *path, const char *instance, uint64_t generation, bool saved, uint64_t now) {
     (void)path; (void)instance; (void)now; return c->save_capable ? record(c, CAT_SAVE, 0, generation, saved) : -1;
@@ -159,7 +171,7 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -1408,6 +1420,60 @@ static void v8_flows(void) {
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
     CHECK(client.page_size == 5 && !client.position_capable, "legacy native restored");
 }
+/* v8.2 categorized search: categories → artists → artist → top tracks, all through the library browser */
+static void lib_window(cat_state *st, const char *viewname, const char *title, unsigned n, const char *kind, bool back) {
+    with_library(st, viewname, title, 0, 0, false, back);
+    cat_library *l = &st->library; l->entry_count = n;
+    static const char *const cats[] = { "Top tracks", "Artists", "Albums", "Playlists" };
+    static const char *const ckinds[] = { "tracks", "artists", "albums", "playlists" };
+    for(unsigned i = 0; i < n; i++) {
+        bool c = !strcmp(kind, "category");
+        snprintf(l->entries[i].title, sizeof l->entries[i].title, c ? "%s" : "Fixture Artist %u", c ? cats[i] : "", i + 1);
+        if(!c) snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s %u", !strcmp(kind, "artist") ? "fixture artist" : "Entry", i + 1);
+        snprintf(l->entries[i].kind, sizeof l->entries[i].kind, "%s", c ? ckinds[i] : kind);
+    }
+}
+static void v82_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); vstatus(&idle);
+    fake_queue_cap = true; fake_v8 = true; fake_page = 20;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&idle);
+    CHECK(client.search_categories_capable, "v8.2: categorized search advertised");
+    int before = sent_count; on_query("doors");
+    CHECK(sent[before] == CAT_SEARCH_CATEGORIES && !strcmp(sent_query, "doors") && search_lib && root_kind == ROOT_SEARCH,
+          "v8.2: a search asks native for categories");
+    cat_state root = idle; lib_window(&root, "search", "doors", 4, "category", false);
+    respond(1, true, true, NULL, &root); vstatus(&root);
+    scene("V9-search-categories");
+    CHECK(shown(query_row) && !strcmp(text(query_label), "doors") && !strcmp(text(range_label), "") && shown(rows[3]) && !shown(rows[4])
+          && !strcmp(text(titles[1]), "Artists") && shown(chevrons[0]), "v8.2: four categories under the query pill");
+    before = sent_count; click(rows[1]);
+    CHECK(sent[before] == CAT_LIBRARY_OPEN && sent_index[before] == 1 && sent_generation[before] == root.generation, "v8.2: a category opens");
+    cat_state artists = root; lib_window(&artists, "artists", "Artists", 3, "artist", true);
+    respond(1, true, true, NULL, &artists); vstatus(&artists);
+    scene("V10-search-artists");
+    CHECK(!shown(query_row) && shown(list_head) && !strcmp(text(head_title), "Artists") && !strcmp(text(row_glyphs[0]), "F")
+          && lv_obj_get_style_radius(lv_obj_get_parent(row_glyphs[0]), 0) == LV_RADIUS_CIRCLE, "v8.2: artists as round initials under a title");
+    before = sent_count; click(rows[0]); CHECK(sent[before] == CAT_LIBRARY_OPEN, "v8.2: an artist opens");
+    cat_state artist = artists; lib_window(&artist, "artist", "fixture artist 1", 2, "category", true);
+    artist.library.entries[1].kind[0] = 0; snprintf(artist.library.entries[1].kind, sizeof artist.library.entries[1].kind, "albums");
+    snprintf(artist.library.entries[1].title, sizeof artist.library.entries[1].title, "Albums");
+    respond(1, true, true, NULL, &artist); vstatus(&artist);
+    CHECK(!strcmp(text(head_title), "fixture artist 1") && !strcmp(text(titles[0]), "Top tracks"), "v8.2: the artist page lists Top tracks and Albums");
+    before = sent_count; click(rows[0]);
+    cat_state top = artist; with_library(&top, "tracks", "Top tracks", 0, 0, false, true); fill_tracks(&top, 5, 0, "Synthetic"); top.count = 5;
+    respond(1, true, true, NULL, &top); vstatus(&top);
+    scene("V11-artist-top-tracks");
+    CHECK(!containers() && shown(rows[0]) && !lv_obj_has_state(rows[0], LV_STATE_DISABLED) && !shown(chevrons[0]), "v8.2: top tracks are selectable songs");
+    before = sent_count; CHECK(spotify_catalog_back() && sent[before] == CAT_LIBRARY_BACK, "v8.2: Back walks the stack through native");
+    respond(1, true, true, NULL, &artist); vstatus(&artist);
+    /* back to the legacy native the next font pass starts from */
+    fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
+    if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
+}
 static void queue_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE;
     cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL);
@@ -1639,6 +1705,7 @@ static void pass(void) {
     global_flows();
     queue_flows();
     v8_flows();
+    v82_flows();
 
     /* points for ROOT's touch automation (screen coordinates, this font size) */
     char path[64]; snprintf(path, sizeof path, "points-%d.json", font_size_setting);

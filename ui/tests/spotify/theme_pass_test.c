@@ -55,6 +55,8 @@ int cat_begin_playback(cat_client *c, const char *p, cat_command m, const char *
 int cat_begin_authorization(cat_client *c, const char *p, cat_command m, const char *s, uint64_t i, uint64_t n) { (void)c; (void)p; (void)m; (void)s; (void)i; (void)n; return -1; }
 int cat_begin_library(cat_client *c, const char *p, cat_command m, const char *s, uint64_t g, unsigned i, uint64_t n) { (void)c; (void)p; (void)m; (void)s; (void)g; (void)i; (void)n; return -1; }
 int cat_step(cat_client *c, uint64_t now) { (void)c; (void)now; return 0; }
+bool cat_library_is_container(const cat_library *l) { return l->present && (!strcmp(l->view, "playlists") || !strcmp(l->view, "albums")); }
+int cat_begin_search_categories(cat_client *c, const char *p, const char *i, uint64_t g, const char *q, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)q; (void)n; return -1; }
 bool spotify_art_submit(const spotify_art_job *job) { (void)job; return true; }
 void spotify_art_cancel(void) {}
 bool spotify_art_take(spotify_art_result *out) { (void)out; return false; }

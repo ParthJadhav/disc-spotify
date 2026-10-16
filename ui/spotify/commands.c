@@ -13,6 +13,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         cat_begin_playback(&client,socket_path(),command,client.native_instance,generation,now):
         (command==CAT_AUTHORIZE||command==CAT_CANCEL_AUTH||command==CAT_PAIRING)?
         cat_begin_authorization(&client,socket_path(),command,client.native_instance,command==CAT_AUTHORIZE?0:client.state.authorization.id,now):
+        command==CAT_SEARCH_CATEGORIES?cat_begin_search_categories(&client,socket_path(),client.native_instance,generation,text,now):
         library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
@@ -95,6 +96,7 @@ static bool switch_step(cat_command command,int result,bool stop_settled) {
     return false;
 }
 static void library_action(cat_command command,unsigned index);
+static void search_begin(void);
 /* once per opened list and native instance, only when the screen shows nothing for it and nothing is pending */
 static void reload_once(void) {
     if(!nothing_loaded||view!=VIEW_LIST||sheet!=SHEET_NONE||sw.active||!can_act()||client.state.error[0]||list_refusal[0]
@@ -102,7 +104,7 @@ static void reload_once(void) {
     if(root_kind==ROOT_SEARCH&&!query[0]) return;
     reloaded_serial=list_serial;snprintf(reloaded_instance,sizeof reloaded_instance,"%s",client.native_instance);
     if(root_kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
-    else if(root_kind==ROOT_SEARCH) begin(CAT_SEARCH,query,0,0,0);
+    else if(root_kind==ROOT_SEARCH) search_begin();
     else library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS,0);
 }
 static void tick(lv_timer_t *unused) {
@@ -211,6 +213,12 @@ static void open_list(list_root kind) {
     root_kind=kind;view=VIEW_LIST;pending_title[0]=0;list_refusal[0]=0;last_library=CAT_STATUS;peek=-1;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
 }
+/* Search: native's categorized search when advertised (a library root), else the legacy track window */
+static void search_begin(void) {
+    search_lib=client.search_categories_capable;
+    if(search_lib) { pending_title[0]=0;last_library=CAT_SEARCH_CATEGORIES;last_library_index=0;begin(CAT_SEARCH_CATEGORIES,query,0,client.state.generation,0); }
+    else begin(CAT_SEARCH,query,0,0,0);
+}
 static void library_action(cat_command command,unsigned index) {
     const cat_state *s=&client.state;
     pending_title[0]=0;
@@ -225,7 +233,7 @@ static void on_query(const char *value) {
     snprintf(query,sizeof query,"%s",value); lv_label_set_text(query_label,query);
     clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
     open_list(ROOT_SEARCH);
-    begin(CAT_SEARCH,query,0,0,0);
+    search_begin();
 }
 static bool clicked(lv_event_t *event) {
     return lv_event_get_code(event)==LV_EVENT_CLICKED&&!lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED);
@@ -264,6 +272,7 @@ static void browse(lv_event_t *event) {
 static void library_retry(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
     cat_command root=root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS;
+    if(root_kind==ROOT_SEARCH) { search_begin();return; }
     /* a changed library needs its root again; otherwise repeat what failed, if this window still allows it */
     if(strcmp(s->error,"library_changed")&&family_ok()&&l->present) {
         if(last_library==CAT_LIBRARY_OPEN&&containers()&&last_library_index<l->entry_count) { library_action(CAT_LIBRARY_OPEN,last_library_index);return; }
