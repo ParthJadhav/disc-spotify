@@ -796,10 +796,16 @@ static void art_flows(void) {
     cat_state play2 = play; with_tracks(&play2, 5, 10, false, NULL); with_art(&play2, 5, 0x400, -1, 21, 0x778);
     status(&play2);
     CHECK(showing(now_image) && art_sent_count == sent_before, "same playback generation keeps its cover, no refetch");
+    /* Spotify Home's card shows the same cover, from the same cache entry: no second fetch */
+    spotify_view keep_view = view; view = VIEW_HOME; render(); scene("H3-home-card-art");
+    CHECK(showing(card_image) && !shown(card_note) && art_find_now() && lv_image_get_src(card_image) == &art_find_now()->dsc && art_sent_count == sent_before,
+          "Home card cover reuses the Now Playing cover");
+    view = keep_view; render();
     /* the manifest's now must match the playback generation; otherwise nothing is shown */
     cat_state mismatch = play2; mismatch.art.now_playback_generation = 20;
     status(&mismatch);
     CHECK(!showing(now_image) && !art_job.active, "a now binding for another playback generation shows the placeholder and asks nothing");
+    view = VIEW_HOME; render(); CHECK(!showing(card_image) && shown(card_note), "and so does the Home card"); view = VIEW_PLAYING; render();
     status(&play2);
     CHECK(art_job.active && art_job.now && art_job.playback_generation == 21, "a valid binding asks for its cover again");
     answer(SPOTIFY_ART_DONE, 148, pixels(148, 0x20, 0xd7, 0x1e));

@@ -63,7 +63,7 @@ static lv_timer_t *timer;
 static lv_obj_t *panel, *back_button, *header_logo;
 /* Home */
 static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_account;
-static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph, *home_idle, *idle_title, *idle_note;
+static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph, *card_note, *card_image, *home_idle, *idle_title, *idle_note;
 /* list column */
 static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *range_label, *note_label;
 static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button, *state_button_label, *next, *footer_label;
@@ -654,7 +654,7 @@ static struct { bool active, now; char instance[33], image_id[33]; uint64_t seri
 static struct { bool used, now, wide; char instance[33], image_id[33]; uint64_t epoch, generation, playback_generation; } art_failed[ART_FAILED];
 static unsigned art_failed_next;
 static char pinned_instance[33];   /* the INFO instance the failure table was last reset for */
-static bool art_in_list, art_np;
+static bool art_in_list, art_np, art_home;
 static bool art_usable(void) {
     const cat_state *s=&client.state;
     return valid&&client.native_pinned&&client.art_capable&&s->grant_present&&s->art.present;
@@ -701,6 +701,7 @@ static void art_show(lv_obj_t *image,lv_obj_t *placeholder,art_entry *e) {
 static void art_free(art_entry *e) {
     for(unsigned i=0;i<5;i++) if(row_images[i]&&lv_image_get_src(row_images[i])==&e->dsc) art_show(row_images[i],row_glyphs[i],NULL);
     if(now_image&&lv_image_get_src(now_image)==&e->dsc) art_show(now_image,now_glyph,NULL);
+    if(card_image&&lv_image_get_src(card_image)==&e->dsc) art_show(card_image,card_note,NULL);
     lv_image_cache_drop(&e->dsc);
     spotify_art_free(e->pixels);
     memset(e,0,sizeof *e);
@@ -804,7 +805,7 @@ static void art_schedule(void) {
     bool now=false;unsigned index=0;
     art_prune();
     if(visible&&sheet==SHEET_NONE&&!logout_pending&&art_usable()) {
-        if(art_np) { ref=art_now_ref();now=true;if(ref&&(art_find_now()||art_failed_match(true,ref))) ref=NULL; }
+        if(art_np||art_home) { ref=art_now_ref();now=true;if(ref&&(art_find_now()||art_failed_match(true,ref))) ref=NULL; }
         else if(art_in_list&&page_current()&&family_ok()) {
             unsigned count=containers()?library()->entry_count:s->count;
             lv_obj_update_layout(list);
@@ -974,6 +975,7 @@ static void render_list(bool in_list) {
 static void render_home(bool home_view,bool showable) {
     const cat_state *s=&client.state;
     hidden(home,!home_view);
+    art_show(card_image,card_note,home_view&&showable?art_find_now():NULL);
     if(!home_view) return;
     bool action=can_act();
     enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
@@ -1111,7 +1113,7 @@ static void render(void) {
     hidden(sheet_panel,sheet==SHEET_NONE);hidden(sheet_account,sheet!=SHEET_ACCOUNT);hidden(sheet_confirm,sheet!=SHEET_CONFIRM);
     if(sheet!=SHEET_NONE) lv_obj_move_foreground(sheet_panel);
     enabled(account_signout,can_logout());enabled(confirm_signout,can_logout());
-    art_in_list=in_list;art_np=np;art_schedule();
+    art_in_list=in_list;art_np=np;art_home=home_view&&showable;art_schedule();
     publish_home();
 }
 
@@ -1607,9 +1609,15 @@ static void build_home(lv_obj_t *root) {
     lv_obj_set_style_text_align(idle_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_title,LV_LABEL_LONG_DOT);
     idle_note=caption(home_idle,56,30,132,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
     lv_obj_set_style_text_align(idle_note,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_note,LV_LABEL_LONG_DOT);
-    home_card=button(home,56,244,196,56,NULL,open_playing,NULL,"spotify.nowplaying.open");
+    /* the card spans the toggle too (a mini-player), so the toggle no longer floats beside it */
+    home_card=button(home,56,244,248,56,NULL,open_playing,NULL,"spotify.nowplaying.open");
     lv_obj_set_style_bg_color(home_card,sp(SP_SURFACE),0);
-    lv_obj_t *card_art=box(home_card,8,8,40,40,4,SP_RAISED);glyph(card_art,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);
+    lv_obj_t *card_art=box(home_card,8,8,40,40,4,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
+    card_note=glyph(card_art,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);
+    /* the Now Playing cover (148 px) shown at 40 px: one fetch serves both, so opening Now Playing shows it at once */
+    card_image=lv_image_create(card_art);lv_obj_set_size(card_image,40,40);lv_obj_center(card_image);
+    lv_image_set_inner_align(card_image,LV_IMAGE_ALIGN_STRETCH);lv_obj_clear_flag(card_image,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(card_image,LV_OBJ_FLAG_EVENT_BUBBLE);hidden(card_image,true);
     card_title=caption(home_card,56,8,132,user_face(16)->line_height,user_face(16),SP_TEXT,"");
     lv_obj_set_style_text_align(card_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(card_title,LV_LABEL_LONG_DOT);
     card_artist=caption(home_card,56,30,132,user_face(14)->line_height,user_face(14),SP_TEXT2,"");
@@ -1809,7 +1817,7 @@ static void keep_spotify_styles(lv_obj_t *object) {
 }
 void spotify_catalog_create(lv_obj_t *root) {
     if(timer) { lv_timer_delete(timer); cat_cancel(&client); }
-    memset(row_images,0,sizeof row_images);now_image=now_glyph=NULL;art_forget();art_in_list=art_np=false;
+    memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=NULL;art_forget();art_in_list=art_np=art_home=false;
     cat_init(&client);auth_code=NULL;
     memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
     visible=valid=rendered=ever_valid=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
