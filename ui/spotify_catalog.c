@@ -71,7 +71,7 @@ static lv_obj_t *rows[5], *row_glyphs[5], *titles[5], *subtitles[5], *chevrons[5
 static lv_obj_t *pill, *pill_text;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back;
-static lv_obj_t *now_glyph, *now_image;
+static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time;
 /* sheets, sign-in */
 static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *confirm_signout;
 static lv_obj_t *recovery_stop, *recovery_signout;
@@ -90,6 +90,7 @@ static uint64_t last_poll, rendered_generation, invalid_since;
 static bool visible, valid, rendered, ever_valid;
 static bool page_visible;
 static spotify_view view=VIEW_HOME, playing_return=VIEW_HOME;
+static uint64_t open_grace;       /* Now Playing was opened before its state arrived: keep it until this deadline */
 static list_root root_kind=ROOT_LIKED;
 static sheet_state sheet;
 static int peek=-1;               /* the row whose title scrolls after a long press */
@@ -364,10 +365,10 @@ static bool can_queue(cat_command command) {
 static const char *queue_label(void) {
     const cat_queue *q=queue_now();
     if(!q) return NULL;
-    if(!strcmp(q->kind,"playlist")) return LV_SYMBOL_DOWN "  PLAYLIST";
-    if(!strcmp(q->kind,"album")) return LV_SYMBOL_DOWN "  ALBUM";
-    if(!strcmp(q->kind,"liked")) return LV_SYMBOL_DOWN "  LIKED SONGS";
-    return LV_SYMBOL_DOWN "  AUTOPLAY";
+    if(!strcmp(q->kind,"playlist")) return "Playlist";
+    if(!strcmp(q->kind,"album")) return "Album";
+    if(!strcmp(q->kind,"liked")) return "Liked Songs";
+    return "Autoplay";
 }
 static const char *queue_message(const char *error) {
     if(!strcmp(error,"radio_unavailable")) return "Autoplay isn't available";
@@ -416,11 +417,13 @@ static const char *playback_text(void) {
 /* The pill, the Home card and Now Playing appear only for a real selection or a real playback state. */
 static bool now_showable(void) {
     const cat_state *s=&client.state;
-    return now_known||sw.active||queue_now()||(valid&&s->grant_present&&(playback_active(&s->playback)||s->load_queued||playback_failed()));
+    /* queue_holds: between two tracks of a queue (pending skip, armed progression) the next one is native's to start,
+     * so Now Playing stays instead of closing for the gap */
+    return now_known||sw.active||queue_now()||queue_holds()||(valid&&s->grant_present&&(playback_active(&s->playback)||s->load_queued||playback_failed()));
 }
 static const char *source_label(void) {
     if(queue_label()) return queue_label();
-    if(!now_from) return LV_SYMBOL_DOWN "  SPOTIFY";
+    if(!now_from) return "Spotify";
     return now_from;
 }
 static void cancel_switch(const char *why) {
@@ -584,7 +587,9 @@ static void publish_home(void) {
 void spotify_open_now_playing(void) {
     if(!panel) return;
     sheet=SHEET_NONE;
-    if(now_showable()) { playing_return=VIEW_HOME;view=VIEW_PLAYING; }
+    /* showing the screen re-pins native (valid=false until the next STATUS), so even an open that is showable now
+     * keeps Now Playing through that first round trip */
+    if(now_showable()||!valid||!client.native_pinned||(client.queue_capable&&!queue_view())) { playing_return=VIEW_HOME;view=VIEW_PLAYING;open_grace=sp_now_ms()+4000; }
     screen_show(SCR_SPOTIFY);
     render();
 }
@@ -988,6 +993,23 @@ static void render_home(bool home_view,bool showable) {
     else if(catalog_request()||s->busy) note="Please wait";
     label_text(idle_note,note);
 }
+/* Progress from native's own counters: the queue view's duration for this playback generation and the PCM samples
+ * native has handed to the sink for it (44.1 kHz stereo, interleaved). The sink runs slightly ahead of the ear, so this
+ * is a display estimate, never a seek position. Hidden whenever either side is unknown. */
+#define SP_PCM_RATE 88200u
+static void clock_text(char *out,size_t size,uint64_t ms) {
+    unsigned s=(unsigned)(ms/1000);snprintf(out,size,"%u:%02u",s/60,s%60);
+}
+static void render_progress(bool failed) {
+    const cat_playback *p=&client.state.playback;const cat_queue *q=queue_now();
+    bool known=!failed&&q&&q->has_duration&&q->duration_ms>=1000&&(playback_active(p)||!strcmp(p->phase,"paused"));
+    hidden(now_ring,!known);hidden(now_time,!known);
+    if(!known) return;
+    uint64_t at=p->pcm_samples*1000u/SP_PCM_RATE;if(at>q->duration_ms) at=q->duration_ms;
+    lv_arc_set_value(now_ring,(int32_t)(at*1000u/q->duration_ms));
+    char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,q->duration_ms);
+    snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
+}
 static void render_playing(bool np) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     hidden(now_panel,!np);
@@ -1006,15 +1028,20 @@ static void render_playing(bool np) {
     label_text(now_state,state);
     hidden(now_state,plain);hidden(now_artist,!plain);
     bool paused=!strcmp(p->phase,"paused");
-    /* queue layout (N2): previous/next flank play/pause where Stop and the list button sit; Stop moves to the small
-     * top-right slot mirroring the Spotify icon (the collapse header already returns to the list) */
+    /* queue layout (N2): previous/next flank play/pause. Like Spotify there is no Stop on this surface: a local play
+     * already ends Spotify with one fenced Stop (local hand-off), and the collapse header returns to the list. A native
+     * without the queue keeps the legacy Stop / Play / List row. */
     bool queue=client.queue_capable&&!failed;
-    if(queue) { lv_obj_set_pos(stop_button,254,60);lv_obj_set_size(stop_button,44,44);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
-    else { lv_obj_set_pos(stop_button,88,280);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
+    /* between tracks with progression armed nothing can be paused, yet native may start audio by itself: the centre
+     * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
+    bool gap=queue&&queue_holds()&&!playback_active(p)&&!paused;
+    if(gap) { lv_obj_set_pos(stop_button,150,258);lv_obj_set_size(stop_button,60,60);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
+    else { lv_obj_set_pos(stop_button,88,264);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
     hidden(prev_button,!queue);hidden(next_button,!queue);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
-    hidden(stop_button,failed);hidden(now_list,failed||queue);hidden(now_back,!failed);
-    hidden(pause_button,failed||paused);hidden(resume_button,failed||!paused);
+    hidden(stop_button,failed||(queue&&!gap));hidden(now_list,failed||queue);
+    render_progress(failed);hidden(now_back,!failed);
+    hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
 static void render(void) {
@@ -1027,7 +1054,10 @@ static void render(void) {
     bool recovery=recovering();
     bool body=!auth&&!offline;
     if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery) sheet=SHEET_NONE;   /* already signed out */
-    if(view==VIEW_PLAYING&&!now_showable()&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
+    /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
+     * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
+    if(open_grace&&(now_showable()||now>=open_grace)) open_grace=0;
+    if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
     hidden(auth_panel,!(auth||offline));
     hidden(playback_label,!recovery);hidden(recovery_stop,!recovery);hidden(recovery_signout,!recovery);
     enabled(recovery_stop,can_control(CAT_STOP));enabled(recovery_signout,can_logout());
@@ -1128,8 +1158,8 @@ static void start_select(unsigned index) {
     snprintf(now_track,sizeof now_track,"%s",track->title[0]?track->title:"Untitled");
     snprintf(now_by,sizeof now_by,"%s",track->artist);
     snprintf(now_instance,sizeof now_instance,"%s",client.native_instance);
-    now_from=root_kind==ROOT_SEARCH?LV_SYMBOL_DOWN "  SEARCH":root_kind==ROOT_ALBUMS?LV_SYMBOL_DOWN "  ALBUM":
-        root_kind==ROOT_PLAYLISTS?LV_SYMBOL_DOWN "  PLAYLIST":LV_SYMBOL_DOWN "  LIKED SONGS";
+    now_from=root_kind==ROOT_SEARCH?"Search":root_kind==ROOT_ALBUMS?"Album":
+        root_kind==ROOT_PLAYLISTS?"Playlist":"Liked Songs";
     now_before=client.state.playback.generation;now_known=true;
     begin(CAT_SELECT,NULL,0,client.state.generation,index);
     if(cat_busy(&client)&&client.command==CAT_SELECT) { playing_return=VIEW_LIST;view=VIEW_PLAYING;render(); }
@@ -1653,35 +1683,48 @@ static lv_obj_t *transport(lv_obj_t *parent,int x,int y,int size,const char *sym
 }
 static void build_playing(lv_obj_t *root) {
     now_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(now_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(now_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
-    now_collapse=button(now_panel,110,20,140,38,NULL,leave_playing,NULL,"spotify.nowplaying.collapse");
+    now_collapse=button(now_panel,110,18,140,36,NULL,leave_playing,NULL,"spotify.nowplaying.collapse");
     lv_obj_set_style_radius(now_collapse,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(now_collapse,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(now_collapse,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(now_collapse,6);
-    now_collapse_label=lv_label_create(now_collapse);lv_obj_set_width(now_collapse_label,128);lv_label_set_long_mode(now_collapse_label,LV_LABEL_LONG_DOT);
+    /* the progress ring hugs the glass (radius 166..170), drawn first so everything else sits on top of it */
+    now_ring=lv_arc_create(now_panel);lv_obj_remove_style_all(now_ring);
+    lv_obj_set_pos(now_ring,10,10);lv_obj_set_size(now_ring,340,340);lv_obj_clear_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);
+    lv_arc_set_rotation(now_ring,270);lv_arc_set_bg_angles(now_ring,0,360);lv_arc_set_range(now_ring,0,1000);lv_arc_set_value(now_ring,0);
+    lv_obj_set_style_arc_width(now_ring,4,LV_PART_MAIN);lv_obj_set_style_arc_color(now_ring,sp(SP_RAISED),LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(now_ring,true,LV_PART_MAIN);
+    lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_color(now_ring,sp(SP_GREEN),LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(now_ring,true,LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);lv_obj_set_style_pad_all(now_ring,0,LV_PART_KNOB);
+    lv_obj_add_flag(now_ring,LV_OBJ_FLAG_HIDDEN);lv_obj_move_to_index(now_ring,0);
+    /* the source line carries the Spotify attribution inline instead of a badge floating beside the cover */
+    lv_obj_t *mark=spotify_icon(now_collapse,6,6,24);(void)mark;
+    now_collapse_label=lv_label_create(now_collapse);lv_obj_set_width(now_collapse_label,100);lv_label_set_long_mode(now_collapse_label,LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(now_collapse_label,user_face(14),0);lv_obj_set_style_text_color(now_collapse_label,sp(SP_TEXT2),0);
-    lv_obj_set_style_text_align(now_collapse_label,LV_TEXT_ALIGN_CENTER,0);lv_obj_center(now_collapse_label);lv_label_set_text(now_collapse_label,"");
+    lv_obj_set_style_text_align(now_collapse_label,LV_TEXT_ALIGN_LEFT,0);lv_obj_align(now_collapse_label,LV_ALIGN_LEFT_MID,34,0);lv_label_set_text(now_collapse_label,"");
     /* the 148 px cover (layout N1): the real Spotify art when its exact binding holds, else a neutral placeholder;
-     * art is never invented, cropped, scaled or overlaid. The icon beside the collapse attributes it to Spotify. */
-    lv_obj_t *cover=box(now_panel,106,60,148,148,8,SP_RAISED);lv_obj_set_style_clip_corner(cover,true,0);
+     * art is never invented, cropped, scaled or overlaid. The icon in the source line attributes it to Spotify. */
+    lv_obj_t *cover=box(now_panel,106,54,148,148,8,SP_RAISED);lv_obj_set_style_clip_corner(cover,true,0);
     now_glyph=glyph(cover,LV_SYMBOL_AUDIO,theme_font_base(20),SP_TEXT2);
     now_image=art_image(cover,148);
-    spotify_icon(now_panel,78,46,24);
     int title_h=user_face(20)->line_height+2, artist_h=user_face(16)->line_height+2;
-    /* title + one second line fit between the cover and the controls at 272: the artist, or the playback state
+    /* title + one second line fit between the cover and the controls at 258: the artist, or the playback state
      * when it says more than the Pause/Resume button already does */
-    int title_y=210, artist_y=title_y+title_h, state_y=artist_y;
+    int title_y=202, artist_y=title_y+title_h, state_y=artist_y;
     now_title=caption(now_panel,50,title_y,260,title_h,user_face(20),SP_TEXT,"");lv_label_set_long_mode(now_title,LV_LABEL_LONG_SCROLL_CIRCULAR);
     now_artist=caption(now_panel,60,artist_y,240,artist_h,user_face(16),SP_TEXT2,"");lv_label_set_long_mode(now_artist,LV_LABEL_LONG_DOT);
     now_state=caption(now_panel,60,state_y,240,artist_h,user_face(16),SP_GREEN,"");lv_label_set_long_mode(now_state,LV_LABEL_LONG_DOT);
-    stop_button=transport(now_panel,88,280,48,LV_SYMBOL_STOP,ui_face(20),playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.playback.stop");
-    pause_button=primary(now_panel,150,272,60,60,NULL,playback_control,(void*)(uintptr_t)CAT_PAUSE,"spotify.playback.pause");
+    stop_button=transport(now_panel,88,264,48,LV_SYMBOL_STOP,ui_face(20),playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.playback.stop");
+    pause_button=primary(now_panel,150,258,60,60,NULL,playback_control,(void*)(uintptr_t)CAT_PAUSE,"spotify.playback.pause");
     glyph(pause_button,LV_SYMBOL_PAUSE,theme_font_base(20),SP_INK);
-    resume_button=primary(now_panel,150,272,60,60,NULL,playback_control,(void*)(uintptr_t)CAT_RESUME,"spotify.playback.resume");
+    resume_button=primary(now_panel,150,258,60,60,NULL,playback_control,(void*)(uintptr_t)CAT_RESUME,"spotify.playback.resume");
     glyph(resume_button,LV_SYMBOL_PLAY,theme_font_base(20),SP_INK);
-    now_list=transport(now_panel,224,280,48,LV_SYMBOL_LIST,ui_face(20),leave_playing,NULL,"spotify.nowplaying.list");
-    prev_button=transport(now_panel,88,280,48,LV_SYMBOL_PREV,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_PREVIOUS,"spotify.queue.previous");
-    next_button=transport(now_panel,224,280,48,LV_SYMBOL_NEXT,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_NEXT,"spotify.queue.next");
+    now_list=transport(now_panel,224,264,48,LV_SYMBOL_LIST,ui_face(20),leave_playing,NULL,"spotify.nowplaying.list");
+    prev_button=transport(now_panel,88,264,48,LV_SYMBOL_PREV,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_PREVIOUS,"spotify.queue.previous");
+    next_button=transport(now_panel,224,264,48,LV_SYMBOL_NEXT,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_NEXT,"spotify.queue.next");
     hidden(prev_button,true);hidden(next_button,true);
-    now_back=outline(now_panel,116,280,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");
+    /* elapsed / length under the transport row, only while both are known */
+    now_time=caption(now_panel,130,322,100,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");hidden(now_time,true);
+    now_back=outline(now_panel,116,266,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");
 }
 static void build_auth(lv_obj_t *root) {
     auth_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(auth_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(auth_panel,LV_OBJ_FLAG_EVENT_BUBBLE);

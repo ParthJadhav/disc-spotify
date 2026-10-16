@@ -51,7 +51,9 @@ static int home_art_clears, qs_refreshes, qs_playing = -1, resyncs, screens_show
 void home_set_art_src(const void *src) { if(!src) home_art_clears++; }
 void home_set_backdrop(const char *src) { (void)src; }
 void quicksettings_refresh(int playing) { qs_refreshes++; qs_playing = playing; }
-void screen_show(int which) { screens_shown++; last_screen = which; }
+void spotify_catalog_visibility(bool value);
+static bool screen_show_reveals;   /* when set, showing SCR_SPOTIFY runs the real visibility path like main.c does */
+void screen_show(int which) { screens_shown++; last_screen = which; if(screen_show_reveals && which == SCR_SPOTIFY) spotify_catalog_visibility(true); }
 void ui_stock_now_playing_resync(void) { resyncs++; }
 static bool local_playing, source_ok = true; static int local_pauses;
 bool ui_local_audio_playing(void) { return local_playing; }
@@ -282,11 +284,16 @@ static void audit(const char *scene, lv_obj_t *o) {
     }
     for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) audit(scene, lv_obj_get_child(o, i));
 }
-/* no progress widgets, no clock-like text: the wire carries no position or duration */
+/* Progress is shown only from native's own numbers: the one ring and time label on Now Playing, visible only while the
+ * queue view carries a duration for the current playback generation. No other progress widget or clock-like text. */
 static void no_fake_progress(const char *scene, lv_obj_t *o) {
-    CHECK(!lv_obj_check_type(o, &lv_arc_class) && !lv_obj_check_type(o, &lv_bar_class) && !lv_obj_check_type(o, &lv_slider_class),
-          "%s: a progress-style widget exists", scene);
-    if(lv_obj_check_type(o, &lv_label_class) && shown(o) && o != auth_time) {
+    bool progress = lv_obj_check_type(o, &lv_arc_class) || lv_obj_check_type(o, &lv_bar_class) || lv_obj_check_type(o, &lv_slider_class);
+    CHECK(!progress || o == now_ring, "%s: a progress-style widget exists", scene);
+    if(o == now_ring || o == now_time) {
+        const cat_queue *q = queue_now();
+        CHECK(!shown(o) || (q && q->has_duration && q->duration_ms >= 1000), "%s: progress shown without a native duration", scene);
+    }
+    if(lv_obj_check_type(o, &lv_label_class) && shown(o) && o != auth_time && o != now_time) {
         const char *t = lv_label_get_text(o);
         for(const char *p = t; *p; p++) CHECK(!(p[0] >= '0' && p[0] <= '9' && p[1] == ':' && p[2] >= '0' && p[2] <= '5'), "%s: clock-like text \"%s\"", scene, t);
     }
@@ -468,7 +475,7 @@ static void playing_flows(void) {
     int before = sent_count; click(rows[1]);
     CHECK(sent[before] == CAT_SELECT && sent_index[before] == 1 && sent_generation[before] == liked.generation, "row selects its index in this generation");
     CHECK(view == VIEW_PLAYING && !strncmp(text(now_title), "Synthetic Track 2", 17) && !strcmp(text(now_artist), "Fixture Artist 2"), "Now Playing names the selected row");
-    CHECK(!shown(back_button) && shown(now_collapse) && strstr(text(now_collapse_label), "LIKED SONGS"), "collapse names the source");
+    CHECK(!shown(back_button) && shown(now_collapse) && strstr(text(now_collapse_label), "Liked Songs"), "collapse names the source");
     cat_state queued = liked; queued.load_queued = true;
     respond(1, true, true, NULL, &queued);
     scene("N4-loading");
@@ -625,7 +632,7 @@ static void library_flows(void) {
           && lv_label_get_long_mode(head_title) == LV_LABEL_LONG_SCROLL_CIRCULAR, "album context with full title reachable");
     before = sent_count; click(rows[0]);
     CHECK(sent[before] == CAT_SELECT && sent_generation[before] == album.generation && sent_index[before] == 0 && view == VIEW_PLAYING
-          && strstr(text(now_collapse_label), "ALBUM"), "a library track selects with the catalog generation");
+          && strstr(text(now_collapse_label), "Album"), "a library track selects with the catalog generation");
     respond(1, false, false, "playback_busy", &album); forget_now(); view = VIEW_LIST; render();
     before = sent_count; spotify_catalog_back();
     CHECK(sent[before] == CAT_LIBRARY_BACK && sent_generation[before] == album.generation && view == VIEW_LIST, "Back in an album restores its parent");
@@ -779,10 +786,10 @@ static void art_flows(void) {
     answer(SPOTIFY_ART_DONE, 148, pixels(148, 0x20, 0xd7, 0x1e));
     CHECK(showing(now_image) && !shown(now_glyph), "cover shows");
     lv_area_t cover; lv_obj_get_coords(lv_obj_get_parent(now_image), &cover);
-    CHECK(lv_area_get_width(&cover) == 148 && lv_area_get_height(&cover) == 148 && cover.x1 == 106 && cover.y1 == 60, "148 px cover at 106,60");
+    CHECK(lv_area_get_width(&cover) == 148 && lv_area_get_height(&cover) == 148 && cover.x1 == 106 && cover.y1 == 54, "148 px cover at 106,54");
     lv_area_t t, a2, b2; lv_obj_get_coords(now_title, &t); lv_obj_get_coords(now_artist, &a2); lv_obj_get_coords(now_state, &b2);
-    CHECK(t.y1 > cover.y2 && a2.y2 < 272 && b2.y2 < 272 && shown(now_artist) != shown(now_state),
-          "title below the cover, one second line above the controls at 272 (ends %d/%d)", (int)a2.y2, (int)b2.y2);
+    CHECK(t.y1 > cover.y2 && a2.y2 < 258 && b2.y2 < 258 && shown(now_artist) != shown(now_state),
+          "title below the cover, one second line above the controls at 258 (ends %d/%d)", (int)a2.y2, (int)b2.y2);
     scene("N7-now-art");
     /* a page change re-issues the now handle for the same playback: the same Selected cover stays */
     int sent_before = art_sent_count;
@@ -884,9 +891,18 @@ static void global_flows(void) {
     respond(1, true, true, NULL, &play); hstatus(&play);
     before = sent_count; int t0 = toasts;
     CHECK(spotify_transport(SPOTIFY_NEXT) == -1 && spotify_transport(SPOTIFY_PREV) == -1 && sent_count == before && toasts == t0 + 2, "next/prev refused, nothing sent");
-    /* the Home card opens Spotify Now Playing */
-    spotify_open_now_playing();
+    /* the Home card opens Spotify Now Playing, and it survives the screen becoming visible (re-pin, valid=false) */
+    screen_show_reveals = true; spotify_open_now_playing(); screen_show_reveals = false;
     CHECK(last_screen == SCR_SPOTIFY && view == VIEW_PLAYING && playing_return == VIEW_HOME, "card opens Spotify Now Playing");
+    respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
+    CHECK(view == VIEW_PLAYING && valid && !open_grace, "still Now Playing once the first STATUS arrives");
+    spotify_catalog_visibility(false);
+    /* opened before any state arrived (a fresh UI): Now Playing waits up to 4 s instead of bouncing to Home */
+    view = VIEW_HOME; forget_now(); valid = false; open_grace = 0;
+    spotify_open_now_playing();
+    CHECK(view == VIEW_PLAYING && open_grace, "an early open waits for state");
+    render(); CHECK(view == VIEW_PLAYING, "kept while waiting");
+    fake_now += 4100; render(); CHECK(view == VIEW_HOME && !open_grace, "nothing showable after the grace: Home");
     hidden_reset(); hstatus(&play); hstatus(&play);
 
     /* local hand-off: retained, one generation-fenced Stop, run only after a settled stop */
@@ -1105,14 +1121,24 @@ static void queue_flows(void) {
     cat_queue q1 = qview("playlist", 21, "First Song", true, false, false, true);
     forget_now(); qpoll(&play, &q1, false); view = VIEW_PLAYING; playing_return = VIEW_LIST;
     scene("Q1-queue-playing");
-    CHECK(!strcmp(text(now_title), "First Song") && !strcmp(text(now_artist), "Queue Band") && strstr(text(now_collapse_label), "PLAYLIST"),
+    CHECK(!strcmp(text(now_title), "First Song") && !strcmp(text(now_artist), "Queue Band") && strstr(text(now_collapse_label), "Playlist"),
           "Now Playing names the queue's current item and its kind (title '%s' label '%s' view %d valid %d qv %p qn %p qgen %llu pgen %llu kind %s cur %d)",
           text(now_title), text(now_collapse_label), view, valid, (void *)queue_view(), (void *)queue_now(), (unsigned long long)client.queue.generation,
           (unsigned long long)client.state.playback.generation, client.queue.kind, client.queue.has_current);
     CHECK(shown(prev_button) && shown(next_button) && !shown(now_list) && lv_obj_has_state(prev_button, LV_STATE_DISABLED)
-          && !lv_obj_has_state(next_button, LV_STATE_DISABLED) && lv_obj_get_x(stop_button) == 254 && lv_obj_get_width(stop_button) >= 44 && lv_obj_get_height(stop_button) >= 44,
-          "previous disabled (no history), next enabled, Stop top-right with a 44 px target");
+          && !lv_obj_has_state(next_button, LV_STATE_DISABLED) && !shown(stop_button) && shown(pause_button),
+          "previous disabled (no history), next enabled, no Stop beside the cover");
     CHECK(spotify_owns_audio(), "playing queue held");
+    CHECK(!shown(now_ring) && !shown(now_time), "no duration in the view: no progress");
+    /* with a duration for this generation, the ring and time follow native's PCM count (1:23 of 3:45) */
+    cat_state prog = play; prog.playback.pcm_samples = 88200ull * 83; prog.playback.pcm_nonzero = prog.playback.pcm_samples;
+    cat_queue q1d = q1; q1d.has_duration = true; q1d.duration_ms = 225000;
+    qpoll(&prog, &q1d, false); scene("Q6-progress");
+    CHECK(shown(now_ring) && shown(now_time) && !strcmp(text(now_time), "1:23 / 3:45") && lv_arc_get_value(now_ring) == 368,
+          "progress: ring %d, time '%s'", (int)lv_arc_get_value(now_ring), text(now_time));
+    cat_queue q1other = q1d; q1other.generation = 20; qpoll(&prog, &q1other, false);
+    CHECK(!shown(now_ring) && !shown(now_time), "a duration for another generation is never shown");
+    qpoll(&play, &q1, false);
     /* the queue view for another generation never names this one */
     cat_queue stale = q1; stale.generation = 20; qpoll(&play, &stale, false);
     CHECK(!queue_now() && strcmp(text(now_title), "First Song") && lv_obj_has_state(next_button, LV_STATE_DISABLED), "stale queue generation: not named, no next");
@@ -1201,8 +1227,14 @@ static void queue_flows(void) {
     qpoll(&ended, &disarmed, false); CHECK(ran_count == ran + 1, "never twice");
     /* B: the Now Playing Stop on an armed stopped gap */
     cat_queue gap_armed = qview("playlist", 23, "Autoplay Song", false, true, false, true);
-    qpoll(&ended, &gap_armed, false); view = VIEW_PLAYING; scene("Q5-armed-stopped-gap");
-    CHECK(spotify_owns_audio() && shown(stop_button) && !lv_obj_has_state(stop_button, LV_STATE_DISABLED), "armed stopped gap: held, Stop offered");
+    /* a skip in flight: the old track ended, native names no current item yet; Now Playing must not close for it */
+    cat_queue skipping = qview("playlist", 23, NULL, false, true, true, true);
+    qpoll(&ended, &gap_armed, false); view = VIEW_PLAYING; playing_return = VIEW_LIST; forget_now(); qpoll(&ended, &skipping, false);
+    CHECK(view == VIEW_PLAYING && !queue_now(), "a pending skip between tracks keeps Now Playing open");
+    qpoll(&ended, &gap_armed, false);
+    scene("Q5-armed-stopped-gap");
+    CHECK(spotify_owns_audio() && shown(stop_button) && !lv_obj_has_state(stop_button, LV_STATE_DISABLED) && lv_obj_get_x(stop_button) == 150
+          && lv_obj_get_width(stop_button) == 60 && !shown(pause_button) && !shown(resume_button), "armed stopped gap: held, Stop takes the centre");
     before = sent_count; click(stop_button);
     CHECK(sent[before] == CAT_STOP && sent_generation[before] == 23, "Stop sent with the STATUS generation");
     respond(1, true, true, NULL, &ended); fake_queue = gap_armed; respond(1, true, false, NULL, NULL);
