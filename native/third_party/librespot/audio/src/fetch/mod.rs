@@ -523,6 +523,20 @@ impl AudioFileShared {
 }
 
 impl AudioFile {
+    /// Read the CDN size headers without consuming the body or creating a spool.
+    /// Uses the normal initial range; the HTTP client may receive body bytes
+    /// before the response is dropped.
+    pub async fn probe_size(session: &Session, file_id: FileId) -> Result<usize, Error> {
+        let (_, file_size, initial_request) = initial_audio_request(
+            session,
+            file_id,
+            AudioFetchParams::get().minimum_download_size,
+        )
+        .await?;
+        drop(initial_request);
+        Ok(file_size)
+    }
+
     pub async fn open(
         session: &Session,
         file_id: FileId,
@@ -662,77 +676,17 @@ impl AudioFileStreaming {
         cancel: LoadCancellation,
     ) -> Result<AudioFileStreaming, Error> {
         cancel.check()?;
-        let cdn_url = CdnUrl::new(file_id).resolve_audio(&session).await?;
-
-        let minimum_download_size = AudioFetchParams::get().minimum_download_size;
-
-        let mut response_streamer_url = None;
-        let urls = cdn_url.try_get_urls()?;
-        for url in &urls {
-            // When the audio file is really small, this `download_size` may turn out to be
-            // larger than the audio file we're going to stream later on. This is OK; requesting
-            // `Content-Range` > `Content-Length` will return the complete file with status code
-            // 206 Partial Content.
-            let mut streamer =
-                session
-                    .spclient()
-                    .stream_from_cdn(*url, 0, minimum_download_size)?;
-
-            // Get the first chunk with the headers to get the file size.
-            // The remainder of that chunk with possibly also a response body is then
-            // further processed in `audio_file_fetch`.
-            let streamer_result = tokio::time::timeout(Duration::from_secs(10), streamer.next())
-                .await
-                .map_err(|_| AudioFileError::WaitTimeout.into())
-                .and_then(|x| x.ok_or_else(|| AudioFileError::NoData.into()))
-                .and_then(|x| x.map_err(Error::from));
-
-            match streamer_result {
-                Ok(r) => {
-                    response_streamer_url = Some((r, streamer, url));
-                    break;
-                }
-                Err(e) => warn!("Fetching {url} failed with error {e:?}, trying next"),
-            }
-        }
-
-        let Some((response, streamer, url)) = response_streamer_url else {
-            return Err(Error::unavailable(format!(
-                "{} URLs failed, none left to try",
-                urls.len()
-            )));
-        };
-
-        trace!("Streaming from {url}");
-
-        let code = response.status();
-        if code != StatusCode::PARTIAL_CONTENT {
-            debug!("Opening audio file expected partial content but got: {code}");
-            return Err(AudioFileError::StatusCode(code).into());
-        }
-
-        let header_value = response
-            .headers()
-            .get(CONTENT_RANGE)
-            .ok_or(AudioFileError::Header)?;
-        let (upper_bound, file_size) = parse_initial_range(header_value.to_str()?)?;
-        if upper_bound + 1 > minimum_download_size {
-            return Err(Error::data_loss(
-                "initial audio range exceeds requested length",
-            ));
-        }
-
-        let initial_request = StreamingRequest {
-            streamer,
-            initial_response: Some(response),
-            offset: 0,
-            length: upper_bound + 1,
-        };
+        let (cdn_url, file_size, initial_request) = initial_audio_request(
+            &session,
+            file_id,
+            AudioFetchParams::get().minimum_download_size,
+        )
+        .await?;
 
         cancel.check()?;
         let shared = Arc::new(AudioFileShared {
             cancellation: cancel.clone(),
-            cdn_url: url.to_string(),
+            cdn_url,
             file_size,
             bytes_per_second,
             cond: Condvar::new(),
@@ -775,6 +729,76 @@ impl AudioFileStreaming {
     }
 }
 
+async fn initial_audio_request(
+    session: &Session,
+    file_id: FileId,
+    request_length: usize,
+) -> Result<(String, usize, StreamingRequest), Error> {
+    if request_length == 0 {
+        return Err(Error::invalid_argument(
+            "initial audio range must be nonempty",
+        ));
+    }
+    let cdn_url = CdnUrl::new(file_id).resolve_audio(session).await?;
+    let urls = cdn_url.try_get_urls()?;
+    for url in &urls {
+        // A short file may return fewer bytes than requested, still with 206.
+        let mut streamer = session.spclient().stream_from_cdn(*url, 0, request_length)?;
+        let response = tokio::time::timeout(Duration::from_secs(10), streamer.next())
+            .await
+            .map_err(|_| AudioFileError::WaitTimeout.into())
+            .and_then(|x| x.ok_or_else(|| AudioFileError::NoData.into()))
+            .and_then(|x| x.map_err(Error::from));
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                warn!("Fetching {url} failed with error {error:?}, trying next");
+                continue;
+            }
+        };
+        trace!("Streaming from {url}");
+        let (length, file_size) = initial_response_range(&response, request_length)?;
+        return Ok((
+            url.to_string(),
+            file_size,
+            StreamingRequest {
+                streamer,
+                initial_response: Some(response),
+                offset: 0,
+                length,
+            },
+        ));
+    }
+    Err(Error::unavailable(format!(
+        "{} URLs failed, none left to try",
+        urls.len()
+    )))
+}
+
+fn initial_response_range<B>(
+    response: &Response<B>,
+    request_length: usize,
+) -> Result<(usize, usize), Error> {
+    let code = response.status();
+    if code != StatusCode::PARTIAL_CONTENT {
+        debug!("Opening audio file expected partial content but got: {code}");
+        return Err(AudioFileError::StatusCode(code).into());
+    }
+    let header_value = response
+        .headers()
+        .get(CONTENT_RANGE)
+        .ok_or(AudioFileError::Header)?;
+    let (upper_bound, file_size) = parse_initial_range(header_value.to_str()?)?;
+    // parse_initial_range rejects usize::MAX, so this addition cannot overflow.
+    let length = upper_bound + 1;
+    if length > request_length {
+        return Err(Error::data_loss(
+            "initial audio range exceeds requested length",
+        ));
+    }
+    Ok((length, file_size))
+}
+
 pub fn parse_initial_range(value: &str) -> Result<(usize, usize), Error> {
     let (start, end, size) = parse_audio_range(value)?;
     if start != 0 {
@@ -803,6 +827,74 @@ pub fn parse_audio_range(value: &str) -> Result<(usize, usize, usize), Error> {
             Ok((start, end, size))
         }
         _ => Err(Error::data_loss("invalid audio Content-Range")),
+    }
+}
+
+#[cfg(test)]
+mod size_probe_tests {
+    use super::*;
+
+    fn response(range: &str) -> Response<()> {
+        Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(CONTENT_RANGE, range)
+            .body(())
+            .unwrap()
+    }
+
+    #[test]
+    fn accepts_initial_range_and_short_file_without_a_body() {
+        assert_eq!(
+            initial_response_range(&response("bytes 0-65535/40000000"), 65536).unwrap(),
+            (65536, 40000000)
+        );
+        assert_eq!(
+            initial_response_range(&response("bytes 0-0/1"), 65536).unwrap(),
+            (1, 1)
+        );
+        assert_eq!(
+            initial_response_range(&response("bytes 0-0/40000000"), 1).unwrap(),
+            (1, 40000000)
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_status_and_missing_or_nontext_range() {
+        let mut wrong_status = response("bytes 0-0/1");
+        *wrong_status.status_mut() = StatusCode::OK;
+        assert!(initial_response_range(&wrong_status, 65536).is_err());
+
+        let mut missing = response("bytes 0-0/1");
+        missing.headers_mut().remove(CONTENT_RANGE);
+        assert!(initial_response_range(&missing, 65536).is_err());
+
+        let mut nontext = response("bytes 0-0/1");
+        nontext.headers_mut().insert(
+            CONTENT_RANGE,
+            hyper::header::HeaderValue::from_bytes(b"\xff").unwrap(),
+        );
+        assert!(initial_response_range(&nontext, 65536).is_err());
+    }
+
+    #[test]
+    fn rejects_out_of_request_or_invalid_file_bounds() {
+        for range in [
+            "bytes 1-1/100",
+            "bytes 0-65536/100000",
+            "bytes 0-99/99",
+            "bytes 0-0/0",
+            "bytes 0-0/*",
+            "bytes 0-0/-1",
+        ] {
+            assert!(
+                initial_response_range(&response(range), 65536).is_err(),
+                "{range}"
+            );
+        }
+        assert!(initial_response_range(&response("bytes 0-1/100"), 1).is_err());
+        assert!(initial_response_range(&response("bytes 0-0/1"), 0).is_err());
+        let overflow = format!("bytes 0-{0}/{0}", usize::MAX);
+        assert!(initial_response_range(&response(&overflow), usize::MAX).is_err());
     }
 }
 

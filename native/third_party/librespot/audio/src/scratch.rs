@@ -18,6 +18,16 @@ pub struct ScratchLimits {
     pub min_free_bytes: u64,
 }
 
+fn file_size_fits(bytes: u64, max_file_bytes: u64) -> io::Result<bool> {
+    if bytes == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "track size must be nonzero",
+        ));
+    }
+    Ok(bytes <= max_file_bytes)
+}
+
 pub struct ScratchSpace {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     directory: File,
@@ -238,6 +248,16 @@ pub fn configure(space: Arc<ScratchSpace>) -> io::Result<()> {
     })
 }
 
+/// Check only the configured per-file limit, without reserving space or doing I/O.
+/// Aggregate reservations and free capacity are checked when the spool is created,
+/// after the previous track can release its reservation.
+pub fn audio_file_size_fits(bytes: u64) -> io::Result<bool> {
+    let space = SPACE.get().ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotConnected, "audio scratch is not configured")
+    })?;
+    file_size_fits(bytes, space.limits.max_file_bytes)
+}
+
 pub(crate) fn create_audio_spool(
     bytes: u64,
     default_dir: &Path,
@@ -293,6 +313,36 @@ impl Seek for ScratchFile {
         .filter(|n| *n <= self.size)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "scratch seek outside track"))?;
         self.file.seek(SeekFrom::Start(target))
+    }
+}
+
+#[cfg(test)]
+mod file_size_admission_tests {
+    use super::*;
+
+    #[test]
+    fn configured_file_limit_boundary() {
+        let max_file_bytes = 32 * 1024 * 1024;
+        assert!(file_size_fits(1, max_file_bytes).unwrap());
+        assert!(file_size_fits(max_file_bytes, max_file_bytes).unwrap());
+        assert!(!file_size_fits(max_file_bytes + 1, max_file_bytes).unwrap());
+        assert!(!file_size_fits(u64::MAX, max_file_bytes).unwrap());
+    }
+
+    #[test]
+    fn zero_size_is_an_error() {
+        assert_eq!(
+            file_size_fits(0, 32 * 1024 * 1024).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn unconfigured_policy_is_an_error() {
+        assert_eq!(
+            audio_file_size_fits(1).unwrap_err().kind(),
+            io::ErrorKind::NotConnected
+        );
     }
 }
 

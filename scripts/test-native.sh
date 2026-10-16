@@ -13,7 +13,10 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -v "$OUT:/out" -e CARGO_TARGET_DIR=/out/target \
   -e CARGO_BUILD_JOBS=2 "$IMAGE" sh -euc '
     cd /source/native
-    cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test -- --test-threads=1
+    # Include service + audio together to retain vendored OpenSSL. The separate
+    # filesystem-policy fixture needs an owned disk-backed Linux scratch mount;
+    # this runner covers every other audio unit test without changing that gate.
+    cargo test --offline --locked -p disc-resident-service -p librespot-audio --no-default-features --features offline-native-catalog-test -- --test-threads=1 --skip scratch::tests::shared_filesystem_policy_regression
     cargo test --offline --locked -p disc-trust -- --test-threads=1
     cd /source/helper
     cargo build --offline --locked

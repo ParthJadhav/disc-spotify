@@ -5,6 +5,9 @@ pub const SAMPLE_RATE: u64 = 44_100;
 pub const CHANNELS: usize = 2;
 pub const MAX_PACKET_FRAMES: u64 = 4_096;
 pub const MAX_QUALIFICATION_FRAMES: u64 = SAMPLE_RATE * 120;
+// Recover brief decode/scheduler stalls without permanently spending receiver
+// buffering. Never repay an unbounded outage as a burst of stale audio.
+const MAX_CATCH_UP: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -114,10 +117,14 @@ impl Pacer {
         };
         let projected = self.anchor.checked_add(duration(projected_frames)?)
             .ok_or(Error::Overflow)?;
-        // First decode after start/resume still waits one full packet. A genuinely
-        // missed complete-packet deadline also rebases, without catch-up bursts.
-        let (anchor, clock_frames, deadline) = if self.clock_frames == 0 || projected < now {
+        // Start/resume keeps the original one-packet lead-in. While running,
+        // brief lateness keeps the media clock: overdue packets leave immediately
+        // until caught up. A longer outage rebases to NOW, not now + one more
+        // packet, so we do not amplify the stall with an unnecessary extra wait.
+        let (anchor, clock_frames, deadline) = if self.clock_frames == 0 {
             (now, frames, now.checked_add(duration(frames)?).ok_or(Error::Overflow)?)
+        } else if now.saturating_sub(projected) > MAX_CATCH_UP {
+            (now.checked_sub(duration(frames)?).ok_or(Error::Clock)?, frames, now)
         } else {
             (self.anchor, projected_frames, projected)
         };
@@ -221,7 +228,7 @@ pub fn fixture_checks() -> Result<u32, Error> {
     p.commit(resumed, resumed.deadline())?;
     check(p.admitted_frames() == 882)?;
     let late = p.reserve(1, 441, Duration::from_secs(40))?;
-    check(late.deadline() == Duration::from_millis(40_010))?;
+    check(late.deadline() == Duration::from_secs(40))?;
     p.commit(late, late.deadline())?;
     check(p.reserve(0, 1, Duration::from_secs(41)) == Err(Error::Epoch))?;
     check(p.reserve(1, 0, Duration::from_secs(41)) == Err(Error::Packet))?;
@@ -307,15 +314,15 @@ pub fn clock_fixture_checks() -> Result<u32, Error> {
     check(after.deadline() == Duration::from_millis(53))?;
     p.cancel(after)?;
     check(p.admitted_frames() == 1764)?;
-    // A full deadline miss creates one fresh packet wait; no old debt is emitted.
+    // A short deadline miss keeps the media clock instead of adding a full wait.
     let late = p.reserve(1, 441, Duration::from_millis(100))?;
-    check(late.deadline() == Duration::from_millis(110))?;
+    check(late.deadline() == Duration::from_millis(53))?;
     p.cancel(late)?;
     let retry = p.reserve(1, 441, Duration::from_millis(100))?;
-    check(retry.deadline() == Duration::from_millis(110))?;
-    p.commit(retry, retry.deadline())?;
+    check(retry.deadline() == Duration::from_millis(53))?;
+    p.commit(retry, Duration::from_millis(100))?;
     let following = p.reserve(1, 441, Duration::from_millis(110))?;
-    check(following.deadline() == Duration::from_millis(120))?;
+    check(following.deadline() == Duration::from_millis(63))?;
     p.stop();
     check(p.commit(following, following.deadline()) == Err(Error::NotRunning))?;
     p.start(1, Duration::from_secs(1))?;
@@ -345,10 +352,10 @@ pub fn clock_fixture_checks() -> Result<u32, Error> {
     sequence.cancel(next)?;
     let before = sequence.admitted_frames();
     let missed = sequence.reserve(1, 882, Duration::from_millis(130021))?;
-    check(missed.deadline() == Duration::from_millis(130041))?;
+    check(missed.deadline() == Duration::from_millis(130020))?;
     sequence.cancel(missed)?;
     let long_retry = sequence.reserve(1, 882, Duration::from_millis(130021))?;
-    check(long_retry.deadline() == Duration::from_millis(130041))?;
+    check(long_retry.deadline() == Duration::from_millis(130020))?;
     sequence.cancel(long_retry)?;
     check(sequence.admitted_frames() == before)?;
     sequence.clock_frames = u64::MAX;
@@ -361,4 +368,78 @@ pub fn clock_fixture_checks() -> Result<u32, Error> {
     overflow.start(1, Duration::MAX)?;
     check(overflow.reserve(1, 1, Duration::MAX) == Err(Error::Overflow))?;
     Ok(checks)
+}
+
+#[cfg(test)]
+mod jitter_tests {
+    use super::*;
+
+    #[test]
+    fn periodic_decode_stalls_do_not_accumulate_media_clock_drift() {
+        let mut p = Pacer::persistent();
+        p.start(1, Duration::ZERO).unwrap();
+        let mut now = Duration::ZERO;
+        let mut frames = 0u64;
+        for i in 0..20_000 {
+            // Short Vorbis blocks make even ordinary scheduler jitter matter.
+            let packet = if i % 5 == 0 { 128 } else { 1024 };
+            if i != 0 && i % 71 == 0 { now += Duration::from_millis(35); }
+            let plan = p.reserve(1, packet, now).unwrap();
+            frames += packet;
+            let media_end = Duration::from_nanos((frames as u128 * 1_000_000_000 / SAMPLE_RATE as u128) as u64);
+            assert_eq!(plan.deadline(), media_end);
+            now = now.max(plan.deadline()) + Duration::from_micros(200);
+            p.commit(plan, now).unwrap();
+        }
+        let media_end = Duration::from_nanos((frames as u128 * 1_000_000_000 / SAMPLE_RATE as u128) as u64);
+        assert!(now - media_end < Duration::from_millis(1));
+        assert_eq!(p.admitted_frames(), frames);
+    }
+
+    #[test]
+    fn long_outage_releases_one_packet_now_then_returns_to_audio_rate() {
+        let mut p = Pacer::persistent();
+        p.start(1, Duration::ZERO).unwrap();
+        let first = p.reserve(1, 441, Duration::ZERO).unwrap();
+        p.commit(first, first.deadline()).unwrap();
+        let late = p.reserve(1, 441, Duration::from_secs(5)).unwrap();
+        assert_eq!(late.deadline(), Duration::from_secs(5));
+        p.cancel(late).unwrap();
+        assert_eq!(p.admitted_frames(), 441);
+        let retry = p.reserve(1, 441, Duration::from_secs(5)).unwrap();
+        p.commit(retry, Duration::from_secs(5)).unwrap();
+        let next = p.reserve(1, 441, Duration::from_secs(5)).unwrap();
+        assert_eq!(next.deadline(), Duration::from_millis(5010));
+        p.stop();
+        assert_eq!(p.commit(next, next.deadline()), Err(Error::NotRunning));
+        p.start(1, Duration::from_secs(6)).unwrap();
+        assert_eq!(p.reserve(1, 441, Duration::from_secs(6)).unwrap().deadline(), Duration::from_millis(6010));
+    }
+
+    #[test]
+    fn catch_up_budget_boundary_is_bounded() {
+        for (now_ms, deadline_ms) in [(120, 20), (121, 121)] {
+            let mut p = Pacer::persistent();
+            p.start(1, Duration::ZERO).unwrap();
+            let first = p.reserve(1, 441, Duration::ZERO).unwrap();
+            p.commit(first, first.deadline()).unwrap();
+            let late = p.reserve(1, 441, Duration::from_millis(now_ms)).unwrap();
+            assert_eq!(late.deadline(), Duration::from_millis(deadline_ms));
+        }
+    }
+
+    #[test]
+    fn delayed_commit_does_not_replay_unbounded_clock_debt() {
+        let mut p = Pacer::persistent();
+        p.start(1, Duration::ZERO).unwrap();
+        let first = p.reserve(1, 441, Duration::ZERO).unwrap();
+        // A delayed wakeup or ACK differs from decode stalling before reserve.
+        p.commit(first, Duration::from_secs(5)).unwrap();
+        let overdue = p.reserve(1, 441, Duration::from_secs(5)).unwrap();
+        assert_eq!(overdue.deadline(), Duration::from_secs(5));
+        p.commit(overdue, Duration::from_secs(5)).unwrap();
+        let next = p.reserve(1, 441, Duration::from_secs(5)).unwrap();
+        assert_eq!(next.deadline(), Duration::from_millis(5010));
+        assert_eq!(p.admitted_frames(), 882);
+    }
 }
