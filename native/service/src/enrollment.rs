@@ -1957,6 +1957,9 @@ async fn worker_cycle(
         if c.resume_pending() && owner.is_some() {
             {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());s.busy=true;s.work=WorkKind::Recovery;}
             let restored:Result<()> = async {
+                {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());c.expire_resume(&mut s);}
+                // Authentication has succeeded; only restore work spends this budget.
+                if !c.resume_attempt() {return Err(Failure::new("session_recovery",1));}
                 let mut observed=if let Some(observed)=c.fixture_restore(&state).await? {observed} else {
                 crate::managed_audio::ensure_available().await?;
                 if !scratch_prepared {crate::service_config::prepare_scratch()?;scratch_prepared=true;}
@@ -1977,7 +1980,8 @@ async fn worker_cycle(
                         let (session,instance,generation)={let s=state.lock().unwrap_or_else(|e|e.into_inner());
                             (s.active_session.clone().ok_or_else(||Failure::new("session_recovery",9))?,s.instance.clone(),s.generation)};
                         let prepared=playback::preflight_resident(&session,&uri,&mut cancel).await?;
-                        {let s=state.lock().unwrap_or_else(|e|e.into_inner());
+                        {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
+                            c.expire_resume(&mut s);
                             if s.mutations_closed||!s.grant_present||s.work!=WorkKind::Recovery||s.instance!=instance||s.generation!=generation||session.is_invalid()
                                 ||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
                             let position=epoch_recovery::restore_position(view);
@@ -1994,6 +1998,7 @@ async fn worker_cycle(
                 loop {
                     let wait_for={
                         let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
+                        c.expire_resume(&mut s);
                         if s.mutations_closed||!s.grant_present||s.work!=WorkKind::Recovery||!c.resume_pending()||c.logout()||*stopping.borrow(){return Err(Failure::new("session_recovery",1));}
                         let mut resume=c.resume.lock().unwrap_or_else(|e|e.into_inner());
                         let saved=resume.saved.as_mut().ok_or_else(||Failure::new("session_recovery",1))?;
@@ -2037,7 +2042,7 @@ async fn worker_cycle(
                 let mut s=state.lock().unwrap_or_else(|e|e.into_inner());s.playback_handle=None;
                 if let Some(view)=closed {s.playback=view;}
                 s.busy=false;s.work=WorkKind::None;s.reconnecting=false;
-                if c.resume_pending(){c.fail_resume(&mut s);}
+                if c.resume_pending()||c.resume.lock().unwrap_or_else(|e|e.into_inner()).failed.is_some(){c.fail_resume(&mut s);}
                 else {s.playback.phase="stopped";s.playback.sink_running=false;s.playback.control_pending=false;s.playback.load_pending=false;s.queue.reset();}
                 drop(s);
                 if c.logout() {return Ok(());}
@@ -3817,7 +3822,10 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
                 context.fixture_shutdown_fenced();
                 context.local_stop.send_replace(true);
             },
-            _=monitor.tick(),if !stop_seen=>{context.observe_invalid(&state);},
+            _=monitor.tick(),if !stop_seen=>{
+                context.expire_resume(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
+                context.observe_invalid(&state);
+            },
             result=&mut work=>{
                 state.lock().unwrap_or_else(|e|e.into_inner()).fence_shutdown();
                 break result;

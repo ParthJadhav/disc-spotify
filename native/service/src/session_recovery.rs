@@ -58,10 +58,13 @@ pub(super) struct Fixture {
     pub shutdown_fenced: bool,
     pub shutdown_vault: Option<(u64,u64,i64,i64,u64)>,
 }
+// Allow an AP restart without restarting abandoned playback indefinitely.
+pub(super) const RESUME_LIMIT: Duration = Duration::from_secs(10 * 60);
 pub(super) struct Resume {
     pub queue: super::queue_actor::QueueState,
     pub view: super::PlaybackView,
     pub attempts: u8,
+    pub deadline: tokio::time::Instant,
 }
 #[derive(Default)]
 pub(super) struct ResumeState {pub saved:Option<Resume>,pub canceled:bool,pub failed:Option<super::PlaybackView>}
@@ -100,7 +103,12 @@ impl Context {
     pub fn resume_attempt(&self)->bool {
         let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(saved)=&mut resume.saved {if saved.attempts>=3 {return false;}saved.attempts+=1;}
-        true
+        resume.saved.is_some()
+    }
+    pub fn expire_resume(&self,state:&mut State) {
+        let expired=self.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref()
+            .is_some_and(|s|tokio::time::Instant::now()>=s.deadline);
+        if expired {self.fail_resume(state);}
     }
     pub fn set_resume_paused(&self,paused:bool)->std::result::Result<bool,&'static str> {
         let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());
@@ -187,7 +195,7 @@ impl Context {
                     else if view.failed {s.last_active.as_ref().filter(|(v,_)|v.generation==view.generation && !s.control_queued && !s.load_queued && s.work!=WorkKind::Select
                         && s.first_failed.is_some_and(|first|first.elapsed()<=Duration::from_secs(5))).cloned()}
                     else {None};
-                if let Some((view,queue))=candidate {resume.saved=Some(Resume{queue,view,attempts:0});}
+                if let Some((view,queue))=candidate {resume.saved=Some(Resume{queue,view,attempts:0,deadline:tokio::time::Instant::now()+RESUME_LIMIT});}
             }
         }
         s.active_session=None;recovering(&mut s);self.local_stop.send_replace(true);true
@@ -208,7 +216,6 @@ impl Context {
     }
     pub async fn authenticate(&self, original: &Payload, cancel: &mut crate::Cancellation) -> Result<Authenticated> {
         // Session recovery is unlimited. Only playback restoration is bounded.
-        self.resume_attempt();
         // Never move the only reusable credential out of retained original Payload.
         let credentials=crate::persistence::OwnedCredentials::new(original.credentials.clone());
         if let Some(f)=&self.fixture {
@@ -280,20 +287,44 @@ mod wifi_resume_tests {
             queue_actor::restored(&mut saved.queue,8).ok().unwrap();
         }
     }
-    #[tokio::test(flavor="current_thread")]
-    async fn wifi_authentication_is_not_limited_by_playback_attempts() {
-        let(s,mut c,_global)=fixture(false);let f=Arc::new(Mutex::new(Fixture{transient_failures:10,..Default::default()}));
-        c.fixture=Some(f.clone());assert!(c.observe_invalid(&s));
-        for attempt in 1..=3 {
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn wifi_network_auth_failures_preserve_budget_and_saved_position() {
+        let(s,mut c,_global)=fixture(false);let f=Arc::new(Mutex::new(Fixture{transient_failures:6,..Default::default()}));
+        c.fixture=Some(f.clone());let c=Arc::new(c);
+        s.lock().unwrap().recovery_context=Some(c.clone());assert!(c.observe_invalid(&s));
+        let start=tokio::time::Instant::now();
+        for _ in 0..6 {
             let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
-            assert!(c.authenticate(&fixture_payload(),&mut cancel).await.is_err());
-            assert_eq!(c.resume_exhausted(),attempt==3);
+            let error=c.authenticate(&fixture_payload(),&mut cancel).await.err().unwrap();
+            assert!(retryable(&error));
+            tokio::time::advance(Duration::from_secs(6)).await;
+            c.expire_resume(&mut s.lock().unwrap());
+            s.lock().unwrap().refresh();assert!(s.lock().unwrap().reconnecting);
+            assert!(c.resume_pending());assert!(!c.resume_exhausted());
+            assert_eq!(c.resume.lock().unwrap().saved.as_ref().unwrap().attempts,0);
         }
+        assert!(start.elapsed()>Duration::from_secs(25));
         let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
-        assert!(c.authenticate(&fixture_payload(),&mut cancel).await.is_err());
-        assert_eq!(f.lock().unwrap().attempts,4);
-        let mut s=s.lock().unwrap();c.fail_resume(&mut s);
-        assert!(s.playback.failed);assert_eq!(s.playback.phase,"failed");assert!(!c.resume_pending());
+        assert!(c.authenticate(&fixture_payload(),&mut cancel).await.is_ok());
+        assert!(c.resume_attempt());
+        let view=c.fixture_restore(&s).await.ok().unwrap().unwrap();
+        assert_eq!(view.phase,"playing");assert_eq!(view.position_ms,12345);
+        assert_eq!(f.lock().unwrap().restore_calls,1);
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn wifi_resume_wall_time_expires_without_stopping_authentication() {
+        let(s,mut c,_global)=fixture(false);
+        c.fixture=Some(Arc::new(Mutex::new(Fixture::default())));let c=Arc::new(c);
+        s.lock().unwrap().recovery_context=Some(c.clone());assert!(c.observe_invalid(&s));
+        s.lock().unwrap().refresh();assert!(s.lock().unwrap().reconnecting);
+        tokio::time::advance(RESUME_LIMIT-Duration::from_millis(1)).await;
+        c.expire_resume(&mut s.lock().unwrap());assert!(c.resume_pending());
+        tokio::time::advance(Duration::from_millis(1)).await;
+        c.expire_resume(&mut s.lock().unwrap());
+        let state=s.lock().unwrap();assert!(state.playback.failed);assert_eq!(state.playback.phase,"failed");
+        assert!(!state.reconnecting);drop(state);assert!(!c.resume_pending());
+        let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
+        assert!(c.authenticate(&fixture_payload(),&mut cancel).await.is_ok());
     }
     #[tokio::test(flavor="current_thread")]
     async fn wifi_stop_logout_and_shutdown_cancel_resume_with_existing_fences() {
@@ -328,7 +359,7 @@ mod wifi_resume_tests {
             assert!(c.observe_invalid(&s));assert!(!c.resume_pending());
         }
     }
-    #[tokio::test(flavor="current_thread")]
+    #[tokio::test(flavor="current_thread",start_paused=true)]
     async fn wifi_pause_and_stop_keep_instance_generation_and_shutdown_fences() {
         let(s,c,_global)=fixture(false);assert!(c.observe_invalid(&s));let c=Arc::new(c);
         s.lock().unwrap().recovery_context=Some(c.clone());
@@ -338,6 +369,8 @@ mod wifi_resume_tests {
             let req:Request=serde_json::from_value(serde_json::json!({"v":8,"command":command,"instance_id":instance,"generation":generation})).unwrap();
             dispatch(req,&s,&jobs,&controls,&cancel,&stats)
         };
+        tokio::time::advance(Duration::from_secs(100)).await;
+        c.expire_resume(&mut s.lock().unwrap());
         assert_eq!(send("pause",&"b".repeat(32),7)["error"],"stale_instance");
         assert_eq!(send("pause",&"a".repeat(32),6)["error"],"stale_playback");
         assert_eq!(send("pause",&"a".repeat(32),7)["accepted"],true);
@@ -440,7 +473,7 @@ mod wifi_resume_tests {
             catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),
             manage_audio_helper:false,discard_audio:true,persistent:true};
         assert!(crate::service_config::install(config).is_ok());
-        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","exhausted","auth_refusal"] {
+        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","auth_refusal"] {
             eprintln!("Wi-Fi regression case: {case}");
             let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();
             assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
@@ -469,7 +502,8 @@ mod wifi_resume_tests {
                         "invalid"=>fixture.restore_faults.push_back("invalid"),
                         "metadata"|"track_unavailable"|"scratch_memory"=>fixture.restore_faults.push_back(case),
                         "network"=>fixture.restore_faults.push_back("audio_key"),
-                        "exhausted"=>fixture.transient_failures=3,
+                        "exhausted"=>fixture.restore_faults.extend(["audio_key";3]),
+                        "offline"|"pause_offline"|"stop_offline"|"expiry_auth"=>fixture.transient_failures=3,
                         "auth_refusal"=>fixture.refuse=true,
                         _=>{},
                     }
@@ -483,8 +517,29 @@ mod wifi_resume_tests {
                     assert_eq!(s.playback.position_ms,12345);
                 }
                 if case=="auth_refusal" {return;}
-                if case!="exhausted" {
+                if matches!(case,"pause_offline"|"stop_offline"|"expiry_auth") {
+                    until(||f.lock().unwrap().attempts>=2).await;
+                    if case=="expiry_auth" {
+                        let context=current().unwrap().lock().unwrap().recovery_context.clone().unwrap();
+                        context.resume.lock().unwrap().saved.as_mut().unwrap().deadline=tokio::time::Instant::now();
+                        until(||!context.resume_pending()).await;
+                        let state=current().unwrap();let state=state.lock().unwrap();
+                        assert!(state.playback.failed);assert!(!state.reconnecting);
+                    } else {
+                        let state=current().unwrap();let state=state.lock().unwrap();
+                        let (id,generation)=(state.instance.clone(),state.playback.generation);drop(state);
+                        let command=if case=="pause_offline" {"pause"}else{"stop"};
+                        let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":command,"instance_id":id,"generation":generation})).await.ok().unwrap();
+                        assert_eq!(response["accepted"],true);
+                    }
+                }
+                if !matches!(case,"stop_offline"|"expiry_auth") {
                     until(||f.lock().unwrap().restore_calls>0).await;
+                    if case=="expiry_load" {
+                        let context=current().unwrap().lock().unwrap().recovery_context.clone().unwrap();
+                        context.resume.lock().unwrap().saved.as_mut().unwrap().deadline=tokio::time::Instant::now();
+                        until(||!context.resume_pending()).await;
+                    }
                     if matches!(case,"pause_load"|"stop_load"|"logout_load") {
                         let (id,generation)={let s=current().unwrap();let s=s.lock().unwrap();(s.instance.clone(),s.playback.generation)};
                         let command=match case {"pause_load"=>"pause","stop_load"=>"stop",_=>"logout"};
@@ -501,17 +556,17 @@ mod wifi_resume_tests {
                 {
                     let s=latest.lock().unwrap();
                     match case {
-                        "stop_load"=>assert_eq!(s.playback.phase,"stopped"),
+                        "stop_load"|"stop_offline"=>assert_eq!(s.playback.phase,"stopped"),
                         "logout_load"=>assert_eq!(s.phase,"signed_out"),
-                        "metadata"|"track_unavailable"|"exhausted"=>assert!(s.playback.failed),
-                        _=>{assert_eq!(s.playback.phase,if matches!(case,"paused"|"pause_load") {"paused"}else{"playing"});
+                        "metadata"|"track_unavailable"|"exhausted"|"expiry_auth"|"expiry_load"=>assert!(s.playback.failed),
+                        _=>{assert_eq!(s.playback.phase,if matches!(case,"paused"|"pause_load"|"pause_offline") {"paused"}else{"playing"});
                             assert_eq!(s.playback.position_ms,12345);assert!(s.playback.generation>7);assert!(queue_actor::resume_uri(&s.queue).is_some());},
                     }
                 }
                 let fixture=f.lock().unwrap();
-                assert_eq!(fixture.restore_calls,match case {"exhausted"=>0,"invalid"|"network"|"scratch_memory"=>2,_=>1});
+                assert_eq!(fixture.restore_calls,match case {"stop_offline"|"expiry_auth"=>0,"exhausted"=>3,"invalid"|"network"|"scratch_memory"=>2,_=>1});
                 if matches!(case,"metadata"|"track_unavailable") {assert_eq!(fixture.attempts,2);}
-                if case=="exhausted" {assert_eq!(fixture.attempts,5);}
+                if case=="exhausted" {assert_eq!(fixture.attempts,4);}
                 drop(fixture);
                 if case=="exhausted" {
                     let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":"search","query":"synthetic","offset":0})).await.ok().unwrap();

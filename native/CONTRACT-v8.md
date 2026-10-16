@@ -696,10 +696,20 @@ active snapshot is eligible only within five seconds of its first observed failu
 an admitted Select or queued load excludes it. STATUS updates position without
 cloning an unchanged queue snapshot.
 
-A resume gets at most three session/load attempts with the existing exponential
-session backoff (1 s, 2 s, 4 s); each authentication and load remains bounded by
-its existing deadline. Exhaustion surfaces `playback_failed`, with automatic
-resume disarmed. Session recovery keeps its independent unlimited retry policy
+A resume gets at most three restore-load attempts, counted only after successful
+authentication and immediately before restore work. Retryable network authentication
+failures (client token/AP/Login5 connection failures, including DNS/no route;
+existing classified kinds 4/14) do not consume this budget. The saved intent and
+`reconnecting:true` survive those failures with the unchanged session retry/backoff
+policy (starting at 1 s, doubling to 30 s). Each authentication and load retains
+its existing deadline. The whole resume is bounded to ten minutes of monotonic
+wall time from the first observed invalidation, across authentication, backoff,
+epoch changes and restore loads. Ten minutes allows a temporary router/AP restart
+while limiting delayed, unexpected playback. Exhaustion or expiry surfaces
+`playback_failed`, clears `reconnecting`, and disarms automatic resume. The existing
+250 ms epoch monitor enforces expiry even while authentication/backoff is pending;
+restore admission and publication also check the deadline. Session recovery keeps
+its independent unlimited retry policy
 for retryable authentication failures; playback exhaustion never blocks later
 Search or Select. Non-retryable authentication failures retain their existing
 fatal handling. Non-network load errors (including unavailable tracks and stale
