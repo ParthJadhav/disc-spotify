@@ -16,9 +16,12 @@ like/shuffle/repeat, and skipping unavailable queue items have device evidence i
 Current priority: [intermittent playback stutter and 320 kbps quality](https://github.com/ParthJadhav/disc-spotify/issues/33).
 The candidate `3c8ecbeb` accepts 320 kbps and passes Pause/Resume/natural progression,
 but a post-resume trace still has packet gaps up to 154 ms with high I/O wait.
-The shipping flash spool blocks the single-thread async runtime; isolating those
-writes is the next measured experiment. Search categories/artist navigation and
-device-session Recent are being integrated by the UI owner; keep that work separate from audio comparisons.
+The shipping flash spool performs blocking writes on the single-thread async
+runtime. Write isolation, bounded pacing recovery and size-aware 320 → 160 → 96
+selection now pass host tests and produce MIPS candidate `afb90c54`; the next
+step is a controlled device comparison when Debug SSH is restored. Search
+categories/artist navigation and device-session Recent are in draft PR #34;
+keep that work separate from audio comparisons.
 
 Not yet shippable: reproducible-build scripts, firmware layering, portable installer work and signed updates
 now exist in the repository, but release installation/cold boot, recovery/update hardware acceptance,

@@ -136,6 +136,26 @@ preflight free-space snapshot would falsely refuse or downshift a next track
 that fits after retirement. Runtime space exhaustion can still prevent loading;
 this change does not raise any limit or promise that every 320 kbps file fits.
 
+## Host validation and next device candidate
+
+Source commit `76a9ce0` passed `DISC_SKIP_FETCH=1 scripts/test-native.sh`:
+178 service tests, nine audio unit tests, three trust tests, 2,493 helper
+self-checks, four volume tests and 17 DACP tests. The audio tests include
+blocked writes, cancellation, runtime shutdown, response-size validation and
+per-file admission. The unchanged `shared_filesystem_policy_regression` fixture
+needs its separate disk-backed Linux scratch harness and was not run here.
+
+`DISC_SKIP_FETCH=1 scripts/build-native.sh` completed the MIPS build. Candidate
+SHA-256: `afb90c54c996862437e104dee3f8aab8b1a934e48c1b95803f2960451341f5d8`.
+It includes write isolation and size-aware quality selection, unlike the
+`3c8ecbeb` candidate measured above. It has **not run on the DISC**. Keep helper
+`92b337d8` and UI `db24c538` unchanged for its first controlled comparison.
+
+Host logs: `build/native-tests/final-console.log`, `build/native-tests/tests.log`
+and `build/native/build.log`. These ignored build artifacts are development
+evidence, not release assets. SSH access must be restored before the comparison;
+do not infer that the old RAM deployment survived a possible reboot.
+
 ## Acceptance still needed
 
 - Reproduce and reduce the long gaps; correlate storage operations with timing.
