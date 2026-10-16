@@ -83,7 +83,7 @@ def main():
     parser.add_argument('--epoch', type=int, required=True, help='strictly increasing release sequence')
     parser.add_argument('--build', type=Path, default=ROOT / 'build')
     parser.add_argument('--out', type=Path, default=ROOT / 'build/disc-spotify-update.dspu')
-    parser.add_argument('--key', type=Path, default=Path.home() / '.config/disc-spotify/signing/dev-ed25519.key')
+    parser.add_argument('--key', type=Path, default=Path.home() / '.config/disc-spotify/signing/dev-p256.key')
     parser.add_argument('--public-key', type=Path, default=ROOT / 'firmware/update/keys/development.pem')
     parser.add_argument('--min-base', type=int, default=1)
     parser.add_argument('--required-free', type=int, help='bytes, excluding the enforced 32 MiB scratch reserve')
