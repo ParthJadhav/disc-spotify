@@ -24,3 +24,11 @@ Short record of what was checked on a real DISC, newest first. Screenshots stay 
 | DACP round 2 | helper `92b337d8` | FAIL, cause found: after publication the stock mq_player killed and restarted avahi-daemon (its "client collision … restart daemon" path); avahi-publish exited, respawns failed with "Daemon not running", worker gave up. A second session never published (pin refused). Captured with strace (native discards helper stderr). Round 3 with Codex. With no publication avahi-daemon stays up >2 min during playback. |
 | Album/playlist header (UI-6) | UI `2ad8dfaa`, native `717b286e` | PASS: Albums → "Serotonin Dreams" opened on its real cover, name, "Album songs 1-11", Play and Shuffle. Shuffle started a random album track (IDGAF) and native's queue view then showed kind album, shuffle true; Now Playing shows Album + green shuffle. |
 | Unplayable tracks (N-11) | native `497f25ed`, UI `b2dad141`/`7a4e44da` | PASS: explicit Select of Liked #22 tried 3 alternatives (all AP-refused) and failed visibly; Next from #21 skipped #22 to "Scary Garry" (queue.skipped 1) and the UI showed "Skipped an unavailable song". Previous/Next through history correctly skip nothing. Transition polish verified: title/source held, no Stop mid-step. |
+
+## 2026-10-17
+
+| What | Build | Result |
+|---|---|---|
+| Fresh boot (device had rebooted; stock f919 UI, no mqueue) → main's build from RAM | native `5f8542bd`, helper `eea24f36`, UI `2111de73` | PASS: saved sign-in restored with no pairing; INFO advertises art, lyrics, page 20, position, queue, recent, repeat, save, search_categories, seek, shuffle. |
+| Lyrics live (v8.3) | same | PASS: "Far Away" (BoyWithUke) showed real synced lyrics, the sung line bright and centred, "Lyrics by Musixmatch". |
+| Seek | same | PASS: native seek (catctl) to 100 s → position 101 s and real-time PCM; ring drag 3 → 6 o'clock → control_pending, then 72.2 s = 50 % of 2:24. A drag that starts at 12 o'clock is taken by the header button (expected). Audible check pending (Mac mic blocked). |
