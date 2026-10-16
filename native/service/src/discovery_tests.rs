@@ -9,17 +9,36 @@ fn uri(kind: &str, n: u128) -> String {
 fn fixture<T>(r: Result<T>) -> T {
     r.unwrap_or_else(|_| panic!("discovery fixture failed"))
 }
+// one searchDesktop hit in pathfinder's shape (a track sits one level deeper)
+fn hit(kind: &str, uri: String, name: &str) -> serde_json::Value {
+    match kind {
+        "track" => json!({"item":{"__typename":"TrackResponseWrapper","data":{"__typename":"Track","uri":uri,"name":name,
+            "artists":{"items":[{"profile":{"name":"Artist"}}]}}}}),
+        "artist" => json!({"__typename":"ArtistResponseWrapper","data":{"__typename":"Artist","uri":uri,"profile":{"name":name}}}),
+        "playlist" => json!({"__typename":"PlaylistResponseWrapper","data":{"__typename":"Playlist","uri":uri,"name":name,
+            "ownerV2":{"data":{"name":"Owner"}}}}),
+        _ => json!({"__typename":"AlbumResponseWrapper","data":{"__typename":"Album","uri":uri,"name":name,
+            "artists":{"items":[{"profile":{"name":"Artist"}}]}}}),
+    }
+}
+fn section_key(kind: &str) -> &'static str {
+    match kind { "track" => "tracksV2", "artist" => "artists", "album" => "albumsV2", _ => "playlists" }
+}
+fn pathfinder(sections: Vec<(&str, Vec<serde_json::Value>)>) -> Vec<u8> {
+    let mut v2 = serde_json::Map::new();
+    for (kind, items) in sections {
+        v2.insert(section_key(kind).into(), json!({"totalCount":items.len(),"items":items}));
+    }
+    serde_json::to_vec(&json!({"data":{"searchV2":v2}})).unwrap()
+}
 fn search() -> Browser {
     let (mut b, _) = fixture(prepare("synthetic", Action::Search("Doors".into()), None));
-    b.current.sections = fixture(search_sections(
-        &serde_json::to_vec(&json!({"results":{
-            "tracks":{"hits":[{"uri":uri("track",1),"name":"Track"}]},
-            "artists":{"hits":[{"uri":uri("artist",2),"name":"Artist"}]},
-            "albums":{"hits":[{"uri":uri("album",3),"name":"Album"}]},
-            "playlists":{"hits":[{"uri":uri("playlist",4),"name":"Playlist"}]}
-        }}))
-        .unwrap(),
-    ));
+    b.current.sections = fixture(search_sections(&pathfinder(vec![
+        ("track", vec![hit("track", uri("track", 1), "Track")]),
+        ("artist", vec![hit("artist", uri("artist", 2), "Artist")]),
+        ("album", vec![hit("album", uri("album", 3), "Album")]),
+        ("playlist", vec![hit("playlist", uri("playlist", 4), "Playlist")]),
+    ])));
     b.current.rows = section_rows(&b.current.sections);
     b.current.next.terminal = true;
     b
@@ -132,24 +151,30 @@ fn v82_artist_market_tracks_and_albums_nested_back_and_limits() {
 }
 #[test]
 fn v82_discovery_provider_limits_identity_text_and_body() {
-    assert!(search_sections(&vec![b' '; MAX_BODY + 1]).is_err());
+    assert!(search_sections(&vec![b' '; SEARCH_BODY + 1]).is_err());
     assert!(search_sections(b"{}").is_err());
-    for (key, kind) in [
-        ("tracks", "track"),
-        ("artists", "artist"),
-        ("albums", "album"),
-        ("playlists", "playlist"),
-    ] {
-        let hit = json!({"uri":uri(kind,1),"name":"\\".repeat(1000)});
-        let mut value = json!({"results":{key:{"hits":vec![hit.clone();ROWS]}}});
-        let parsed = fixture(search_sections(&serde_json::to_vec(&value).unwrap()));
+    for kind in ["track", "artist", "album", "playlist"] {
+        let one = hit(kind, uri(kind, 1), &"\\".repeat(1000));
+        let parsed = fixture(search_sections(&pathfinder(vec![(kind, vec![one.clone(); ROWS])])));
         let rows = &parsed.iter().find(|(_, r)| !r.is_empty()).unwrap().1;
         assert_eq!(rows[0].title.len(), 128);
-        value["results"][key]["hits"] = json!(vec![hit; ROWS + 1]);
-        assert!(search_sections(&serde_json::to_vec(&value).unwrap()).is_err());
-        value["results"][key]["hits"] = json!([{"uri":uri("track",0),"name":"bad"}]);
-        assert!(search_sections(&serde_json::to_vec(&value).unwrap()).is_err());
+        assert_eq!(rows.len(), 1, "duplicates collapse");
+        assert!(search_sections(&pathfinder(vec![(kind, vec![one; ROWS + 1])])).is_err());
+        // a malformed or restricted hit is skipped, never the whole search
+        let mut restricted = hit(kind, uri(kind, 2), "Hidden");
+        let data = if kind == "track" { restricted.pointer_mut("/item/data") } else { restricted.pointer_mut("/data") }.unwrap();
+        data["__typename"] = json!("RestrictedContent");
+        let parsed = fixture(search_sections(&pathfinder(vec![(kind, vec![
+            hit(kind, "spotify:bogus:1".into(), "bad"), json!({"nothing":true}), restricted, hit(kind, uri(kind, 3), "Good")])])));
+        let rows = &parsed.iter().find(|(_, r)| !r.is_empty()).unwrap().1;
+        assert!(rows.len() == 1 && rows[0].title == "Good");
     }
+    // a section Spotify could not serve comes back null: the others still list
+    let mut partial: serde_json::Value = serde_json::from_slice(&pathfinder(vec![("track", vec![hit("track", uri("track", 1), "T")])])).unwrap();
+    partial["data"]["searchV2"]["artists"] = serde_json::Value::Null;
+    assert_eq!(fixture(search_sections(&serde_json::to_vec(&partial).unwrap()))[0].1.len(), 1);
+    assert!(persisted_query_missing(br#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#));
+    assert!(!persisted_query_missing(&pathfinder(vec![])));
     let root = search();
     assert!(prepare("other", Action::Open(0), Some(&root)).is_err());
     assert!(prepare("synthetic", Action::Open(4), Some(&root)).is_err());
@@ -258,16 +283,10 @@ fn v82_artist_extended_metadata_requires_matching_kind_uri_gid_and_type() {
     }
 }
 #[test]
-fn v82_search_url_encodes_query_without_allowing_path_or_query_injection() {
-    let url = fixture(target_url(
-        "https://fixture.spotify.com/",
-        "synthetic",
-        "IN",
-        &Target::Search("a/b?c&🙂"),
-    ));
-    assert!(
-        url.path()
-            .starts_with("/searchview/km/v4/search/a%2Fb%3Fc%26")
-    );
-    assert_eq!(url.query_pairs().count(), 6);
+fn v82_search_body_carries_the_query_as_data_only() {
+    let body: serde_json::Value = serde_json::from_slice(&fixture(search_body("a/b?c&\"}🙂", SEARCH_HASHES[0]))).unwrap();
+    assert_eq!(body["variables"]["searchTerm"], "a/b?c&\"}🙂");
+    assert_eq!(body["variables"]["limit"], ROWS);
+    assert_eq!(body["operationName"], "searchDesktop");
+    assert_eq!(body["extensions"]["persistedQuery"]["sha256Hash"], SEARCH_HASHES[0]);
 }

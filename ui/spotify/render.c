@@ -49,6 +49,13 @@ static bool list_card(const char **text,card_action *action) {
     if(rows_here) return false;
     if(l->present&&l->scanning) { *text="Still scanning your library";*action=CARD_CONTINUE;return true; }
     if(l->present&&s->offset) { *text="End of list";return true; }   /* the end of this scan, not an empty library */
+    if(l->present&&root_kind==ROOT_SEARCH) {   /* a search category, artist page or result, never "saved" wording */
+        const char *v=l->view;
+        *text=!strcmp(v,"tracks")?"No songs found":!strcmp(v,"artists")?"No artists found":!strcmp(v,"albums")?"No albums found":
+              !strcmp(v,"playlists")?"No playlists found":"Nothing found.\nTry another search";
+        return true;
+    }
+    if(l->present&&root_kind==ROOT_RECENT) { *text="Nothing played yet.\nSongs you play on this\nDISC show up here";return true; }
     if(l->present) {
         *text=!strcmp(l->view,"albums")?"No saved albums yet.\nAlbums you save in Spotify\nshow up here":
               !strcmp(l->view,"playlists")?"No playlists yet":

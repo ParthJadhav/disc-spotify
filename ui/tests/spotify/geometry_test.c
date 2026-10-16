@@ -1539,7 +1539,11 @@ static void v82_flows(void) {
     before = sent_count; click(home_recent);
     CHECK(sent[before] == CAT_LIBRARY_RECENT && root_kind == ROOT_RECENT && view == VIEW_LIST, "v8.2: the clock opens Recently played");
     cat_state recent = artist; lib_window(&recent, "recent", "Recently played on this DISC", 2, "track", false);
-    respond(1, true, true, NULL, &recent); vstatus(&recent); scene("V12-recent");
+    cat_state recent_empty = artist; lib_window(&recent_empty, "recent", "Recently played on this DISC", 0, "track", false);
+    respond(1, true, true, NULL, &recent_empty); vstatus(&recent_empty); scene("V18-recent-empty");
+    CHECK(shown(state_card) && !strcmp(text(state_label), "Nothing played yet.\nSongs you play on this\nDISC show up here"),
+          "v8.2: an empty Recently played explains itself (%s)", text(state_label));
+    vstatus(&recent); scene("V12-recent");
     CHECK(!strcmp(text(head_title), "Recently played") && shown(rows[1]) && shown(chevrons[0]), "v8.2: recent entries listed");
     before = sent_count; click(rows[0]); CHECK(sent[before] == CAT_LIBRARY_OPEN, "v8.2: a recent entry opens");
     /* #46: a failed search keeps native's last good window (here saved Albums, whose view name a search category

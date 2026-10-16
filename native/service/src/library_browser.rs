@@ -510,7 +510,6 @@ enum Target<'a> {
     Playlist(&'a str, u32),
     Collection,
     Metadata,
-    Search(&'a str),
 }
 fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> Result<Url> {
     let mut url = base(raw, "library_browser")?;
@@ -539,13 +538,6 @@ fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> 
                 .append_pair("length", &ROWS.to_string());
         }
         Target::Collection => url.set_path("/collection/v2/paging"),
-        Target::Search(query) => {
-            url.set_path(&format!("/searchview/km/v4/search/{}", super::component(query)));
-            url.query_pairs_mut().append_pair("entityVersion", "2")
-                .append_pair("limit", &ROWS.to_string()).append_pair("imageSize", "large")
-                .append_pair("catalogue", "").append_pair("country", country)
-                .append_pair("username", username);
-        }
         Target::Metadata => {
             if country.len() > 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
                 return Err(fail(9));
@@ -566,17 +558,6 @@ fn session_matches(session: &Session, username: &str) -> Result<()> {
         Ok(())
     }
 }
-// Opt-in (DISC_PLAYBACK_DIAGNOSTIC=1) shape of a live search reply: HTTP status, size and top-level keys only,
-// never the query, names, URIs or tokens.
-fn search_diagnostic(status: u16, result: &Result<Bytes>) {
-    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
-    let (bytes, keys) = match result {
-        Ok(body) => (body.len(), serde_json::from_slice::<serde_json::Value>(body).ok()
-            .and_then(|v| v.as_object().map(|o| o.keys().take(12).cloned().collect::<Vec<_>>())).unwrap_or_default()),
-        Err(_) => (0, Vec::new()),
-    };
-    eprintln!("{}", serde_json::json!({"event":"disc_search_diag_v1","status":status,"ok":result.is_ok(),"bytes":bytes,"keys":keys}));
-}
 struct Budget {
     used: u8,
 }
@@ -594,7 +575,6 @@ async fn fetch(
     budget.used += 1;
     let media = if matches!(target, Target::Collection) {
         RequestMedia::Collection
-    } else if matches!(target, Target::Search(_)) { RequestMedia::Json
     } else {
         RequestMedia::Protobuf
     };
@@ -607,7 +587,7 @@ async fn fetch(
         let url = target_url(&raw, username, &session.country(), &target)?;
         let mut attempted = false;
         let mut status = 0;
-        let result = request_media(
+        request_media(
             session,
             url,
             body,
@@ -616,9 +596,7 @@ async fn fetch(
             &mut attempted,
             &mut status,
         )
-        .await;
-        if matches!(target, Target::Search(_)) { search_diagnostic(status, &result); }
-        result
+        .await
     };
     let body = tokio::time::timeout(Duration::from_secs(10), operation)
         .await
@@ -646,7 +624,7 @@ async fn load_frame(
     }
     let mut rows = Vec::new();
     if frame.kind == Kind::Search {
-        let body = fetch(session, username, Target::Search(&frame.uri), None, budget).await?;
+        let body = pathfinder_search(session, username, &frame.uri, budget).await?;
         frame.sections = search_sections(&body)?;
         frame.rows = section_rows(&frame.sections);
         frame.next.terminal = true;

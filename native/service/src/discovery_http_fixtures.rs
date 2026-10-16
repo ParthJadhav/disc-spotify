@@ -1,18 +1,29 @@
 // Included inside the existing offline native HTTP harness: no live Spotify or device.
+const PATHFINDER_ORIGIN: &str = "https://api-partner.spotify.com";
 fn check_discovery_search(request: &Request<Bytes>) -> bool {
-    if !catalog_headers(request, false)
-        || request.uri().path() != "/searchview/km/v4/search/offline"
-    {
-        return false;
+    let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
+    let Ok(body) = serde_json::from_slice::<serde_json::Value>(request.body()) else { return false; };
+    origin_matches(request, PATHFINDER_ORIGIN)
+        && request.method() == "POST"
+        && request.uri().path() == "/pathfinder/v2/query"
+        && request.uri().query().is_none()
+        && header("authorization") == Some("Bearer disc-synthetic-access-token")
+        && header("client-token") == Some(CLIENT_TOKEN)
+        && header("content-type") == Some("application/json;charset=UTF-8")
+        && header("content-length").and_then(|v| v.parse::<usize>().ok()) == Some(request.body().len())
+        && body["operationName"] == "searchDesktop"
+        && body["variables"]["searchTerm"] == "offline"
+        && body["variables"]["limit"] == ROWS
+}
+// pathfinder is a fixed host: the spclient apresolve happens only at the first spclient request after the search
+fn search_bootstrap(reply: Option<Reply>) -> Vec<Step> {
+    let mut steps = bootstrap();
+    let apresolve = steps.remove(0);
+    if let Some(reply) = reply {
+        steps.push(step(PATHFINDER_ORIGIN, check_discovery_search, reply));
     }
-    let url = Url::parse(&request.uri().to_string()).unwrap();
-    let pairs = url
-        .query_pairs()
-        .collect::<std::collections::HashMap<_, _>>();
-    pairs.len() == 6
-        && pairs.get("entityVersion").map(|s| s.as_ref()) == Some("2")
-        && pairs.get("limit").map(|s| s.as_ref()) == Some("20")
-        && pairs.get("username").map(|s| s.as_ref()) == Some(USER)
+    steps.push(apresolve);
+    steps
 }
 fn discovery_uri(kind: &str) -> String {
     uri(1).replace(":track:", &format!(":{kind}:"))
@@ -69,12 +80,15 @@ fn discovery_extension<M: MessageFull>(entity: String, kind: ExtensionKind, mess
     )
 }
 fn discovery_search_body() -> Bytes {
-    Bytes::from(serde_json::to_vec(&json!({"results":{
-        "tracks":{"hits":(1..=ROWS).map(|n|json!({"uri":uri(n as u128),"name":"Track"})).collect::<Vec<_>>()},
-        "artists":{"hits":[{"uri":discovery_uri("artist"),"name":"Artist"}]},
-        "albums":{"hits":[{"uri":discovery_uri("album"),"name":"Album"}]},
-        "playlists":{"hits":[{"uri":discovery_uri("playlist"),"name":"Playlist"}]}
-    }})).unwrap())
+    let tracks = (1..=ROWS)
+        .map(|n| json!({"item":{"data":{"__typename":"Track","uri":uri(n as u128),"name":"Track"}}}))
+        .collect::<Vec<_>>();
+    Bytes::from(serde_json::to_vec(&json!({"data":{"searchV2":{
+        "tracksV2":{"items":tracks},
+        "artists":{"items":[{"data":{"__typename":"Artist","uri":discovery_uri("artist"),"profile":{"name":"Artist"}}}]},
+        "albumsV2":{"items":[{"data":{"__typename":"Album","uri":discovery_uri("album"),"name":"Album"}}]},
+        "playlists":{"items":[{"data":{"__typename":"Playlist","uri":discovery_uri("playlist"),"name":"Playlist"}}]}
+    }}})).unwrap())
 }
 fn discovery_album() -> librespot_protocol::metadata::Album {
     use librespot_protocol::metadata::{Album, Disc};
@@ -115,12 +129,7 @@ async fn v82_http_search_artist_tracks_albums_and_nested_back() {
         }],
         ..Default::default()
     };
-    let mut steps = bootstrap();
-    steps.push(step(
-        AP,
-        check_discovery_search,
-        Reply::ok(discovery_search_body()),
-    ));
+    let mut steps = search_bootstrap(Some(Reply::ok(discovery_search_body())));
     steps.push(step(AP, check_metadata, Reply::ok(metadata_body())));
     steps.push(step(
         AP,
@@ -228,12 +237,7 @@ async fn v82_http_search_playlists_open_existing_queue_context() {
         }),
         ..Default::default()
     };
-    let mut steps = bootstrap();
-    steps.push(step(
-        AP,
-        check_discovery_search,
-        Reply::ok(discovery_search_body()),
-    ));
+    let mut steps = search_bootstrap(Some(Reply::ok(discovery_search_body())));
     steps.push(step(
         AP,
         check_discovery_playlist,
@@ -332,12 +336,8 @@ async fn v82_http_recent_local_paging_open_track_and_back() {
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn v82_http_search_refusal_never_publishes_a_partial_browser() {
     use super::super::library_browser::{Action, native};
-    let mut steps = bootstrap();
-    steps.push(step(
-        AP,
-        check_discovery_search,
-        Reply::response(StatusCode::FORBIDDEN, Vec::new()),
-    ));
+    let mut steps = search_bootstrap(Some(Reply::response(StatusCode::FORBIDDEN, Vec::new())));
+    steps.pop();   // nothing after a refusal resolves spclient
     let expected = steps.len();
     let (session, mut control) = session(steps);
     let mut cancel: Cancellation = Box::pin(std::future::pending());
