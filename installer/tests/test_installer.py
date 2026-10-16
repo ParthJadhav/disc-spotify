@@ -25,6 +25,11 @@ class Installer(unittest.TestCase):
             else:
                 path.write_bytes(b'\x7fELF\x01\x01' + b'\0' * 12 + b'\x08\0')
 
+        keys = root / 'firmware/update/keys'
+        keys.mkdir(parents=True, exist_ok=True)
+        (keys / 'development.pem').write_bytes((ROOT / 'firmware/update/keys/development.pem').read_bytes())
+        (keys.parent / 'base-epoch').write_text('0\n')
+
     def test_wrong_firmware_is_rejected_before_build_or_usb(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'bad.zip'
@@ -68,11 +73,38 @@ class Installer(unittest.TestCase):
                     for destination, info in manifest['components'].items():
                         self.assertEqual(recipe.sha256(output / destination), info['sha256'])
                     self.assertEqual(json.loads((output / 'opt/disc-spotify-resident/manifest.json').read_text()), manifest)
+                    self.assertEqual((output / 'etc/disc-spotify-update/keys/development.pem').read_bytes(),
+                                     (ROOT / 'firmware/update/keys/development.pem').read_bytes())
+                    self.assertEqual((output / 'etc/disc-spotify-update/base-epoch').read_text(), '0\n')
                     self.assertEqual(recipe.bundle.data('diskos-artdec'), str(root / 'build/ui/diskos-artdec'))
                     with self.assertRaises(ValueError):
                         recipe.imagebuild.edit_image(fs, 'ui', 'dev', None)
                 self.assertIs(recipe.imagebuild.edit_image, original)
                 self.assertIs(recipe.bundle.data, old_data)
+
+    def test_release_retains_updater_source_keys_and_binary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'source'
+            root.mkdir()
+            self.make_components(root)
+            for directory in ['firmware/image', 'installer', 'docs']:
+                (root / directory).mkdir(parents=True, exist_ok=True)
+            (root / 'firmware/update/updater.c').write_text('updater source\n')
+            (root / 'firmware/VERSION').write_text('0.1.0-dev\n')
+            for name in ['LICENSE', 'THIRD_PARTY.md']:
+                (root / name).write_text('notice\n')
+            source = Path(temporary) / 'source.tar.gz'
+            source.write_bytes(b'source archive placeholder')
+            stage = Path(temporary) / 'release'
+            stage.mkdir()
+            manifest = recipe.component_manifest(root)
+            with patch.object(package, 'ROOT', root):
+                package.stage_components(stage, manifest, source)
+            self.assertTrue((stage / 'build/updater/disc-update').is_file())
+            self.assertEqual((stage / 'firmware/update/updater.c').read_text(), 'updater source\n')
+            self.assertEqual((stage / 'firmware/update/keys/development.pem').read_bytes(),
+                             (ROOT / 'firmware/update/keys/development.pem').read_bytes())
+            self.assertEqual((stage / 'firmware/update/base-epoch').read_text(), '0\n')
 
     def test_upstream_install_and_restore_keep_prompts_and_no_overrides(self):
         from diskos_installer import __main__ as upstream

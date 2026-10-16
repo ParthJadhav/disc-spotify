@@ -12,6 +12,7 @@ for path in "$ROOT" "$FW" "$OUT"; do
 done
 CONTEXT=${DOCKER_CONTEXT:-colima-disc-browser}
 IMAGE=${DISC_IMAGE_BUILDER:-disc-spotify-image:local}
+"$ROOT/scripts/build-updater.sh"
 docker --context "$CONTEXT" build -f "$ROOT/firmware/image/Dockerfile" -t "$IMAGE" "$ROOT"
 docker --context "$CONTEXT" run --rm --network none --cpus 4 --memory 2g \
   --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \

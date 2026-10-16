@@ -51,7 +51,7 @@ rough edges listed below.
 | F-2 | Correct boot: S99 starts the service with the shipping features on, `/dev/mqueue` mounted, stale socket recovery in native. Reboot acceptance with saved login. |
 | F-3 | One image recipe that layers our files onto diskOS, built from this repo. |
 | F-4 | Portable installer (macOS, Linux, Windows) that builds the image locally from the user's own FiiO V2.57 zip, so we never redistribute FiiO firmware. Uses diskOS's mask-ROM flasher and restore-to-stock. |
-| F-5 | Signed app updates without reflashing (UI + native + helper + artdec as one version), e.g. from SD card like diskos-disco. |
+| F-5 | Signed combined UI/native/helper/artdec updates implemented (SD card + staged-download hook, startup rollback). Host/stock-tools QEMU tested; hardware cold boot, power loss and saved-login playback pending. See [UPDATING.md](UPDATING.md). |
 | F-6 | Versioning, changelog, GitHub Releases, an "About" screen with the version. |
 | F-7 | Licensing: publish GPL UI source, third-party notices, trademark-safe naming and icon use, Spotify Premium and "unofficial" disclaimer. |
 | F-8 | Log export for bug reports (no account data). |

@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Make a combined signed update; no firmware or device operations."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+COMPAT = 'disc-spotify-v1-fiio257-mipsel'
+COMPONENTS = {'mq_ui': 'ui/mq_ui', 'disc-resident-service': 'native/disc-resident-service',
+              'disc-audio': 'helper/disc-audio', 'diskos-artdec': 'ui/diskos-artdec'}
+
+
+def package(build, output, key, public, version, epoch, min_base=1, required_free=None):
+    if (not 1 <= epoch <= 999999999 or not 0 <= min_base <= 1 or not version or len(version) > 32
+            or not version[0].isascii() or not version[0].isalnum() or version == 'baseline'
+            or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-' for c in version)):
+        raise ValueError('invalid version, epoch or base ABI')
+    if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
+        raise ValueError('signing key must be a private regular file (0600)')
+    # Prevent accidental inclusion in source/release tarballs, even with an explicit override.
+    if key.resolve().is_relative_to(ROOT):
+        raise ValueError('private key must stay outside the repository')
+    subprocess.run(['openssl', 'pkey', '-in', str(key), '-check', '-noout'],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    text = subprocess.check_output(['openssl', 'pkey', '-in', str(key), '-text', '-noout'])
+    if b'prime256v1' not in text and b'P-256' not in text:
+        raise ValueError('use a P-256 key, matching stock diskOS OpenSSL')
+    payload = []
+    for relative in COMPONENTS.values():
+        path = build / relative
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f'missing regular build output: {relative}')
+        data = path.read_bytes()
+        if len(data) < 20 or data[:6] != b'\x7fELF\x01\x01' or data[18:20] != b'\x08\x00':
+            raise ValueError(f'not ELF32 little-endian MIPS: {relative}')
+        payload.append(data)
+    size = sum(map(len, payload))
+    if size > 96 * 1024 * 1024:
+        raise ValueError('component set exceeds 96 MiB')
+    required_free = required_free if required_free is not None else size + 1024 * 1024
+    if not size + 65536 <= required_free <= 192 * 1024 * 1024:
+        raise ValueError('required_free must cover payload + metadata')
+    fields = [f'format=dspu-1', f'version={version}', f'epoch={epoch}', f'compat={COMPAT}',
+              f'min_base={min_base}', f'required_free={required_free}']
+    for name, data in zip(COMPONENTS, payload):
+        fields += [f'{name}.size={len(data)}', f'{name}.sha256={hashlib.sha256(data).hexdigest()}']
+    manifest = ('\n'.join(fields) + '\n').encode('ascii')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as temporary:
+        folder = Path(temporary)
+        (folder / 'manifest').write_bytes(manifest)
+        subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out', str(folder / 'signature'),
+                        str(folder / 'manifest')], check=True)
+        subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(public), '-signature',
+                        str(folder / 'signature'), str(folder / 'manifest')], check=True, stdout=subprocess.DEVNULL)
+        signature = (folder / 'signature').read_bytes()
+        # Exclusive output; an interrupted package is never handed out under its final name.
+        temporary_output = output.with_suffix(output.suffix + '.partial')
+        try:
+            with temporary_output.open('xb') as stream:
+                stream.write(b'DSPU0001' + struct.pack('>II', len(manifest), len(signature)))
+                stream.write(manifest)
+                stream.write(signature)
+                for data in payload:
+                    stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if output.exists():
+                raise ValueError('output exists; choose a fresh path')
+            temporary_output.rename(output)
+        finally:
+            temporary_output.unlink(missing_ok=True)
+    return manifest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--version', required=True)
+    parser.add_argument('--epoch', type=int, required=True, help='strictly increasing release sequence')
+    parser.add_argument('--build', type=Path, default=ROOT / 'build')
+    parser.add_argument('--out', type=Path, default=ROOT / 'build/disc-spotify-update.dspu')
+    parser.add_argument('--key', type=Path, default=Path.home() / '.config/disc-spotify/signing/dev-ed25519.key')
+    parser.add_argument('--public-key', type=Path, default=ROOT / 'firmware/update/keys/development.pem')
+    parser.add_argument('--min-base', type=int, default=1)
+    parser.add_argument('--required-free', type=int, help='bytes, excluding the enforced 32 MiB scratch reserve')
+    args = parser.parse_args()
+    package(args.build, args.out, args.key, args.public_key, args.version, args.epoch, args.min_base, args.required_free)
+    print(args.out)
+
+
+if __name__ == '__main__':
+    main()

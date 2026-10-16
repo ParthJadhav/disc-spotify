@@ -94,8 +94,9 @@ def stage_components(stage, manifest, source):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)
-    for relative in ['firmware/image', 'installer']:
-        shutil.copytree(ROOT / relative, stage / relative, ignore=shutil.ignore_patterns('__pycache__', 'tests'))
+    for relative in ['firmware/image', 'firmware/update', 'installer']:
+        shutil.copytree(ROOT / relative, stage / relative, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__', 'tests'))
     shutil.copy2(ROOT / 'firmware/VERSION', stage / 'firmware/VERSION')
     (stage / 'component-manifest.json').write_bytes(recipe.encoded(manifest))
     for name in ['LICENSE', 'THIRD_PARTY.md']:

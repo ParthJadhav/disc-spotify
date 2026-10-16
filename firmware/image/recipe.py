@@ -25,6 +25,8 @@ COMPONENTS = {
     'opt/diskos/bin/disc-audio': 'build/helper/disc-audio',
     'etc/init.d/S97diskos_install': 'firmware/init/S97diskos_install',
     'etc/init.d/S99disc_spotify': 'firmware/init/S99disc_spotify',
+    'opt/diskos/bin/disc-update': 'build/updater/disc-update',
+    'etc/profile.d/disc-spotify-update.sh': 'firmware/update/profile.sh',
 }
 VERSION = (ROOT / 'firmware/VERSION').read_text().strip()
 
@@ -55,7 +57,17 @@ def component_manifest(root):
         if not destination.startswith('etc/'):
             imagebuild._validate_ui_elf(str(path))
         files[destination] = {'source': source, 'bytes': path.stat().st_size, 'sha256': sha256(path)}
-    result = {'version': VERSION, 'components': files,
+    keys = {p.name: sha256(p) for p in sorted((root / 'firmware/update/keys').glob('*.pem'))
+            if p.is_file() and not p.is_symlink()}
+    if not keys or len(keys) > 8:
+        raise ValueError('one to eight read-only update public keys required')
+    epoch_file = root / 'firmware/update/base-epoch'
+    epoch = epoch_file.read_text().strip()
+    if (epoch_file.is_symlink() or not epoch.isascii() or not epoch.isdecimal()
+            or str(int(epoch)) != epoch or int(epoch) > 999999999):
+        raise ValueError('invalid base update epoch')
+    result = {'version': VERSION, 'components': files, 'update_public_keys': keys,
+              'update_base_epoch': int(epoch),
               'diskos_commit': '4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9',
               'firmware_zip_sha256': FIRMWARE_SHA256}
     pin = root / 'component-manifest.json'
@@ -78,10 +90,16 @@ def shipping_components(root):
 
     def edit(fs, ui_binary, variant, ota_cfg, rep=None):
         if variant != 'public' or ota_cfg is not None:
-            raise ValueError('shipping images require public variant with OTA disabled')
+            raise ValueError('shipping images require public variant with UI-only OTA disabled')
         result = original_edit(fs, ui_binary, variant, ota_cfg, rep)
         for destination, source in COMPONENTS.items():
             imagebuild._edit_install(fs, str(root / source), destination.encode(), 0o755)
+        for name, digest in manifest['update_public_keys'].items():
+            fs.replace_file(('etc/disc-spotify-update/keys/' + name).encode(),
+                            (root / 'firmware/update/keys' / name).read_bytes(), 0o644)
+        fs.replace_file(b'etc/disc-spotify-update/base-epoch',
+                        (str(manifest['update_base_epoch']) + '\n').encode(), 0o644)
+        print('Combined signed app updates: ON (read-only public keys: ' + ', '.join(manifest['update_public_keys']) + ')')
         fs.replace_file(b'opt/disc-spotify-resident/manifest.json', encoded(manifest), 0o644)
         fs.replace_file(b'opt/disc-spotify-resident/README.txt',
                         b'DISC Spotify: unofficial; Spotify Premium required.\n'
@@ -106,6 +124,17 @@ def shipping_components(root):
             if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o777 != 0o755
                     or metadata.st_size != info['bytes'] or imagebuild._fs_sha256(fs, path) != info['sha256']):
                 raise ValueError(f'output component mismatch: {destination}')
+        for name, digest in manifest['update_public_keys'].items():
+            keypath = ('etc/disc-spotify-update/keys/' + name).encode()
+            if (not stat.S_ISREG(fs.lstat(keypath).st_mode)
+                    or stat.S_IMODE(fs.lstat(keypath).st_mode) != 0o644
+                    or imagebuild._fs_sha256(fs, keypath) != digest):
+                raise ValueError('output update trust key mismatch')
+        floor = b'etc/disc-spotify-update/base-epoch'
+        if (fs.read_bytes(floor) != (str(manifest['update_base_epoch']) + '\n').encode()
+                or not stat.S_ISREG(fs.lstat(floor).st_mode)
+                or stat.S_IMODE(fs.lstat(floor).st_mode) != 0o644):
+            raise ValueError('output base update epoch mismatch')
         if fs.read_bytes(b'opt/disc-spotify-resident/manifest.json') != encoded(manifest):
             raise ValueError('output component manifest mismatch')
 

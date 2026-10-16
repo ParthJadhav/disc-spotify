@@ -28,6 +28,20 @@ LOCK=$RUN/control.lock
 LOG=$RUN/native.log
 PIPE=$RUN/native.output
 
+# S97 publishes a root-owned, boot-local selection only after set verification.
+# Use the concrete version path (not the mutable active record) for BOTH start
+# and stop, preserving the existing exact executable/inode/argv owner checks.
+APP_DIR=
+APP_SELECTION=/tmp/.disc_spotify_selection
+if [ -f "$APP_SELECTION" ] && [ ! -L "$APP_SELECTION" ]; then
+    APP_VERSION=$("$BB" cat "$APP_SELECTION")
+    case "$APP_VERSION" in ''|*[!A-Za-z0-9._-]*|[!A-Za-z0-9]*) exit 1;; esac
+    [ "${#APP_VERSION}" -le 32 ] || exit 1
+    APP_DIR=$DATA/app/$APP_VERSION
+    DAEMON=$APP_DIR/disc-resident-service
+    HELPER=$APP_DIR/disc-audio
+fi
+
 say() { printf 'disc_spotify: %s\n' "$1"; }
 fail() { say "$1" >&2; exit 1; }
 metadata() {
@@ -227,6 +241,13 @@ while [ "$count" -lt 5 ]; do
     if read_pid && snapshot; then
         (set -C; printf '%s\n' "$SNAPSHOT" > "$OWNER") || fail OWNER_PUBLICATION_FAILED
         "$BB" rm "$PIPE" || fail LOG_PIPE_CLEANUP_FAILED
+        # A delayed startup check confirms this owned native and all three
+        # selected executable inodes (UI/native/helper). No playback claim.
+        if [ -n "$APP_DIR" ]; then
+            ( "$BB" sleep 30
+              owned && /opt/diskos/bin/disc-update healthy
+            ) >/dev/null 2>&1 &
+        fi
         say STARTED_OWNED_ONLY; exit 0
     fi
     "$BB" sleep 1 || fail WAIT_FAILED

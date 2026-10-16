@@ -12,6 +12,7 @@ licenses and their complete corresponding source.
 scripts/build-ui.sh
 scripts/build-native.sh
 scripts/build-helper.sh
+scripts/build-updater.sh
 python3 -m unittest discover -s firmware/tests -v
 python3 -m unittest discover -s installer/tests -v
 scripts/test-native.sh
@@ -34,7 +35,11 @@ Bump the version only with the full component set, never publish an independent
 UI/artwork decoder or native/helper mix. S97 uses `/etc/diskos_manifest` SHA256
 and SIZE; diskOS writes those from the actual UI input. The recipe installs the
 repository's S97 and matching artdec before upstream's independent output check.
-OTA is disabled (`no_ota=True`) until a combined component updater is designed.
+The combined signed updater and read-only public keys are included by default.
+Upstream UI-only OTA remains disabled (`no_ota=True`) so it cannot select a UI
+independently of native/helper. See [UPDATING.md](UPDATING.md) for bundle signing,
+monotonic release epochs, production-key provisioning/rotation and boot rollback.
+Never ship a production base image that still trusts the development key.
 The public variant preserves diskOS's optional Debug Mode; no always-on shell is
 added. The build never starts SSH.
 
@@ -53,7 +58,8 @@ The image recipe imports the unmodified vendored diskOS installer 1.2.1 at
 `4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9`. `firmware/image/upstream/UPSTREAM.json`
 records hashes of the vendored inputs (raw host flasher blobs are omitted;
 release packaging supplies the pinned host tool sets and their source). The original UI, artdec and OTA public key
-are omitted; our build supplies the first two and disables OTA. The adapter wraps
+are omitted; our build supplies the first two and disables upstream UI-only OTA. The
+separate combined updater has its own audited read-only public-key set. The adapter wraps
 only upstream's shared edit and validation functions and payload lookup. Stock
 hash/version checks, base gate, writer pin, confirmation, backup and readback flow
 remain upstream-owned.
@@ -148,3 +154,20 @@ are produced and checked for accidental firmware/image/vault entries. Linux
 and Windows native installer runtime checks are still pending. Windows source
 flashing remains disabled by upstream. No USB enumeration, SSH, hardware access,
 flashing, real sign-in, playback or saved-login reboot was performed.
+
+## F-5 combined update verification
+
+Build `scripts/build-updater.sh` before portable release packaging; the component
+manifest includes the static updater and profile hook and binds every public key.
+The component/installer archives retain `firmware/update` (including public keys
+and corresponding updater/packager source). Use `scripts/package-update.sh
+--version <version> --epoch <increasing-sequence>` for the four-component signed
+app bundle; use `--key`/`--public-key` for production authority. App bundles cannot
+change init scripts, base compatibility, trust roots or kernel/firmware.
+
+The F-5 host build has 10,485,760 bytes (10 MiB) compressed-image headroom in
+a 100,663,296-byte image. This is rootfs headroom, **not** free userdata for
+updates. The image audit generated beside the build remains the exact authority
+for component/key hashes and stock deltas. Hardware acceptance is outstanding;
+see UPDATING.md. Historical F-2/QEMU results above apply to their stated source
+revision, not automatically to the new combined-update startup path.
