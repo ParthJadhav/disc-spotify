@@ -1,0 +1,358 @@
+/* Combined app OTA. No archive extraction, shell, network, flashing or USB I/O.
+ * Crypto is delegated to the stock OpenSSL P-256/SHA-256 verifier, as in diskOS.
+ * All published state is one fsync+rename record; executables are never replaced.
+ */
+#define _GNU_SOURCE
+#include <sys/types.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <sys/mount.h>
+#include <sched.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <signal.h>
+#include <ctype.h>
+#ifndef DISC_ROOT
+#define DISC_ROOT ""
+#endif
+#ifndef OPENSSL
+#define OPENSSL "/usr/bin/openssl"
+#endif
+#ifndef SHA256SUM
+#define SHA256SUM "/usr/bin/sha256sum"
+#endif
+#define DATA DISC_ROOT "/usr/data/disc-spotify"
+#define APP DATA "/app"
+#define STAGE APP "/.install"
+#define STATE DATA "/active"
+#define SELECTION DISC_ROOT "/tmp/.disc_spotify_selection"
+#define LINK DISC_ROOT "/tmp/disc-spotify-app"
+#define TRUST DISC_ROOT "/etc/disc-spotify-update"
+#define MAX_PAYLOAD (96U*1024*1024)
+#define RESERVE (32U*1024*1024)
+#define COMPAT "disc-spotify-v1-fiio257-mipsel"
+static const char *names[] = {"mq_ui", "disc-resident-service", "disc-audio", "diskos-artdec"};
+struct manifest { char version[33], hash[4][65]; unsigned epoch, base, space, size[4]; };
+struct state { char version[33], previous[33]; unsigned highest, attempts, healthy; };
+static int logfd = -1;
+static unsigned base_epoch;
+static void log_event(const char *event) {
+    struct stat s;
+    if (logfd < 0) return;
+    if (!fstat(logfd, &s) && s.st_size > 16000) { if (ftruncate(logfd, 0)) return; }
+    /* Only fixed public codes, never paths, payload, keys or account data. */
+    dprintf(logfd, "update: %s\n", event);
+}
+static void die(const char *event) { log_event(event); fprintf(stderr, "disc-update: %s\n", event); exit(1); }
+static void path(char *out, size_t cap, const char *dir, const char *name) {
+    if (snprintf(out, cap, "%s/%s", dir, name) >= (int)cap) die("PATH_REFUSED");
+}
+static int regular(const char *p, off_t max) {
+    struct stat s;
+    return !lstat(p, &s) && S_ISREG(s.st_mode) && s.st_uid == geteuid() &&
+           !(s.st_mode & 0022) && s.st_size >= 0 && s.st_size <= max;
+}
+static void directory(const char *p) {
+    struct stat s;
+    if (mkdir(p, 0700) && errno != EEXIST) die("DIRECTORY_CREATE_FAILED");
+    if (lstat(p, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || (s.st_mode & 0077)) die("DIRECTORY_REFUSED");
+}
+static void flush_dir(const char *p) {
+    int fd = open(p, O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    if (fd < 0 || fsync(fd)) die("DIRECTORY_SYNC_FAILED");
+    close(fd);
+}
+static void write_all(int fd, const void *buf, size_t n) {
+    const char *p = buf;
+    while (n) { ssize_t w = write(fd, p, n); if (w <= 0) die("WRITE_FAILED"); p += w; n -= (size_t)w; }
+}
+static void atomic_text(const char *p, const char *text, const char *parent) {
+    char temp[512];
+    if (snprintf(temp, sizeof temp, "%s.new", p) >= (int)sizeof temp) die("PATH_REFUSED");
+    if (unlink(temp) && errno != ENOENT) die("TEMP_REFUSED");
+    int fd = open(temp, O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW, 0600);
+    if (fd < 0) die("TEMP_CREATE_FAILED");
+    write_all(fd, text, strlen(text));
+    if (fsync(fd) || close(fd) || rename(temp, p)) die("PUBLICATION_FAILED");
+    flush_dir(parent);
+}
+static int read_text(const char *p, char *buf, size_t cap) {
+    if (!regular(p, (off_t)cap-1)) return 0;
+    int fd = open(p, O_RDONLY|O_NOFOLLOW); if (fd < 0) return 0;
+    ssize_t n = read(fd, buf, cap); close(fd);
+    if (n <= 0 || n >= (ssize_t)cap) return 0;
+    for (ssize_t i=0; i<n; i++) if (buf[i] != '\n' && (buf[i]<32 || buf[i]>126)) return 0;
+    buf[n] = 0; return buf[n-1] == '\n';
+}
+static int version_ok(const char *v) {
+    size_t n = strlen(v); if (!n || n>32 || !isalnum((unsigned char)v[0])) return 0;
+    for (size_t i=0; i<n; i++) if (!isalnum((unsigned char)v[i]) && v[i]!='.' && v[i]!='-' && v[i]!='_') return 0;
+    return strcmp(v, "baseline") != 0;
+}
+static int number(const char *v, unsigned *n) {
+    size_t l = strlen(v); if (!l || l>9 || (l>1 && *v=='0')) return 0;
+    for (size_t i=0; i<l; i++) if (!isdigit((unsigned char)v[i])) return 0;
+    *n = (unsigned)strtoul(v, NULL, 10); return 1;
+}
+/* Canonical ordered KEY=VALUE schema: unknown, duplicate and missing fields fail. */
+static char *field(char **cursor, const char *key) {
+    char *line = *cursor, *end = strchr(line, '\n'); size_t n = strlen(key);
+    if (!end || strncmp(line, key, n) || line[n]!='=' || end<=line+n+1) return NULL;
+    *end=0; *cursor=end+1; return line+n+1;
+}
+static int parse_manifest(const char *dir, struct manifest *m) {
+    char file[512], buf[2048], *p=buf, *v;
+    path(file, sizeof file, dir, "manifest");
+    if (!read_text(file, buf, sizeof buf)) return 0;
+    if (!(v=field(&p,"format")) || strcmp(v,"dspu-1")) return 0;
+    if (!(v=field(&p,"version")) || !version_ok(v)) return 0;
+    strcpy(m->version,v);
+    if (!(v=field(&p,"epoch")) || !number(v,&m->epoch) || !m->epoch) return 0;
+    if (!(v=field(&p,"compat")) || strcmp(v,COMPAT)) return 0;
+    if (!(v=field(&p,"min_base")) || !number(v,&m->base) || m->base>1) return 0;
+    if (!(v=field(&p,"required_free")) || !number(v,&m->space) || m->space>MAX_PAYLOAD*2) return 0;
+    uint64_t total=0;
+    for (int i=0; i<4; i++) {
+        char key[80]; snprintf(key,sizeof key,"%s.size",names[i]);
+        if (!(v=field(&p,key)) || !number(v,&m->size[i]) || m->size[i]<20 || m->size[i]>MAX_PAYLOAD) return 0;
+        total+=m->size[i];
+        snprintf(key,sizeof key,"%s.sha256",names[i]);
+        if (!(v=field(&p,key)) || strlen(v)!=64 || strspn(v,"0123456789abcdef")!=64) return 0;
+        strcpy(m->hash[i],v);
+    }
+    return !*p && total<=MAX_PAYLOAD && m->space>=total+65536;
+}
+/* Fixed argv, no shell. Child has its own 15s deadline; S97 bounds the process group. */
+static int run(char *const argv[], char *output, size_t cap) {
+    int pipefd[2]; if (pipe(pipefd)) return 0;
+    pid_t pid=fork(); if (pid<0) {close(pipefd[0]);close(pipefd[1]);return 0;}
+    if (!pid) {
+        alarm(15); dup2(pipefd[1], STDOUT_FILENO);
+        int null=open("/dev/null",O_WRONLY); if(null>=0) dup2(null,STDERR_FILENO);
+        close(pipefd[0]); close(pipefd[1]);
+        char *env[]={"PATH=/usr/bin:/bin", "LC_ALL=C", "OPENSSL_CONF=/dev/null", NULL};
+        execve(argv[0],argv,env); _exit(127);
+    }
+    close(pipefd[1]); size_t n=0; char buf[256]; ssize_t count;
+    while ((count=read(pipefd[0],buf,sizeof buf))>0) {
+        if(output && n+(size_t)count<cap) {memcpy(output+n,buf,(size_t)count); n+=(size_t)count;}
+    }
+    close(pipefd[0]); if(output) output[n]=0;
+    int status; while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return 0;
+    return WIFEXITED(status) && WEXITSTATUS(status)==0;
+}
+static int signature_ok(const char *dir) {
+    char sig[512], man[512], key[512];
+    path(sig,sizeof sig,dir,"signature"); path(man,sizeof man,dir,"manifest");
+    if(!regular(sig,128)) return 0;
+    /* At most eight provisioned public keys, all in read-only rootfs. */
+    DIR *d=opendir(TRUST "/keys"); if(!d) return 0;
+    struct dirent *e; int ok=0, count=0;
+    while((e=readdir(d)) && count<8) {
+        size_t l=strlen(e->d_name); if(l<5 || strcmp(e->d_name+l-4,".pem")) continue;
+        count++; path(key,sizeof key,TRUST "/keys",e->d_name);
+        if(!regular(key,4096)) continue;
+        char *args[]={OPENSSL,"dgst","-sha256","-verify",key,"-signature",sig,man,NULL};
+        if(run(args,NULL,0)) {ok=1;break;}
+    }
+    closedir(d); return ok;
+}
+static int hash_ok(const char *file, unsigned size, const char *hash) {
+    struct stat s; unsigned char elf[20];
+    if(!regular(file,MAX_PAYLOAD) || stat(file,&s) || s.st_size!=size) return 0;
+    int fd=open(file,O_RDONLY|O_NOFOLLOW); if(fd<0) return 0;
+    ssize_t n=read(fd,elf,sizeof elf); close(fd);
+    if(n!=20 || memcmp(elf,"\177ELF\1\1",6) || elf[18]!=8 || elf[19]!=0) return 0;
+    char out[1024]; char *args[]={SHA256SUM,(char *)file,NULL};
+    return run(args,out,sizeof out) && strlen(out)>64 && out[64]==' ' && !strncmp(out,hash,64);
+}
+static int bundle_ok(const char *dir, struct manifest *m) {
+    struct stat s; if(lstat(dir,&s) || !S_ISDIR(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&0077)) return 0;
+    if(!parse_manifest(dir,m) || m->epoch<=base_epoch || !signature_ok(dir)) return 0;
+    for(int i=0;i<4;i++) {char file[512];path(file,sizeof file,dir,names[i]);if(!hash_ok(file,m->size[i],m->hash[i])) return 0;}
+    return 1;
+}
+static void load_state(struct state *s) {
+    strcpy(s->version,"baseline");strcpy(s->previous,"baseline");s->highest=base_epoch;s->attempts=s->healthy=0;
+    struct stat st; if(lstat(STATE,&st)) {if(errno==ENOENT) return;die("STATE_READ_FAILED");}
+    char buf[512], *p=buf, *v;
+    if(!read_text(STATE,buf,sizeof buf)) die("STATE_REFUSED");
+    if(!(v=field(&p,"version")) || (strcmp(v,"baseline") && !version_ok(v))) die("STATE_REFUSED");
+    strcpy(s->version,v);
+    if(!(v=field(&p,"previous")) || (strcmp(v,"baseline") && !version_ok(v))) die("STATE_REFUSED");
+    strcpy(s->previous,v);
+    if(!(v=field(&p,"highest")) || !number(v,&s->highest)) die("STATE_REFUSED");
+    if(!(v=field(&p,"attempts")) || !number(v,&s->attempts) || s->attempts>2) die("STATE_REFUSED");
+    if(!(v=field(&p,"healthy")) || !number(v,&s->healthy) || s->healthy>1 || *p) die("STATE_REFUSED");
+    if(s->highest<base_epoch)s->highest=base_epoch;
+}
+static void save_state(struct state *s) {
+    char buf[512]; snprintf(buf,sizeof buf,"version=%s\nprevious=%s\nhighest=%u\nattempts=%u\nhealthy=%u\n",s->version,s->previous,s->highest,s->attempts,s->healthy);
+    atomic_text(STATE,buf,DATA);
+}
+static void clean_dir(const char *dir) {
+    /* Never recurse or follow a directory supplied by a bundle. */
+    struct stat st;
+    if(lstat(dir,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=geteuid())return;
+    char p[512];for(int i=0;i<6;i++){path(p,sizeof p,dir,i<4?names[i]:(i==4?"manifest":"signature"));unlink(p);} rmdir(dir);
+}
+static void copy_exact(int in, const char *out, unsigned n, mode_t mode) {
+    int fd=open(out,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,mode); if(fd<0) die("STAGE_CREATE_FAILED");
+    char buf[32768];while(n){size_t want=n<sizeof buf?n:sizeof buf;ssize_t got=read(in,buf,want);if(got<=0)die("BUNDLE_TRUNCATED");write_all(fd,buf,(size_t)got);n-=(unsigned)got;}
+    if(fsync(fd)||close(fd)) die("STAGE_SYNC_FAILED");
+}
+static unsigned be32(const unsigned char *p) {return (unsigned)p[0]<<24|(unsigned)p[1]<<16|(unsigned)p[2]<<8|p[3];}
+static int space_ok(uint64_t required) {
+    struct statvfs s;if(statvfs(DATA,&s))return 0;
+#ifdef DISC_TEST_SPACE
+    return (uint64_t)DISC_TEST_SPACE>=required+RESERVE;
+#else
+    return (uint64_t)s.f_bavail*s.f_frsize>=required+RESERVE;
+#endif
+}
+static void install(const char *source, struct state *s) {
+    /* Source is untrusted removable media. No symlinks/FIFOs/devices, bounded bytes. */
+    if(strcmp(s->version,"baseline") && !s->healthy) return;
+    struct stat st;if(lstat(source,&st))return;
+    if(!S_ISREG(st.st_mode)||st.st_size<16||st.st_size>MAX_PAYLOAD+4096){log_event("SOURCE_REFUSED");return;}
+    int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return;
+    struct stat opened;if(fstat(fd,&opened)||opened.st_dev!=st.st_dev||opened.st_ino!=st.st_ino||opened.st_size!=st.st_size){close(fd);return;}
+    unsigned char head[16];if(read(fd,head,16)!=16||memcmp(head,"DSPU0001",8)){close(fd);log_event("FORMAT_REJECTED");return;}
+    unsigned ml=be32(head+8),sl=be32(head+12);
+    if(ml<1||ml>2047||sl<1||sl>128){close(fd);log_event("FORMAT_REJECTED");return;}
+    clean_dir(STAGE);directory(STAGE);
+    copy_exact(fd,STAGE "/manifest",ml,0600);copy_exact(fd,STAGE "/signature",sl,0600);
+    struct manifest m;
+    if(!parse_manifest(STAGE,&m)||!signature_ok(STAGE)){log_event("AUTH_REJECTED");goto done;}
+    if(m.epoch<=s->highest){log_event("DOWNGRADE_REJECTED");goto done;}
+    if(!strcmp(m.version,s->version)||!strcmp(m.version,s->previous)){log_event("VERSION_REUSED");goto done;}
+    uint64_t size=16+ml+sl;for(int i=0;i<4;i++)size+=m.size[i];
+    if(size!=(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto done;}
+    if(!space_ok(m.space)){log_event("SPACE_REJECTED");goto done;}
+    for(int i=0;i<4;i++){char p[512];path(p,sizeof p,STAGE,names[i]);copy_exact(fd,p,m.size[i],0755);}
+    if(!bundle_ok(STAGE,&m)){log_event("PAYLOAD_REJECTED");goto done;}
+    char target[512];path(target,sizeof target,APP,m.version);
+    /* A previous interrupted publication may have left an unselected directory. */
+    if(!lstat(target,&st)) clean_dir(target);
+    flush_dir(STAGE);
+    if(rename(STAGE,target))die("INSTALL_RENAME_FAILED");
+    flush_dir(APP);
+    strcpy(s->previous,s->version);strcpy(s->version,m.version);s->highest=m.epoch;s->attempts=0;s->healthy=0;
+    save_state(s);log_event("INSTALLED_TRIAL");
+    /* Keep sources untouched: the durable high-water mark prevents replay. */
+done:
+    close(fd);clean_dir(STAGE);
+}
+static void select_boot(struct state *s, int publish) {
+    char dir[512], record[256], linktemp[512];struct manifest m;
+    path(dir,sizeof dir,APP,s->version);
+    if(strcmp(s->version,"baseline") && ((!s->healthy && s->attempts>=2)||!bundle_ok(dir,&m))) {
+        strcpy(s->version,s->previous);strcpy(s->previous,"baseline");s->attempts=0;s->healthy=1;
+        path(dir,sizeof dir,APP,s->version);
+        if(!strcmp(s->version,"baseline")||!bundle_ok(dir,&m)){strcpy(s->version,"baseline");}
+        save_state(s);log_event("ROLLED_BACK");
+    }
+    if(!publish) return;
+    if(strcmp(s->version,"baseline")) {
+        /* Re-arm on EVERY app boot, including previously confirmed versions.
+         * Two consecutive starts without S99 confirmation trigger rollback. */
+        if(s->healthy)s->attempts=0;
+        s->healthy=0;s->attempts++;save_state(s);
+        snprintf(record,sizeof record,"%s\n",s->version);atomic_text(SELECTION,record,DISC_ROOT "/tmp");
+    } else {unlink(SELECTION);strcpy(dir,DISC_ROOT "/opt/diskos/bin");}
+    snprintf(linktemp,sizeof linktemp,"%s.new",LINK);unlink(linktemp);
+    if(symlink(dir,linktemp)||rename(linktemp,LINK))die("SELECTION_FAILED");
+    flush_dir(DISC_ROOT "/tmp");
+    if(strcmp(s->version,"baseline")) printf("%s %s %u\n",dir,m.hash[0],m.size[0]);
+}
+static int process_exists(const char *file) {
+    struct stat want,got;if(stat(file,&want))return 0;
+    DIR *d=opendir(DISC_ROOT "/proc");if(!d)return 0;
+    struct dirent *e;int ok=0;
+    while((e=readdir(d))){if(!*e->d_name||strspn(e->d_name,"0123456789")!=strlen(e->d_name))continue;
+        char p[512];snprintf(p,sizeof p,DISC_ROOT "/proc/%s/exe",e->d_name);
+        if(!stat(p,&got)&&got.st_dev==want.st_dev&&got.st_ino==want.st_ino){ok=1;break;}}
+    closedir(d);return ok;
+}
+static void healthy(struct state *s) {
+    char selected[64], dir[512], file[512];struct manifest m;
+    if(!read_text(SELECTION,selected,sizeof selected))die("NO_SELECTION");
+    selected[strlen(selected)-1]=0;
+    if(strcmp(selected,s->version))die("SELECTION_CHANGED");
+    path(dir,sizeof dir,APP,s->version);if(!bundle_ok(dir,&m))die("HEALTH_VERIFY_FAILED");
+    /* Startup liveness only: exact inodes, independent of comm/argv0 (often 'exe'). */
+    for(int i=0;i<3;i++){
+        if(i==0) {
+            /* S97's fast path may retain a different inode with identical UI
+             * bytes (e.g. native-only release). Bind health to its verified
+             * installed UI, not necessarily the bundle's hardlink. */
+            snprintf(file,sizeof file,DISC_ROOT "/usr/data/mq_ui");
+            if(!hash_ok(file,m.size[0],m.hash[0]))die("UI_HEALTH_VERIFY_FAILED");
+        } else path(file,sizeof file,dir,names[i]);
+        if(!process_exists(file))die("STARTUP_NOT_HEALTHY");
+    }
+    s->healthy=1;s->attempts=0;save_state(s);log_event("STARTUP_HEALTHY");
+}
+static void gc(struct state *s) {
+    DIR *d=opendir(APP);if(!d)return;struct dirent *e;
+    while((e=readdir(d))){if(!version_ok(e->d_name)||!strcmp(e->d_name,s->version)||!strcmp(e->d_name,s->previous))continue;
+        char dir[512];struct stat st;path(dir,sizeof dir,APP,e->d_name);
+        if(!lstat(dir,&st)&&S_ISDIR(st.st_mode))clean_dir(dir);}
+    closedir(d);flush_dir(APP);
+}
+/* The stock player/UI mounts music at /tmp/sdcard AFTER S97. At boot only,
+ * borrow a READ-ONLY SD view in a private mount namespace. Namespace teardown
+ * cleans it even on SIGKILL; never mount USB, write media or change host mounts.
+ * If the kernel lacks mount namespaces the Wi-Fi/pending path still works.
+ */
+static void card_update(struct state *s) {
+    install(DISC_ROOT "/tmp/sdcard/disc-spotify-update.dspu",s);
+    install(DISC_ROOT "/mnt/external_sd/disc-spotify-update.dspu",s);
+    if (DISC_ROOT[0]) return; /* host test root: never probe host block devices */
+    #ifdef __linux__
+    struct stat st;
+    if(lstat("/dev/mmcblk0p1",&st)||!S_ISBLK(st.st_mode)) return;
+    if(unshare(CLONE_NEWNS)||mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL)) {
+        log_event("SD_PRIVATE_VIEW_UNAVAILABLE");return;
+    }
+    directory("/tmp/disc-update-media");
+    unsigned long flags=MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC;
+    if(mount("/dev/mmcblk0p1","/tmp/disc-update-media","exfat",flags,NULL) &&
+       mount("/dev/mmcblk0p1","/tmp/disc-update-media","vfat",flags,NULL)) {
+        log_event("SD_READONLY_MOUNT_UNAVAILABLE");return;
+    }
+    install("/tmp/disc-update-media/disc-spotify-update.dspu",s);
+    if(umount("/tmp/disc-update-media"))log_event("SD_VIEW_RETIRES_ON_EXIT");
+    #endif
+}
+int main(int argc,char **argv) {
+    umask(077);alarm(140);
+    if(argc!=2 || (strcmp(argv[1],"boot")&&strcmp(argv[1],"healthy")))return 2;
+    /* Refuse symlinked userdata and private state ancestors. */
+    struct stat st;if(lstat(DISC_ROOT "/usr/data",&st)||!S_ISDIR(st.st_mode))die("USERDATA_REFUSED");
+    directory(DATA);directory(APP);directory(DATA "/updates");directory(DATA "/updates/pending");
+    int lock=open(DATA "/update.lock",O_WRONLY|O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    if(lock<0||fstat(lock,&st)||!S_ISREG(st.st_mode)||st.st_uid!=geteuid()||st.st_nlink!=1||(st.st_mode&0077)||flock(lock,LOCK_EX|LOCK_NB))die("BUSY_OR_LOCK_REFUSED");
+    logfd=open(DATA "/update.log",O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0600);
+    if(logfd<0||fstat(logfd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_uid!=geteuid()||(st.st_mode&0077)) {logfd=-1;die("LOG_REFUSED");}
+    char floor[32];
+    if(!read_text(TRUST "/base-epoch",floor,sizeof floor))die("BASE_EPOCH_REFUSED");
+    floor[strlen(floor)-1]=0;
+    if(!number(floor,&base_epoch))die("BASE_EPOCH_REFUSED");
+    struct state s;load_state(&s);
+    if(!strcmp(argv[1],"healthy")){healthy(&s);return 0;}
+    unlink(SELECTION);unlink(LINK);clean_dir(STAGE);
+    /* Roll back BEFORE accepting another release so a failed trial isn't retained as previous. */
+    select_boot(&s,0);
+    install(DATA "/updates/pending/disc-spotify-update.dspu",&s);
+    card_update(&s);
+    select_boot(&s,1);gc(&s);return 0;
+}

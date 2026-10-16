@@ -435,6 +435,29 @@ ota_select() {
 }
 ota_select
 
+# Combined Spotify updates own the complete app selection on this image. The
+# read-only updater verifies the signed set before returning a UI pin. Reuse
+# verify_ui/publish_symlink/readiness below, including quarantine on copy failure.
+# This runs INSIDE the existing bounded S97 worker/process group, before S98/S99.
+# Keep BUILD=flashed: upstream's UI-only trial launcher must not independently
+# fall back to a different UI while our native/helper stay on the selected set.
+if [ -x /opt/diskos/bin/disc-update ]; then
+    if APP_PIN=$(/opt/diskos/bin/disc-update boot); then :; else
+        APP_PIN=
+        # A failed updater must not leave native/helper selection paired with
+        # the baseline UI. Revoke both boot-local records before continuing.
+        rm -f /tmp/.disc_spotify_selection /tmp/disc-spotify-app
+        ln -s /opt/diskos/bin /tmp/disc-spotify-app 2>/dev/null
+    fi
+    if [ -n "$APP_PIN" ]; then
+        set -- $APP_PIN
+        if [ "$#" = 3 ]; then
+            OTA_SRC=$1/mq_ui; MSHA=$2; MSIZE=$3; BUILD=flashed
+            log "combined app: authenticated UI pin selected"
+        fi
+    fi
+fi
+
 rm -f /usr/data/.mq_ui.tmp 2>/dev/null   # never trust a leftover temp from a prior interrupted run
 
 # FAST PATH: an already-installed matching UI -> just repair exec bit + symlink and boot.
