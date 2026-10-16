@@ -211,11 +211,19 @@ static void setting_look(lv_obj_t *button,lv_obj_t *dot,bool on,bool pending) {
 static void render_settings(bool failed) {
     const cat_queue *q=failed?NULL:queue_now();
     hidden(shuffle_button,!q||!client.shuffle_capable);hidden(repeat_button,!q||!client.repeat_capable);
-    if(!q) return;
+    if(!q) { hidden(like_button,true);return; }
     setting_look(shuffle_button,shuffle_dot,q->shuffle,setting_wait==CAT_SHUFFLE);
     setting_look(repeat_button,repeat_dot,q->repeat!=CAT_REPEAT_OFF,setting_wait==CAT_REPEAT);
     hidden(repeat_one,q->repeat!=CAT_REPEAT_TRACK);
     enabled(shuffle_button,can_setting(CAT_SHUFFLE));enabled(repeat_button,can_setting(CAT_REPEAT));
+    bool like=client.save_capable&&q->has_saved;
+    hidden(like_button,!like);
+    if(like) {
+        label_text(like_glyph,q->saved?"\xEF\x80\x84":"\xEF\x82\x8A");
+        lv_obj_set_style_text_color(like_glyph,sp(q->saved?SP_GREEN:SP_TEXT),0);
+        lv_obj_set_style_opa(like_button,setting_wait==CAT_SAVE?LV_OPA_60:LV_OPA_COVER,0);
+        enabled(like_button,can_setting(CAT_SAVE));
+    }
 }
 static void render_playing(bool np) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;

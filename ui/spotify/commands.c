@@ -16,6 +16,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
+        command==CAT_SAVE?cat_begin_save(&client,socket_path(),client.native_instance,generation,index!=0,now):
         command==CAT_SHUFFLE?cat_begin_shuffle(&client,socket_path(),client.native_instance,generation,index!=0,now):
         command==CAT_REPEAT?cat_begin_repeat(&client,socket_path(),client.native_instance,generation,(cat_repeat)index,now):
         cat_begin(&client,socket_path(),command,text,offset,generation,index,now);
@@ -24,7 +25,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         valid=false;control_wait=CAT_STATUS;clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
         if(command==CAT_LOGOUT) logout_pending=false;
         if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
-        if(command==CAT_SHUFFLE||command==CAT_REPEAT) setting_wait=CAT_STATUS;
+        if(command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE) setting_wait=CAT_STATUS;
         if(!poll_command(command)) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":"Spotify unavailable. Try again");
     } else lv_timer_set_period(timer,20);
     render();
@@ -177,7 +178,7 @@ static void tick(lv_timer_t *unused) {
         if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
         bool queue_command=command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS;
         if(queue_command&&(result<0||!client.ok||!client.accepted)) queue_wait=CAT_STATUS;   /* refused or unanswered: nothing queued */
-        bool setting=command==CAT_SHUFFLE||command==CAT_REPEAT;
+        bool setting=command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE;
         if(setting&&(result<0||!client.ok||!client.accepted)) setting_wait=CAT_STATUS;
         setting_settle(now);
         queue_settle(now);
@@ -363,7 +364,7 @@ static void setting_control(lv_event_t *event) {
     cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);
     const cat_queue *q=queue_now();
     if(!clicked(event)||!q||!can_setting(command)) return;
-    int value=command==CAT_SHUFFLE?!q->shuffle:(int)next_repeat(q);
+    int value=command==CAT_SHUFFLE?!q->shuffle:command==CAT_REPEAT?(int)next_repeat(q):!q->saved;
     setting_wait=command;setting_value=value;setting_deadline=sp_now_ms()+6000;
     begin(command,NULL,0,client.state.playback.generation,(unsigned)value);
     if(!(cat_busy(&client)&&client.command==command)) setting_wait=CAT_STATUS;

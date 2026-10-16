@@ -37,7 +37,7 @@ static int setting_value;
 static uint64_t setting_deadline;
 static bool can_setting(cat_command command) {
     const cat_queue *q=queue_now();const cat_playback *p=&client.state.playback;
-    bool capable=command==CAT_SHUFFLE?client.shuffle_capable:client.repeat_capable;
+    bool capable=command==CAT_SHUFFLE?client.shuffle_capable:command==CAT_REPEAT?client.repeat_capable:client.save_capable&&q&&q->has_saved;
     return capable&&q&&!q->pending&&setting_wait==CAT_STATUS&&queue_wait==CAT_STATUS&&control_wait==CAT_STATUS
         &&can_interrupt()&&!p->failed&&!catalog_request();
 }
@@ -51,7 +51,10 @@ static void setting_settle(uint64_t now) {
     if(setting_wait==CAT_STATUS||(cat_busy(&client)&&client.command==setting_wait)) return;
     const cat_queue *q=queue_now();
     if(!valid||now>=setting_deadline||!q) { setting_wait=CAT_STATUS;return; }
-    if(setting_wait==CAT_SHUFFLE?q->shuffle==(bool)setting_value:(int)q->repeat==setting_value) setting_wait=CAT_STATUS;
+    if(q->error[0]&&!strncmp(q->error,"save_",5)&&setting_wait==CAT_SAVE) { setting_wait=CAT_STATUS;return; }
+    bool done=setting_wait==CAT_SHUFFLE?q->shuffle==(bool)setting_value:setting_wait==CAT_REPEAT?(int)q->repeat==setting_value
+        :q->has_saved&&q->saved==(bool)setting_value;
+    if(done) setting_wait=CAT_STATUS;
 }
 static const char *queue_label(void) {
     const cat_queue *q=queue_now();
@@ -65,6 +68,7 @@ static const char *queue_message(const char *error) {
     if(!strcmp(error,"radio_unavailable")) return "Autoplay isn't available";
     if(!strcmp(error,"queue_limit")) return "Queue limit reached";
     if(!strcmp(error,"playback_failed")) return "Couldn't play this track";
+    if(!strncmp(error,"save_",5)) return "Couldn't update Liked Songs";
     return "Queue unavailable";
 }
 /* Keep the selected title only while it can still be the track native is loading or playing:

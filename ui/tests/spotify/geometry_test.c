@@ -28,7 +28,10 @@ static theme_font_role_t sized(theme_font_role_t r) {
 }
 /* Default theme: UI_n is Montserrat n; USER_n is Montserrat n first in its fallback chain (theme.c/ui.c),
  * so line heights and widths of ASCII text are Montserrat's. */
+LV_FONT_DECLARE(font_icons_20); LV_FONT_DECLARE(font_icons_28);   /* the real icon fonts (linked by the Makefile) */
 const lv_font_t *theme_font(theme_font_role_t role) {
+    if(role == THEME_FONT_ICON_20) return &font_icons_20;
+    if(role == THEME_FONT_ICON_28) return &font_icons_28;
     switch(sized(role)) {
     case THEME_FONT_UI_12: return &lv_font_montserrat_12;
     case THEME_FONT_UI_14: case THEME_FONT_USER_14: return &lv_font_montserrat_14;
@@ -137,7 +140,10 @@ int cat_begin_library(cat_client *c, const char *path, cat_command command, cons
 int cat_begin_queue(cat_client *c, const char *path, cat_command command, const char *instance, uint64_t generation, uint64_t now) {
     (void)path; (void)instance; (void)now; return record(c, command, 0, generation, 0);
 }
-/* v8 settings: the asked value is recorded in sent_index (shuffle on = 1, repeat = cat_repeat) */
+/* v8 settings: the asked value is recorded in sent_index (shuffle on = 1, repeat = cat_repeat, saved = 1) */
+int cat_begin_save(cat_client *c, const char *path, const char *instance, uint64_t generation, bool saved, uint64_t now) {
+    (void)path; (void)instance; (void)now; return c->save_capable ? record(c, CAT_SAVE, 0, generation, saved) : -1;
+}
 int cat_begin_shuffle(cat_client *c, const char *path, const char *instance, uint64_t generation, bool on, uint64_t now) {
     (void)path; (void)instance; (void)now; return c->shuffle_capable ? record(c, CAT_SHUFFLE, 0, generation, on) : -1;
 }
@@ -153,7 +159,7 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -1339,6 +1345,20 @@ static void v8_flows(void) {
     respond(1, true, true, NULL, &play); fake_queue = radio; respond(1, true, false, NULL, NULL);
     fake_now += 7000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, &play); if(cat_busy(&client)) { fake_queue = radio; respond(1, true, false, NULL, NULL); }
     CHECK(setting_wait == CAT_STATUS, "v8: an unconfirmed setting expires");
+    /* Like: only when native knows whether the playing track is saved */
+    CHECK(!shown(like_button), "v8: no heart while the saved state is unknown");
+    cat_queue liked = qview("liked", 41, "Liked Song", true, true, false, true); liked.has_saved = true; liked.saved = false;
+    qpoll(&play, &liked, false);
+    CHECK(shown(like_button) && !strcmp(text(like_glyph), "\xEF\x82\x8A"), "v8: outline heart for an unsaved track");
+    before = sent_count; click(like_button);
+    CHECK(sent[before] == CAT_SAVE && sent_index[before] == 1 && sent_generation[before] == 41, "v8: Like saves the playing track, fenced to its playback");
+    respond(1, true, true, NULL, &play); liked.saved = true; fake_queue = liked; respond(1, true, false, NULL, NULL);
+    CHECK(setting_wait == CAT_STATUS && !strcmp(text(like_glyph), "\xEF\x80\x84"), "v8: solid heart once native confirms");
+    scene("V6-liked");
+    before = sent_count; click(like_button); CHECK(sent[before] == CAT_SAVE && sent_index[before] == 0, "v8: tapping again removes it");
+    respond(1, true, true, NULL, &play); cat_queue failed_save = liked; snprintf(failed_save.error, sizeof failed_save.error, "save_unavailable");
+    fake_queue = failed_save; respond(1, true, false, NULL, NULL);
+    CHECK(setting_wait == CAT_STATUS && !strcmp(text(now_state), "Couldn't update Liked Songs"), "v8: a failed save settles and says so (%s)", text(now_state));
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);

@@ -267,7 +267,8 @@ static void build_playing(lv_obj_t *root) {
     /* title + one second line fit between the cover and the controls at 258: the artist, or the playback state
      * when it says more than the Pause/Resume button already does */
     int title_y=202, artist_y=title_y+title_h, state_y=artist_y;
-    now_title=caption(now_panel,50,title_y,260,title_h,user_face(20),SP_TEXT,"");lv_label_set_long_mode(now_title,LV_LABEL_LONG_SCROLL_CIRCULAR);
+    /* the title keeps symmetric margins so the heart can sit at its right, as in Spotify */
+    now_title=caption(now_panel,70,title_y,220,title_h,user_face(20),SP_TEXT,"");lv_label_set_long_mode(now_title,LV_LABEL_LONG_SCROLL_CIRCULAR);
     now_artist=caption(now_panel,60,artist_y,240,artist_h,user_face(16),SP_TEXT2,"");lv_label_set_long_mode(now_artist,LV_LABEL_LONG_DOT);
     now_state=caption(now_panel,60,state_y,240,artist_h,user_face(16),SP_GREEN,"");lv_label_set_long_mode(now_state,LV_LABEL_LONG_DOT);
     stop_button=transport(now_panel,88,264,48,LV_SYMBOL_STOP,ui_face(20),playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.playback.stop");
@@ -287,6 +288,10 @@ static void build_playing(lv_obj_t *root) {
     repeat_one=lv_label_create(repeat_button);lv_label_set_text(repeat_one,"1");
     lv_obj_set_style_text_font(repeat_one,ui_face(14),0);lv_obj_set_style_text_color(repeat_one,sp(SP_GREEN),0);lv_obj_align(repeat_one,LV_ALIGN_TOP_RIGHT,-2,0);
     hidden(shuffle_button,true);hidden(repeat_button,true);
+    /* Like: add/remove the playing track in Liked Songs (v8 save), right of the title */
+    like_button=transport(now_panel,292,title_y-8,40,"\xEF\x82\x8A",TF(ICON_28),setting_control,(void*)(uintptr_t)CAT_SAVE,"spotify.queue.like");
+    like_glyph=lv_obj_get_child(like_button,0);   /* FA f08a outline heart; f004 solid when liked */
+    hidden(like_button,true);
     /* elapsed / length under the transport row, only while both are known */
     now_time=caption(now_panel,130,322,100,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");hidden(now_time,true);
     now_back=outline(now_panel,116,266,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");
