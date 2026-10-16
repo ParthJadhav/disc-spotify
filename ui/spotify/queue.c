@@ -114,6 +114,7 @@ static void update_now(void) {
 static const char *playback_text(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     if(!valid) return cat_busy(&client)?"Connecting...":"Playback unavailable";
+    if(s->reconnecting) return "Reconnecting...";
     if(playback_failed()) return "Couldn't play this track";
     if(sw.active) return "Switching tracks...";
     if(control_wait!=CAT_STATUS||p->control_pending) return "Updating playback...";
@@ -131,7 +132,7 @@ static bool now_showable(void) {
     const cat_state *s=&client.state;
     /* queue_holds: between two tracks of a queue (pending skip, armed progression) the next one is native's to start,
      * so Now Playing stays instead of closing for the gap */
-    return now_known||sw.active||queue_now()||queue_holds()||(valid&&s->grant_present&&(playback_active(&s->playback)||s->load_queued||playback_failed()));
+    return s->reconnecting||now_known||sw.active||queue_now()||queue_holds()||(valid&&s->grant_present&&(playback_active(&s->playback)||s->load_queued||playback_failed()));
 }
 static const char *source_label(void) {
     if(queue_label()) return queue_label();

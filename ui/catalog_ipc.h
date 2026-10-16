@@ -74,7 +74,7 @@ typedef struct {
     cat_track tracks[CAT_PAGE_MAX];
     unsigned count;
     /* The next-link witness is request-scoped; use only an accepted STATUS reply. */
-    bool busy, has_more, load_queued, grant_present, paging_qualified, native_next_link_body_validated;
+    bool busy, has_more, load_queued, grant_present, paging_qualified, native_next_link_body_validated, reconnecting;
     cat_authorization authorization;
     cat_playback playback;
     cat_library library;
@@ -113,7 +113,7 @@ typedef struct {
     uint64_t expected_authorization, request_started;
     bool native_pinned, art_capable, queue_capable;
     bool position_capable, save_capable, shuffle_capable, repeat_capable, seek_capable;
-    bool search_categories_capable, recent_capable, lyrics_capable;
+    bool search_categories_capable, recent_capable, lyrics_capable, wifi_resume_capable;
     cat_lyrics lyrics;
     uint64_t lyrics_generation; uint32_t lyrics_offset;
     unsigned page_size; /* INFO page, or 5 for a legacy native */

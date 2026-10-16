@@ -21,7 +21,7 @@ static bool audio_held(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     if(playback_failed()) return true;   /* failed / unjoined Player: uncertain until native shows it cleaned up */
     /* output flags are the Player's, not the account's: a grant change is not retirement */
-    return s->load_queued||p->load_pending||p->control_pending||p->sink_running
+    return s->reconnecting||s->load_queued||p->load_pending||p->control_pending||p->sink_running
         ||!strcmp(p->phase,"loading")||!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused");
 }
 bool spotify_owns_audio(void) {

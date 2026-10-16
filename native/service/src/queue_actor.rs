@@ -4,9 +4,11 @@ use super::*;
 pub mod model;
 use catalog::queue_provider::QueueContext;
 
+#[derive(Clone)]
 pub struct QueueState {
     pub enabled:bool,pub save_forbidden:bool,pub skipped:u32,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
 }
+#[derive(Clone)]
 struct Owner {model:model::Queue,context:QueueContext,current:Row,saved:Option<bool>}
 impl QueueState {
     pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_forbidden:false,skipped:0,epoch:0,owner:None,error:None}}
@@ -15,6 +17,18 @@ impl QueueState {
     pub fn user_action(&mut self) {self.skipped=0;if self.error==Some("track_unavailable"){self.error=None;}}
     pub fn disarm(&mut self) {if let Some(owner)=&mut self.owner{owner.model.disarm();}}
     pub fn failed(&mut self,error:&'static str) {if let Some(owner)=&mut self.owner{owner.model.failed();self.error=Some(error);}}
+}
+pub fn resumable(state:&State,view:PlaybackView)->Option<()> {
+    let owner=state.queue.owner.as_ref()?;
+    if !state.queue.enabled || !matches!(view.phase,"playing"|"paused") || view.failed
+        || view.load_pending || view.control_pending || state.control_queued
+        || owner.model.healthy(playback(view)).is_err() {return None;}
+    Some(())
+}
+pub fn resume_uri(queue:&QueueState)->Option<&str> {Some(queue.owner.as_ref()?.model.current())}
+pub fn restored(queue:&mut QueueState,generation:u64)->Result<()> {
+    queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?.model.restored(generation)
+        .map_err(|_|Failure::new("queue_stale",9))
 }
 fn playback(view:PlaybackView)->model::Playback {
     use model::Phase;
@@ -111,6 +125,7 @@ pub fn rearm_selection_art(state:&mut State,index:u8,generation:u64)->Result<()>
     state.artwork.selected(pair,generation);Ok(())
 }
 pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::Browser>,pager:Option<&catalog::paging::Pager>)->Result<()> {
+    if let Some(c)=&state.recovery_context {c.resume.lock().unwrap_or_else(|e|e.into_inner()).canceled=false;}
     if !state.queue.enabled{return Ok(());}
     let selected=state.tracks.get(index as usize).cloned().ok_or_else(||Failure::new("queue_context",9))?;
     let rows=state.tracks.iter().map(|r|catalog::CatalogRow{art:r.art,uri:r.uri.clone(),title:r.title.clone(),artist:r.artist.clone(),duration_ms:r.duration_ms}).collect::<Vec<_>>();

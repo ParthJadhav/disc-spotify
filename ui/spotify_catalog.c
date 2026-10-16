@@ -225,8 +225,8 @@ static bool can_interrupt(void) {
 }
 static bool recovering(void) {
     const cat_state *s=&client.state;
-    return valid&&!strcmp(s->phase,"recovering")&&!s->grant_present&&!s->error[0]
-        &&!strcmp(s->authorization.phase,"idle")&&!s->authorization.phone_url[0];
+    return valid&&(s->reconnecting||(!strcmp(s->phase,"recovering")&&!s->grant_present&&!s->error[0]
+        &&!strcmp(s->authorization.phase,"idle")&&!s->authorization.phone_url[0]));
 }
 static bool can_recovery_interrupt(void) {
     return recovering()&&client.native_pinned&&!logout_pending
