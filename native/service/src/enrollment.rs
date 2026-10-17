@@ -569,6 +569,12 @@ struct LibraryJob {
     instance: String,
     generation: u64,
 }
+fn library_result_current(status: &State, library: &LibraryJob) -> Result<()> {
+    if status.mutations_closed || status.instance != library.instance || status.generation != library.generation {
+        return Err(Failure::new("library_stale", 9));
+    }
+    Ok(())
+}
 struct CatalogJob {
     root: catalog::paging::Root,
     offset: u32,
@@ -1803,6 +1809,7 @@ async fn worker_cycle(
     let mut fixture_session: Option<OwnedSession> = None;
     let mut pager: Option<catalog::paging::Pager> = None;
     let mut library_browser: Option<catalog::library_browser::Browser> = None;
+    let mut filter_cache = catalog::library_browser::FilterCache::default();
     let mut generated_catalog = catalog::paging::Generated::default();
     let mut retry_payload: Option<Payload> = None;
     let mut logout_erased = false;
@@ -1916,6 +1923,7 @@ async fn worker_cycle(
                         .await?;
                         if let Ok((vault, auth, commit)) = committed.value {
                             if commit == Commit::Durable && !committed.uncertain {
+                                filter_cache.clear();
                                 owner = Some(Owner { auth, vault });
                                 let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
                                 counts.vault_loaded = true;
@@ -2207,6 +2215,7 @@ async fn worker_cycle(
                                 && !committed.uncertain
                                 && scenario != Scenario::SaveUnconfirmed =>
                         {
+                            filter_cache.clear();
                             owner = Some(Owner { auth, vault });
                             let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
                             status.artwork.reset();status.lyrics.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
@@ -2294,7 +2303,7 @@ async fn worker_cycle(
                             let history = state.lock().unwrap_or_else(|e|e.into_inner()).recent.clone();
                             catalog::library_browser::Browser::recent(&session.0.username(), &history)
                         } else {
-                            catalog::library_browser::native(&session.0,library.action.clone(),library_browser.as_ref(),&mut cancel).await
+                            catalog::library_browser::native_cached(&session.0,library.action.clone(),library_browser.as_ref(),&mut cancel,&mut filter_cache).await
                         }
                     },
                         false,player.as_ref(),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
@@ -2482,6 +2491,7 @@ async fn worker_cycle(
             Ok(Operation::Complete(rows))=>Ok(rows),
             Ok(Operation::Stopped)=>Ok(None),
             Ok(Operation::Logout)=>{
+                filter_cache.clear();
                 job=Job::Logout;
                 drop(pager.take());
                 drop(library_browser.take());
@@ -2530,9 +2540,7 @@ async fn worker_cycle(
         match result {
             Ok(rows) => {
                 if let Job::Library(library)=&job {
-                    if status.mutations_closed || status.instance!=library.instance || status.generation!=library.generation {
-                        return Err(Failure::new("library_stale",9));
-                    }
+                    library_result_current(&status, library)?;
                     let browser=pending_library.take().ok_or_else(||Failure::new("library_browser",13))?;
                     let (images,context)=browser.artwork();status.library_art=images;status.context_art=context;
                     status.library=Some(browser.view());status.offset=browser.offset();status.has_more=browser.has_more();

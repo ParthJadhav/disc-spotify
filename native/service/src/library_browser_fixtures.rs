@@ -280,3 +280,22 @@ fn v85_filter_admission_fences_validation_and_last_good_window() {
     let info=run(serde_json::from_value(json!({"v":8,"command":"info"})).unwrap(),&ready()).0;
     assert_eq!(info["info"]["capabilities"]["filter"],1);
 }
+
+#[test]
+fn v85_completed_filter_result_discarded_after_generation_or_instance_change() {
+    for change in ["generation", "instance", "closed"] {
+        let shared = ready();
+        let (_, job) = run(filter_request(), &shared);
+        let Some(Job::Library(job)) = job else { panic!("filter was not admitted") };
+        let mut status = shared.lock().unwrap();
+        assert!(library_result_current(&status, &job).is_ok());
+        match change {
+            "generation" => status.generation += 1,
+            "instance" => status.instance = "f".repeat(32),
+            _ => status.mutations_closed = true,
+        }
+        let before = (status.generation, status.instance.clone(), status.tracks.len());
+        assert!(matches!(library_result_current(&status, &job), Err(error) if error.phase == "library_stale"));
+        assert_eq!((status.generation, status.instance.clone(), status.tracks.len()), before);
+    }
+}

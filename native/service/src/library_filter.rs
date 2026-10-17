@@ -1,3 +1,97 @@
+// Session-owned, memory-only caches. No credentials, raw bodies or diagnostics.
+const OWNER_CACHE: usize = 64;
+const OWNER_LOOKUPS: usize = 8;
+const SCAN_TTL: Duration = Duration::from_secs(600);
+#[derive(Default)]
+pub struct FilterCache {
+    session: String,
+    owners: std::collections::VecDeque<(String, String)>,
+    scans: Vec<(FilterRoot, tokio::time::Instant, Frame, Frame)>,
+}
+impl FilterCache {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.scans.is_empty() && self.owners.is_empty()
+    }
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+    fn bind(&mut self, session: &Session) {
+        let id = session.session_id();
+        if self.session != id || session.is_invalid() {
+            self.clear();
+            self.session = id;
+        }
+        self.scans.retain(|(_, at, _, _)| at.elapsed() < SCAN_TTL);
+    }
+    fn owner(&mut self, owner: &str) -> Option<String> {
+        let index = self.owners.iter().position(|(key, _)| key == owner)?;
+        let pair = self.owners.remove(index).unwrap();
+        let name = pair.1.clone();
+        self.owners.push_back(pair);
+        Some(name)
+    }
+    fn remember_owner(&mut self, owner: String, name: String) {
+        self.owners.retain(|(key, _)| *key != owner);
+        if self.owners.len() == OWNER_CACHE {
+            self.owners.pop_front();
+        }
+        self.owners.push_back((owner, name));
+    }
+}
+fn root_parent(prior: Option<&Browser>, username: &str, root: FilterRoot) -> Option<Frame> {
+    let previous = prior.filter(|b| b.username.as_str() == username)?;
+    if previous
+        .current
+        .filter
+        .as_ref()
+        .is_some_and(|f| f.root == root)
+    {
+        return previous.parents.first().cloned();
+    }
+    let kind = match root {
+        FilterRoot::Liked => Kind::Liked,
+        FilterRoot::Albums => Kind::Albums,
+        FilterRoot::Playlists => Kind::Playlists,
+    };
+    (previous.current.kind == kind).then(|| previous.current.clone())
+}
+fn matched_browser(
+    mut frame: Frame,
+    parent: Frame,
+    username: &str,
+    query: &str,
+) -> Result<Browser> {
+    frame.title = query.to_owned();
+    let filter = frame.filter.as_mut().ok_or_else(|| fail(9))?;
+    if filter.root == FilterRoot::Liked {
+        filter.indices = filter
+            .liked
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| filter_match(&row.title, &row.artist, query))
+            .map(|(index, _)| index)
+            .take(200)
+            .collect();
+    } else {
+        frame.inline = Some(
+            frame
+                .inline
+                .take()
+                .ok_or_else(|| fail(9))?
+                .into_iter()
+                .filter(|row| filter_match(&row.title, &row.artist, query))
+                .take(200)
+                .collect(),
+        );
+    }
+    filter_page(&mut frame)?;
+    Ok(Browser {
+        username: Zeroizing::new(username.to_owned()),
+        parents: vec![parent],
+        current: frame,
+    })
+}
 // Collection-local filtering. Completed results page in memory; no catalogue search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,6 +123,7 @@ fn filter_match(title: &str, artist: &str, query: &str) -> bool {
 }
 fn entry(row: &CatalogRow) -> Entry {
     Entry {
+        owner: String::new(),
         art: row.art,
         uri: row.uri.clone(),
         title: row.title.clone(),
@@ -127,7 +222,7 @@ async fn owner_name(session: &Session, username: &str, owner: &str) -> Result<St
     let mut attempted = false;
     let mut status = 0;
     let body = tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(1),
         request_media(
             session,
             url,
@@ -155,12 +250,23 @@ async fn native_filter(
     query: String,
     prior: Option<&Browser>,
     cancel: &mut Cancellation,
+    cache: &mut FilterCache,
 ) -> Result<Browser> {
     if !valid_filter_query(&query) {
         return Err(fail(3));
     }
+    cache.bind(session);
+    if let Some((_, _, frame, parent)) = cache.scans.iter().find(|(r, _, _, _)| *r == root) {
+        return tokio::select! { biased;
+            _ = cancel.as_mut() => Err(fail(1)),
+            result = async {
+                session_matches(session, username)?;
+                matched_browser(frame.clone(), root_parent(prior, username, root).unwrap_or_else(|| parent.clone()), username, &query)
+            } => result,
+        };
+    }
     let operation = async {
-        let mut frame = Frame::new(Kind::Filter, String::new(), query.clone());
+        let mut frame = Frame::new(Kind::Filter, String::new(), String::new());
         let mut filter = Filter {
             root,
             indices: Vec::new(),
@@ -170,40 +276,14 @@ async fn native_filter(
         let mut parent;
         if root == FilterRoot::Liked {
             let mut never: Cancellation = Box::pin(std::future::pending());
-            let first = super::paging::native(
-                session,
-                super::paging::Root::Collection,
-                "0".repeat(32),
-                1,
-                None,
-                None,
-                0,
-                &mut never,
-            )
-            .await?;
+            let (liked, first, tail) =
+                super::paging::filter_liked_scan(session, &mut never).await?;
             parent = Frame::new(Kind::Liked, String::new(), "Liked Songs".into());
-            parent.rows = first.rows.iter().map(entry).collect();
-            parent.next.offset = first.rows.len() as u32;
-            parent.next.terminal = !first.has_more;
-            parent.liked_root = Some(first.pager.queue_snapshot());
-            let mut window = first;
-            let mut liked = Vec::new();
-            loop {
-                for row in window.rows {
-                    if liked.len() == root.bound() {
-                        break;
-                    }
-                    if filter.indices.len() < 200 && filter_match(&row.title, &row.artist, &query) {
-                        filter.indices.push(liked.len());
-                    }
-                    liked.push(row);
-                }
-                if liked.len() == root.bound() || !window.has_more {
-                    filter.tail = Some(window.pager.queue_snapshot());
-                    break;
-                }
-                window = window.pager.queue_next(session, &mut never).await?;
-            }
+            parent.rows = liked.iter().take(ROWS).map(entry).collect();
+            parent.next.offset = parent.rows.len() as u32;
+            parent.next.terminal = !first.queue_has_more();
+            parent.liked_root = Some(first);
+            filter.tail = Some(tail);
             filter.liked = Arc::new(liked);
         } else {
             let kind = if root == FilterRoot::Albums {
@@ -227,7 +307,7 @@ async fn native_filter(
             let mut scans = 0;
             let mut matches = Vec::new();
             let mut saved_parent = false;
-            let mut owners = HashMap::new();
+            let mut owner_lookups = 0;
             while scanned < root.bound() && !cursor.terminal {
                 if scans == root.bound() {
                     return Err(limit());
@@ -309,52 +389,62 @@ async fn native_filter(
                         }
                     } else if root == FilterRoot::Playlists {
                         for row in chunk.iter_mut() {
-                            let owner = row.artist.clone();
-                            row.artist = if let Some(name) = owners.get(&owner) {
-                                String::clone(name)
-                            } else {
-                                let name = owner_name(session, username, &owner).await?;
-                                if owners.len() == 64 {
-                                    owners.clear();
-                                }
-                                owners.insert(owner, name.clone());
+                            let owner = std::mem::take(&mut row.owner);
+                            row.artist = if let Some(name) = cache.owner(&owner) {
                                 name
+                            } else if !owner.is_empty() && owner_lookups < OWNER_LOOKUPS {
+                                owner_lookups += 1;
+                                // Missing/deleted profiles, 429s and malformed replies are
+                                // optional enrichment failures. Session invalidation is not.
+                                let name = tokio::time::timeout(
+                                    Duration::from_secs(1),
+                                    owner_name(session, username, &owner),
+                                )
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .unwrap_or_default();
+                                session_matches(session, username)?;
+                                cache.remember_owner(owner, name.clone());
+                                name
+                            } else {
+                                String::new()
                             };
                         }
                     }
                     for row in chunk.iter() {
-                        if matches.len() < 200 && filter_match(&row.title, &row.artist, &query) {
-                            matches.push(row.clone());
-                        }
+                        matches.push(row.clone());
                     }
                 }
                 if !saved_parent {
                     let take = (ROWS - parent.rows.len()).min(rows.len());
                     parent.rows.extend(rows.iter().take(take).cloned());
+                    if root == FilterRoot::Playlists {
+                        for row in &mut parent.rows {
+                            row.artist.clear();
+                        }
+                    }
                     parent.next = cursor.clone();
                     parent.next.pending = rows.into_iter().skip(take).collect();
                     saved_parent = parent.rows.len() == ROWS || cursor.terminal;
                 }
                 tokio::task::yield_now().await;
             }
-            // The back window is a real normal root page, including its cursor;
-            // prefer the user's current root snapshot whenever one is available.
-            if let Some(previous) =
-                prior.filter(|b| b.username.as_str() == username && b.current.kind == kind)
-            {
-                parent = previous.current.clone();
-            }
-
             frame.inline = Some(matches);
         }
         frame.filter = Some(filter);
-        filter_page(&mut frame)?;
         session_matches(session, username)?;
-        Ok(Browser {
-            username: Zeroizing::new(username.to_owned()),
-            parents: vec![parent],
-            current: frame,
-        })
+        // Publish only complete scans. Each root has one snapshot, shared with
+        // liked queues; cancellation/errors never leave a partial scan cached.
+        cache.scans.retain(|(r, _, _, _)| *r != root);
+        cache.scans.push((
+            root,
+            tokio::time::Instant::now(),
+            frame.clone(),
+            parent.clone(),
+        ));
+        parent = root_parent(prior, username, root).unwrap_or(parent);
+        matched_browser(frame, parent, username, &query)
     };
     tokio::select! {biased;
         _=cancel.as_mut()=>Err(fail(1)),
@@ -390,6 +480,7 @@ mod filter_tests {
         current.inline = Some(
             (1..=count)
                 .map(|n| Entry {
+                    owner: String::new(),
                     uri: format!(
                         "spotify:{entity}:{}",
                         SpotifyId { id: n as u128 }.to_base62().unwrap()
@@ -406,6 +497,36 @@ mod filter_tests {
             username: Zeroizing::new("synthetic".into()),
             parents: vec![parent],
             current,
+        }
+    }
+    #[test]
+    fn v85_owner_lru_evicts_only_oldest_and_refilter_keeps_original_parent() {
+        let mut cache = FilterCache::default();
+        for n in 0..64 {
+            cache.remember_owner(n.to_string(), n.to_string());
+        }
+        assert_eq!(cache.owner("0").as_deref(), Some("0"));
+        cache.remember_owner("64".into(), String::new());
+        assert!(cache.owner("1").is_none());
+        assert_eq!(cache.owner("0").as_deref(), Some("0"));
+        assert_eq!(cache.owner("64"), Some(String::new()));
+        assert_eq!(cache.owners.len(), 64);
+        cache.clear();
+        assert!(cache.owners.is_empty());
+        for root in [FilterRoot::Liked, FilterRoot::Albums, FilterRoot::Playlists] {
+            let mut first = container(root, 0);
+            first.parents[0].page = 3;
+            let parent = root_parent(Some(&first), "synthetic", root).unwrap();
+            assert_eq!(parent.page, 3);
+            let second = ok(matched_browser(
+                first.current.clone(),
+                parent,
+                "synthetic",
+                "new",
+            ));
+            let (back, load) = ok(prepare("synthetic", Action::Back, Some(&second)));
+            assert!(!load);
+            assert_eq!(back.current.page, 3);
         }
     }
     #[test]

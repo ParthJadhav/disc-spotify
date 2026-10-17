@@ -20,7 +20,8 @@ impl QueueContext {
         let cache=rows.iter().skip(start).take(ROWS).cloned().collect::<Vec<_>>();
         let items=cache.iter().map(|r|r.uri.clone()).collect();
         let next=start+cache.len();
-        Ok((Self{source:Source::FilteredLiked{rows,next,tail},origin:None,cache},items,position-start))
+        let source=if next==rows.len() {Source::Liked(tail)} else {Source::FilteredLiked{rows,next,tail}};
+        Ok((Self{source,origin:None,cache},items,position-start))
     }
     pub fn liked(pager:Option<&paging::Pager>,rows:Vec<CatalogRow>)->Self {
         Self{source:pager.map(|p|Source::Liked(p.queue_snapshot())).unwrap_or(Source::End),origin:None,cache:rows}
@@ -47,7 +48,11 @@ impl QueueContext {
                 Source::FilteredLiked{rows:all,next,tail}=>{
                     if *next<all.len() {
                         rows=all.iter().skip(*next).take(ROWS).cloned().collect();
-                        self.source=Source::FilteredLiked{rows:all.clone(),next:*next+rows.len(),tail:tail.clone()};
+                        let following=*next+rows.len();
+                        // Release this queue's shared scan as soon as its final
+                        // cached block is consumed (browser/cache may still own it).
+                        self.source=if following==all.len() {Source::Liked(tail.clone())}
+                            else {Source::FilteredLiked{rows:all.clone(),next:following,tail:tail.clone()}};
                     } else {
                         let pager=tail.clone();
                         self.source=Source::Liked(pager.clone());

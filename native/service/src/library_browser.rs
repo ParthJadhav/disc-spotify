@@ -121,6 +121,7 @@ struct Entry {
     title: String,
     artist: String,
     duration_ms: Option<u32>,
+    owner: String, // Private rootlist identity; never exposed as artist.
 }
 impl Entry {
     fn bare(uri: String) -> Self {
@@ -130,6 +131,7 @@ impl Entry {
             title: String::new(),
             artist: String::new(),
             duration_ms: None,
+            owner: String::new(),
         }
     }
     fn track(&self) -> CatalogRow {
@@ -361,12 +363,15 @@ fn list_page(body: &[u8], cursor: &mut Cursor, root: bool) -> Result<Vec<Entry>>
                 .and_then(|a| a.name.as_deref())
                 .unwrap_or_default();
             let owner = meta.and_then(|m| m.owner_username.as_deref()).unwrap_or_default();
-            if owner.len() > 256 || owner.chars().any(char::is_control) { return Err(fail(3)); }
+            let owner = if owner.len() <= 256 && !owner.chars().any(char::is_control) {
+                owner.to_owned()
+            } else { String::new() };
             rows.push(Entry {
                 art: Default::default(),
                 uri,
                 title: title(name, "Playlist"),
-                artist: owner.to_owned(),
+                artist: String::new(),
+                owner,
                 duration_ms: None,
             });
         } else if raw.starts_with("spotify:track:") {
@@ -865,13 +870,23 @@ pub async fn native(
     prior: Option<&Browser>,
     cancel: &mut Cancellation,
 ) -> Result<Browser> {
+    native_cached(session, action, prior, cancel, &mut FilterCache::default()).await
+}
+pub async fn native_cached(
+    session: &Session,
+    action: Action,
+    prior: Option<&Browser>,
+    cancel: &mut Cancellation,
+    cache: &mut FilterCache,
+) -> Result<Browser> {
     let username = Zeroizing::new(session.username());
     if !account::valid_native_username(&username) {
         return Err(fail(9));
     }
+    cache.bind(session);
     session_matches(session, &username)?;
     if let Action::Filter(root, query) = action {
-        return native_filter(session, &username, root, query, prior, cancel).await;
+        return native_filter(session, &username, root, query, prior, cancel, cache).await;
     }
     let (mut browser, load) = prepare(&username, action, prior)?;
     let operation = async {

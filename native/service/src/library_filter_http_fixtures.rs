@@ -31,7 +31,7 @@ fn check_filter_metadata(request: &Request<Bytes>) -> bool {
     catalog_headers(request, true)
         && request.uri().path() == "/extended-metadata/v0/extended-metadata"
         && BatchedEntityRequest::parse_from_bytes(request.body())
-            .is_ok_and(|v| !v.entity_request.is_empty() && v.entity_request.len() <= ROWS)
+            .is_ok_and(|v| !v.entity_request.is_empty() && v.entity_request.len() <= 100)
 }
 fn check_filter_liked(request: &Request<Bytes>) -> bool {
     catalog_headers(request, false)
@@ -133,20 +133,34 @@ async fn exercise_filter(
     total: usize,
     open: bool,
 ) {
-    use super::super::library_browser::{Action, native};
+    use super::super::library_browser::{Action, FilterCache, native, native_cached};
     let expected = steps.len();
     let (session, mut control) = session(steps);
     let mut accounting = EventAccounting::new(expected, None);
     let result = {
         let mut operation = Box::pin(async {
             let mut cancel: Cancellation = Box::pin(std::future::pending());
-            let first = native(
+            let mut cache = FilterCache::default();
+            let first = native_cached(
                 &session,
                 Action::Filter(root, query.into()),
                 None,
                 &mut cancel,
+                &mut cache,
             )
             .await?;
+            // A different query must reuse this completed root scan. The finite
+            // HTTP script has no requests for this operation.
+            let cached = native_cached(
+                &session,
+                Action::Filter(root, "zz absent".into()),
+                Some(&first),
+                &mut cancel,
+                &mut cache,
+            )
+            .await?;
+            assert!(cached.view().entries.is_empty());
+            assert!(cached.tracks().is_empty());
             assert_eq!(first.view().view, "filter");
             assert_eq!(first.view().title, query);
             assert_eq!(first.view().filter_root, Some(root));
@@ -156,10 +170,12 @@ async fn exercise_filter(
                 assert_eq!(position, 2);
                 crate::enrollment::assert_filter_queue_seed(&first, 0);
                 assert_eq!(rows.len(), 2000);
+                let shared = std::sync::Arc::downgrade(&rows);
                 let (mut context, items, chosen) =
                     super::super::queue_provider::QueueContext::filtered_liked(
                         rows, tail, position,
                     )?;
+                let scan_owners = shared.strong_count();
                 assert_eq!(chosen, 2);
                 assert_eq!(items[chosen], uri(3));
                 assert_eq!(items[chosen + 1], uri(4));
@@ -173,6 +189,7 @@ async fn exercise_filter(
                     next = context.next(&session, &[], &mut cancel).await?;
                     assert!(!next.rows.is_empty());
                 }
+                assert_eq!(shared.strong_count(), scan_owners - 1);
                 context.retain(&[]);
                 let beyond = context.next(&session, &[], &mut cancel).await?;
                 assert_eq!(beyond.rows[0].uri, uri(2001));
@@ -241,6 +258,18 @@ async fn exercise_filter(
             } else {
                 assert_eq!(back.view().entries.len(), 20);
             }
+            // A new native session identity clears all per-session scan/owner
+            // state even if the account and browser username are unchanged.
+            session.set_session_id("synthetic-replacement-session");
+            native_cached(
+                &session,
+                Action::Back,
+                Some(&first),
+                &mut cancel,
+                &mut cache,
+            )
+            .await?;
+            assert!(cache.is_empty());
             Ok::<_, Failure>(())
         });
         drive(operation.as_mut(), &mut control, &mut accounting).await
@@ -260,18 +289,18 @@ async fn v85_http_liked_bound_match_cap_paging_selection_and_cached_back() {
         check_filter_liked,
         Reply::ok(liked_filter_page(1, 200, true, true)),
     ));
-    for start in (1..=2000).step_by(ROWS) {
-        if start % 200 == 181 {
+    for start in (1..=2000).step_by(100) {
+        if start % 200 == 101 {
             steps.push(step(
                 AP,
                 check_filter_continuation,
-                Reply::ok(liked_filter_page(start + 20, 200, true, false)),
+                Reply::ok(liked_filter_page(start + 100, 200, true, false)),
             ));
         }
         steps.push(step(
             AP,
             check_filter_metadata,
-            Reply::ok(filter_track_metadata(start, ROWS)),
+            Reply::ok(filter_track_metadata(start, 100)),
         ));
     }
     steps.push(step(
@@ -405,4 +434,237 @@ async fn v85_http_empty_filter_is_success() {
         Reply::ok(filter_track_metadata(1, 20)),
     ));
     exercise_filter(steps, FilterRoot::Liked, "absent", 0, false).await;
+}
+
+fn owner_fixture_list() -> Bytes {
+    use librespot_protocol::playlist4_external::{
+        Item, ListAttributes, ListItems, MetaItem, SelectedListContent,
+    };
+    let list = SelectedListContent {
+        length: Some(20),
+        revision: Some(vec![1]),
+        contents: protobuf::MessageField::some(ListItems {
+            pos: Some(0),
+            truncated: Some(false),
+            items: (1..=20)
+                .map(|n| Item {
+                    uri: Some(uri(n).replace(":track:", ":playlist:")),
+                    ..Default::default()
+                })
+                .collect(),
+            meta_items: (0..20)
+                .map(|n| MetaItem {
+                    owner_username: Some(format!("synthetic-owner-{n}")),
+                    status_code: Some(200),
+                    attributes: protobuf::MessageField::some(ListAttributes {
+                        name: Some(if n < 8 { "Playlist" } else { "Title Match" }.into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    Bytes::from(list.write_to_bytes().unwrap())
+}
+fn check_any_filter_owner(request: &Request<Bytes>) -> bool {
+    catalog_headers(request, false)
+        && request
+            .uri()
+            .path()
+            .starts_with("/user-profile-view/v3/profile/synthetic-owner-")
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_multiple_owners_soft_404_429_lookup_cap_and_session_lru() {
+    use super::super::library_browser::{Action, FilterCache, native_cached};
+    let mut steps = bootstrap();
+    steps.push(step(
+        AP,
+        check_filter_rootlist,
+        Reply::ok(owner_fixture_list()),
+    ));
+    for n in 0..8 {
+        steps.push(step(
+            AP,
+            check_any_filter_owner,
+            match n {
+                0 => Reply::response(StatusCode::NOT_FOUND, vec![]),
+                1 => Reply::response(StatusCode::TOO_MANY_REQUESTS, vec![]),
+                _ => Reply::ok(Bytes::from(
+                    serde_json::to_vec(&json!({"name":"é".repeat(100)})).unwrap(),
+                )),
+            },
+        ));
+    }
+    // TTL expires the scan, while all eight profile results (including errors)
+    // stay cached. The scan's eight new lookups apply to remaining owners.
+    steps.push(step(
+        AP,
+        check_filter_rootlist,
+        Reply::ok(owner_fixture_list()),
+    ));
+    for _ in 0..8 {
+        steps.push(step(
+            AP,
+            check_any_filter_owner,
+            Reply::ok(Bytes::from_static(br#"{"name":"Owner"}"#)),
+        ));
+    }
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let mut cache = FilterCache::default();
+    let result = {
+        let mut operation = Box::pin(async {
+            let mut cancel: Cancellation = Box::pin(std::future::pending());
+            let first = native_cached(
+                &session,
+                Action::Filter(FilterRoot::Playlists, "match".into()),
+                None,
+                &mut cancel,
+                &mut cache,
+            )
+            .await?;
+            assert_eq!(first.view().entries.len(), 12); // title-only beyond eight profiles
+            let owners = native_cached(
+                &session,
+                Action::Filter(FilterRoot::Playlists, "é".into()),
+                Some(&first),
+                &mut cancel,
+                &mut cache,
+            )
+            .await?;
+            assert_eq!(owners.view().entries.len(), 6);
+            assert!(owners.view().entries.iter().all(|r| r.artist.len() == 96));
+            let back = native_cached(
+                &session,
+                Action::Back,
+                Some(&first),
+                &mut cancel,
+                &mut cache,
+            )
+            .await?;
+            assert!(back.view().entries.iter().all(|r| r.artist.is_empty()));
+            tokio::time::advance(Duration::from_secs(601)).await;
+            native_cached(
+                &session,
+                Action::Filter(FilterRoot::Playlists, "match".into()),
+                None,
+                &mut cancel,
+                &mut cache,
+            )
+            .await?;
+            Ok::<_, Failure>(())
+        });
+        loop {
+            tokio::select! { biased;
+                event = control.next_event() => count_event(event.unwrap(), &mut accounting),
+                value = operation.as_mut() => break value,
+            }
+        }
+    };
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+    assert!(result.is_ok());
+    assert_eq!(accounting.requests, expected);
+}
+
+// Hold a real scan in its second metadata batch: the first three requests take
+// eight seconds each, so the 30s operation cap wins over the 10s request cap.
+async fn interrupted_filter(timeout: bool, invalidate: bool) {
+    use super::super::library_browser::{Action, FilterCache, native_cached};
+    let mut steps = bootstrap();
+    let point = HoldPoint::Headers;
+    steps.push(step(
+        AP,
+        check_filter_liked,
+        Reply::ok(liked_filter_page(1, 200, true, true)).with_hold(point),
+    ));
+    steps.push(step(
+        AP,
+        check_filter_metadata,
+        Reply::ok(filter_track_metadata(1, 100)).with_hold(point),
+    ));
+    steps.push(step(
+        AP,
+        check_filter_continuation,
+        Reply::ok(liked_filter_page(201, 200, true, false)).with_hold(point),
+    ));
+    let held = steps.len();
+    steps.push(step(
+        AP,
+        check_filter_metadata,
+        if invalidate {
+            Reply::ok(filter_track_metadata(101, 100)).with_hold(point)
+        } else {
+            Reply::ok(filter_track_metadata(101, 100)).expect_cancel(point)
+        },
+    ));
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut cache = FilterCache::default();
+    let mut accounting = EventAccounting::new(expected, (!invalidate).then_some((held, point)));
+    let (send, recv) = oneshot::channel();
+    let mut send = Some(send);
+    let mut cancel: Cancellation = Box::pin(async move {
+        let _ = recv.await;
+        Ok(())
+    });
+    let started = tokio::time::Instant::now();
+    let result = {
+        let mut operation = Box::pin(native_cached(
+            &session,
+            Action::Filter(FilterRoot::Liked, "match".into()),
+            None,
+            &mut cancel,
+            &mut cache,
+        ));
+        loop {
+            tokio::select! { biased;
+                event = control.next_event() => {
+                    let event = event.expect("filter event stream closed");
+                    let hold = match event { Event::Held {step, point} => Some((step, point)), _ => None };
+                    count_event(event, &mut accounting);
+                    if let Some((step, point)) = hold {
+                        if step != held {
+                            if timeout { tokio::time::advance(Duration::from_secs(8)).await; }
+                            control.release(step, point).unwrap();
+                        } else if timeout {
+                            tokio::time::advance(Duration::from_secs(6)).await;
+                        } else {
+                            if invalidate { session.shutdown(); control.release(step, point).unwrap(); }
+                            else { send.take().unwrap().send(()).unwrap(); }
+                        }
+                    }
+                },
+                value = operation.as_mut() => break value,
+            }
+        }
+    };
+    if timeout {
+        assert_eq!(started.elapsed(), Duration::from_secs(30));
+    }
+    assert!(matches!(result, Err(error) if error.kind == if timeout {4} else {1}));
+    assert!(cache.is_empty());
+    while !invalidate && !accounting.expected_disconnect_observed {
+        count_event(control.next_event().await.unwrap(), &mut accounting);
+    }
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_scan_30_second_deadline() {
+    interrupted_filter(true, false).await;
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_cancel_mid_scan_never_caches_partial_rows() {
+    interrupted_filter(false, false).await;
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_session_invalidation_mid_scan() {
+    interrupted_filter(false, true).await;
 }

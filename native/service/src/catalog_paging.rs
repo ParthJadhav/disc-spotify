@@ -406,6 +406,44 @@ pub async fn native(session:&Session,root:Root,instance:String,generation:u64,
     window(&mut Source::Native(session),root,binding,previous,previous_generation,offset,cancel).await
 }
 
+// Scan-only batching: the public browser and queue still consume 20 rows.
+// The protobuf endpoint accepts repeated EntityRequest; cap our batch at 100,
+// retaining bounded response bytes and the existing per-entity validation.
+pub(super) async fn filter_liked_scan(session: &Session, cancel: &mut Cancellation)
+    -> Result<(Vec<CatalogRow>, Pager, Pager)> {
+    let binding = Binding::native(session, "0".repeat(32), 1)?;
+    let root = Root::Collection;
+    let mut source = Source::Native(session);
+    let context = root.context(&binding.account)?;
+    let body = source.fetch(true, &context, &binding, cancel).await?;
+    let pages = root_pages(&body, &context)?;
+    let geometry = Some(RootGeometry::capture(&pages));
+    let mut cursor = Cursor::new(pages);
+    let mut rows = Vec::new();
+    let mut parent = None;
+    let mut witness = false;
+    let mut more;
+    loop {
+        let mut uris = Vec::with_capacity(100);
+        for _ in 0..100 {
+            let Some(uri) = cursor.take(&mut source, &binding, &mut witness, cancel).await? else { break };
+            uris.push(uri);
+            if rows.len() + uris.len() == ROWS {
+                let has_more = cursor.more(&mut source, &binding, &mut witness, cancel).await?;
+                parent = Some(Pager { geometry, root: root.clone(), binding: binding.clone(), offset: 0,
+                    next: cursor.clone(), has_more, history: VecDeque::new() });
+            }
+        }
+        more = cursor.more(&mut source, &binding, &mut witness, cancel).await?;
+        rows.extend(source.hydrate(&uris, &binding, cancel).await?);
+        if rows.len() == 2000 || !more { break }
+    }
+    source.check(&binding)?;
+    let tail = Pager { geometry, root, binding, offset: rows.len().saturating_sub(ROWS) as u32,
+        next: cursor, has_more: more, history: VecDeque::new() };
+    Ok((rows, parent.unwrap_or_else(|| tail.clone()), tail))
+}
+
 // The generated source is only constructed by the explicitly host-guarded
 // fixture CLI. It supplies protobuf JSON, never arbitrary IPC URLs or tokens.
 pub struct Generated {
@@ -856,7 +894,7 @@ mod offline_native_http_tests {
                 }
             },
             Event::BodyPolled { step, .. } => { let _ = accounting.accepted_step(step); },
-            Event::Failure(error) => panic!("script failure: {error:?}"),
+            Event::Failure(error) => panic!("script failure: {error:?} after {} accepted requests", accounting.requests),
         }
     }
     async fn drive<F: Future>(operation: Pin<&mut F>, control: &mut Control, accounting: &mut EventAccounting) -> F::Output {

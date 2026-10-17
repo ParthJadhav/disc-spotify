@@ -49,6 +49,7 @@ fn list(uris: &[String], position: i32, total: Option<i32>, more: bool) -> Selec
 fn browser(kind: Kind) -> Browser {
     let mut frame = Frame::new(kind, String::new(), "Synthetic library".into());
     frame.rows = vec![Entry {
+        owner: String::new(),
         art: Default::default(),
         uri: uri(
             if kind == Kind::Albums {
@@ -502,4 +503,17 @@ fn v8_repeat_context_restarts_current_container_at_root_without_browser_parent()
     assert_eq!(restart.current.uri,current.current.uri);assert_eq!(current.current.page,7);
     assert!(prepare("different",Action::Restart,Some(&current)).is_err());
     assert!(prepare("synthetic",Action::Restart,Some(&browser(Kind::Albums))).is_err());
+}
+
+#[test]
+fn v85_rootlist_owner_identity_stays_private_even_at_256_bytes() {
+    let mut value = list(&[uri("playlist", 1)], 0, Some(1), false);
+    value.contents.as_mut().unwrap().meta_items[0].owner_username = Some("x".repeat(256));
+    let rows = list_page(&value.write_to_bytes().unwrap(), &mut Cursor::default(), true).unwrap_or_else(fixture_failure);
+    assert!(rows[0].artist.is_empty());
+    assert_eq!(rows[0].owner.len(), 256);
+    let mut browser = browser(Kind::Playlists);
+    browser.current.rows = rows;
+    assert!(browser.view().entries[0].artist.is_empty());
+    assert!(!serde_json::to_string(&browser.view()).unwrap().contains(&"x".repeat(256)));
 }

@@ -274,8 +274,10 @@ fn text(raw: &str, limit: usize) -> String {
     out
 }
 
+const METADATA_BATCH: usize = 100;
+fn metadata_limit(count: usize) -> usize { MAX_BODY * count.div_ceil(ROWS).clamp(1, METADATA_BATCH / ROWS) }
 fn metadata_body(uris: &[String]) -> Result<Vec<u8>> {
-    if uris.is_empty() || uris.len() > ROWS {
+    if uris.is_empty() || uris.len() > METADATA_BATCH {
         return Err(fail("catalog_metadata", 3));
     }
     let mut seen = HashSet::new();
@@ -311,7 +313,7 @@ fn track_duration_ms(duration: Option<i32>) -> Option<u32> {
 
 fn hydrate(body: &[u8], uris: &[String], stats: &mut Stats) -> Result<Vec<CatalogRow>> {
     let phase = "catalog_metadata";
-    if body.len() > MAX_BODY || uris.len() > ROWS || uris.is_empty() {
+    if body.len() > metadata_limit(uris.len()) || uris.len() > METADATA_BATCH || uris.is_empty() {
         return Err(fail(phase, 8));
     }
     let response = BatchedExtensionResponse::parse_from_bytes(body).map_err(|_| fail(phase, 3))?;
@@ -417,6 +419,18 @@ async fn request_media(
     attempted: &mut bool,
     status: &mut u16,
 ) -> Result<Bytes> {
+    request_media_bounded(session, url, body, media, phase, attempted, status, MAX_BODY).await
+}
+async fn request_media_bounded(
+    session: &Session,
+    url: Url,
+    body: Option<Vec<u8>>,
+    media: RequestMedia,
+    phase: &'static str,
+    attempted: &mut bool,
+    status: &mut u16,
+    response_limit: usize,
+) -> Result<Bytes> {
     let token = session
         .login5()
         .auth_token()
@@ -456,7 +470,7 @@ async fn request_media(
     if response.status() != hyper::StatusCode::OK {
         return Err(fail(phase, 7));
     }
-    Limited::new(response.into_body(), MAX_BODY)
+    Limited::new(response.into_body(), response_limit)
         .collect()
         .await
         .map(|body| body.to_bytes())
@@ -507,13 +521,15 @@ async fn metadata_request(
         .append_pair("product", "0")
         .append_pair("country", &country)
         .append_pair("salt", &rand::rng().next_u32().to_string());
-    let body = request(
+    let body = request_media_bounded(
         session,
         url,
         Some(metadata_body(uris)?),
+        RequestMedia::Protobuf,
         phase,
         &mut stats.metadata_request_attempted,
         &mut stats.metadata_http_status,
+        metadata_limit(uris.len()),
     )
     .await?;
     hydrate(&body, uris, stats)

@@ -155,6 +155,7 @@ fn search_sections(body: &[u8]) -> Result<Vec<(Kind, Vec<Entry>)>> {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
                 rows.push(Entry {
+                    owner: String::new(),
                     uri,
                     title: title(name, entity),
                     artist: text(artist, 96),
@@ -171,6 +172,7 @@ fn section_rows(sections: &[(Kind, Vec<Entry>)]) -> Vec<Entry> {
     sections
         .iter()
         .map(|(kind, _)| Entry {
+            owner: String::new(),
             uri: String::new(),
             artist: String::new(),
             title: match kind {
@@ -276,6 +278,7 @@ fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<(Kind, Vec<Entr
                 continue;
             }
             albums.push(Entry {
+                owner: String::new(),
                 uri,
                 title: title(album.name.as_deref().unwrap_or_default(), "Album"),
                 artist: text(artist.name.as_deref().unwrap_or_default(), 96),
@@ -295,6 +298,7 @@ impl Browser {
         for row in history {
             typed_id(&row.uri, "track")?;
             rows.push(Entry {
+                owner: String::new(),
                 uri: row.uri.clone(),
                 title: text(&row.title, 128),
                 artist: text(&row.artist, 96),

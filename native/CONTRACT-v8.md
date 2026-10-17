@@ -753,7 +753,9 @@ Diagnostics contain no media identities, metadata, account data or tokens.
 
 Users can search inside Liked Songs, Albums and Playlists: a search field under the
 list title filters the user's own items, not the Spotify catalogue. INFO advertises
-integer `filter:1` when supported; a UI without it shows no search field.
+integer `filter:1` when supported; a compatible UI without it shows no search field.
+Older UI builds reject INFO containing the unknown `filter` capability: native
+and UI must ship together (including the v8.5 capability/window parser changes).
 
 ```json
 {"v":8,"command":"library_filter","instance_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":31,"root":"liked","query":"water"}
@@ -769,6 +771,32 @@ integer `filter:1` when supported; a UI without it shows no search field.
 - Bounded scan: at most 2,000 liked tracks, 500 saved albums, 500 playlists; the
   window reports `scanning:false` once the bound or the collection end is reached.
   Results are capped at 200 matches.
+- Completed scans are cached in RAM for the session, one per root, with a ten-minute
+  TTL checked on the next browser operation. A new query against a fresh scan
+  makes no provider requests. Session replacement/logout clears the cache. Only
+  bounded row metadata and the validated playback/back cursors are retained, never
+  response bodies or credentials. Incomplete/cancelled scans are not published.
+- Liked metadata uses batches of at most 100 repeated entity requests (the
+  extended-metadata protobuf supports batching); identity checks still apply.
+  The metadata response byte cap scales from
+  64 KiB per 20 entities to at most 320 KiB per 100; other responses keep their
+  existing caps. Bodies are dropped after validation. For 2,000 tracks in
+  200-track provider pages: 10 page requests + 20
+  metadata requests = 30; a further continuation lookahead makes 31 if more tracks
+  exist. Bootstrap/authentication is excluded. Cached queries use zero requests.
+  Batch acceptance is covered by synthetic fixtures, not a new live-provider test.
+- Playlist owner display names use a session-lived 64-entry LRU, including empty
+  results from failed profiles. At most eight uncached profiles are attempted per
+  scan, each with a one-second deadline; 404, 429, malformed or timed-out profiles
+  contribute an empty owner name. Remaining uncached owners match on title only.
+  Cached names can still match after that lookup allowance is exhausted. Owner
+  display names are truncated at a UTF-8 boundary to 96 bytes; normal rootlist
+  entries retain an empty public artist field.
+- The entire scan still has a 30-second deadline; errors preserve the last good
+  window. Shared liked rows (roughly 0.5–1 MB) may remain owned by the browser,
+  the session cache or a queue after leaving the filter. The queue releases its
+  reference after consuming the final cached block; other owners release on
+  replacement, lazy TTL eviction or session reset. No swap or disk cache is used.
 - Reply is a library window: `view:"filter"`, `title` = the query, plus the root in
   a new field `filter_root` (`"liked"|"albums"|"playlists"`). Liked matches expose
   selectable `tracks` (20 per page); album/playlist matches expose openable entries
