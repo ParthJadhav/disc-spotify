@@ -470,6 +470,15 @@ where
     }
 }
 
+// Membership is advisory: selection failure/cancellation drops its in-flight request.
+pub(crate) async fn select_with_lookup(
+    selection:impl std::future::Future<Output=Result<()>>,
+    lookup:impl std::future::Future<Output=Option<bool>>,
+)->Result<Option<bool>> {
+    let (_,saved)=tokio::try_join!(selection,async {Ok::<_,Failure>(lookup.await)})?;
+    Ok(saved)
+}
+
 #[derive(Default)]
 pub(crate) struct PrepareTiming {
     pub stop_ms:u64, pub scratch_ms:u64, pub metadata_ms:u64, pub stream_ms:u64, pub key_ms:u64,
@@ -1248,5 +1257,24 @@ mod unplayable_tests {
     fn same_file_id_is_not_retried_as_another_bitrate() {
         let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,1),(AudioFileFormat::OGG_VORBIS_320,2)]);
         assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_160,FileId([1;20])),(AudioFileFormat::OGG_VORBIS_320,FileId([2;20]))]);
+    }
+}
+
+#[cfg(test)]
+mod selection_lookup_tests {
+    use super::*;
+    #[tokio::test]
+    async fn failed_or_cancelled_select_drops_pending_membership() {
+        for phase in ["cancelled","track_unavailable"] {
+            let dropped=std::cell::Cell::new(false);
+            struct Guard<'a>(&'a std::cell::Cell<bool>);
+            impl Drop for Guard<'_> {fn drop(&mut self){self.0.set(true);}}
+            let guard=Guard(&dropped);
+            let lookup=async move {let _guard=guard;std::future::pending::<Option<bool>>().await};
+            let result=tokio::time::timeout(Duration::from_millis(100),select_with_lookup(
+                async {Err(Failure::new(phase,1))},lookup)).await.unwrap();
+            assert_eq!(result.err().unwrap().phase,phase);assert!(dropped.get());
+        }
+        assert_eq!(select_with_lookup(async {Ok(())},async {Some(true)}).await.ok(),Some(Some(true)));
     }
 }

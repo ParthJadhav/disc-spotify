@@ -206,8 +206,8 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
             let mut never:Cancellation=Box::pin(std::future::pending());
             catalog::collection::contains(&session,&uri,&mut never).await.ok()
         };
-        let (selected,saved)=tokio::join!(player.select_at(&uri,cancel,select_started,stop_ms),lookup);
-        match selected {
+        let selected=playback::select_with_lookup(player.select_at(&uri,cancel,select_started,stop_ms),lookup).await;
+        let saved=match selected {
             Err(failure) if failure.phase=="track_unavailable" => {
                 // select returns this only before enqueue_load: no Player state to recover,
                 // no failure latch to clear, and no synthetic terminal evidence.
@@ -216,8 +216,8 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
                 continue;
             },
             Err(failure)=>return Err(failure),
-            Ok(())=>{},
-        }
+            Ok(saved)=>saved,
+        };
         let observed=player.handle().snapshot()?;
         if observed.failed||observed.phase!="playing"||!observed.sink_running||observed.pcm_samples==0||observed.control_pending {
             return Err(Failure::new("resident_playback",9));

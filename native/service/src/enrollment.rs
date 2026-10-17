@@ -2570,9 +2570,8 @@ async fn worker_cycle(
                             if queue_enabled {if let Some(session)=session {return catalog::collection::contains(&session,uri,&mut never).await.ok();}}
                             None
                         };
-                        let (selected,saved)=tokio::join!(retained.select_at(uri,&mut cancel,select_started,stop_ms),lookup);
-                        membership=saved;
-                        selected
+                        membership=playback::select_with_lookup(retained.select_at(uri,&mut cancel,select_started,stop_ms),lookup).await?;
+                        Ok(())
                     },true,Some(retained),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
                 };
                 if let Ok(Operation::Complete(()))=&result {
