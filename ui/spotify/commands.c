@@ -553,6 +553,7 @@ bool spotify_catalog_back(void) {
     if(sheet!=SHEET_NONE) { sheet=sheet==SHEET_CONFIRM&&!recovering()?SHEET_ACCOUNT:SHEET_NONE;render();return true; }
     if(valid&&!client.state.grant_present) return false;   /* sign-in and recovery have no sub-views */
     if(view==VIEW_LYRICS) { view=VIEW_PLAYING;render();return true; }   /* lyrics sit on top of Now Playing */
+    if(view==VIEW_SETTINGS) { view=VIEW_HOME;render();return true; }
     if(view==VIEW_PLAYING) { view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;render();return true; }
     if(view==VIEW_LIST) {
         cancel_switch(NULL);

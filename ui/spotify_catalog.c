@@ -20,6 +20,8 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 #ifndef DISKOS_HOST
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -91,7 +93,10 @@ static const lv_font_t *ui_face(int px) { return theme_font_base(sp_px(px,false)
 static const lv_font_t *user_face(int px) { return ui_text_font(sp_px(px,true)); }
 
 /* Views the header Back walks through: Home -> list (and library context) -> Now Playing. */
-typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING, VIEW_LYRICS } spotify_view;
+typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING, VIEW_LYRICS, VIEW_SETTINGS } spotify_view;
+/* Settings (settings.c): how Now Playing shows the cover: the square 148 px cover, or the art filling the glass */
+typedef enum { ART_SQUARE, ART_CIRCLE } art_style;
+static art_style album_art=ART_SQUARE;
 typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS, ROOT_RECENT } list_root;
 typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM } sheet_state;
 
@@ -105,7 +110,7 @@ static uint64_t control_generation, control_deadline;
 static lv_timer_t *timer;
 static lv_obj_t *panel, *back_button, *header_logo, *title_back, *title_chevron, *title_label;
 /* Home */
-static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_account, *home_recent;
+static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_settings, *home_recent;
 static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph, *card_note, *card_image, *home_idle, *idle_title, *idle_note;
 /* list column */
 static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *note_label;
@@ -126,7 +131,12 @@ static void lyrics_request(uint64_t now);
 static void open_lyrics(lv_event_t *event);
 static void build_lyrics(lv_obj_t *root);
 /* sheets, sign-in */
-static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *confirm_signout;
+static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *account_close, *confirm_signout, *confirm_cancel;
+/* settings.c (included after the construction): the page, its file */
+static void render_settings_page(bool on);
+static void build_settings(lv_obj_t *root);
+static void open_settings(lv_event_t *event);
+static void settings_load(void);
 static lv_obj_t *recovery_stop, *recovery_signout;
 static lv_obj_t *wifi_button;
 static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *cancel_auth;
@@ -453,13 +463,16 @@ static bool playback_failed(void) {
  *   artwork.c    exact-binding artwork cache and the worker schedule
  *   render.c     every view drawn from the current client state
  *   commands.c   requests, replies, taps and navigation
- *   build.c      the LVGL tree */
+ *   build.c      the LVGL tree
+ *   settings.c   the Settings page and its small file
+ *   lyrics.c     the lyrics view */
 #include "spotify/queue.c"
 #include "spotify/ownership.c"
 #include "spotify/artwork.c"
 #include "spotify/render.c"
 #include "spotify/commands.c"
 #include "spotify/build.c"
+#include "spotify/settings.c"
 #include "spotify/lyrics.c"
 #include "spotify_keyboard.c"
 /* A theme's styling pass (kit_pass, before every redraw) restyles what it classifies: the white Search field is a
@@ -474,7 +487,7 @@ static void keep_spotify_styles(lv_obj_t *object) {
 void spotify_catalog_create(lv_obj_t *root) {
     if(timer) { lv_timer_delete(timer); cat_cancel(&client); }
     memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=NULL;art_forget();art_in_list=art_np=art_home=false;
-    cat_init(&client);auth_code=NULL;
+    cat_init(&client);auth_code=NULL;settings_load();
     memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
     visible=valid=rendered=ever_valid=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);filtering=false;filter_query[0]=0;
@@ -488,6 +501,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     build_list(panel);
     build_playing(panel);
     build_lyrics(panel);
+    build_settings(panel);
     build_auth(panel);
     build_header(panel);
     build_sheets(panel);

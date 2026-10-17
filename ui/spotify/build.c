@@ -150,11 +150,12 @@ static void build_home(lv_obj_t *root) {
     lv_obj_set_style_radius(card_toggle,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(card_toggle,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(card_toggle,LV_OPA_COVER,LV_STATE_PRESSED);
     card_glyph=glyph(card_toggle,LV_SYMBOL_PAUSE,ui_face(20),SP_TEXT);
-    /* the bottom of the circle is narrow: two small labelled pills, Recent and Account (icons alone were ambiguous, #45);
-     * 6 px under the card and 8 px apart, their 2 px touch margins never reach the card or each other */
+    /* the bottom of the circle is narrow: two small labelled pills, Recent and Settings (icons alone were ambiguous, #45);
+     * 6 px under the card and 8 px apart, their 2 px touch margins never reach the card or each other. Settings holds the
+     * album-art look, the account (sign out) and the build. */
     home_recent=outline(home,102,302,74,36,"Recent",browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");
-    home_account=outline(home,184,302,74,36,"Account",open_account,NULL,"spotify.account.open");
-    for(lv_obj_t *b=home_recent;b;b=b==home_recent?home_account:NULL) {
+    home_settings=outline(home,184,302,74,36,"Settings",open_settings,NULL,"spotify.settings.open");
+    for(lv_obj_t *b=home_recent;b;b=b==home_recent?home_settings:NULL) {
         lv_obj_t *t=lv_obj_get_child(b,0);lv_obj_set_style_text_font(t,user_face(14),0);lv_obj_set_style_text_color(t,sp(SP_TEXT2),0);
         lv_obj_set_ext_click_area(b,2);
     }
@@ -379,34 +380,34 @@ static void build_auth(lv_obj_t *root) {
     recovery_stop=button(auth_panel,72,248,104,48,"Stop",playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.recovery.stop");
     recovery_signout=outline(auth_panel,184,248,104,48,"Sign out",ask_logout,NULL,"spotify.recovery.signout");
 }
-static lv_obj_t *sheet_card(lv_obj_t *parent) {
-    lv_obj_t *card=box(parent,50,100,260,190,32,SP_SURFACE);lv_obj_remove_flag(card,LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);
-    return card;
+/* a sheet is the whole glass: no card (a rounded rectangle reads wrong on round glass), its content centred on it */
+static lv_obj_t *sheet_page(lv_obj_t *parent) {
+    lv_obj_t *page=box(parent,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(page,LV_OPA_TRANSP,0);
+    lv_obj_remove_flag(page,LV_OBJ_FLAG_EVENT_BUBBLE);lv_obj_add_flag(page,LV_OBJ_FLAG_CLICKABLE);
+    return page;
 }
+/* the sheet's two answers side by side on the glass's wide band: 112 px pills 12 px apart, centred */
+#define SHEET_BUTTONS_Y 214
 static void build_sheets(lv_obj_t *root) {
-    /* a scrim that takes every tap, and a card in the middle of the glass */
-    sheet_panel=box(root,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(sheet_panel,LV_OPA_COVER,0);   /* Home must not read as a second card */
+    /* an opaque layer that takes every tap: the page under it must not show through */
+    sheet_panel=box(root,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(sheet_panel,LV_OPA_COVER,0);
     lv_obj_add_flag(sheet_panel,LV_OBJ_FLAG_CLICKABLE);lv_obj_remove_flag(sheet_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
-    sheet_account=sheet_card(sheet_panel);
-    spotify_icon(sheet_account,118,12,24);
-    caption(sheet_account,10,42,240,ui_face(16)->line_height+4,ui_face(16),SP_TEXT,"Spotify");
-    lv_obj_t *detail=caption(sheet_account,16,68,228,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"Signed in. DISC remembers\nyou after restart.");
+    sheet_account=sheet_page(sheet_panel);
+    spotify_icon(sheet_account,160,70,40);
+    caption(sheet_account,60,122,240,ui_face(20)->line_height+4,ui_face(20),SP_TEXT,"Spotify");
+    lv_obj_t *detail=caption(sheet_account,50,152,260,2*user_face(14)->line_height+6,user_face(14),SP_TEXT2,"Signed in. DISC remembers\nyou after restart.");
     lv_label_set_long_mode(detail,LV_LABEL_LONG_WRAP);
-    account_signout=outline(sheet_account,22,128,104,48,"Sign out",ask_logout,NULL,"spotify.signout.begin");
+    account_signout=outline(sheet_account,62,SHEET_BUTTONS_Y,112,48,"Sign out",ask_logout,NULL,"spotify.signout.begin");
     lv_obj_set_style_border_color(account_signout,sp(SP_DANGER),0);lv_obj_set_style_text_color(lv_obj_get_child(account_signout,0),sp(SP_DANGER),0);
-    lv_obj_t *close=button(sheet_account,134,128,104,48,"Close",close_sheet,NULL,"spotify.sheet.close");
-    lv_obj_set_style_radius(close,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(close,sp(SP_TEXT),0);
-    lv_obj_set_style_text_color(lv_obj_get_child(close,0),sp(SP_INK),0);
-    /* which build this is, for bug reports (scripts/build-ui.sh writes disc_version.h from firmware/VERSION) */
-    lv_obj_set_height(sheet_account,212);
-    caption(sheet_account,10,184,240,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"DISC Spotify " DISC_SPOTIFY_VERSION);
-    sheet_confirm=sheet_card(sheet_panel);
-    caption(sheet_confirm,10,30,240,ui_face(16)->line_height+4,ui_face(16),SP_TEXT,"Sign out of Spotify?");
-    detail=caption(sheet_confirm,16,60,228,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"To sign in again, you'll need\na phone or computer.");
+    account_close=button(sheet_account,186,SHEET_BUTTONS_Y,112,48,"Close",close_sheet,NULL,"spotify.sheet.close");
+    lv_obj_set_style_radius(account_close,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(account_close,sp(SP_TEXT),0);
+    lv_obj_set_style_text_color(lv_obj_get_child(account_close,0),sp(SP_INK),0);
+    sheet_confirm=sheet_page(sheet_panel);
+    caption(sheet_confirm,50,112,260,ui_face(20)->line_height+4,ui_face(20),SP_TEXT,"Sign out of Spotify?");
+    detail=caption(sheet_confirm,50,148,260,2*user_face(14)->line_height+6,user_face(14),SP_TEXT2,"To sign in again, you'll need\na phone or computer.");
     lv_label_set_long_mode(detail,LV_LABEL_LONG_WRAP);
-    outline(sheet_confirm,22,128,104,48,"Cancel",close_sheet,NULL,"spotify.signout.cancel");
-    confirm_signout=button(sheet_confirm,134,128,104,48,"Sign out",logout,NULL,"spotify.signout.confirm");
+    confirm_cancel=outline(sheet_confirm,62,SHEET_BUTTONS_Y,112,48,"Cancel",close_sheet,NULL,"spotify.signout.cancel");
+    confirm_signout=button(sheet_confirm,186,SHEET_BUTTONS_Y,112,48,"Sign out",logout,NULL,"spotify.signout.confirm");
     lv_obj_set_style_radius(confirm_signout,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(confirm_signout,sp(SP_DANGER),0);
     lv_obj_set_style_text_color(lv_obj_get_child(confirm_signout,0),sp(SP_INK),0);
     hidden(sheet_panel,true);

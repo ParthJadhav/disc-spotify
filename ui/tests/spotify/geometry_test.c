@@ -450,19 +450,27 @@ static void home_flows(void) {
     cat_state s = base_state();
     status(&s);
     scene("H1-home-idle");
-    CHECK(view == VIEW_HOME && shown(home_search) && shown(home_liked) && shown(home_albums) && shown(home_playlists) && shown(home_account), "Home controls");
+    CHECK(view == VIEW_HOME && shown(home_search) && shown(home_liked) && shown(home_albums) && shown(home_playlists) && shown(home_settings), "Home controls");
     CHECK(shown(home_idle) && !shown(home_card) && !shown(card_toggle) && !shown(pill) && !strcmp(text(idle_title), "Nothing playing"), "idle slot, no pill");
     CHECK(shown(back_button) && shown(header_logo), "own header");
     CHECK(spotify_scroller() == NULL, "Home has no scroller (fits without scrolling)");
-    int before = sent_count; click(home_account);
-    CHECK(sheet == SHEET_ACCOUNT && sent_count == before, "Account opens the sheet, sends nothing");
+    int before = sent_count; click(home_settings);
+    CHECK(view == VIEW_SETTINGS && sent_count == before && shown(title_back) && !strcmp(text(title_label), "Settings") && !shown(back_button)
+          && !shown(header_logo) && shown(art_square) && shown(art_circle) && shown(settings_account), "Settings: a page of its own, sends nothing");
+    scene("G1-settings");
+    click(settings_account);
+    CHECK(sheet == SHEET_ACCOUNT && sent_count == before, "the account entry opens the sheet, sends nothing");
     scene("C1-account");
+    { lv_area_t a, c, page; lv_obj_get_coords(account_signout, &a); lv_obj_get_coords(account_close, &c); lv_obj_get_coords(sheet_account, &page);
+      CHECK(lv_area_get_width(&page) == 360 && lv_area_get_height(&page) == 360 && lv_obj_get_style_bg_opa(sheet_account, 0) == LV_OPA_TRANSP
+            && (a.x1 + c.x2 + 1) / 2 == 180 && a.y1 == c.y1, "the account sheet is the whole glass, no card, its answers centred"); }
     click(account_signout); CHECK(sheet == SHEET_CONFIRM && sent_count == before, "Sign out asks to confirm");
     scene("C2-confirm-signout");
     spotify_catalog_back(); CHECK(sheet == SHEET_ACCOUNT, "Back from confirm returns to the account sheet");
-    spotify_catalog_back(); CHECK(sheet == SHEET_NONE && sent_count == before, "Back closes the sheet");
-    click(home_account); click(account_signout); click(confirm_signout);
-    CHECK(sent_count == before + 1 && sent[before] == CAT_LOGOUT && sheet == SHEET_NONE, "confirmed Sign out sends LOGOUT once (three taps)");
+    spotify_catalog_back(); CHECK(sheet == SHEET_NONE && sent_count == before && view == VIEW_SETTINGS, "Back closes the sheet, back on Settings");
+    spotify_catalog_back(); CHECK(view == VIEW_HOME, "Back from Settings returns Home");
+    click(home_settings); click(settings_account); click(account_signout); click(confirm_signout);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_LOGOUT && sheet == SHEET_NONE, "confirmed Sign out sends LOGOUT once");
     respond(1, true, true, NULL, &s);
     status(&s);
 }
@@ -958,7 +966,7 @@ static void art_flows(void) {
     CHECK(art_job.epoch == 5 || art_cancels > cancels, "a new art epoch supersedes the job");
     if(art_job.active) { uint64_t old = art_job.serial; art_job.serial = old; }
     /* sheet open: no art work behind it */
-    click(home_account == NULL ? rows[0] : rows[0]);   /* keep the list; open the sheet directly */
+    click(rows[0]);   /* keep the list; open the sheet directly */
     sheet = SHEET_ACCOUNT; cancels = art_cancels; render();
     CHECK(!art_job.active && art_cancels >= cancels, "a sheet stops artwork work");
     sheet = SHEET_NONE; render();
@@ -1622,9 +1630,9 @@ static void v82_flows(void) {
     respond(1, true, true, NULL, &artist); vstatus(&artist);
     /* Recently played (v8.2, this DISC's session): the clock on Home opens it; entries open into one playable track */
     view = VIEW_HOME; render(); scene("H4-home-recent");
-    CHECK(shown(home_recent) && shown(home_account) && lv_obj_get_x(home_account) == 184, "v8.2: Home offers Recently played beside Account");
-    { lv_area_t r, a, c; lv_obj_get_coords(home_recent, &r); lv_obj_get_coords(home_account, &a); lv_obj_get_coords(home_card, &c);
-      int32_t er = home_recent->spec_attr ? home_recent->spec_attr->ext_click_pad : 0, ea = home_account->spec_attr ? home_account->spec_attr->ext_click_pad : 0;
+    CHECK(shown(home_recent) && shown(home_settings) && lv_obj_get_x(home_settings) == 184, "v8.2: Home offers Recently played beside Settings");
+    { lv_area_t r, a, c; lv_obj_get_coords(home_recent, &r); lv_obj_get_coords(home_settings, &a); lv_obj_get_coords(home_card, &c);
+      int32_t er = home_recent->spec_attr ? home_recent->spec_attr->ext_click_pad : 0, ea = home_settings->spec_attr ? home_settings->spec_attr->ext_click_pad : 0;
       CHECK(r.y1 - er - c.y2 >= 4 && a.y1 - ea - c.y2 >= 4 && (a.x1 - ea) - (r.x2 + er) >= 4,
             "#45: the Recent/Account touch areas clear the card and each other by 4 px"); }
     before = sent_count; click(home_recent);
@@ -1666,7 +1674,7 @@ static void v82_flows(void) {
     fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
     fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
-    status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_account) == 143, "legacy: no Recently played, Account centred");
+    status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_settings) == 143, "legacy: no Recently played, Account centred");
 }
 /* v8.5 search inside a library list (native/CONTRACT-v8.md): the "< Title" header with a search pill, the matches under
  * it with the query and a clear (x), opening a match and Back through native, and Liked Songs' matches selectable and
@@ -1780,6 +1788,31 @@ static void filter_flows(void) {
     fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
     status(&idle); view = VIEW_HOME; render();
+}
+/* Settings: the album-art choice, persisted atomically in the UI's own small file and read back on a restart */
+static bool file_is(const char *path, const char *want) {
+    char got[128] = ""; FILE *f = fopen(path, "r"); if(!f) return false;
+    size_t n = fread(got, 1, sizeof got - 1, f); fclose(f); got[n] = 0; return !strcmp(got, want);
+}
+static void settings_flows(void) {
+    cat_state s = base_state(); with_tracks(&s, 5, 0, true, NULL); status(&s); sheet = SHEET_NONE; view = VIEW_HOME; render();
+    unlink("ui-settings"); unlink("ui-settings.tmp");
+    settings_load(); CHECK(album_art == ART_SQUARE, "settings: square by default, no file needed");
+    click(home_settings); CHECK(view == VIEW_SETTINGS, "settings: open");
+    CHECK(lv_obj_get_style_bg_opa(art_square, 0) == LV_OPA_COVER && lv_obj_get_style_bg_opa(art_circle, 0) == LV_OPA_TRANSP, "settings: Square chosen");
+    click(art_circle);
+    scene("G2-settings-circle");
+    struct stat st; bool saved = !stat("ui-settings", &st);
+    CHECK(album_art == ART_CIRCLE && saved && (st.st_mode & 0777) == 0600 && file_is("ui-settings", "album_art=circle\n") && access("ui-settings.tmp", F_OK) != 0,
+          "settings: Full circle written atomically (0600, no temp left)");
+    CHECK(lv_obj_get_style_bg_opa(art_circle, 0) == LV_OPA_COVER && lv_obj_get_style_bg_opa(art_square, 0) == LV_OPA_TRANSP, "settings: Full circle chosen");
+    album_art = ART_SQUARE; settings_load(); CHECK(album_art == ART_CIRCLE, "settings: Full circle survives a restart");
+    /* a temp file a power cut left behind never blocks the next save; garbage reads as the default */
+    FILE *junk = fopen("ui-settings.tmp", "w"); if(junk) { fputs("half", junk); fclose(junk); }
+    click(art_square); CHECK(album_art == ART_SQUARE && file_is("ui-settings", "album_art=square\n") && access("ui-settings.tmp", F_OK) != 0, "settings: Square saved over a stale temp file");
+    junk = fopen("ui-settings", "w"); if(junk) { fputs("album_art=sideways\n", junk); fclose(junk); }
+    album_art = ART_CIRCLE; settings_load(); CHECK(album_art == ART_SQUARE, "settings: an unknown value reads as the default");
+    unlink("ui-settings"); album_art = ART_SQUARE; view = VIEW_HOME; render();
 }
 static void queue_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE;
@@ -2069,6 +2102,7 @@ static void pass(void) {
     v8_flows();
     v82_flows();
     filter_flows();
+    settings_flows();
 
     /* points for ROOT's touch automation (screen coordinates, this font size) */
     char path[64]; snprintf(path, sizeof path, "points-%d.json", font_size_setting);
@@ -2077,10 +2111,12 @@ static void pass(void) {
         bool first = true; fprintf(f, "{");
         cat_state s = base_state(); with_tracks(&s, 5, 0, true, NULL); status(&s); view = VIEW_HOME; sheet = SHEET_NONE; render();
         point(f, "back", back_button, &first); point(f, "search", home_search, &first); point(f, "liked", home_liked, &first);
-        point(f, "albums", home_albums, &first); point(f, "playlists", home_playlists, &first); point(f, "account", home_account, &first);
-        click(home_account); point(f, "account_signout", account_signout, &first); point(f, "account_close", lv_obj_get_child(sheet_account, 4), &first);
-        click(account_signout); point(f, "signout_cancel", lv_obj_get_child(sheet_confirm, 2), &first); point(f, "signout_confirm", confirm_signout, &first);
-        sheet = SHEET_NONE; render();
+        point(f, "albums", home_albums, &first); point(f, "playlists", home_playlists, &first); point(f, "settings", home_settings, &first);
+        click(home_settings); point(f, "settings_back", title_back, &first); point(f, "settings_art_square", art_square, &first);
+        point(f, "settings_art_circle", art_circle, &first); point(f, "settings_account", settings_account, &first);
+        click(settings_account); point(f, "account_signout", account_signout, &first); point(f, "account_close", account_close, &first);
+        click(account_signout); point(f, "signout_cancel", confirm_cancel, &first); point(f, "signout_confirm", confirm_signout, &first);
+        sheet = SHEET_NONE; view = VIEW_HOME; render();
         keyboard_remember("fixture query"); click(home_search);
         point(f, "kb_close", kb_close, &first); point(f, "kb_recent0", kb_chips[0], &first);
         point(f, "kb_q", kb_keys[0], &first); point(f, "kb_p", kb_keys[9], &first); point(f, "kb_a", kb_keys[10], &first); point(f, "kb_l", kb_keys[18], &first);

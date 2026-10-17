@@ -252,10 +252,10 @@ static void render_home(bool home_view,bool showable) {
     if(!home_view) return;
     bool action=can_act();
     enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
-    enabled(home_account,can_logout());
-    /* Recently played only from a native that keeps it; alone, the Account gear is centred */
+    enabled(home_settings,!logout_pending);   /* the page is the UI's own; its account entry checks sign-out itself */
+    /* Recently played only from a native that keeps it; alone, Settings is centred */
     hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
-    lv_obj_set_x(home_account,client.recent_capable?184:143);
+    lv_obj_set_x(home_settings,client.recent_capable?184:143);
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");
     bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);
@@ -442,15 +442,17 @@ static void render(void) {
     label_text(playback_label,playback_text());
 
     bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING, lyr_view=body&&view==VIEW_LYRICS;
+    bool settings_view=body&&view==VIEW_SETTINGS;
     bool showable=now_showable();
     /* Home and the sign-in screens keep the corner Back; a list has its own "< Title" header and no logo; sign-in/offline
      * screens carry their own large logo */
-    hidden(back_button,np||lyr_view||in_list);hidden(header_logo,np||lyr_view||in_list||auth||offline);
+    hidden(back_button,np||lyr_view||in_list||settings_view);hidden(header_logo,np||lyr_view||in_list||settings_view||auth||offline);
     hidden(list,!in_list);fades_update();
     render_home(home_view,showable);
     render_list(in_list);
     render_playing(np);
     render_lyrics(lyr_view);
+    render_settings_page(settings_view);
     hidden(pill,!in_list||!showable||sheet!=SHEET_NONE);
     hidden(pill_note,s->reconnecting);
     lv_obj_set_width(pill_text,s->reconnecting?126:102);
