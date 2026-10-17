@@ -4203,6 +4203,9 @@ mod performance_tests {
         for (version,reconnecting) in [(7,false),(7,true),(8,false),(8,true)] {
             {let mut s=shared.lock().unwrap();s.reconnecting=reconnecting;s.tracks.push(Row{art:Default::default(),uri:"synthetic".into(),title:"Title".into(),artist:"Artist".into(),duration_ms:Some(1)});}
             let request=serde_json::from_value(json!({"v":version,"command":"status"})).unwrap();
+            // JSON object member order has no wire meaning; the shipped UI
+            // parses fields by name. Direct serialization uses declaration order,
+            // while the former Value intermediate sorted keys alphabetically.
             let snapshot=serde_json::to_value(status_reply(request,&shared,&counts)).unwrap();
             let mut original=reply(&mut shared.lock().unwrap(),Ok(false));
             original["v"]=version.into();
