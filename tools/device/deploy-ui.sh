@@ -32,6 +32,8 @@ read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/
 OLD_ENV=()
 [ "$OLD_HELPER" != - ] && OLD_ENV+=(--old-audio-helper "$OLD_HELPER" --old-audio-helper-sha256 "$OLD_HELPER_SHA")
 [ "$OLD_ART" != - ] && OLD_ENV+=(--old-art-decoder "$OLD_ART" --old-art-decoder-sha256 "$OLD_ART_SHA")
+# a stock UI started as `mq_ui settings` (the debug-mode screen) must be bound with that exact argv
+ssh_ "printf 'mq_ui\\000settings\\000' | cmp /proc/$UI_PID/cmdline - >/dev/null 2>&1" && OLD_ENV+=(--ui-screen settings)
 status=0
 python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$CTL" --stage "/usr/data/.disc-ui-hotreplace-$LABEL" \
   --sha256 "$NEW_SHA" --old-sha "$OLD_SHA" --ui-comm "$UI_COMM" --ui-pid "$UI_PID" --ui-start "$UI_START" \
