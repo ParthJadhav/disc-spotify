@@ -317,7 +317,7 @@ void modes_spotify_source_pending(int m){   /* same settled-selection feedback f
 }
 
 void modes_open(void){
-    if(g_settle && g_pending_mode >= 0) mark_pending(g_pending_mode);  /* a switch is still settling - keep showing it */
+    if(g_pending_mode >= 0) mark_pending(g_pending_mode);  /* still settling, or waiting for the Spotify Stop (#55) */
     else mark_selected();
     screen_show(SCR_WORKMODE);
 }

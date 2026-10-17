@@ -1285,7 +1285,7 @@ int ui_play_book(const char *path, long resume_ms){
 int ui_local_intent_run(const lh_intent *in){
     if(in->kind == LH_SOURCE_MODE){
         int ok = ui_set_source_mode(in->pos) == 0;
-        if(ok) modes_spotify_source_pending(in->pos);
+        if(ok) modes_spotify_source_pending(in->pos); else modes_spotify_source_cancel();   /* refused after the Stop: real source again */
         return ok;
     }
     int own_0657 = in->kind == LH_PLAYLIST || in->kind == LH_BOOK || (in->kind == LH_PLAN && in->list_type == 5);
