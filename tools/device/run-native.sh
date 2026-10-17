@@ -11,6 +11,11 @@ HOST=${DISC_HOST:-root@192.168.1.63}; CTL=${DISC_CONTROL:?set DISC_CONTROL to th
 NSHA=$(shasum -a 256 "$NATIVE" | cut -d' ' -f1); HSHA=$(shasum -a 256 "$HELPER" | cut -d' ' -f1)
 ssh_() { ssh -S "$CTL" -o BatchMode=yes "$HOST" "$@"; }
 D=/tmp/disc-dev/$LABEL
+# /tmp is RAM (tmpfs) on a 128 MiB player with no swap: staging another ~15 MB pair next to old ones while
+# a player runs has OOM-rebooted the DISC. Drop earlier stages no live process executes from before staging.
+ssh_ 'for d in /tmp/disc-dev/*/; do [ -d "$d" ] || continue; busy=0
+  for p in /proc/[0-9]*; do case "$(readlink $p/exe 2>/dev/null)" in "$d"*) busy=1;; esac; done
+  [ $busy = 0 ] && rm -rf "$d" && echo "freed old stage $d"; done; true'
 ssh_ "set -eu; umask 077; mkdir -p /tmp/disc-dev; [ ! -e $D ]; mkdir $D"
 ssh_ "cat > $D/disc-resident-service" < "$NATIVE"
 ssh_ "cat > $D/disc-audio" < "$HELPER"
