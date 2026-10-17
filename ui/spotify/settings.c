@@ -63,9 +63,9 @@ static lv_obj_t *art_option(int x,const char *name,art_style style,const char *a
 }
 static void chip_look(lv_obj_t *chip,bool on) {
     lv_obj_t *shape=lv_obj_get_child(chip,0),*label=lv_obj_get_child(chip,1);
-    lv_obj_set_style_bg_color(chip,sp(on?SP_GREEN:SP_RAISED),0);lv_obj_set_style_bg_opa(chip,on?LV_OPA_COVER:LV_OPA_TRANSP,0);
-    lv_obj_set_style_border_color(chip,sp(on?SP_GREEN:SP_TEXT2),0);
-    lv_obj_set_style_text_color(label,sp(on?SP_INK:SP_TEXT),0);lv_obj_set_style_border_color(shape,sp(on?SP_INK:SP_TEXT),0);
+    style_color(chip,LV_STYLE_BG_COLOR,sp(on?SP_GREEN:SP_RAISED),0);style_num(chip,LV_STYLE_BG_OPA,on?LV_OPA_COVER:LV_OPA_TRANSP,0);
+    style_color(chip,LV_STYLE_BORDER_COLOR,sp(on?SP_GREEN:SP_TEXT2),0);
+    text_color(label,on?SP_INK:SP_TEXT);style_color(shape,LV_STYLE_BORDER_COLOR,sp(on?SP_INK:SP_TEXT),0);
 }
 static void build_settings(lv_obj_t *root) {
     settings_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(settings_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(settings_panel,LV_OBJ_FLAG_EVENT_BUBBLE);

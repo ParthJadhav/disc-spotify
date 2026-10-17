@@ -76,7 +76,7 @@ static void render_rows(bool listing) {
         bool present=i<count;
         hidden(rows[i],!present);
         art_show(row_images[i],row_glyphs[i],present?art_find_row(i):NULL);
-        if(!present) continue;
+        if(!present) { long_mode(titles[i],LV_LABEL_LONG_DOT);long_mode(subtitles[i],LV_LABEL_LONG_DOT);continue; }   /* no hidden marquee */
         const char *title,*sub;
         const char *glyph_text=LV_SYMBOL_AUDIO;bool round=false;char initial[2]="?";
         if(box) {
@@ -101,7 +101,7 @@ static void render_rows(bool listing) {
         int th=lv_font_get_line_height(lv_obj_get_style_text_font(titles[i],0)),sh=lv_font_get_line_height(lv_obj_get_style_text_font(subtitles[i],0));
         lv_obj_set_y(titles[i],sub[0]?(ROW_H-th-sh-2)/2:(ROW_H-th)/2);hidden(subtitles[i],!sub[0]);
         label_text(row_glyphs[i],glyph_text);
-        lv_obj_set_style_radius(lv_obj_get_parent(row_glyphs[i]),round?LV_RADIUS_CIRCLE:R_ART,0);   /* artists are round, as in Spotify */
+        style_num(lv_obj_get_parent(row_glyphs[i]),LV_STYLE_RADIUS,round?LV_RADIUS_CIRCLE:R_ART,0);   /* artists are round, as in Spotify */
         hidden(chevrons[i],!box);
         lv_obj_set_width(titles[i],box?COL_W-60-34:COL_W-60-12);lv_obj_set_width(subtitles[i],box?COL_W-60-34:COL_W-60-12);
         long_mode(titles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
@@ -135,8 +135,8 @@ static void render_context_head(bool listing) {
      * window (or an empty album) keeps just the name, centred */
     lv_obj_set_pos(head_title,on?82:8,on?12:4);lv_obj_set_width(head_title,on?COL_W-90:COL_W-16);
     lv_obj_set_pos(head_sub,82,16+line);lv_obj_set_width(head_sub,COL_W-90);
-    lv_obj_set_style_text_align(head_title,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER,0);
-    lv_obj_set_style_text_align(head_sub,LV_TEXT_ALIGN_LEFT,0);
+    text_align(head_title,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER);
+    text_align(head_sub,LV_TEXT_ALIGN_LEFT);
     lv_obj_set_height(list_head,on?120:line+12);
     lv_obj_set_x(head_play,client.shuffle_capable?8:(COL_W-116)/2);   /* alone, Play is centred */
     art_show(head_image,head_glyph,on?art_find_context():NULL);
@@ -156,7 +156,7 @@ static void header_title(bool on,const char *title) {
     int32_t width=2*TITLE_PAD+cw+TITLE_GAP+tw;
     lv_obj_set_size(title_label,tw,font->line_height);
     lv_obj_set_pos(title_back,180-width/2,TITLE_Y);lv_obj_set_width(title_back,width);
-    lv_obj_align(title_chevron,LV_ALIGN_LEFT_MID,TITLE_PAD,0);lv_obj_align(title_label,LV_ALIGN_LEFT_MID,TITLE_PAD+cw+TITLE_GAP,0);
+    align_at(title_chevron,LV_ALIGN_LEFT_MID,TITLE_PAD,0);align_at(title_label,LV_ALIGN_LEFT_MID,TITLE_PAD+cw+TITLE_GAP,0);
 }
 /* the section this list belongs to; an open album/playlist names itself in its own compact header below */
 static const char *list_title(void) {
@@ -182,14 +182,14 @@ static void render_filter(bool in_list) {
     if(!on) return;
     enabled(filter_row,can_act());
     label_text(filter_text,filtering?filter_query:filter_hint());
-    lv_obj_set_style_text_color(filter_text,sp(filtering?SP_TEXT:SP_TEXT2),0);
+    text_color(filter_text,filtering?SP_TEXT:SP_TEXT2);
     lv_obj_set_width(filter_text,FILTER_W-48-(filtering?44:18));
     hidden(filter_clear_button,!filtering);enabled(filter_clear_button,can_act());
 }
 static void render_list(bool in_list) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(valid&&page_visible&&(!rendered||rendered_generation!=s->generation)) {
-        memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);peek=-1;
+        memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);peek_stop();
         lv_obj_scroll_to_y(list,0,LV_ANIM_OFF); rendered_generation=s->generation; rendered=true;
         scroll_after_page=page_direction;page_direction=0;
     }
@@ -207,7 +207,7 @@ static void render_list(bool in_list) {
     if(card) {
         label_text(state_label,card_text);
         bool trouble=!valid||(client.state.error[0]&&strcmp(client.state.error,"library_limit"))||list_refusal[0];   /* an error, not an answer */
-        lv_obj_set_style_text_color(state_label,sp(trouble&&action==CARD_RETRY?SP_DANGER:SP_TEXT2),0);
+        text_color(state_label,trouble&&action==CARD_RETRY?SP_DANGER:SP_TEXT2);
         hidden(state_button,action==CARD_NONE);
         label_text(state_button_label,action==CARD_CONTINUE?"Continue":"Try again");
         enabled(state_button,action!=CARD_NONE&&can_act()&&(action!=CARD_CONTINUE||can_page(true)));
@@ -225,7 +225,7 @@ static void render_list(bool in_list) {
         else if(s->playback.load_pending||s->load_queued||!strcmp(s->playback.phase,"loading")) note="Wait for the track to start";
     }
     hidden(note_label,!note);if(note) label_text(note_label,note);
-    lv_obj_set_style_text_color(note_label,sp(note&&retained_window()?SP_DANGER:SP_TEXT2),0);
+    text_color(note_label,note&&retained_window()?SP_DANGER:SP_TEXT2);
     hidden(retry_row,!(listing&&retained_window()&&strcmp(s->error,"library_limit")&&strcmp(s->error,"playback_failed")));
     enabled(retry_row,can_act());
     bool lib=library_root();
@@ -307,8 +307,8 @@ static void render_progress(bool failed) {
     snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
 }
 static void setting_look(lv_obj_t *button,lv_obj_t *dot,bool on,bool pending) {
-    lv_obj_set_style_text_color(lv_obj_get_child(button,0),sp(on?SP_GREEN:SP_TEXT),0);
-    hidden(dot,!on);lv_obj_set_style_opa(button,pending?LV_OPA_60:LV_OPA_COVER,0);
+    text_color(lv_obj_get_child(button,0),on?SP_GREEN:SP_TEXT);
+    hidden(dot,!on);style_num(button,LV_STYLE_OPA,pending?LV_OPA_60:LV_OPA_COVER,0);
 }
 static void render_settings(bool failed) {
     const cat_queue *q=failed?NULL:queue_now();
@@ -322,23 +322,26 @@ static void render_settings(bool failed) {
     hidden(like_button,!like);
     if(like) {
         label_text(like_glyph,q->saved?"\xEF\x80\x84":"\xEF\x82\x8A");
-        lv_obj_set_style_text_color(like_glyph,sp(q->saved?SP_GREEN:SP_TEXT),0);
-        lv_obj_set_style_opa(like_button,setting_wait==CAT_SAVE?LV_OPA_60:LV_OPA_COVER,0);
+        text_color(like_glyph,q->saved?SP_GREEN:SP_TEXT);
+        style_num(like_button,LV_STYLE_OPA,setting_wait==CAT_SAVE?LV_OPA_60:LV_OPA_COVER,0);
         enabled(like_button,can_setting(CAT_SAVE));
     }
 }
 static void render_playing(bool np) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     hidden(now_panel,!np);
-    /* Settings' full-circle look: the 360 px decode behind everything (or, if only the square decode exists, that one
-     * stretched); without any art yet it keeps the square placeholder */
-    art_entry *backdrop=np&&album_art==ART_CIRCLE?(art_find_now_side(360)?art_find_now_side(360):art_find_now_side(148)):NULL;
+    /* the title marquee is an endless LVGL animation, and any running animation keeps main.c at 5 ms sleeps: it runs only
+     * while Now Playing is on the glass */
+    long_mode(now_title,np?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+    /* Settings' full-circle look: the darkened 360 px decode behind everything. Until it arrives (or if it failed) the
+     * square cover shows: the 148 px one stretched 2.4x over the glass was a full-screen transform on every repaint */
+    art_entry *backdrop=np&&album_art==ART_CIRCLE?art_find_now_side(360):NULL;
     bool full=backdrop!=NULL;
     art_show(now_backdrop,NULL,backdrop);
-    hidden(now_scrim,!full);hidden(now_scrim_top,!full);hidden(now_scrim_bottom,!full);hidden(now_cover,full);
+    hidden(now_cover,full);
     art_show(now_image,now_glyph,np&&!full?art_find_now_side(148):NULL);
     /* the ring's track: dark grey on black, a translucent white over art */
-    lv_obj_set_style_arc_color(now_ring,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);lv_obj_set_style_arc_opa(now_ring,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);
+    style_color(now_ring,LV_STYLE_ARC_COLOR,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);style_num(now_ring,LV_STYLE_ARC_OPA,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);
     if(!np) return;
     bool failed=playback_failed()&&!s->reconnecting, active=playback_active(p)&&!failed;
     /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
@@ -361,7 +364,7 @@ static void render_playing(bool np) {
     /* green only while something is in progress ("Loading track...", "Skipping..."); a failure in the error colour;
      * anything else (queue unavailable, stopped, ended) is plain secondary text */
     size_t n=strlen(state);bool progress=n>3&&!strcmp(state+n-3,"...");
-    lv_obj_set_style_text_color(now_state,sp(failed?SP_DANGER:progress?SP_GREEN:SP_TEXT2),0);
+    text_color(now_state,failed?SP_DANGER:progress?SP_GREEN:SP_TEXT2);
     hidden(now_state,plain);hidden(now_artist,!plain);
     bool paused=!strcmp(p->phase,"paused");
     /* queue layout (N2): previous/next flank play/pause. Like Spotify there is no Stop on this surface: a local play
@@ -372,9 +375,9 @@ static void render_playing(bool np) {
      * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
     /* not while a step is already under way (the user's next/previous, or native's own skip): that is not a pause */
     bool gap=!s->reconnecting&&(queue&&queue_holds()&&!playback_active(p)&&!paused&&queue_wait==CAT_STATUS&&!(qv&&qv->pending));
-    if(gap) { lv_obj_set_pos(stop_button,NP_PRIMARY_X,NP_ROW_Y);lv_obj_set_size(stop_button,TARGET_P,TARGET_P);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
-    else { lv_obj_set_pos(stop_button,NP_LEFT_X-TARGET_S/2,NP_ROW_Y+(TARGET_P-TARGET_S)/2);lv_obj_set_size(stop_button,TARGET_S,TARGET_S);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
-    lv_obj_set_style_text_font(lv_obj_get_child(stop_button,0),gap?ICON_P:ICON_S,0);
+    if(gap) { lv_obj_set_pos(stop_button,NP_PRIMARY_X,NP_ROW_Y);lv_obj_set_size(stop_button,TARGET_P,TARGET_P);style_num(stop_button,LV_STYLE_BG_OPA,LV_OPA_COVER,0); }
+    else { lv_obj_set_pos(stop_button,NP_LEFT_X-TARGET_S/2,NP_ROW_Y+(TARGET_P-TARGET_S)/2);lv_obj_set_size(stop_button,TARGET_S,TARGET_S);style_num(stop_button,LV_STYLE_BG_OPA,LV_OPA_TRANSP,0); }
+    text_font(lv_obj_get_child(stop_button,0),gap?ICON_P:ICON_S);
     hidden(prev_button,!queue||s->reconnecting);hidden(next_button,!queue||s->reconnecting);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
     hidden(stop_button,failed||(queue&&!gap&&!s->reconnecting));hidden(now_list,failed||(queue&&!s->reconnecting));
@@ -449,7 +452,8 @@ static void render(void) {
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
     label_text(playback_label,playback_text());
 
-    bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING, lyr_view=body&&view==VIEW_LYRICS;
+    bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, lyr_view=body&&view==VIEW_LYRICS;
+    bool np=body&&view==VIEW_PLAYING&&visible;   /* hidden (another screen, or asleep): nothing of Now Playing animates */
     bool settings_view=body&&view==VIEW_SETTINGS;
     bool showable=now_showable();
     /* Home and the sign-in screens keep the corner Back; a list has its own "< Title" header and no logo; sign-in/offline
@@ -464,11 +468,11 @@ static void render(void) {
     hidden(pill,!in_list||!showable||sheet!=SHEET_NONE);
     hidden(pill_note,s->reconnecting);
     lv_obj_set_width(pill_text,s->reconnecting?126:102);
-    lv_obj_align(pill_text,LV_ALIGN_LEFT_MID,s->reconnecting?12:36,0);
-    lv_obj_set_style_text_align(pill_text,s->reconnecting?LV_TEXT_ALIGN_CENTER:LV_TEXT_ALIGN_LEFT,0);
+    align_at(pill_text,LV_ALIGN_LEFT_MID,s->reconnecting?12:36,0);
+    text_align(pill_text,s->reconnecting?LV_TEXT_ALIGN_CENTER:LV_TEXT_ALIGN_LEFT);
     label_text(pill_text,s->reconnecting?"Reconnecting...":sw.active?"Switching...":playback_failed()?"Couldn't play":named()?named_title():playback_text());
-    lv_obj_set_style_text_color(pill_text,sp(s->reconnecting?SP_GREEN:playback_failed()?SP_DANGER:SP_TEXT),0);
-    lv_obj_set_style_text_color(pill_note,sp(playback_failed()?SP_DANGER:SP_GREEN),0);
+    text_color(pill_text,s->reconnecting?SP_GREEN:playback_failed()?SP_DANGER:SP_TEXT);
+    text_color(pill_note,playback_failed()?SP_DANGER:SP_GREEN);
 
     hidden(sheet_panel,sheet==SHEET_NONE);hidden(sheet_account,sheet!=SHEET_ACCOUNT);hidden(sheet_confirm,sheet!=SHEET_CONFIRM);
     if(sheet!=SHEET_NONE) lv_obj_move_foreground(sheet_panel);

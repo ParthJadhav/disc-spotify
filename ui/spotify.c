@@ -17,4 +17,5 @@ void spotify_visibility(bool value) {
 void spotify_screen_sleep(bool value) {
     sleeping=value;
     spotify_catalog_visibility(visible&&!sleeping);
+    spotify_catalog_screen_off(sleeping);   /* after the visibility: a woken Spotify screen has already asked */
 }
