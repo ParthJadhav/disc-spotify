@@ -2273,6 +2273,13 @@ static void perf_flows(void) {
     fake_now += 130; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS, "cadence: the next STATUS 130 ms after the accepted Select");
     respond(1, true, false, NULL, &loading); fake_queue = none; respond(1, true, false, NULL, NULL);
     fake_now += 130; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS, "cadence: fast while native still loads");
+    respond(1, true, false, NULL, &loading); fake_queue = none; respond(1, true, false, NULL, NULL);
+    for(int i = 0; i < 40; i++) {   /* native never finishes the load: fast polling stops ~5 s after the tap */
+        fake_now += 130; tick(NULL);
+        if(cat_busy(&client) && client.command == CAT_STATUS) { respond(1, true, false, NULL, &loading); if(cat_busy(&client)) { fake_queue = none; respond(1, true, false, NULL, NULL); } }
+    }
+    CHECK(timer->period == 500, "cadence: a load native never finishes falls back to 500 ms after 5 s (%u ms)", (unsigned)timer->period);
+    fake_now += 500; tick(NULL);
     cat_state started = idle; playback(&started, "playing", 61, true); respond(1, true, false, NULL, &started); fake_queue = none; respond(1, true, false, NULL, NULL);
     CHECK(timer->period == 500, "cadence: back to 500 ms once playing (%u ms)", (unsigned)timer->period);
     fake_now += 130; tick(NULL); CHECK(!cat_busy(&client), "cadence: no fast poll once settled");

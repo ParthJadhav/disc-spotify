@@ -2,10 +2,16 @@
 /* Spotify screen part: commands: requests, replies, gestures, navigation.
  * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
 /* ---------------- commands ---------------- */
+/* native-state settling (busy, loading, pending) is followed fast only this long after the user's last request: a load
+ * native never finishes must not keep ~16 round trips a second going while the screen is on */
+#define SETTLE_WINDOW_MS 5000u
+static uint64_t settle_until;
 static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index) {
     /* hidden: the status loop and playback controls (Home, Quick Settings, local hand-off) only */
     if(!visible&&command!=CAT_STATUS&&command!=CAT_INFO&&command!=CAT_PAUSE&&command!=CAT_RESUME&&command!=CAT_STOP
        &&command!=CAT_QUEUE_STATUS&&command!=CAT_QUEUE_NEXT&&command!=CAT_QUEUE_PREVIOUS) return;
+    if(command!=CAT_STATUS&&command!=CAT_QUEUE_STATUS&&command!=CAT_INFO&&command!=CAT_PAIRING&&command!=CAT_LYRICS)
+        settle_until=sp_now_ms()+SETTLE_WINDOW_MS;
     if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())) cat_cancel(&client); else return; }
     if(command==CAT_STATUS&&!client.native_pinned) command=CAT_INFO;
     uint64_t now=sp_now_ms();
@@ -122,7 +128,7 @@ static bool settling(void) {
     if(rel.active||control_wait!=CAT_STATUS||queue_wait!=CAT_STATUS) return true;   /* also hidden: Home, Quick Settings */
     if(!visible) return false;
     return setting_wait!=CAT_STATUS||sw.active||(cat_busy(&client)&&client.command==CAT_SELECT)
-        ||(valid&&!s->reconnecting&&!recovering()&&(s->busy||s->load_queued||p->load_pending||p->control_pending||!strcmp(p->phase,"loading")||(q&&q->pending)));
+        ||(valid&&!s->reconnecting&&!recovering()&&sp_now_ms()<settle_until&&(s->busy||s->load_queued||p->load_pending||p->control_pending||!strcmp(p->phase,"loading")||(q&&q->pending)));
 }
 static uint32_t poll_interval(void) { return settling()?POLL_SETTLE:visible?500u:screen_off?5000u:1000u; }
 /* the timer between requests: the poll cadence, or 100 ms while a pair code counts down or local playback is watched */
