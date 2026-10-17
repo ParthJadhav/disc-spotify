@@ -17,6 +17,8 @@ python3 -m unittest discover -s firmware/tests -v
 python3 -m unittest discover -s installer/tests -v
 scripts/test-native.sh
 scripts/build-image.sh /absolute/path/SNOWSKY_DISC_update_20260909_v257.zip
+# or, in one step from a clean tree (rebuilds every component, records SOURCE_COMMIT):
+# scripts/build-all.sh /absolute/path/SNOWSKY_DISC_update_20260909_v257.zip
 scripts/package-release.sh
 ```
 
