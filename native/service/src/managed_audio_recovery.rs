@@ -58,6 +58,7 @@ pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
     }
     let _registration=Registration;
     let mut child_signal=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
+    let mut signal_open=true;
     let mut owner=Some(spawn_configured()?);
     let mut retry_allowed=false;
     let mut held=false;
@@ -96,7 +97,7 @@ pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
                     pending=Some(reply);
                 } else {let _=reply.send(false);}
             },
-            _=child_signal.recv()=>{},
+            signal=child_signal.recv(),if signal_open=>{signal_open=signal.is_some();},
             _=async {
                 if let Some(current)=owner.as_ref().filter(|_|!held) {
                     // One identity audit/s; pipe EOF and SIGCHLD wake immediately.

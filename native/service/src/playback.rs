@@ -565,6 +565,7 @@ async fn wait_scratch_idle_at(path:&Path,mut reserved:impl FnMut()->u64,cancella
                     let mut bytes=[0u8;4096];
                     let n=unsafe{libc::read(events.get_ref().as_raw_fd(),bytes.as_mut_ptr().cast(),bytes.len())};
                     ready.clear_ready();
+                    if n==0 {return Err(std::io::ErrorKind::UnexpectedEof.into());}
                     if n<0 && std::io::Error::last_os_error().kind()!=std::io::ErrorKind::WouldBlock {return Err(std::io::Error::last_os_error());}
                     Ok(())
                 }else{tokio::time::sleep(Duration::from_millis(75)).await;Ok(())}

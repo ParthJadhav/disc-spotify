@@ -2454,8 +2454,15 @@ impl PlayerInternal {
     ) {
         // Every adopted Load, including reuse and preloads, acquires a new proof epoch.
         // A failed bind never starts output or reuses the preceding decoder's certificate.
+        self.seeked_request = None;
+        let initial_seek = loaded_track.stream_position_ms != 0;
         match loaded_track.decoder.bind_play_request(play_request_id,loaded_track.stream_position_ms) {
-            Ok(position)=>loaded_track.stream_position_ms=position,
+            Ok(position)=>{
+                loaded_track.stream_position_ms=position;
+                // Binding performs the strict initial seek. Keep the request even
+                // if codec rounding reports zero; this is suffix exhaustion only.
+                if initial_seek { self.seeked_request = Some(play_request_id); }
+            },
             Err(error)=>{
                 playback_failure_diagnostic(PlaybackFailureSite::RequestBind, PlaybackFailureDetail::Decoder(&error));
                 self.state=PlayerState::EndOfTrack {track_id:track_id.clone(),play_request_id,loaded_track};

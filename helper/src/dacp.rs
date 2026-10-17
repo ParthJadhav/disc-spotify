@@ -592,16 +592,16 @@ impl Publication {
         }
         Ok(child)
     }
-    fn ready(&mut self) -> bool {
-        if !self.1 {
-            let mut byte = [0];
-            self.1 = self
-                .0
-                .stdout
-                .as_mut()
-                .is_some_and(|s| s.read(&mut byte).ok() == Some(1) && byte[0] == b'R');
+    fn ready(&mut self) -> io::Result<bool> {
+        // Keep consuming after R: EOF/HUP can precede waitpid, or stdout can
+        // close while the publisher stays alive. Neither may remain in poll().
+        let mut byte = [0];
+        match self.0.stdout.as_mut().ok_or_else(refused)?.read(&mut byte) {
+            Ok(1) if !self.1 && byte[0] == b'R' => self.1 = true,
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {},
+            _ => return Err(refused()),
         }
-        self.1
+        Ok(self.1)
     }
     fn running(&mut self) -> bool {
         matches!(self.0.try_wait(), Ok(None))
@@ -700,9 +700,17 @@ impl Server {
                             backoff = (backoff * 2).min(RETRY_MAX);
                         }
                     }
-                    if publication.as_mut().is_some_and(Publication::ready) {
-                        recovery_end = None;
-                        backoff = RETRY_MIN;
+                    if let Some(child) = &mut publication {
+                        match child.ready() {
+                            Ok(true) => { recovery_end = None; backoff = RETRY_MIN; },
+                            Ok(false) => {},
+                            Err(_) => {
+                                publication = None; // Drop joins the failed publisher.
+                                recovery_end.get_or_insert(Instant::now() + PUBLISH_CAP);
+                                next_publish = Instant::now() + backoff;
+                                backoff = (backoff * 2).min(RETRY_MAX);
+                            },
+                        }
                     }
                     if recovery_end.is_some_and(|end| Instant::now() >= end) {
                         diagnostic("publish", "exhausted", 0);

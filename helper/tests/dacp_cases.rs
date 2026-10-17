@@ -971,8 +971,30 @@ fn live_publisher_without_readiness_is_not_established_and_cancels() {
     let mut child = Publication::start(&script, 12345).unwrap();
     assert_eq!(dir.port(), 12345);
     assert!(child.running());
-    assert!(!child.ready());
+    assert!(!child.ready().unwrap());
     let start = Instant::now();
     drop(child);
     assert!(start.elapsed() < Duration::from_millis(300));
+}
+
+#[test]
+fn publication_closed_stdout_is_retired_even_while_child_lives() {
+    for ready_first in [false, true] {
+        let dir = Scratch::new();
+        let publisher = dir.publisher(false);
+        let script = fs::read_to_string(&publisher).unwrap().replace(
+            "printf R\nexec sleep 60", if ready_first {
+                "printf R\nsleep 0.05\nexec 1>&-\nexec sleep 60"
+            } else { "exec 1>&-\nexec sleep 60" });
+        fs::write(&publisher, script).unwrap();
+        let mut child = Publication::start(&publisher, 12345).unwrap();
+        if ready_first { wait_for(|| child.ready().unwrap().then_some(())); }
+        wait_for(|| child.ready().is_err().then_some(()));
+        assert!(child.running());
+        // This EOF is permanently readable; the server must remove its poll arm.
+        let pid = child.0.id() as libc::pid_t;
+        drop(child);
+        assert_eq!(unsafe {libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG)}, -1);
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
+    }
 }
