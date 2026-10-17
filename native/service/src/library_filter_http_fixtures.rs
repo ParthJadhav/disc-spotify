@@ -1,0 +1,408 @@
+// End-to-end native HTTP fixtures. All credentials/content are synthetic.
+use super::super::library_browser::FilterRoot;
+fn filter_track_metadata(start: usize, count: usize) -> Bytes {
+    let uris = (start..start + count)
+        .map(|n| uri(n as u128))
+        .collect::<Vec<_>>();
+    let mut response = BatchedExtensionResponse::parse_from_bytes(
+        &generated_metadata(&uris).unwrap_or_else(|_| panic!("filter metadata fixture failed")),
+    )
+    .unwrap();
+    for (index, entity) in response.extended_metadata[0]
+        .extension_data
+        .iter_mut()
+        .enumerate()
+    {
+        let any = entity.extension_data.as_mut().unwrap();
+        let mut track = Track::parse_from_bytes(&any.value).unwrap();
+        track.set_name(
+            if (start + index) % 3 == 0 {
+                "Match"
+            } else {
+                "Other"
+            }
+            .into(),
+        );
+        any.value = track.write_to_bytes().unwrap();
+    }
+    Bytes::from(response.write_to_bytes().unwrap())
+}
+fn check_filter_metadata(request: &Request<Bytes>) -> bool {
+    catalog_headers(request, true)
+        && request.uri().path() == "/extended-metadata/v0/extended-metadata"
+        && BatchedEntityRequest::parse_from_bytes(request.body())
+            .is_ok_and(|v| !v.entity_request.is_empty() && v.entity_request.len() <= ROWS)
+}
+fn check_filter_liked(request: &Request<Bytes>) -> bool {
+    catalog_headers(request, false)
+        && request.uri().path() == format!("/context-resolve/v1/spotify:user:{USER}:collection")
+}
+fn check_filter_continuation(request: &Request<Bytes>) -> bool {
+    catalog_headers(request, false) && request.uri().path().starts_with("/fixture/filter/")
+}
+fn liked_filter_page(start: usize, count: usize, more: bool, root: bool) -> Bytes {
+    let tracks = (start..start + count)
+        .map(|n| json!({"uri":uri(n as u128)}))
+        .collect::<Vec<_>>();
+    let mut page = json!({"tracks":tracks});
+    if more {
+        page["nextPageUrl"] = json!(format!("hm://fixture/filter/{}", start + count));
+    }
+    Bytes::from(
+        serde_json::to_vec(&if root {
+            json!({"uri":format!("spotify:user:{USER}:collection"),"pages":[page]})
+        } else {
+            page
+        })
+        .unwrap(),
+    )
+}
+fn check_filter_collection(request: &Request<Bytes>) -> bool {
+    use librespot_protocol::collection2v2::PageRequest;
+    collection_headers(request, "/collection/v2/paging")
+        && PageRequest::parse_from_bytes(request.body()).is_ok_and(|v| {
+            let scanned = if v.pagination_token.is_empty() {
+                Some(0)
+            } else {
+                v.pagination_token
+                    .strip_prefix("page-")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .and_then(|n| n.checked_sub(1))
+            };
+            v.username == USER
+                && v.set == "collection"
+                && scanned.is_some_and(|n| n < 500 && v.limit == (500 - n).min(50) as i32)
+        })
+}
+fn check_filter_rootlist(request: &Request<Bytes>) -> bool {
+    origin_matches(request, AP)
+        && request.method() == "GET"
+        && request.uri().path() == format!("/playlist/v2/user/{USER}/rootlist")
+        && request
+            .uri()
+            .query()
+            .is_some_and(|q| q.contains("length=20"))
+}
+fn check_filter_owner(request: &Request<Bytes>) -> bool {
+    catalog_headers(request, false)
+        && request.uri().path() == "/user-profile-view/v3/profile/synthetic-owner"
+        && request.uri().query() == Some("playlist_limit=0&artist_limit=0")
+}
+fn filter_album_metadata(start: usize, count: usize) -> Bytes {
+    use librespot_protocol::metadata::Album;
+    let mut response = BatchedExtensionResponse::new();
+    let mut array = EntityExtensionDataArray {
+        extension_kind: EnumOrUnknown::new(ExtensionKind::ALBUM_V4),
+        header: protobuf::MessageField::some(EntityExtensionDataArrayHeader {
+            provider_error_status: 200,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    for n in start..start + count {
+        let album = Album {
+            gid: Some(SpotifyId { id: n as u128 }.to_raw().to_vec()),
+            name: Some("Album".into()),
+            artist: vec![Artist {
+                name: Some("Match Artist".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        array.extension_data.push(EntityExtensionData {
+            entity_uri: uri(n as u128).replace(":track:", ":album:"),
+            header: protobuf::MessageField::some(EntityExtensionDataHeader {
+                status_code: 200,
+                ..Default::default()
+            }),
+            extension_data: protobuf::MessageField::some(protobuf::well_known_types::any::Any {
+                type_url: format!("type.googleapis.com/{}", Album::descriptor().full_name()),
+                value: album.write_to_bytes().unwrap(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
+    response.extended_metadata.push(array);
+    Bytes::from(response.write_to_bytes().unwrap())
+}
+async fn exercise_filter(
+    steps: Vec<Step>,
+    root: FilterRoot,
+    query: &str,
+    total: usize,
+    open: bool,
+) {
+    use super::super::library_browser::{Action, native};
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let result = {
+        let mut operation = Box::pin(async {
+            let mut cancel: Cancellation = Box::pin(std::future::pending());
+            let first = native(
+                &session,
+                Action::Filter(root, query.into()),
+                None,
+                &mut cancel,
+            )
+            .await?;
+            assert_eq!(first.view().view, "filter");
+            assert_eq!(first.view().title, query);
+            assert_eq!(first.view().filter_root, Some(root));
+            assert!(!first.view().scanning);
+            if root == FilterRoot::Liked && total > 0 {
+                let (rows, tail, position) = first.filtered_liked(0)?.unwrap();
+                assert_eq!(position, 2);
+                crate::enrollment::assert_filter_queue_seed(&first, 0);
+                assert_eq!(rows.len(), 2000);
+                let (mut context, items, chosen) =
+                    super::super::queue_provider::QueueContext::filtered_liked(
+                        rows, tail, position,
+                    )?;
+                assert_eq!(chosen, 2);
+                assert_eq!(items[chosen], uri(3));
+                assert_eq!(items[chosen + 1], uri(4));
+                assert_eq!(items[chosen - 1], uri(2));
+                context.retain(&items[items.len() - 1..]);
+                let mut next = context.next(&session, &[], &mut cancel).await?;
+                assert_eq!(next.rows[0].uri, uri(21));
+                assert!(!next.radio);
+                while next.rows.last().is_some_and(|r| r.uri != uri(2000)) {
+                    context.retain(&[]);
+                    next = context.next(&session, &[], &mut cancel).await?;
+                    assert!(!next.rows.is_empty());
+                }
+                context.retain(&[]);
+                let beyond = context.next(&session, &[], &mut cancel).await?;
+                assert_eq!(beyond.rows[0].uri, uri(2001));
+                assert!(!beyond.radio);
+            }
+            let mut page = first.clone();
+            let mut count = 0;
+            loop {
+                count += if root == FilterRoot::Liked {
+                    page.tracks().len()
+                } else {
+                    page.view().entries.len()
+                };
+                if !page.has_more() {
+                    break;
+                }
+                page = native(&session, Action::Next, Some(&page), &mut cancel).await?;
+                if root == FilterRoot::Liked && page.offset() == 20 {
+                    let (_, _, position) = page.filtered_liked(1)?.unwrap();
+                    assert_eq!(position, 65);
+                    crate::enrollment::assert_filter_queue_seed(&page, 1);
+                }
+            }
+            assert_eq!(count, total);
+            if page.view().can_previous {
+                let previous = native(&session, Action::Previous, Some(&page), &mut cancel).await?;
+                assert_eq!(previous.offset() + ROWS as u32, page.offset());
+            }
+            if open && total > 0 {
+                let opened = native(&session, Action::Open(0), Some(&first), &mut cancel).await?;
+                assert_eq!(
+                    opened.view().view,
+                    if root == FilterRoot::Albums {
+                        "album"
+                    } else {
+                        "playlist"
+                    }
+                );
+                assert!(
+                    super::super::queue_provider::QueueContext::library(&opened, opened.tracks())
+                        .is_ok()
+                );
+                let back = native(&session, Action::Back, Some(&opened), &mut cancel).await?;
+                assert_eq!(
+                    serde_json::to_value(back.view()).unwrap(),
+                    serde_json::to_value(first.view()).unwrap()
+                );
+            }
+            let back = native(&session, Action::Back, Some(&first), &mut cancel).await?;
+            assert_eq!(
+                back.view().view,
+                match root {
+                    FilterRoot::Liked => "tracks",
+                    FilterRoot::Albums => "albums",
+                    FilterRoot::Playlists => "playlists",
+                }
+            );
+            if root == FilterRoot::Liked {
+                let mut restored = back.liked_root().unwrap();
+                restored.rebind(&"a".repeat(32), 50);
+                assert!(restored.matches(
+                    &Root::Collection,
+                    &Binding::native(&session, "a".repeat(32), 50)?,
+                    50
+                ));
+            } else {
+                assert_eq!(back.view().entries.len(), 20);
+            }
+            Ok::<_, Failure>(())
+        });
+        drive(operation.as_mut(), &mut control, &mut accounting).await
+    };
+    drain(&mut control, &mut accounting);
+    let finished = control.finish().await;
+    session.shutdown();
+    assert!(finished.is_ok(), "filter HTTP script incomplete");
+    assert!(result.is_ok(), "filter operation failed");
+    assert_eq!(accounting.requests, expected);
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_liked_bound_match_cap_paging_selection_and_cached_back() {
+    let mut steps = bootstrap();
+    steps.push(step(
+        AP,
+        check_filter_liked,
+        Reply::ok(liked_filter_page(1, 200, true, true)),
+    ));
+    for start in (1..=2000).step_by(ROWS) {
+        if start % 200 == 181 {
+            steps.push(step(
+                AP,
+                check_filter_continuation,
+                Reply::ok(liked_filter_page(start + 20, 200, true, false)),
+            ));
+        }
+        steps.push(step(
+            AP,
+            check_filter_metadata,
+            Reply::ok(filter_track_metadata(start, ROWS)),
+        ));
+    }
+    steps.push(step(
+        AP,
+        check_filter_metadata,
+        Reply::ok(filter_track_metadata(2001, ROWS)),
+    ));
+    exercise_filter(steps, FilterRoot::Liked, "mAtCh", 200, false).await;
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_album_bound_artist_match_open_back() {
+    use librespot_protocol::collection2v2::{CollectionItem, PageResponse};
+    let mut steps = bootstrap();
+    for (start, count) in std::iter::once((1, 1))
+        .chain((2..452).step_by(50).map(|n| (n, 50)))
+        .chain(std::iter::once((452, 49)))
+    {
+        let page = PageResponse {
+            items: (start..start + count)
+                .map(|n| CollectionItem {
+                    uri: uri(n as u128).replace(":track:", ":album:"),
+                    ..Default::default()
+                })
+                .collect(),
+            next_page_token: format!("page-{}", start + count),
+            sync_token: "stable".into(),
+            ..Default::default()
+        };
+        steps.push(step(
+            AP,
+            check_filter_collection,
+            Reply::ok(Bytes::from(page.write_to_bytes().unwrap())),
+        ));
+        for offset in (0..count).step_by(ROWS) {
+            steps.push(step(
+                AP,
+                check_filter_metadata,
+                Reply::ok(filter_album_metadata(
+                    start + offset,
+                    (count - offset).min(ROWS),
+                )),
+            ));
+        }
+    }
+    steps.push(step(
+        AP,
+        check_discovery_album,
+        Reply::ok(discovery_extension(
+            discovery_uri("album"),
+            ExtensionKind::ALBUM_V4,
+            discovery_album(),
+        )),
+    ));
+    steps.push(step(AP, check_metadata, Reply::ok(metadata_body())));
+    exercise_filter(steps, FilterRoot::Albums, "match", 200, true).await;
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_playlist_bound_owner_name_match_open_back() {
+    use librespot_protocol::playlist4_external::{
+        Item, ListAttributes, ListItems, MetaItem, SelectedListContent,
+    };
+    let mut steps = bootstrap();
+    for start in (0..500).step_by(ROWS) {
+        let list = SelectedListContent {
+            length: Some(520),
+            revision: Some(vec![1]),
+            contents: protobuf::MessageField::some(ListItems {
+                pos: Some(start as i32),
+                truncated: Some(true),
+                items: (start + 1..=start + 20)
+                    .map(|n| Item {
+                        uri: Some(uri(n as u128).replace(":track:", ":playlist:")),
+                        ..Default::default()
+                    })
+                    .collect(),
+                meta_items: (0..20)
+                    .map(|_| MetaItem {
+                        attributes: protobuf::MessageField::some(ListAttributes {
+                            name: Some("Playlist".into()),
+                            ..Default::default()
+                        }),
+                        owner_username: Some("synthetic-owner".into()),
+                        status_code: Some(200),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        steps.push(step(
+            AP,
+            check_filter_rootlist,
+            Reply::ok(Bytes::from(list.write_to_bytes().unwrap())),
+        ));
+        if start == 0 {
+            steps.push(step(
+                AP,
+                check_filter_owner,
+                Reply::ok(Bytes::from_static(br#"{"name":"Match Owner"}"#)),
+            ));
+        }
+    }
+    let playlist = SelectedListContent {
+        length: Some(0),
+        contents: protobuf::MessageField::some(ListItems {
+            pos: Some(0),
+            truncated: Some(false),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    steps.push(step(
+        AP,
+        check_discovery_playlist,
+        Reply::ok(Bytes::from(playlist.write_to_bytes().unwrap())),
+    ));
+    exercise_filter(steps, FilterRoot::Playlists, "match", 200, true).await;
+}
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_empty_filter_is_success() {
+    let mut steps = bootstrap();
+    steps.push(step(
+        AP,
+        check_filter_liked,
+        Reply::ok(liked_filter_page(1, 20, false, true)),
+    ));
+    steps.push(step(
+        AP,
+        check_filter_metadata,
+        Reply::ok(filter_track_metadata(1, 20)),
+    ));
+    exercise_filter(steps, FilterRoot::Liked, "absent", 0, false).await;
+}

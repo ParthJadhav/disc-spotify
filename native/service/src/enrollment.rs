@@ -351,6 +351,7 @@ enum Command {
     LibraryPlaylists,
     LibraryAlbums,
     SearchCategories,
+    LibraryFilter,
     LibraryRecent,
     LibraryOpen,
     LibraryNext,
@@ -380,6 +381,8 @@ struct Request {
     #[serde(default, deserialize_with = "non_null")]
     query: Option<String>,
     #[serde(default, deserialize_with = "non_null")]
+    root: Option<catalog::library_browser::FilterRoot>,
+    #[serde(default, deserialize_with = "non_null")]
     offset: Option<u32>,
     #[serde(default, deserialize_with = "non_null")]
     index: Option<u8>,
@@ -404,6 +407,7 @@ impl Request {
             return Err("unsupported_version");
         }
         if self.command!=Command::Seek && self.position_ms.is_some(){return Err("invalid_parameters");}
+        if self.command != Command::LibraryFilter && self.root.is_some() {return Err("invalid_parameters");}
         let setting = matches!(self.command, Command::Save|Command::Shuffle|Command::Repeat);
         if !setting && (self.saved.is_some() || self.on.is_some() || self.mode.is_some()) {
             return Err("invalid_parameters");
@@ -434,6 +438,10 @@ impl Request {
                         _ => self.mode.is_some() && self.saved.is_none() && self.on.is_none(),
                     } => Ok(()),
             Command::Status | Command::Info | Command::Completion | Command::QueueStatus if no_catalog && no_auth => Ok(()),
+            Command::LibraryFilter
+                if self.v == 8 && self.root.is_some() && instance && self.authorization_id.is_none()
+                    && self.offset.is_none() && self.index.is_none() && self.generation.is_some()
+                    && self.query.as_deref().is_some_and(catalog::library_browser::valid_filter_query) => Ok(()),
             Command::SearchCategories
                 if instance && self.authorization_id.is_none() && self.offset.is_none()
                     && self.index.is_none() && self.generation.is_some()
@@ -707,7 +715,8 @@ fn track_durations_reply(request: &Request, state: &State) -> Value {
         }
         if !state.grant_present || state.busy || state.phase != "ready" || state.error.is_some()
             || !match state.library.as_ref() {
-                Some(view) => matches!(view.view, "playlist" | "album" | "tracks" | "track")
+                Some(view) => (matches!(view.view, "playlist" | "album" | "tracks" | "track")
+                    || (view.view=="filter" && view.filter_root==Some(catalog::library_browser::FilterRoot::Liked)))
                     && view.entries.is_empty() && !view.scanning,
                 None => state.paging_qualified,
             } || state.tracks.is_empty() || state.tracks.len() > catalog::ROWS {
@@ -768,6 +777,7 @@ fn dispatch(
             if state.queue.enabled {info["capabilities"]["wifi_resume"]=1.into();}
             info["capabilities"]["search_categories"]=1.into();
             info["capabilities"]["recent"]=1.into();
+            info["capabilities"]["filter"]=1.into();
             if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
             if state.artwork.enabled {info["capabilities"]["art"]=1.into();}
             if state.queue.enabled {
@@ -1020,7 +1030,7 @@ fn dispatch(
                 }
                 Command::Search if request.generation.is_none() => Job::Search(request.query.unwrap()),
                 Command::SavedTracks if request.generation.is_none() => Job::Collection,
-                Command::LibraryPlaylists | Command::LibraryAlbums | Command::SearchCategories | Command::LibraryRecent | Command::LibraryOpen
+                Command::LibraryPlaylists | Command::LibraryAlbums | Command::SearchCategories | Command::LibraryFilter | Command::LibraryRecent | Command::LibraryOpen
                 | Command::LibraryNext | Command::LibraryPrevious | Command::LibraryBack => {
                     use catalog::library_browser::Action;
                     if request.instance_id.as_deref()!=Some(state.instance.as_str()) {return Err("stale_instance");}
@@ -1029,6 +1039,7 @@ fn dispatch(
                         Command::LibraryPlaylists=>Action::Playlists,
                         Command::LibraryAlbums=>Action::Albums,
                         Command::SearchCategories=>Action::Search(request.query.unwrap()),
+                        Command::LibraryFilter=>Action::Filter(request.root.unwrap(),request.query.unwrap()),
                         Command::LibraryRecent=>Action::Recent,
                         _=>{
                             let view=state.library.as_ref().ok_or("library_unavailable")?;
@@ -1125,7 +1136,7 @@ fn dispatch(
                     state.work = WorkKind::Catalog;
                 }
                 Command::LibraryProbe => { state.work = WorkKind::Catalog; }
-                Command::LibraryPlaylists | Command::LibraryAlbums | Command::SearchCategories | Command::LibraryRecent | Command::LibraryOpen
+                Command::LibraryPlaylists | Command::LibraryAlbums | Command::SearchCategories | Command::LibraryFilter | Command::LibraryRecent | Command::LibraryOpen
                 | Command::LibraryNext | Command::LibraryPrevious | Command::LibraryBack => {
                     // Preserve the last window while busy/error, but invalidate old commands immediately.
                     state.generation+=1; // Checked before queue admission above.
@@ -2525,7 +2536,12 @@ async fn worker_cycle(
                     let browser=pending_library.take().ok_or_else(||Failure::new("library_browser",13))?;
                     let (images,context)=browser.artwork();status.library_art=images;status.context_art=context;
                     status.library=Some(browser.view());status.offset=browser.offset();status.has_more=browser.has_more();
-                    status.query.clear();status.error=None;library_browser=Some(browser);
+                    status.query.clear();status.error=None;
+                    if let Some(mut restored) = browser.liked_root() {
+                        restored.rebind(&status.instance, status.generation);
+                        pager=Some(restored);status.library=None;status.paging_root=Some(catalog::paging::Root::Collection);
+                        status.paging_qualified=true;library_browser=None;
+                    } else {library_browser=Some(browser);}
                 }
                 if let Job::Page(page)=&job {
                     if status.mutations_closed || status.instance!=page.instance || status.generation!=page.generation
@@ -2975,7 +2991,7 @@ pub(super) fn completion_wire_fixture_checks() -> Result<u32> {
             check(response == json!({"v":7,"ok":true,"accepted":false,"error":null,
                 "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
                     "backend":"native","instance_id":"0123456789abcdef0123456789abcdef",
-                    "capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"lyrics":1,"seek":1}}}))?;
+                    "capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1}}}))?;
         } else {
             let fields = ["phase","busy","generation","query","offset","tracks","has_more",
                 "error","load_queued","grant_present","authorization","paging_qualified",
@@ -4023,3 +4039,18 @@ mod audio_containment;
 #[cfg(test)]
 #[path="v8_fixtures.rs"]
 mod v8_fixtures;
+
+// Called by the offline HTTP harness with a browser produced by the real scan.
+#[cfg(all(test, feature="offline-native-catalog-test"))]
+pub(crate) fn assert_filter_queue_seed(browser:&catalog::library_browser::Browser,index:u8) {
+    let mut state=State::new("a".repeat(32),1);
+    state.queue.enabled=true;state.busy=false;
+    state.playback.generation=7;
+    state.tracks=browser.tracks().into_iter().map(Row::from).collect();
+    assert!(queue_actor::seed(&mut state,index,Some(browser),None).is_ok());
+    let request:Request=serde_json::from_value(json!({"v":8,"command":"queue_status"})).unwrap();
+    let reply=queue_actor::reply(&request,&state);
+    assert_eq!(reply["queue"]["kind"],"liked");
+    assert_eq!(reply["queue"]["can_previous"],true);
+    assert_eq!(queue_actor::resume_uri(&state.queue),Some(state.tracks[index as usize].uri.as_str()));
+}

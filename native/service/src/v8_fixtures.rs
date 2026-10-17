@@ -88,7 +88,7 @@ fn v8_full_window_serialization_bound_includes_escaping_art_and_utf8() {
         s.query="\\".repeat(96);s.generation=u64::MAX-1;s.offset=u32::MAX/20*20;
         s.playback.generation=u64::MAX;s.playback.pcm_samples=u64::MAX;s.playback.pcm_nonzero=u64::MAX;
         s.playback.position_ms=86_400_000;s.playback.duration_ms=Some(86_400_000);
-        s.library=Some(catalog::library_browser::View{view:"playlist",title:"\\".repeat(128),entries:vec![],can_previous:false,can_back:false,scanning:false});
+        s.library=Some(catalog::library_browser::View{filter_root:None,view:"playlist",title:"\\".repeat(128),entries:vec![],can_previous:false,can_back:false,scanning:false});
         let mut value=serde_json::to_value(&*s).unwrap();
         let reference=json!({"image_id":"a".repeat(32),"small":false,"default":true});
         let mut now=reference.clone();now["playback_generation"]=u64::MAX.into();

@@ -460,7 +460,7 @@ fn fixed_route_geometry_and_username_encoding() {
         "https://unit.spotify.com/",
         "synthetic/name",
         "US",
-        &Target::Rootlist(5),
+        &Target::Rootlist(5, ROWS),
     )
     .unwrap_or_else(fixture_failure);
     assert!(url.path().contains("synthetic%2Fname"));

@@ -98,6 +98,7 @@ fn stale_bindings_absent_grant_and_unavailable_navigation_are_refused() {
 fn root_entries_open_by_bound_index_but_never_become_playable_tracks() {
     let state = ready();
     state.lock().unwrap().library = Some(catalog::library_browser::View {
+        filter_root: None,
         view: "albums",
         title: "Albums".into(),
         entries: vec![catalog::library_browser::EntryView {
@@ -145,6 +146,7 @@ fn old_status_shape_is_unchanged_when_library_absent_and_clear_removes_it() {
             .is_none()
     );
     state.lock().unwrap().library = Some(catalog::library_browser::View {
+        filter_root: None,
         view: "albums",
         title: "Albums".into(),
         entries: Vec::new(),
@@ -172,6 +174,7 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
     value.offset = Some(5);
     for view in ["playlist", "album", "tracks", "track"] {
         state.library = Some(catalog::library_browser::View {
+        filter_root: None,
             view,
             title: "Synthetic context".into(),
             entries: Vec::new(),
@@ -244,4 +247,36 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
     assert_eq!(track_durations_reply(&value, &state)["ok"], true);
     state.paging_qualified = false;
     assert_eq!(track_durations_reply(&value, &state)["ok"], false);
+}
+
+fn filter_request() -> Request {
+    serde_json::from_value(json!({"v":8,"command":"library_filter","instance_id":"0123456789abcdef0123456789abcdef","generation":10,"root":"liked","query":"water"})).unwrap()
+}
+#[test]
+fn v85_filter_admission_fences_validation_and_last_good_window() {
+    for root in ["liked","albums","playlists"] {
+        let mut value=serde_json::to_value(json!({"v":8,"command":"library_filter","instance_id":"0123456789abcdef0123456789abcdef","generation":10,"root":root,"query":"water"})).unwrap();
+        let parsed:Request=serde_json::from_value(value.clone()).unwrap();assert!(parsed.validate().is_ok());
+        for key in ["root","query","instance_id","generation"] {
+            let mut missing=value.clone();missing.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Request>(missing).unwrap().validate().is_err());
+        }
+        value["root"]=json!("recent");assert!(serde_json::from_value::<Request>(value).is_err());
+    }
+    for query in ["", "  ", "a\nb", "a\u{7f}", &"é".repeat(49)] {
+        let mut value=filter_request();value.query=Some(query.into());assert!(value.validate().is_err());
+    }
+    let mut value=filter_request();value.query=Some("é".repeat(48));assert!(value.validate().is_ok());
+    for version in [7,9] {let mut value=filter_request();value.v=version;assert!(value.validate().is_err());}
+    let state=ready();
+    let mut value=filter_request();value.generation=Some(9);assert_eq!(run(value,&state).0["error"],"stale_catalog");
+    let mut value=filter_request();value.instance_id=Some("f".repeat(32));assert_eq!(run(value,&state).0["error"],"stale_instance");
+    state.lock().unwrap().tracks.push(Row{uri:"spotify:track:0000000000000000000001".into(),title:"Last good".into(),artist:String::new(),art:Default::default(),duration_ms:None});
+    let (reply,job)=run(filter_request(),&state);
+    assert_eq!(reply["accepted"],true);assert_eq!(reply["state"]["generation"],11);
+    assert_eq!(reply["state"]["tracks"][0]["title"],"Last good");
+    assert!(matches!(job,Some(Job::Library(LibraryJob{action:catalog::library_browser::Action::Filter(catalog::library_browser::FilterRoot::Liked,_),generation:11,..}))));
+    let mut unrelated=request("library_albums",None);unrelated.root=Some(catalog::library_browser::FilterRoot::Albums);assert!(unrelated.validate().is_err());
+    let info=run(serde_json::from_value(json!({"v":8,"command":"info"})).unwrap(),&ready()).0;
+    assert_eq!(info["info"]["capabilities"]["filter"],1);
 }

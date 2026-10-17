@@ -46,7 +46,7 @@ fn disabled_art_preserves_base_capabilities_without_art() {
         info(false),
         json!({"v":7,"ok":true,"accepted":false,"error":null,
         "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
-        "backend":"native","instance_id":"a".repeat(32),"capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"lyrics":1,"seek":1}}})
+        "backend":"native","instance_id":"a".repeat(32),"capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1}}})
     );
 }
 #[test]
@@ -54,7 +54,7 @@ fn enabled_art_merges_its_capability_with_v8() {
     let response = info(true);
     assert_eq!(response["info"].as_object().unwrap().len(), 5);
     let mut expected = info(false);
-    expected["info"]["capabilities"] = json!({"art":1,"page":20,"position":1,"search_categories":1,"recent":1,"lyrics":1,"seek":1});
+    expected["info"]["capabilities"] = json!({"art":1,"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1});
     assert_eq!(response, expected);
 }
 #[test]
@@ -130,6 +130,7 @@ fn manifest_uses_context_kind_and_clear_shutdown_retire_art() {
     let first = artwork_manifest(&mut s).unwrap();
     assert_eq!(first["rows"].as_array().unwrap().len(), 1);
     s.library = Some(catalog::library_browser::View {
+        filter_root: None,
         view: "albums",
         title: "Albums".into(),
         entries: Vec::new(),

@@ -399,7 +399,8 @@ pub mod offline_http {
     use tokio::{io::DuplexStream, sync::{mpsc, oneshot, watch}, task::JoinHandle};
     use tower_service::Service;
 
-    const MAX_STEPS: usize = 32;
+    // Full bounded library-filter scans need up to 115 scripted requests.
+    const MAX_STEPS: usize = 256;
     const MAX_FRAMES: usize = 32;
     const MAX_REPLY: usize = 262_144;
     const MAX_TOTAL_REPLY: usize = 2_097_152;

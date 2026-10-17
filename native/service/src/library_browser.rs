@@ -22,6 +22,7 @@ use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
     time::Duration,
+    sync::Arc,
 };
 use url::Url;
 use zeroize::Zeroizing;
@@ -46,6 +47,7 @@ pub enum Action {
     Playlists,
     Albums,
     Search(String),
+    Filter(FilterRoot, String),
     Recent,
     Open(u8),
     Next,
@@ -65,6 +67,8 @@ enum Kind {
     Artist,
     Recent,
     Track,
+    Filter,
+    Liked,
 }
 impl Kind {
     fn name(self) -> &'static str {
@@ -79,6 +83,8 @@ impl Kind {
             Self::Artist => "artist",
             Self::Recent => "recent",
             Self::Track => "track",
+            Self::Filter => "filter",
+            Self::Liked => "tracks",
         }
     }
     fn containers(self) -> bool {
@@ -96,6 +102,8 @@ pub struct EntryView {
 pub struct View {
     pub view: &'static str,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter_root: Option<FilterRoot>,
     pub entries: Vec<EntryView>,
     pub can_previous: bool,
     pub can_back: bool,
@@ -103,7 +111,7 @@ pub struct View {
 }
 impl View {
     pub fn is_container(&self) -> bool {
-        matches!(self.view, "playlists" | "albums" | "search" | "artists" | "artist" | "recent")
+        (self.view == "filter" && self.filter_root != Some(FilterRoot::Liked)) || matches!(self.view, "playlists" | "albums" | "search" | "artists" | "artist" | "recent")
     }
 }
 #[derive(Clone)]
@@ -155,6 +163,8 @@ struct Frame {
     next: Cursor,
     rows: Vec<Entry>,
     inline: Option<Vec<Entry>>,
+    filter: Option<Filter>,
+    liked_root: Option<super::paging::Pager>,
     sections: Vec<(Kind, Vec<Entry>)>,
 }
 impl Frame {
@@ -169,8 +179,13 @@ impl Frame {
             next: Cursor::default(),
             rows: Vec::new(),
             inline: None,
+            filter: None,
+            liked_root: None,
             sections: Vec::new(),
         }
+    }
+    fn containers(&self) -> bool {
+        self.kind.containers() || self.filter.as_ref().is_some_and(|f| f.root != FilterRoot::Liked)
     }
     fn more(&self) -> bool {
         !self.next.pending.is_empty() || !self.next.terminal
@@ -185,7 +200,7 @@ pub struct Browser {
 impl Browser {
     // Queue owns only the current cursor, never the UI root/back history.
     pub fn queue_snapshot(&self)->Result<(Self,String)> {
-        if self.current.kind.containers(){return Err(fail(9));}
+        if self.current.containers(){return Err(fail(9));}
         let mut copy=Self {username:self.username.clone(),parents:Vec::new(),current:self.current.clone()};
         let cursor=copy.current.history.get(copy.current.page).cloned().ok_or_else(||fail(9))?;
         copy.current.history=vec![cursor];copy.current.page=0;
@@ -197,7 +212,8 @@ impl Browser {
         View {
             view: frame.kind.name(),
             title: frame.title.clone(),
-            entries: if frame.kind.containers() {
+            filter_root: frame.filter.as_ref().map(|f| f.root),
+            entries: if frame.containers() {
                 frame
                     .rows
                     .iter()
@@ -208,7 +224,7 @@ impl Browser {
                             frame.sections[index].0.name()
                         } else if frame.kind == Kind::Recent { "track" }
                         else if frame.kind == Kind::Artists { "artist" }
-                        else if frame.kind == Kind::Albums { "album" }
+                        else if frame.kind == Kind::Albums || frame.filter.as_ref().is_some_and(|f| f.root == FilterRoot::Albums) { "album" }
                         else { "playlist" },
                     })
                     .collect()
@@ -224,7 +240,7 @@ impl Browser {
         (self.current.rows.iter().map(|row|row.art).collect(),self.current.art)
     }
     pub fn tracks(&self) -> Vec<CatalogRow> {
-        if self.current.kind.containers() {
+        if self.current.containers() {
             Vec::new()
         } else {
             self.current.rows.iter().map(Entry::track).collect()
@@ -344,11 +360,13 @@ fn list_page(body: &[u8], cursor: &mut Cursor, root: bool) -> Result<Vec<Entry>>
                 .and_then(|m| m.attributes.as_ref())
                 .and_then(|a| a.name.as_deref())
                 .unwrap_or_default();
+            let owner = meta.and_then(|m| m.owner_username.as_deref()).unwrap_or_default();
+            if owner.len() > 256 || owner.chars().any(char::is_control) { return Err(fail(3)); }
             rows.push(Entry {
                 art: Default::default(),
                 uri,
                 title: title(name, "Playlist"),
-                artist: String::new(),
+                artist: owner.to_owned(),
                 duration_ms: None,
             });
         } else if raw.starts_with("spotify:track:") {
@@ -506,7 +524,7 @@ fn hydrate_occurrences(rows: &mut [Entry], hydrated: Vec<CatalogRow>) -> Result<
 }
 
 enum Target<'a> {
-    Rootlist(u32),
+    Rootlist(u32, usize),
     Playlist(&'a str, u32),
     Collection,
     Metadata,
@@ -514,7 +532,7 @@ enum Target<'a> {
 fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> Result<Url> {
     let mut url = base(raw, "library_browser")?;
     match target {
-        Target::Rootlist(offset) => {
+        Target::Rootlist(offset, length) => {
             url.path_segments_mut()
                 .map_err(|_| fail(3))?
                 .clear()
@@ -525,7 +543,7 @@ fn target_url(raw: &str, username: &str, country: &str, target: &Target<'_>) -> 
                     "revision,attributes,length,owner,capabilities,status_code",
                 )
                 .append_pair("from", &offset.to_string())
-                .append_pair("length", &ROWS.to_string());
+                .append_pair("length", &length.to_string());
         }
         Target::Playlist(uri, offset) => {
             let id = typed_id(uri, "playlist")?
@@ -623,7 +641,10 @@ async fn load_frame(
         cursor.sync = frame.next.sync.clone();
     }
     let mut rows = Vec::new();
-    if frame.kind == Kind::Search {
+    if frame.kind == Kind::Filter {
+        filter_page(frame)?;
+        return Ok(());
+    } else if frame.kind == Kind::Search {
         let body = pathfinder_search(session, username, &frame.uri, budget).await?;
         frame.sections = search_sections(&body)?;
         frame.rows = section_rows(&frame.sections);
@@ -713,7 +734,7 @@ async fn load_frame(
                 pending
             } else {
                 let target = if frame.kind == Kind::Playlists {
-                    Target::Rootlist(cursor.offset)
+                    Target::Rootlist(cursor.offset, ROWS)
                 } else {
                     Target::Playlist(&frame.uri, cursor.offset)
                 };
@@ -749,7 +770,7 @@ async fn load_frame(
                 96,
             );
         }
-    } else if !frame.kind.containers() && !rows.is_empty() {
+    } else if !frame.containers() && !rows.is_empty() {
         let uris = unique(&rows);
         let body = fetch(
             session,
@@ -793,7 +814,7 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
         .ok_or_else(|| fail(9))?;
     match action {
         Action::Open(index) => {
-            if !browser.current.kind.containers() { return Err(fail(9)); }
+            if !browser.current.containers() { return Err(fail(9)); }
             if browser.parents.len() >= 5 { return Err(limit()); }
             let row = browser.current.rows.get(index as usize).ok_or_else(|| fail(9))?;
             let child = if let Some((kind, rows)) = browser.current.sections.get(index as usize) {
@@ -812,7 +833,7 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
             browser.parents.push(std::mem::replace(&mut browser.current, child));
         }
         Action::Restart => {
-            if browser.current.kind.containers() {return Err(fail(9));}
+            if browser.current.containers() {return Err(fail(9));}
             browser.current=Frame::new(browser.current.kind,browser.current.uri.clone(),browser.current.title.clone());
         }
         Action::Next => {
@@ -849,6 +870,9 @@ pub async fn native(
         return Err(fail(9));
     }
     session_matches(session, &username)?;
+    if let Action::Filter(root, query) = action {
+        return native_filter(session, &username, root, query, prior, cancel).await;
+    }
     let (mut browser, load) = prepare(&username, action, prior)?;
     let operation = async {
         if load {
@@ -870,6 +894,7 @@ pub async fn native(
 }
 
 include!("discovery.rs");
+include!("library_filter.rs");
 
 #[cfg(test)]
 #[path = "library_browser_tests.rs"]

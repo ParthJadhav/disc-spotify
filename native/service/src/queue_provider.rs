@@ -5,7 +5,7 @@ use librespot_protocol::{autoplay_context_request::AutoplayContextRequest,
 use std::{collections::VecDeque,time::Duration};
 
 #[derive(Clone)]
-enum Source {Library(library_browser::Browser),Liked(paging::Pager),Radio(Radio),End}
+enum Source {FilteredLiked {rows:std::sync::Arc<Vec<CatalogRow>>,next:usize,tail:paging::Pager},Library(library_browser::Browser),Liked(paging::Pager),Radio(Radio),End}
 #[derive(Clone)]
 pub struct QueueContext {source:Source,origin:Option<String>,cache:Vec<CatalogRow>}
 pub struct Batch {pub rows:Vec<CatalogRow>,pub more:bool,pub radio:bool}
@@ -13,6 +13,14 @@ impl QueueContext {
     pub fn library(browser:&library_browser::Browser,rows:Vec<CatalogRow>)->Result<Self> {
         let (snapshot,origin)=browser.queue_snapshot()?;
         Ok(Self{source:Source::Library(snapshot),origin:Some(origin),cache:rows})
+    }
+    pub fn filtered_liked(rows:std::sync::Arc<Vec<CatalogRow>>,tail:paging::Pager,position:usize)->Result<(Self,Vec<String>,usize)> {
+        if position>=rows.len() {return Err(fail("queue_context",9));}
+        let start=position/ROWS*ROWS;
+        let cache=rows.iter().skip(start).take(ROWS).cloned().collect::<Vec<_>>();
+        let items=cache.iter().map(|r|r.uri.clone()).collect();
+        let next=start+cache.len();
+        Ok((Self{source:Source::FilteredLiked{rows,next,tail},origin:None,cache},items,position-start))
     }
     pub fn liked(pager:Option<&paging::Pager>,rows:Vec<CatalogRow>)->Self {
         Self{source:pager.map(|p|Source::Liked(p.queue_snapshot())).unwrap_or(Source::End),origin:None,cache:rows}
@@ -24,7 +32,7 @@ impl QueueContext {
     pub fn row(&self,uri:&str)->Option<CatalogRow> {self.cache.iter().find(|r|r.uri==uri).cloned()}
     pub fn retain(&mut self,uris:&[String]) {self.cache.retain(|r|uris.iter().any(|u|*u==r.uri));}
     pub fn more(&self)->bool {match &self.source {
-        Source::Library(_)|Source::Radio(_)=>true,Source::Liked(p)=>p.queue_has_more(),Source::End=>false,
+        Source::FilteredLiked{rows,next,tail}=>*next<rows.len()||tail.queue_has_more(),Source::Library(_)|Source::Radio(_)=>true,Source::Liked(p)=>p.queue_has_more(),Source::End=>false,
     }}
     pub async fn next(&mut self,session:&Session,recent:&[String],cancel:&mut Cancellation)->Result<Batch> {
         self.next_mode(session,recent,false,cancel).await
@@ -36,6 +44,19 @@ impl QueueContext {
             let mut rows=Vec::new();let mut radio=false;
             let mut restart_cancel:Cancellation=Box::pin(std::future::pending());
             match &self.source {
+                Source::FilteredLiked{rows:all,next,tail}=>{
+                    if *next<all.len() {
+                        rows=all.iter().skip(*next).take(ROWS).cloned().collect();
+                        self.source=Source::FilteredLiked{rows:all.clone(),next:*next+rows.len(),tail:tail.clone()};
+                    } else {
+                        let pager=tail.clone();
+                        self.source=Source::Liked(pager.clone());
+                        if pager.queue_has_more() {
+                            let next=pager.queue_next(session,&mut restart_cancel).await?;
+                            rows=next.rows;self.source=Source::Liked(next.pager.queue_snapshot());
+                        }
+                    }
+                },
                 Source::Library(browser) if browser.has_more()=>{
                     let mut never:Cancellation=Box::pin(std::future::pending());
                     let next=library_browser::native(session,library_browser::Action::Next,Some(browser),&mut never).await?;
@@ -62,10 +83,14 @@ impl QueueContext {
                     self.source=Source::Radio(Radio::new(origin));
                 }}
                 if repeat_context && rows.is_empty() {
-                    if let Source::Liked(pager)=&self.source {
-                        let next=pager.queue_restart(session,&mut restart_cancel).await?;
+                    if let Source::FilteredLiked{tail,..}=&self.source {
+                        let next=tail.queue_restart(session,&mut restart_cancel).await?;
                         rows=next.rows;self.source=Source::Liked(next.pager.queue_snapshot());
                     }
+                    if rows.is_empty() {if let Source::Liked(pager)=&self.source {
+                        let next=pager.queue_restart(session,&mut restart_cancel).await?;
+                        rows=next.rows;self.source=Source::Liked(next.pager.queue_snapshot());
+                    }}
                 }
                 if rows.is_empty() {match &mut self.source {
                     Source::Radio(cursor)=>{rows=cursor.next(session,recent).await?;radio=true;},
@@ -74,6 +99,7 @@ impl QueueContext {
                 }}
             }
             let more=match &self.source {
+                Source::FilteredLiked{rows,next,tail}=>*next<rows.len()||tail.queue_has_more(),
                 Source::Library(_)=>true,Source::Liked(p)=>p.queue_has_more(),
                 Source::Radio(cursor)=>!cursor.pages.is_empty(),Source::End=>false,
             };

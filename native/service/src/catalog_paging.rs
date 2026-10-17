@@ -122,6 +122,7 @@ pub struct Pager {
     history: VecDeque<Checkpoint>,
 }
 impl Pager {
+    pub fn rebind(&mut self, instance:&str, generation:u64) {self.binding.instance=instance.to_owned();self.binding.generation=generation;}
     pub fn queue_snapshot(&self)->Self {let mut copy=self.clone();copy.history.clear();copy}
     pub fn queue_has_more(&self)->bool {self.has_more}
     pub async fn queue_restart(&self,session:&Session,cancel:&mut Cancellation)->Result<Window> {
@@ -607,6 +608,7 @@ compile_error!("offline-native-catalog-test is permitted only for test compilati
 #[cfg(all(test, feature = "offline-native-catalog-test"))]
 mod offline_native_http_tests {
     include!("discovery_http_fixtures.rs");
+    include!("library_filter_http_fixtures.rs");
     use super::*;
     use hyper::{Request, StatusCode};
     use librespot_core::{config::SessionConfig, http_client::offline_http::{Control, Event, HoldPoint, Reply, Script, Step}};
@@ -790,7 +792,7 @@ mod offline_native_http_tests {
     }
     impl EventAccounting {
         fn new(steps: usize, expected_cancel: Option<(usize, HoldPoint)>) -> Self {
-            assert!(steps > 0 && steps <= 32);
+            assert!(steps > 0 && steps <= 256);
             assert!(expected_cancel.is_none_or(|(step, _)| step < steps));
             Self { requests: 0,
                 steps: std::iter::repeat_with(StepAccounting::default).take(steps).collect(),
