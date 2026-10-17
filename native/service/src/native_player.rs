@@ -43,6 +43,7 @@ struct Output {
     waiting: bool,
     notify_pcm: bool,
     pacer_ms: u64,
+    decoded_ms: u64,
     interrupt_epoch: u64,
     admission_interrupted: bool,
     helper_started: bool,
@@ -232,8 +233,8 @@ impl PacedSink {
     fn first_pcm(state:&mut Output) {
         if let Some((start,before,timing,load))=state.timing.take() {
             use std::io::Write;
-            let _=writeln!(std::io::stderr().lock(),"{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{}}}",
-                start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.key_ms,load.elapsed().as_millis());
+            let _=writeln!(std::io::stderr().lock(),"{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
+                start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.key_ms,load.elapsed().as_millis(),state.decoded_ms);
         }
     }
     fn write_packet(
@@ -264,6 +265,9 @@ impl PacedSink {
         // pacer. This is normal admission cancellation, not a sink failure.
         if state.admission_interrupted {
             return Ok(());
+        }
+        if state.notify_pcm {
+            if let Some((_,_,_,load))=state.timing.as_ref() {state.decoded_ms=load.elapsed().as_millis()as u64;}
         }
         let epoch = state.epoch;
         let interrupt_epoch = state.interrupt_epoch;
