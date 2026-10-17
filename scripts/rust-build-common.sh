@@ -6,10 +6,13 @@ DOCKER_CONTEXT=${DOCKER_CONTEXT:-colima-disc-browser}
 IMAGE=${DISC_BUILD_IMAGE:-sha256:16305cc3fad13925f6cbc1ddf87e9fd4197102f30c3d72220a15baf16d9ebf2d}
 DISC_FLOAT=${DISC_FLOAT:-soft}
 case "$DISC_FLOAT" in
-  soft) SDK_TRIPLE=mipsel-linux-muslsf; TARGET_NAME=mipsel-unknown-linux-musl; FLOAT_FLAGS='-msoft-float' ;;
-  hard) SDK_TRIPLE=mipsel-linux-musl; TARGET_NAME=mipsel-hardfloat-linux-musl; FLOAT_FLAGS='-mhard-float -mfp64' ;;
+  soft) SDK_TRIPLE=mipsel-linux-muslsf; TARGET_SPEC=mipsel-unknown-linux-musl; FLOAT_FLAGS='-msoft-float' ;;
+  hard) SDK_TRIPLE=mipsel-linux-musl; TARGET_SPEC=mipsel-hardfloat-linux-musl; FLOAT_FLAGS='-mhard-float -mfp64' ;;
   *) echo 'DISC_FLOAT must be soft or hard' >&2; exit 1 ;;
 esac
+# Keep Cargo's canonical name: openssl-src matches it to linux-mips32.
+# The selected JSON still controls every ABI/code-generation setting.
+TARGET_NAME=mipsel-unknown-linux-musl
 SDK_VOLUME=${DISC_SDK_VOLUME:-disc-${DISC_FLOAT}float-sdk}
 CARGO_CACHE=${DISC_CARGO_CACHE:-disc-spotify-cargo}
 export SOURCE_DATE_EPOCH=1792108800
@@ -49,14 +52,16 @@ build_mips() {
     -e "CC_${TARGET_NAME//-/_}=/stage/sdk/bin/$SDK_TRIPLE-gcc" \
     -e "AR_${TARGET_NAME//-/_}=/stage/sdk/bin/$SDK_TRIPLE-ar" \
     -e "CFLAGS_${TARGET_NAME//-/_}=$cflags" \
-    -e "TARGET_NAME=$TARGET_NAME" -e "SDK_TRIPLE=$SDK_TRIPLE" -e "DISC_FLOAT=$DISC_FLOAT" \
+    -e "TARGET_SPEC=$TARGET_SPEC" -e "TARGET_NAME=$TARGET_NAME" -e "SDK_TRIPLE=$SDK_TRIPLE" -e "DISC_FLOAT=$DISC_FLOAT" \
     -e 'RUSTFLAGS=-C link-self-contained=no -C target-feature=+crt-static -C link-arg=-lgcc --remap-path-prefix=/source=/disc-spotify' \
     "$IMAGE" sh -euc '
       test "$(/stage/sdk/bin/$SDK_TRIPLE-gcc -dumpmachine)" = "$SDK_TRIPLE"
       python3 /source/firmware/mips/use-gcc-unwind.py
+      mkdir -p /tmp/disc-target
+      cp /source/firmware/mips/$TARGET_SPEC.json /tmp/disc-target/$TARGET_NAME.json
       cargo build --offline --locked --release --jobs 2 --bin '"$binary"' \
         -Z json-target-spec -Z build-std=std,panic_abort \
-        --target /source/firmware/mips/$TARGET_NAME.json
+        --target /tmp/disc-target/$TARGET_NAME.json
       cp /out/target/$TARGET_NAME/release/'"$binary"' /out/
       if [ "${DISC_SIZE_ANALYSIS:-0}" = 1 ]; then
         # The analysis build retains symbols; only the stripped copy is shipped.
