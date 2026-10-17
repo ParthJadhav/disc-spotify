@@ -537,7 +537,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=now_backdrop=NULL;art_forget();art_in_list=art_np=art_home=false;
     cat_init(&client);auth_code=NULL;settings_load();
     memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
-    visible=valid=rendered=ever_valid=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    visible=valid=rendered=ever_valid=screen_off=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);filtering=false;filter_query[0]=0;
     last_library=CAT_STATUS;list_refusal[0]=0;
     clear_page();
@@ -568,10 +568,19 @@ void spotify_catalog_visibility(bool value) {
     if(!value) {
         keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);clear_page();clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;
         if(cat_busy(&client)&&client.command==CAT_PAIRING) cat_cancel(&client);
-        lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);lv_timer_set_period(timer,1000);
+        lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
     }
     else { keep_spotify_styles(lv_obj_get_parent(panel));valid=ever_valid=false;invalid_since=0; lv_obj_remove_flag(panel,LV_OBJ_FLAG_HIDDEN); last_poll=sp_now_ms(); begin(CAT_STATUS,NULL,0,0,0); }
     render();
+}
+/* main.c's panel state, every loop (spotify.c): with the panel off the status loop slows to 5 s (Home, Quick Settings
+ * and the hand-off still read it); waking polls at once so the first lit frame is current */
+void spotify_catalog_screen_off(bool off) {
+    if(!timer||screen_off==off) return;
+    screen_off=off;
+    if(cat_busy(&client)) return;   /* the reply in flight sets the next period */
+    if(!off) { last_poll=sp_now_ms();begin(CAT_STATUS,NULL,0,0,0); }
+    else lv_timer_set_period(timer,tick_period());
 }
 
 #ifndef DISKOS_HOST

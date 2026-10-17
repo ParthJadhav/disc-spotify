@@ -6,6 +6,8 @@
 #include <stdint.h>
 void spotify_catalog_create(lv_obj_t *root);
 void spotify_catalog_visibility(bool visible);
+/* the panel is off (screen asleep): the status loop slows down; turning it back on polls at once */
+void spotify_catalog_screen_off(bool off);
 /* header Back: pops the Spotify view stack; false when the screen itself should close */
 bool spotify_catalog_back(void);
 /* true while a finger is scrubbing the Now Playing ring: main.c's nav gestures leave that touch alone */

@@ -2213,6 +2213,51 @@ static void perf_flows(void) {
     view = VIEW_LIST; render(); lv_obj_send_event(rows[1], LV_EVENT_LONG_PRESSED, NULL); spotify_catalog_visibility(false);
     CHECK(lv_anim_count_running() == 0 && lv_label_get_long_mode(titles[1]) == LV_LABEL_LONG_DOT, "perf: hiding the screen stops the row marquee");
     spotify_catalog_visibility(true); qpoll(&play, &q, false); view = VIEW_HOME; render();
+
+    /* the status cadence: 500 ms at rest, POLL_SETTLE while an accepted request settles in native */
+    view = VIEW_LIST; root_kind = ROOT_LIKED; render(); qpoll(&idle, &none, false); render();
+    fake_now += 200; tick(NULL); CHECK(!cat_busy(&client), "cadence: no poll 200 ms after a settled one");
+    fake_now += 400; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS, "cadence: 500 ms at rest");
+    respond(1, true, false, NULL, &idle); fake_queue = none; respond(1, true, false, NULL, NULL);
+    int before = sent_count; click(rows[3]); CHECK(sent[before] == CAT_SELECT, "cadence: a row Select");
+    cat_state loading = idle; loading.load_queued = true; respond(1, true, true, NULL, &loading);
+    CHECK(timer->period <= 150, "cadence: the timer follows a loading track closely (%u ms)", (unsigned)timer->period);
+    fake_now += 130; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS, "cadence: the next STATUS 130 ms after the accepted Select");
+    respond(1, true, false, NULL, &loading); fake_queue = none; respond(1, true, false, NULL, NULL);
+    fake_now += 130; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS, "cadence: fast while native still loads");
+    cat_state started = idle; playback(&started, "playing", 61, true); respond(1, true, false, NULL, &started); fake_queue = none; respond(1, true, false, NULL, NULL);
+    CHECK(timer->period == 500, "cadence: back to 500 ms once playing (%u ms)", (unsigned)timer->period);
+    fake_now += 130; tick(NULL); CHECK(!cat_busy(&client), "cadence: no fast poll once settled");
+    view = VIEW_PLAYING; render();
+    before = sent_count; click(pause_button); CHECK(sent[before] == CAT_PAUSE, "cadence: Pause");
+    respond(1, true, true, NULL, &started);
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = none; respond(1, true, false, NULL, NULL); }   /* chained after a control */
+    fake_now += 130; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS && control_wait == CAT_PAUSE, "cadence: fast while a Pause is unconfirmed");
+    cat_state paused2 = started; playback(&paused2, "paused", 61, false); respond(1, true, false, NULL, &paused2); fake_queue = none; respond(1, true, false, NULL, NULL);
+    CHECK(control_wait == CAT_STATUS && timer->period == 500, "cadence: confirmed, back to 500 ms");
+
+    /* panel off: STATUS every 5 s, the queue view only while Spotify holds the audio; waking polls at once */
+    view = VIEW_HOME; render(); spotify_catalog_visibility(false); spotify_catalog_screen_off(true);
+    CHECK(timer->period == 5000, "screen off: a 5 s loop (%u ms)", (unsigned)timer->period);
+    fake_now += 1100; tick(NULL); CHECK(!cat_busy(&client), "screen off: no 1 s poll");
+    fake_now += 4000; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS, "screen off: a poll after 5 s");
+    respond(1, true, false, NULL, &paused2);
+    CHECK(cat_busy(&client) && client.command == CAT_QUEUE_STATUS && spotify_owns_audio(), "screen off: the queue view follows while Spotify holds the audio");
+    fake_queue = none; respond(1, true, false, NULL, NULL);
+    for(int i = 0; i < 3; i++) { fake_now += 5100; tick(NULL); respond(-1, false, false, "request_timeout", NULL); fake_now += 5100; tick(NULL); respond(1, true, false, NULL, NULL); }
+    CHECK(spotify_owns_audio(), "screen off: slow, even failing, polls never release the held audio");
+    fake_now += 5100; tick(NULL); respond(1, true, false, NULL, &paused2); fake_queue = none; if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
+    cat_state stopped = paused2; playback(&stopped, "stopped", 61, false);
+    fake_now += 5100; tick(NULL); respond(1, true, false, NULL, &stopped);
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = none; respond(1, true, false, NULL, NULL); }
+    CHECK(!spotify_owns_audio(), "screen off: a settled stop still releases it");
+    fake_now += 5100; tick(NULL); respond(1, true, false, NULL, &stopped);
+    CHECK(!cat_busy(&client), "screen off: no queue view while Spotify holds nothing");
+    fake_now += 300; spotify_catalog_screen_off(false);
+    CHECK(cat_busy(&client) && client.command == CAT_STATUS, "wake: a STATUS at once");
+    respond(1, true, false, NULL, &stopped); if(cat_busy(&client)) { fake_queue = none; respond(1, true, false, NULL, NULL); }
+    CHECK(timer->period == 1000, "wake, hidden: back to 1 s (%u ms)", (unsigned)timer->period);
+    spotify_catalog_visibility(true); qpoll(&idle, &none, false); view = VIEW_HOME; render();
     fake_queue_cap = fake_v8 = fake_art = false; fake_page = 0; lv_anim_delete_all();
 }
 static void pass(void) {
