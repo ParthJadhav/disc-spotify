@@ -663,15 +663,21 @@ struct StatusSnapshot {
     playback: PlaybackView,
     #[serde(skip_serializing_if="std::ops::Not::not")]
     reconnecting: bool,
+    #[serde(skip_serializing_if="Option::is_none")]
+    art: Option<catalog::artwork::Manifest>,
 }
-fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> Value {
-    let (snapshot, art) = {
+#[derive(Serialize)]
+struct StatusReply {
+    v: u8, ok: bool, accepted: bool, error: Option<&'static str>, state: StatusSnapshot,
+}
+fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusReply {
+    let snapshot = {
         let mut state=shared.lock().unwrap_or_else(|e|e.into_inner());
         state.refresh();
         let mut count=counts.lock().unwrap_or_else(|e|e.into_inner());
         count.checks=if crate::service_config::persistent(){count.checks.saturating_add(1)}else{count.checks.saturating_add(1).min(MAX_JOBS)};
         let art=artwork_snapshot(&mut state);
-        (StatusSnapshot {
+        StatusSnapshot {
             grant_present: state.grant_present,
             authorization: state.authorization.clone(),
             phase: state.phase,
@@ -688,12 +694,11 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> Value {
             library: state.library.clone(),
             playback: state.playback,
             reconnecting: state.reconnecting,
-        }, art)
+            art,
+        }
     };
     let result=request.validate();
-    let mut value=json!({"v":7,"ok":result.is_ok(),"accepted":false,"error":result.err(),"state":snapshot});
-    if let Some(art)=art {value["state"]["art"]=serde_json::to_value(art).expect("manifest serialization");}
-    value
+    StatusReply {v: if request.v==8 {8}else{7}, ok:result.is_ok(), accepted:false, error:result.err(), state:snapshot}
 }
 fn reply(state: &mut State, result: std::result::Result<bool, &'static str>) -> Value {
     state.refresh();
@@ -1229,6 +1234,12 @@ fn dispatch(
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Incoming { Request(Request), Art(catalog::artwork::Request), Invalid(Value) }
+// Polls deserialize straight into Request, avoiding untagged Content buffering.
+// Malformed requests retain the existing fallback and refusal envelopes.
+fn parse_incoming(bytes:&[u8])->serde_json::Result<Incoming> {
+    if let Ok(request)=serde_json::from_slice::<Request>(bytes) {return Ok(Incoming::Request(request));}
+    serde_json::from_slice(bytes)
+}
 async fn request_line(stream:&mut UnixStream)->std::io::Result<Zeroizing<Vec<u8>>> {
     let mut bytes=Zeroizing::new(Vec::with_capacity(512));
     let mut block=Zeroizing::new([0u8;512]);
@@ -1256,11 +1267,17 @@ async fn handle(
     }
     let exchange = async {
         let Ok(bytes)=request_line(&mut stream).await else {return;};
-        let (mut response, version) = match serde_json::from_slice::<Incoming>(&bytes) {
+        let (mut response, version) = match parse_incoming(&bytes) {
             Ok(Incoming::Request(request)) => {
                 let version=request.v;
-                let response=if request.command==Command::Status { status_reply(request,&state,&counts) }
-                    else { dispatch(request, &state, &jobs, &playback_controls, &cancel, &counts) };
+                if request.command==Command::Status {
+                    if let Ok(encoded)=serde_json::to_vec(&status_reply(request,&state,&counts)) {
+                        let mut encoded=Zeroizing::new(encoded);
+                        if encoded.len()<=catalog::RESPONSE_MAX {encoded.push(b'\n');let _=stream.write_all(&encoded).await;}
+                    }
+                    return;
+                }
+                let response=dispatch(request, &state, &jobs, &playback_controls, &cancel, &counts);
                 (response,version as u64)
             },
             Ok(Incoming::Art(request)) => { let version=request.v; (artwork_reply(request.validate().map(|_|request),&state),version as u64) },
@@ -4171,20 +4188,41 @@ mod performance_tests {
     }
     #[test]
     fn single_parse_rejects_duplicate_fields_and_keeps_art_refusals() {
-        assert!(matches!(serde_json::from_slice::<Incoming>(br#"{"v":8,"command":"status"}"#).unwrap(),Incoming::Request(_)));
-        assert!(matches!(serde_json::from_slice::<Incoming>(br#"{"v":8,"v":7,"command":"status"}"#).unwrap(),Incoming::Invalid(_)));
-        assert!(matches!(serde_json::from_slice::<Incoming>(br#"{"v":8,"command":"status","query":null}"#).unwrap(),Incoming::Invalid(_)));
+        assert!(matches!(parse_incoming(br#"{"v":8,"command":"status"}"#).unwrap(),Incoming::Request(_)));
+        assert!(matches!(parse_incoming(br#"{"v":8,"v":7,"command":"status"}"#).unwrap(),Incoming::Invalid(_)));
+        assert!(matches!(parse_incoming(br#"{"v":8,"command":"status","query":null}"#).unwrap(),Incoming::Invalid(_)));
     }
     #[test]
-    fn status_snapshot_preserves_serialized_bytes() {
+    fn status_snapshot_preserves_wire_values() {
         let shared=Arc::new(Mutex::new(State::new("0123456789abcdef0123456789abcdef".into(),7)));
         let counts=Arc::new(Mutex::new(Stats::default()));
-        for reconnecting in [false,true] {
+        for (version,reconnecting) in [(7,false),(7,true),(8,false),(8,true)] {
             {let mut s=shared.lock().unwrap();s.reconnecting=reconnecting;s.tracks.push(Row{art:Default::default(),uri:"synthetic".into(),title:"Title".into(),artist:"Artist".into(),duration_ms:Some(1)});}
-            let request=serde_json::from_value(json!({"v":8,"command":"status"})).unwrap();
-            let snapshot=status_reply(request,&shared,&counts);
-            let original=reply(&mut shared.lock().unwrap(),Ok(false));
+            let request=serde_json::from_value(json!({"v":version,"command":"status"})).unwrap();
+            let snapshot=serde_json::to_value(status_reply(request,&shared,&counts)).unwrap();
+            let mut original=reply(&mut shared.lock().unwrap(),Ok(false));
+            original["v"]=version.into();
             assert_eq!(serde_json::to_vec(&snapshot).unwrap(),serde_json::to_vec(&original).unwrap());
         }
     }
+    #[test]
+    #[ignore = "host microbenchmark; run with --ignored --nocapture"]
+    fn status_poll_cost() {
+        use std::hint::black_box;
+        let shared=Arc::new(Mutex::new(State::new("0123456789abcdef0123456789abcdef".into(),7)));
+        let counts=Arc::new(Mutex::new(Stats::default()));
+        {let mut state=shared.lock().unwrap();for _ in 0..10 {state.tracks.push(Row{art:Default::default(),uri:"spotify:track:synthetic".into(),title:"Synthetic title".into(),artist:"Synthetic artist".into(),duration_ms:Some(1000)});}}
+        let bytes=br#"{"v":8,"command":"status"}"#;
+        for direct in [false,true] {
+            let started=std::time::Instant::now();
+            for _ in 0..5000 {
+                let request=match if direct {parse_incoming(black_box(bytes))}else{serde_json::from_slice::<Incoming>(black_box(bytes))}.unwrap() {Incoming::Request(r)=>r,_=>panic!("request")};
+                let response=status_reply(request,&shared,&counts);
+                let encoded=if direct {serde_json::to_vec(&response).unwrap()}else{serde_json::to_vec(&serde_json::to_value(response).unwrap()).unwrap()};
+                black_box(encoded);
+            }
+            eprintln!("status_poll direct={direct} iterations=5000 elapsed_us={}",started.elapsed().as_micros());
+        }
+    }
+
 }
