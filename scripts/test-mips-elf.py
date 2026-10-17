@@ -21,6 +21,16 @@ with tempfile.TemporaryDirectory() as directory:
         except (ValueError, IndexError, struct.error):
             return
         raise AssertionError('invalid ELF accepted')
+    data = bytearray(original)
+    struct.pack_into('<H', data, 16, 3)
+    rejected(data)
+    data = bytearray(original)
+    phoff = struct.unpack_from('<I', original, 28)[0]
+    for i in range(struct.unpack_from('<H', original, 44)[0]):
+        offset = phoff + i * 32
+        if struct.unpack_from('<I', data, offset)[0] == 1:
+            struct.pack_into('<I', data, offset, 0)
+    rejected(data)
     for mask in (0x400, 0x1000, 0x10000000):
         data = bytearray(original)
         struct.pack_into('<I', data, 36, struct.unpack_from('<I', data, 36)[0] ^ mask)

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 DOCKER_CONTEXT=${DOCKER_CONTEXT:-colima-disc-browser}
 IMAGE=${DISC_BUILD_IMAGE:-sha256:16305cc3fad13925f6cbc1ddf87e9fd4197102f30c3d72220a15baf16d9ebf2d}
-DISC_FLOAT=${DISC_FLOAT:-soft}
+DISC_FLOAT=${DISC_FLOAT:-hard}
 case "$DISC_FLOAT" in
   soft) SDK_TRIPLE=mipsel-linux-muslsf; TARGET_SPEC=mipsel-unknown-linux-musl; FLOAT_FLAGS='-msoft-float' ;;
   hard) SDK_TRIPLE=mipsel-linux-musl; TARGET_SPEC=mipsel-hardfloat-linux-musl; FLOAT_FLAGS='-mhard-float -mfp64' ;;
@@ -13,7 +13,11 @@ esac
 # Keep Cargo's canonical name: openssl-src matches it to linux-mips32.
 # The selected JSON still controls every ABI/code-generation setting.
 TARGET_NAME=mipsel-unknown-linux-musl
-SDK_VOLUME=${DISC_SDK_VOLUME:-disc-${DISC_FLOAT}float-sdk}
+if [[ $DISC_FLOAT == hard ]]; then
+  SDK_VOLUME=${DISC_SDK_VOLUME:-disc-hardfloat-sdk-fresh-20261018}
+else
+  SDK_VOLUME=${DISC_SDK_VOLUME:-disc-softfloat-sdk}
+fi
 CARGO_CACHE=${DISC_CARGO_CACHE:-disc-spotify-cargo}
 export SOURCE_DATE_EPOCH=1792108800
 docker_run() {
@@ -56,6 +60,7 @@ build_mips() {
     -e 'RUSTFLAGS=-C link-self-contained=no -C target-feature=+crt-static -C link-arg=-lgcc --remap-path-prefix=/source=/disc-spotify' \
     "$IMAGE" sh -euc '
       test "$(/stage/sdk/bin/$SDK_TRIPLE-gcc -dumpmachine)" = "$SDK_TRIPLE"
+      sh /source/scripts/verify-mips-sdk.sh /out
       python3 /source/firmware/mips/use-gcc-unwind.py
       mkdir -p /tmp/disc-target
       cp /source/firmware/mips/$TARGET_SPEC.json /tmp/disc-target/$TARGET_NAME.json
@@ -76,8 +81,14 @@ build_mips() {
         /stage/sdk/bin/$SDK_TRIPLE-readelf -h -A -l /out/'"$binary"' > /out/elf.txt
       fi
       python3 /source/scripts/check-mips-elf.py --float "$DISC_FLOAT" /out/'"$binary"' > /out/abi-check.txt
+      printf "%s\n" "$DISC_FLOAT" > /out/FLOAT
       cat /out/abi-check.txt
       chown -R '"$(id -u):$(id -g)"' /out
     ' >"$out/build.log" 2>&1 || { tail -60 "$out/build.log"; return 1; }
+  if grep -E 'uses -m(soft|hard)-float|uses -mfp(32|64|xx)' "$out/build.log"; then
+    echo 'refusing linker FP-ABI mismatch warnings' >&2
+    rm -f "$out/$binary"
+    return 1
+  fi
   (cd "$out" && shasum -a 256 "$binary" | tee SHA256SUMS)
 }

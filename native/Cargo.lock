@@ -472,6 +472,7 @@ name = "disc-resident-service"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "cc",
  "disc-trust",
  "http-body-util",
  "hyper",

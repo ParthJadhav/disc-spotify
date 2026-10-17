@@ -2,18 +2,16 @@
 
 ## Acceptance status
 
-**Host validation passed; device qualification remains unverified.** Static
-hard-float native/helper binaries and same-source soft equivalents are ready
-for ROOT. Both Vorbis fixtures produce bit-exact PCM under QEMU/P5600.
-`DISC_FLOAT=hard` remains opt-in; soft-float is still the default.
+**Hard-float is now the default, following supplied ROOT device acceptance.**
+ROOT measured hard native 6.0% CPU versus soft 26.6% during playback; decode
+thread 4.8% versus 25%. Play/next/pause/resume passed. On-device soft/hard PCM
+is bit-identical for tone.ogg and highpacket.ogg; tone also matches QEMU.
+Hard decode was 5.8x faster. This task performs host/container verification only
+and does not touch the device. Device observations above were supplied by ROOT.
 
-Source revision: `9f412c314d14a5d80a93260673351efd6dbd5e2a` on `hardfloat`,
-after merging `main` at `f0661ff9b98ce2792fcc44a0f316f14382eb2ffe`.
-The later validation-document commit changes no build inputs. All four
-production binaries were built with this revision's sources and build scripts.
-No device, account, credentials, flashing, or firmware installation was used.
-No native protocol or runtime logic changed. The merge brings in main's UI
-changes; this task adds no UI edits.
+The earlier validation below describes the recovered SDK and historical
+artifacts. The default-build follow-up uses a fresh SDK volume and adds startup,
+linker, SDK and packaging gates; current results are recorded at the end.
 
 ## SDK recovery and build fixes
 
@@ -158,7 +156,7 @@ done
 CARGO_BUILD_JOBS=2 "$repo/scripts/test-native.sh" "$repo/build/native-tests"
 ```
 
-## ROOT-only device measurement procedure (not executed)
+## Historical ROOT-only device measurement procedure (not executed by this task)
 
 Keep the known-good soft pair available. ROOT controls device access and any
 service switching; this document grants no new installation/flash authority.
@@ -244,7 +242,8 @@ program does not share a float calling convention with its parent glibc process.
 [PR_SET_FP_MODE](https://man7.org/linux/man-pages/man2/pr_set_fp_mode.2const.html)
 is for dynamically changing a process's FP requirements, not used here.
 
-**Still unverified:** device launch/kernel FP mode, physical FP64/NaN behavior,
+**Historical unverified list (superseded in part by ROOT acceptance above):**
+device launch/kernel FP mode, physical FP64/NaN behavior,
 denormals, threaded playback, signal/unwind behavior, audio quality, sustained
-CPU/thermal reduction, loaded memory, and update/install behavior. Retain soft
-as default/fallback until ROOT records hardware acceptance.
+CPU/thermal reduction, loaded memory, and update/install behavior. Retain soft as an explicit fallback. The supplied ROOT acceptance above supersedes
+the earlier device-launch/PCM/playback/CPU unknowns; other untested cases remain open.

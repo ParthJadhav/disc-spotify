@@ -816,3 +816,12 @@ UI: the list header is the title (e.g. "Playlists") with a search pill under it
 matches under the same header with the query in the pill and a clear (×) control
 that returns to the full list. The range subtitle ("Your playlists 1-20") and the
 Spotify logo are not shown on list screens.
+
+## Default deployment floating-point ABI (2026-10-18)
+
+Native and helper now default to static O32 FP64 NaN2008 hard-float. Historical
+soft-float artifacts and measurements above remain historical evidence.
+`DISC_FLOAT=soft` is the explicit fallback. Both hard executables require
+PR_GET_FP_MODE FR=1 and FCSR NAN2008 at startup, failing closed otherwise.
+Build, image and OTA gates validate the selected ABI; see docs/BUILDING.md.
+The non-FP-heavy updater remains explicitly soft-float with its own SDK volume.

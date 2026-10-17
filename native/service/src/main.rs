@@ -393,7 +393,10 @@ async fn run(
     Ok(())
 }
 
+mod fp_mode;
+
 fn main() {
+    fp_mode::check();
     // This is the sole scripted bypass. It cannot create a production Ready
     // permit and retains the existing modern-host/capability/loopback guard.
     let mut args = std::env::args_os().skip(1);

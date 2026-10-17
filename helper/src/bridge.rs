@@ -972,7 +972,11 @@ fn pure_checks()->Result<usize> {
     c.abort()?;require(c.input(4).is_err()&&c.begin().is_err()&&c.stop_ack().is_err())?;checks+=1;
     Ok(checks)
 }
+#[path = "../../native/service/src/fp_mode.rs"]
+mod fp_mode;
+
 fn main(){
+    fp_mode::check();
     std::panic::set_hook(Box::new(|_|{}));
     // Isolated D-Bus publisher child: no DSCP pipes, activation or PCM work.
     let args:Vec<_>=std::env::args_os().collect();

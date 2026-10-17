@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE / 'upstream'))
 from diskos_installer import bundle, imagebuild
+from mips_elf import check as check_mips_elf
 
 FIRMWARE_URL = 'https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip'
 FIRMWARE_SHA256 = '2bfad000609440bcbf492468e9e5f8f3d5e0bade797323431a15b5755688bfcf'
@@ -61,7 +62,12 @@ def component_manifest(root):
             raise ValueError(f'missing regular component: {path}')
         if not destination.startswith('etc/'):
             imagebuild._validate_ui_elf(str(path))
+        mode = os.environ.get('DISC_FLOAT', 'hard')
+        if path.name in ('disc-resident-service', 'disc-audio'):
+            check_mips_elf(path, mode)
         files[destination] = {'source': source, 'bytes': path.stat().st_size, 'sha256': sha256(path)}
+        if path.name in ('disc-resident-service', 'disc-audio'):
+            files[destination]['float'] = mode
     keys = {p.name: sha256(p) for p in sorted((root / 'firmware/update/keys').glob('*.pem'))
             if p.is_file() and not p.is_symlink()}
     if not keys or len(keys) > 8:
