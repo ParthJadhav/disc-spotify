@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Build every shipped component from this checkout, then the flashable image.
+#   scripts/build-all.sh <FiiO V2.57 zip> [out-directory]
+# build-image.sh only packages what is already in build/{native,helper,updater,ui}; running it alone can ship a stale
+# component. This rebuilds all four from the current commit first and refuses a dirty tree, so an image always maps to
+# one commit. Host-only: no device, USB or flasher is touched.
+set -euo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[[ $# -ge 1 && $# -le 2 ]] || { echo "usage: $0 <FiiO V2.57 zip> [out-directory]" >&2; exit 2; }
+FW=$1; OUT=${2:-$ROOT/build/image}
+if [[ -n $(git -C "$ROOT" status --porcelain --untracked-files=no) ]]; then
+  echo "refusing: uncommitted changes; an image must map to one commit" >&2; exit 3
+fi
+COMMIT=$(git -C "$ROOT" rev-parse HEAD)
+echo "building all components at $COMMIT"
+"$ROOT/scripts/build-native.sh" "$ROOT/build/native"
+"$ROOT/scripts/build-helper.sh" "$ROOT/build/helper"
+"$ROOT/scripts/build-updater.sh" "$ROOT/build/updater"
+"$ROOT/scripts/build-ui.sh" "$ROOT/build/ui"
+"$ROOT/scripts/build-image.sh" "$FW" "$OUT"
+echo "$COMMIT" > "$OUT/SOURCE_COMMIT"
+echo "image at $OUT (source $COMMIT)"
