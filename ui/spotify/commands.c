@@ -226,7 +226,7 @@ static void tick(lv_timer_t *unused) {
 }
 static void open_list(list_root kind) {
     cancel_switch(NULL);list_serial++;
-    root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek=-1;
+    root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek_stop();
     filtering=false;filter_query[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
 }
@@ -238,7 +238,7 @@ static void filter_begin(void) {
 }
 /* the same list, re-opened on other content (the matches, or the full list again): nothing of the old window shows */
 static void filter_reopen(void) {
-    cancel_switch(NULL);list_serial++;clear_page();peek=-1;list_refusal[0]=0;
+    cancel_switch(NULL);list_serial++;clear_page();list_refusal[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
 }
 static void on_filter(const char *value) {
@@ -562,7 +562,7 @@ bool spotify_catalog_back(void) {
         if(filtering&&filter_window()&&can_act()&&page_current()) { filter_clear();render();return true; }
         /* inside an album or playlist, Back restores the parent window (native: no network request) */
         if(library_root()&&family_ok()&&l->present&&l->can_back&&can_act()&&page_current()) { library_action(CAT_LIBRARY_BACK,0);return true; }
-        view=VIEW_HOME;peek=-1;lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;
+        view=VIEW_HOME;peek_stop();lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;
     }
     return false;
 }

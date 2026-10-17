@@ -2128,6 +2128,93 @@ static void wifi_resume_flows(void) {
     CHECK(lv_obj_get_style_text_align(pill_text,0)==LV_TEXT_ALIGN_CENTER,"reconnecting text is centred inside the pill label");
     CHECK(lv_text_get_width(text(pill_text),(uint32_t)strlen(text(pill_text)),lv_obj_get_style_text_font(pill_text,0),0)<=lv_obj_get_width(pill_text),"reconnecting fits the mini-player at every font size");
 }
+/* ---------------- repaint and wakeup budget (device: mq_ui 8.6% of a core, ~88 wakeups/s while a song plays) ----------
+ * Every pixel LVGL is asked to redraw goes through the display's INVALIDATE_AREA event: the union of those areas over one
+ * poll is what the panel repaints for it. An idle poll (nothing changed but the clock) must repaint next to nothing, and
+ * no Spotify animation may keep running while its view is not on the glass (main.c sleeps 5 ms while any anim runs). */
+static uint8_t inv_map[360 * 360];
+static long inv_px;
+static void inv_area(lv_event_t *e) {
+    const lv_area_t *a = lv_event_get_param(e);
+    for(int y = a->y1 < 0 ? 0 : a->y1; y <= a->y2 && y < 360; y++)
+        for(int x = a->x1 < 0 ? 0 : a->x1; x <= a->x2 && x < 360; x++) if(!inv_map[y * 360 + x]) { inv_map[y * 360 + x] = 1; inv_px++; }
+}
+static void inv_reset(void) { lv_refr_now(NULL); memset(inv_map, 0, sizeof inv_map); inv_px = 0; }
+/* the average px invalidated by n polls of s (STATUS, then the chained queue view q), the position moving by step ms */
+static long idle_polls(cat_state *s, const cat_queue *q, int n, uint64_t step) {
+    qpoll(s, q, false); render(); lv_obj_update_layout(screen);   /* settle on this state first, its artwork decoded */
+    for(int k = 0; k < 30 && art_job.active; k++) { answer(SPOTIFY_ART_DONE, art_job.side, art_pattern(art_job.side)); render(); }
+    qpoll(s, q, false); render(); lv_obj_update_layout(screen);
+    long total = 0;
+    for(int i = 0; i < n; i++) {
+        inv_reset(); s->playback.position_ms += step; qpoll(s, q, false); lv_obj_update_layout(screen); total += inv_px;
+    }
+    lv_refr_now(NULL);
+    return total / n;
+}
+static void perf_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME; album_art = ART_SQUARE;
+    fake_queue_cap = true; fake_v8 = true; fake_page = 20; fake_art = true;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);   /* INFO: a v8 native with the queue and artwork */
+    cat_state idle = base_state(); with_tracks(&idle, 20, 0, true, NULL); with_art(&idle, 9, 0x900, -1, 0, 0);
+    respond(1, true, false, NULL, &idle);
+    cat_queue none = qview("none", 0, NULL, false, false, false, false); fake_queue = none; respond(1, true, false, NULL, NULL);
+    long home_idle_px = idle_polls(&idle, &none, 5, 0);
+    cat_state play = idle; playback(&play, "playing", 51, true); with_art(&play, 9, 0x900, -1, 51, 0x951);
+    play.playback.has_position = play.playback.has_duration = true; play.playback.position_ms = 61000; play.playback.duration_ms = 241000;
+    cat_queue q = qview("album", 51, "A Queue Song With A Title Far Too Long For The Glass", true, true, false, false);
+    long home_play_px = idle_polls(&play, &q, 5, 600);
+    view = VIEW_PLAYING; playing_return = VIEW_HOME; render();
+    long np_play_px = idle_polls(&play, &q, 5, 600);
+    CHECK(lv_anim_get(now_title, NULL) != NULL, "perf: the long title scrolls on Now Playing");
+    cat_state paused = play; playback(&paused, "paused", 51, false);
+    paused.playback.has_position = paused.playback.has_duration = true; paused.playback.duration_ms = 241000;
+    long np_paused_px = idle_polls(&paused, &q, 5, 0);
+    /* synced lyrics, 40 lines: a poll on the same sung line repaints nothing (it used to recolour every line) */
+    view = VIEW_LYRICS; lyrics_anim = false; render();
+    cat_lyrics *ly = &client.lyrics; memset(ly, 0, sizeof *ly); ly->present = true; ly->generation = 51; ly->phase = CAT_LYRICS_AVAILABLE; ly->synced = true;
+    snprintf(ly->instance, sizeof ly->instance, "%s", client.native_instance); ly->count = ly->total = 40;
+    for(unsigned i = 0; i < 40; i++) { ly->lines[i].has_start = true; ly->lines[i].start_ms = i * 5000u; snprintf(ly->lines[i].text, sizeof ly->lines[i].text, "Lyric line %u", i + 1); }
+    lyrics_forget(); lyr.generation = 51; snprintf(lyr.instance, sizeof lyr.instance, "%s", client.native_instance); client.ok = true; lyrics_take(1, fake_now);
+    long lyrics_px = idle_polls(&paused, &q, 5, 0);
+    int sung = lyr.current; CHECK(sung >= 0 && sung < 39 && lyr.lit == sung, "perf: the sung lyric line is lit (%d)", sung);
+    paused.playback.position_ms += 5000; qpoll(&paused, &q, false); render();
+    unsigned bright = 0; for(unsigned i = 0; i < 40; i++) bright += lv_color_eq(lv_obj_get_style_text_color(lyr_labels[i], 0), sp(SP_TEXT));
+    CHECK(lyr.current == sung + 1 && bright == 1 && lv_color_eq(lv_obj_get_style_text_color(lyr_labels[sung + 1], 0), sp(SP_TEXT)),
+          "perf: one bright line, the new one, after a line change (%u)", bright);
+    paused.playback.position_ms -= 5000; lyrics_anim = true; view = VIEW_PLAYING; render();
+    album_art = ART_CIRCLE; render();
+    long np_circle_px = idle_polls(&play, &q, 5, 600);
+    album_art = ART_SQUARE; render();
+    view = VIEW_LIST; root_kind = ROOT_LIKED; render();
+    long list_px = idle_polls(&play, &q, 5, 600);
+    printf("perf: px invalidated per idle poll: Home idle %ld, Home playing %ld, Now Playing playing %ld, paused %ld, full circle %ld, list %ld, lyrics %ld\n",
+           home_idle_px, home_play_px, np_play_px, np_paused_px, np_circle_px, list_px, lyrics_px);
+    /* the clock moves the ring and the elapsed time (a few hundred px); nothing else repaints */
+    CHECK(home_idle_px == 0 && home_play_px == 0 && np_paused_px == 0 && lyrics_px == 0, "perf: a poll that changes nothing repaints nothing (Home %ld/%ld, paused %ld, lyrics %ld)",
+          home_idle_px, home_play_px, np_paused_px, lyrics_px);
+    CHECK(np_play_px <= 4000 && np_circle_px <= 4000 && list_px <= 4000, "perf: a playing poll repaints only the ring and the time (%ld, %ld, list %ld px)",
+          np_play_px, np_circle_px, list_px);
+    /* leaving Now Playing (to Home, or the screen hidden or asleep) stops its marquee: nothing keeps main.c at 5 ms sleeps */
+    view = VIEW_PLAYING; render(); CHECK(lv_anim_get(now_title, NULL) != NULL, "perf: the marquee runs again on Now Playing");
+    spotify_catalog_back(); render();
+    CHECK(view == VIEW_HOME && lv_anim_count_running() == 0, "perf: no Spotify animation runs after leaving Now Playing (%u)", (unsigned)lv_anim_count_running());
+    view = VIEW_PLAYING; render(); spotify_catalog_visibility(false);
+    CHECK(lv_anim_count_running() == 0, "perf: no Spotify animation runs while the screen is hidden (%u)", (unsigned)lv_anim_count_running());
+    spotify_catalog_visibility(true); qpoll(&play, &q, false); view = VIEW_PLAYING; render();   /* a re-shown screen re-pins native first */
+    CHECK(lv_anim_get(now_title, NULL) != NULL, "perf: the marquee comes back with the screen");
+    /* a long-pressed row title scrolls only while its list is on the glass */
+    view = VIEW_LIST; render(); lv_obj_send_event(rows[2], LV_EVENT_LONG_PRESSED, NULL);
+    CHECK(peek == 2 && lv_label_get_long_mode(titles[2]) == LV_LABEL_LONG_SCROLL_CIRCULAR, "perf: a long press scrolls that row's title");
+    spotify_catalog_back(); render();
+    CHECK(lv_anim_count_running() == 0 && lv_label_get_long_mode(titles[2]) == LV_LABEL_LONG_DOT, "perf: leaving the list stops the row marquee (%u)",
+          (unsigned)lv_anim_count_running());
+    view = VIEW_LIST; render(); lv_obj_send_event(rows[1], LV_EVENT_LONG_PRESSED, NULL); spotify_catalog_visibility(false);
+    CHECK(lv_anim_count_running() == 0 && lv_label_get_long_mode(titles[1]) == LV_LABEL_LONG_DOT, "perf: hiding the screen stops the row marquee");
+    spotify_catalog_visibility(true); qpoll(&play, &q, false); view = VIEW_HOME; render();
+    fake_queue_cap = fake_v8 = fake_art = false; fake_page = 0; lv_anim_delete_all();
+}
 static void pass(void) {
     lv_obj_clean(screen); action_count = 0; sent_count = 0; toasts = 0;
     static uint8_t texel[4]; static lv_image_dsc_t texture = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_XRGB8888, .w = 1, .h = 1, .stride = 4 }, .data_size = 4, .data = texel };
@@ -2180,6 +2267,7 @@ static void pass(void) {
         fprintf(f, "\n}\n"); fclose(f);
     }
     wifi_resume_flows();
+    lv_anim_delete_all(); perf_flows();
 }
 
 int main(void) {
@@ -2189,6 +2277,7 @@ int main(void) {
     static uint8_t buf[360 * 360 * 4] __attribute__((aligned(64)));   /* LV_DRAW_BUF_ALIGN: lv_display_set_buffers asserts it */
     lv_display_set_buffers(d, buf, NULL, sizeof buf, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush);
+    lv_display_add_event_cb(d, inv_area, LV_EVENT_INVALIDATE_AREA, NULL);
     screen = lv_screen_active();
     mkdir("frames", 0700);
     for(font_size_setting = 0; font_size_setting <= 2; font_size_setting++) pass();

@@ -229,8 +229,16 @@ static bool wifi_link(void) {
 }
 #endif   /* the current list scroll began under a finger */
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
+/* a long-pressed row's title scrolls (an endless LVGL animation) only while its list shows: back to dots */
+static void peek_stop(void) {
+    if(peek>=0&&peek<CAT_PAGE_MAX&&titles[peek]&&lv_obj_is_valid(titles[peek])) {
+        if(lv_label_get_long_mode(titles[peek])!=LV_LABEL_LONG_DOT) lv_label_set_long_mode(titles[peek],LV_LABEL_LONG_DOT);
+        if(lv_label_get_long_mode(subtitles[peek])!=LV_LABEL_LONG_DOT) lv_label_set_long_mode(subtitles[peek],LV_LABEL_LONG_DOT);
+    }
+    peek=-1;
+}
 static void clear_page(void) {
-    page_visible=false;rendered=false;rendered_generation=0;peek=-1;
+    peek_stop();page_visible=false;rendered=false;rendered_generation=0;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
 }
 static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT||command==CAT_LIBRARY_FILTER; }
@@ -238,8 +246,34 @@ static bool catalog_request(void) {
     return cat_busy(&client)&&(client.command==CAT_SEARCH||client.command==CAT_SAVED_TRACKS||library_command(client.command));
 }
 
+/* render() runs on every poll and sets every view's whole state. LVGL 9.2 repaints on every flag or style write, even
+ * one that changes nothing (a HIDDEN removal invalidates the object, lv_obj.c), so these setters write only what differs:
+ * an unchanged poll repaints nothing. */
 static void enabled(lv_obj_t *object,bool value) {
+    if(lv_obj_has_state(object,LV_STATE_DISABLED)!=value) return;
     if(value) lv_obj_remove_state(object,LV_STATE_DISABLED); else lv_obj_add_state(object,LV_STATE_DISABLED);
+}
+/* a local style value, written only when the object's own value differs */
+static void style_num(lv_obj_t *object,lv_style_prop_t prop,int32_t value,lv_style_selector_t selector) {
+    lv_style_value_t old;
+    if(lv_obj_get_local_style_prop(object,prop,&old,selector)==LV_STYLE_RES_FOUND&&old.num==value) return;
+    lv_obj_set_local_style_prop(object,prop,(lv_style_value_t){.num=value},selector);
+}
+static void style_color(lv_obj_t *object,lv_style_prop_t prop,lv_color_t value,lv_style_selector_t selector) {
+    lv_style_value_t old;
+    if(lv_obj_get_local_style_prop(object,prop,&old,selector)==LV_STYLE_RES_FOUND&&lv_color_eq(old.color,value)) return;
+    lv_obj_set_local_style_prop(object,prop,(lv_style_value_t){.color=value},selector);
+}
+static void text_color(lv_obj_t *object,uint32_t rgb) { style_color(object,LV_STYLE_TEXT_COLOR,theme_color_from_rgb(rgb),0); }
+static void text_align(lv_obj_t *object,lv_text_align_t align) { style_num(object,LV_STYLE_TEXT_ALIGN,align,0); }
+static void text_font(lv_obj_t *object,const lv_font_t *font) {
+    lv_style_value_t old;
+    if(lv_obj_get_local_style_prop(object,LV_STYLE_TEXT_FONT,&old,0)==LV_STYLE_RES_FOUND&&old.ptr==font) return;
+    lv_obj_set_style_text_font(object,font,0);
+}
+/* lv_obj_align() always rewrites the align style (a relayout and a repaint); the position setters already compare */
+static void align_at(lv_obj_t *object,lv_align_t align,int32_t x,int32_t y) {
+    style_num(object,LV_STYLE_ALIGN,align,0);lv_obj_set_pos(object,x,y);
 }
 /* A dotted label's buffer holds the truncated text, so compare with the exact text last set (kept in
  * user_data, freed with the label): nothing is redrawn while the state is unchanged. */
@@ -408,6 +442,7 @@ static bool control_confirmed(void) {
     return false;
 }
 static void hidden(lv_obj_t *object,bool value) {
+    if(lv_obj_has_flag(object,LV_OBJ_FLAG_HIDDEN)==value) return;
     if(value) lv_obj_add_flag(object,LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(object,LV_OBJ_FLAG_HIDDEN);
 }
 static const char *socket_path(void) {
