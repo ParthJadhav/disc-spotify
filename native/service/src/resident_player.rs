@@ -261,19 +261,20 @@ impl PlaybackHandle {
         result
     }
     pub(crate) fn latch_failure(&self) {
-        {
+        let first = {
             let mut model = self.model.lock().unwrap_or_else(|e| e.into_inner());
             model.failed = true;
-            // refresh() also observes failures set by callbacks/sink snapshots.
-            // Publish and interrupt once, or its queue watcher wakes itself forever.
-            if model.failure_latched { return; }
-            model.failure_latched = true;
-        }
+            !std::mem::replace(&mut model.failure_latched, true)
+        };
         // Failure is terminal for this Player epoch. Cancel a pacing wait immediately.
         // Failure cancels packet admission; it does not prove the sink stopped.
         // Actual retirement still closes and positively joins the Player.
+        // Re-interrupt on every latch: a Resume/Seek can re-admit packets (Sink::start,
+        // seek_flushed) after the first latch. interrupt() never touches the watch.
         let _ = self.output.interrupt();
-        self.output.notify();
+        // refresh() also observes failures set by callbacks/sink snapshots.
+        // Publish once, or its queue watcher wakes itself forever.
+        if first { self.output.notify(); }
     }
     fn on_event(&self, event: &PlayerEvent) {
         struct Changed<'a>(&'a PcmState);
