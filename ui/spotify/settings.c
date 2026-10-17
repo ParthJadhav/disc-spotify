@@ -82,7 +82,10 @@ static void build_settings(lv_obj_t *root) {
     lv_obj_set_style_text_align(state,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(state,LV_LABEL_LONG_DOT);
     lv_obj_t *chevron=glyph(settings_account,LV_SYMBOL_RIGHT,ui_face(16),SP_TEXT2);lv_obj_align(chevron,LV_ALIGN_RIGHT_MID,-14,0);
     /* which build this is, for bug reports (scripts/build-ui.sh writes disc_version.h from firmware/VERSION) */
-    caption(settings_panel,70,280,220,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"DISC Spotify " DISC_SPOTIFY_VERSION);
+    /* one line: a release build's version ("0.1.0-dev+76a424c") is longer than the host tests' "dev" and wrapped under
+     * the glass on the device; the chord at y 280 is ~290 px, so 250 px with an ellipsis always fits */
+    lv_obj_t *version=caption(settings_panel,55,280,250,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"DISC Spotify " DISC_SPOTIFY_VERSION);
+    lv_label_set_long_mode(version,LV_LABEL_LONG_DOT);
     hidden(settings_panel,true);
 }
 static void render_settings_page(bool on) {
