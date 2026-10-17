@@ -21,3 +21,4 @@ credentials*
 *.pem.key
 /captures/
 ui/disc_version.h
+.claude/worktrees/
