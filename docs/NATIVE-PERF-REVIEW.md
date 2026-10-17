@@ -48,3 +48,26 @@ device deployment, flashing, or hardware measurements are part of this round.
 Build/test evidence and artifact hashes are reported with the handoff. Synthetic
 Linux tests and MIPS builds do not qualify receiver recovery or new device CPU,
 context-switch, latency, audio, or Wi-Fi behavior.
+
+## Validation
+
+Using Docker context `colima-disc-browser`, `CARGO_BUILD_JOBS=2`, and the scripts'
+zero-debug-info test profiles:
+
+- `scripts/test-native.sh` passed on the final implementation: native service
+  248 passed, zero failed, one ignored host microbenchmark; scratch reservation,
+  trust, helper and volume tests passed. Helper self-check: 2495 checks passed.
+  Console evidence: `build/review-test-final-console.log`.
+- `scripts/build-native.sh` passed with absolute output directory
+  `/Users/parthjadhav/Development/disc-spotify-native-perf-1/build/native-perf`.
+- `scripts/build-helper.sh` passed with absolute output directory
+  `/Users/parthjadhav/Development/disc-spotify-native-perf-1/build/helper-perf`.
+- `git diff --check f56a427` passed. Contract and UI diffs against that head are
+  empty. No hardware actions were performed.
+
+SHA-256 of the MIPS artifacts:
+
+```text
+d9b88f446782f32004fb250707ff17f327a46ae3ba63392fa11b8211a271c46b  build/native-perf/disc-resident-service
+74062db2015d61c9d68649147d285fe31090f61b2b104a34a2c2fb3248fd15af  build/helper-perf/disc-audio
+```
