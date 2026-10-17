@@ -120,6 +120,10 @@ mod control {
         session.sender_arm().ok().unwrap();(session,peer,server)
     }
     #[cfg(test)]
+    impl ControlSession {
+        pub(crate) fn synthetic_timing_fd(&self)->i32 {self.timing.as_ref().unwrap().as_raw_fd()}
+    }
+    #[cfg(test)]
     #[test]
     fn unsolicited_peek_preserves_descriptor_flags() {
         let (session,_peer,_udp)=synthetic_idle();

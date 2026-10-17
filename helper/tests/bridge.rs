@@ -19,7 +19,9 @@ mod performance_tests {
         let endpoints=control.endpoints().ok().unwrap();
         for _ in 0..4 {udp.send_to(b"timing",endpoints.local_timing.address()).unwrap();}
         control.sender_poll_control().ok().unwrap();
-        assert!(matches!(control.sender_wait(-1,Instant::now()+Duration::from_millis(10),&CANCEL),Err(Fault::Deadline)));
+        let mut byte=[0u8];
+        let pending=unsafe{libc::recv(control.synthetic_timing_fd(),byte.as_mut_ptr().cast(),1,libc::MSG_PEEK|libc::MSG_DONTWAIT)};
+        assert_eq!(pending,-1);assert_eq!(io::Error::last_os_error().kind(),io::ErrorKind::WouldBlock);
         udp.send_to(&[0x80,0xd5,0,1,0,1,0,1],endpoints.local_control.address()).unwrap();
         assert!(matches!(control.sender_poll_control(),Err(Fault::ResendRequired)));
         assert!(control.sender_poll_control().is_ok());
