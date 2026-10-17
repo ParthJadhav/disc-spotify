@@ -551,7 +551,7 @@ async fn wait_scratch_idle_at(path:&Path,mut reserved:impl FnMut()->u64,cancella
                     ready.clear_ready();
                     if n<0 && std::io::Error::last_os_error().kind()!=std::io::ErrorKind::WouldBlock {return Err(std::io::Error::last_os_error());}
                     Ok(())
-                }else{std::future::pending::<std::io::Result<()>>().await}
+                }else{tokio::time::sleep(Duration::from_millis(75)).await;Ok(())}
             }=>{if result.is_err(){events=None;}},
         }
         // The unchanged one-second grace only delays admission. Its expiry or
@@ -1148,6 +1148,20 @@ mod unplayable_tests {
         let mut cancel:Cancellation=Box::pin(ready(Ok(())));
         assert_eq!(wait_scratch_idle_at(&directory,||1,&mut cancel).await.err().unwrap().kind,1);
         std::fs::remove_dir(directory).unwrap();
+    }
+    #[tokio::test]
+    async fn scratch_without_watcher_polls_release_and_cancellation() {
+        use std::sync::atomic::{AtomicU64,Ordering};
+        let missing=std::env::temp_dir().join(format!("disc-missing-scratch-{}",std::process::id()));
+        assert!(!missing.exists());
+        let reserved=AtomicU64::new(1);
+        let release=async {tokio::time::sleep(Duration::from_millis(20)).await;reserved.store(0,Ordering::Release);};
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        let start=Instant::now();
+        let (_,result)=tokio::join!(release,wait_scratch_idle_at(&missing,||reserved.load(Ordering::Acquire),&mut cancel));
+        result.ok().unwrap();assert!(start.elapsed()<Duration::from_millis(400));
+        let mut cancel:Cancellation=Box::pin(ready(Ok(())));
+        assert_eq!(wait_scratch_idle_at(&missing,||1,&mut cancel).await.err().unwrap().kind,1);
     }
     #[test]
     fn twenty_minute_track_uses_96_with_measured_ram_budget() {
