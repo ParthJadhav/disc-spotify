@@ -748,3 +748,43 @@ deadline). The same BT route entry point is called by automatic polling as well
 as taps; making it issue Stop would let a background poll cancel recovery without
 a user request. A future explicit-route intent must separate those callers first.
 Diagnostics contain no media identities, metadata, account data or tokens.
+
+## v8.5 search inside a library list (planned, 2026-10-17)
+
+Users can search inside Liked Songs, Albums and Playlists: a search field under the
+list title filters the user's own items, not the Spotify catalogue. INFO advertises
+integer `filter:1` when supported; a UI without it shows no search field.
+
+```json
+{"v":8,"command":"library_filter","instance_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","generation":31,"root":"liked","query":"water"}
+```
+
+- `root` is `"liked"`, `"albums"` or `"playlists"`; `query` follows the Search
+  rules (nonblank, no control characters, 96 bytes). `generation` is the current
+  catalog generation. Admission advances the catalog generation once and keeps the
+  last good window while loading, like `search_categories`.
+- Matching is case-insensitive substring (ASCII case folding; other code points
+  compared exactly) over the title and the artist (tracks, albums) or owner name
+  (playlists). Order is the collection's own order.
+- Bounded scan: at most 2,000 liked tracks, 500 saved albums, 500 playlists; the
+  window reports `scanning:false` once the bound or the collection end is reached.
+  Results are capped at 200 matches.
+- Reply is a library window: `view:"filter"`, `title` = the query, plus the root in
+  a new field `filter_root` (`"liked"|"albums"|"playlists"`). Liked matches expose
+  selectable `tracks` (20 per page); album/playlist matches expose openable entries
+  of kind `album` / `playlist`. `library_next` / `library_previous` page the
+  matches; `library_open` opens a match exactly like the unfiltered list (the
+  album/playlist context with Play/Shuffle); `library_back` from an opened match
+  returns to the filtered window, and from the filtered window to the unfiltered
+  root window (no provider request).
+- Selecting a filtered liked track plays it in the Liked Songs context starting
+  at that track (Next continues through Liked Songs), exactly as if it had been
+  tapped in the full list.
+- Errors: the usual `library_unavailable` / `library_limit`; a filter with no
+  matches is a successful empty window.
+
+UI: the list header is the title (e.g. "Playlists") with a search pill under it
+("Search playlists"); tapping it opens the keyboard, a submitted query shows the
+matches under the same header with the query in the pill and a clear (×) control
+that returns to the full list. The range subtitle ("Your playlists 1-20") and the
+Spotify logo are not shown on list screens.
