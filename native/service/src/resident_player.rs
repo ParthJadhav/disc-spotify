@@ -106,6 +106,7 @@ struct Model {
     position_base: u64,
     position_samples: u64,
     failed: bool,
+    failure_latched: bool,
     callbacks: u64,
 }
 struct FixtureTerminalGate {
@@ -158,6 +159,7 @@ impl PlaybackHandle {
                 track:String::new(), native_id:None, seek_pending:None, seek_completed:false,restore_paused:false,
                 position_base:0, position_samples:0,
                 failed: false,
+                failure_latched: false,
                 callbacks: 0,
             })),
             ingress: Arc::new(AtomicU32::new(0)),
@@ -259,14 +261,20 @@ impl PlaybackHandle {
         result
     }
     pub(crate) fn latch_failure(&self) {
-        if let Ok(mut model) = self.model.lock() {
+        let first = {
+            let mut model = self.model.lock().unwrap_or_else(|e| e.into_inner());
             model.failed = true;
-        }
+            !std::mem::replace(&mut model.failure_latched, true)
+        };
         // Failure is terminal for this Player epoch. Cancel a pacing wait immediately.
         // Failure cancels packet admission; it does not prove the sink stopped.
         // Actual retirement still closes and positively joins the Player.
+        // Re-interrupt on every latch: a Resume/Seek can re-admit packets (Sink::start,
+        // seek_flushed) after the first latch. interrupt() never touches the watch.
         let _ = self.output.interrupt();
-        self.output.notify();
+        // refresh() also observes failures set by callbacks/sink snapshots.
+        // Publish once, or its queue watcher wakes itself forever.
+        if first { self.output.notify(); }
     }
     fn on_event(&self, event: &PlayerEvent) {
         struct Changed<'a>(&'a PcmState);
@@ -314,8 +322,10 @@ impl PlaybackHandle {
             // Exhaustion is factual but cannot certify the port completion without
             // positive admitted PCM and the matching remote helper STOP ACK.
             // Silent admitted PCM is valid: nonzero samples are not required.
+            // DecoderExhausted also binds a successful initial restore seek in Player.
+            // Its suffix proof does not claim continuous-prefix decoding.
             let structural_complete=structural_evidence.as_ref().is_some_and(|proof|
-                proof.complete_for(*play_request_id) || (model.seek_completed && proof.exhausted_after_seek_for(*play_request_id)));
+                proof.complete_for(*play_request_id) || ((model.seek_completed || model.position_base > 0) && proof.exhausted_after_seek_for(*play_request_id)));
             let exhausted=*reason==TerminalReason::DecoderExhausted && structural_complete && helper_ack && output.0>0;
             let public_reason=if *reason==TerminalReason::DecoderExhausted && !structural_complete {"read_failure"}
                 else if *reason==TerminalReason::DecoderExhausted && !helper_ack {"sink_stop_failure"}

@@ -1741,6 +1741,16 @@ async fn attempt(
     Ok(auth)
 }
 
+// A closed watch is permanently ready. Retire it and let the existing fallback
+// timer service state changes that do not have a Player event.
+async fn playback_change(changed: &mut Option<watch::Receiver<()>>) {
+    if let Some(receiver) = changed {
+        if receiver.changed().await.is_ok() { return; }
+    }
+    *changed = None;
+    std::future::pending::<()>().await;
+}
+
 // Own the operation future while servicing the separate control lane. Only selection
 // is discarded by Stop; catalog browsing survives Pause/Resume/Stop. Logout discards
 // either operation before the actor closes its Player and releases authenticated state.
@@ -1786,7 +1796,7 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
                 if let Some(ticket)=queue_actor::natural(state,true) {return Some(ticket);}
                 // Recovery/work/control state can change without a Player event.
                 tokio::select! {
-                    _=async {if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
+                    _=playback_change(&mut playback_changed)=>{},
                     _=tokio::time::sleep(Duration::from_secs(1))=>{},
                 }
                 queue_actor::natural(state,true)
@@ -2137,7 +2147,9 @@ async fn worker_cycle(
                         } else {
                             queue_actor::restored(&mut saved.queue,observed.generation)?;
                             let saved=resume.saved.take().unwrap();
-                            s.queue=saved.queue;s.playback=observed;s.last_active=Some((observed,s.queue.clone()));s.reconnecting=false;
+                            s.queue=saved.queue;s.playback=observed;
+                            queue_actor::rearm_restored_art(&mut s,saved.view.generation);
+                            s.last_active=Some((observed,s.queue.clone()));s.reconnecting=false;
                             s.busy=false;s.work=WorkKind::None;None
                         }
                     };
@@ -2238,7 +2250,7 @@ async fn worker_cycle(
                 if let Some(ticket)=queue_actor::natural(&state,false) {return Some(ticket);}
                 // Recovery/work/control state can change without a Player event.
                 tokio::select! {
-                    _=async {if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
+                    _=playback_change(&mut playback_changed)=>{},
                     _=tokio::time::sleep(Duration::from_secs(1))=>{},
                 }
                 queue_actor::natural(&state,false)
@@ -4233,4 +4245,46 @@ mod performance_tests {
         }
     }
 
+}
+
+#[cfg(test)]
+mod spin_tests {
+    use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn closed_playback_watch_waits_for_fallback_instead_of_spinning() {
+        let (sender, receiver)=watch::channel(());
+        drop(sender);
+        let mut changed=Some(receiver);
+        assert!(tokio::time::timeout(Duration::from_millis(20),playback_change(&mut changed)).await.is_err());
+        assert!(changed.is_none());
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn failed_terminal_refresh_does_not_wake_its_own_queue_loop() {
+        let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
+        let mut player=ResidentPlayer::new(session.clone());
+        let loaded=player.enqueue_completion_fixture(vec![
+            librespot_playback::player::FixtureDecoderStep::Samples(vec![0.25;882]),
+            librespot_playback::player::FixtureDecoderStep::Exhausted,
+        ]).ok().unwrap();
+        loaded.await.unwrap().unwrap();
+        tokio::time::timeout(Duration::from_secs(2),async {
+            while !player.handle().completion_snapshot().ok().unwrap().terminal_observed {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }).await.unwrap();
+        // Uncertified terminal exhaustion is a failure, as a restore used to be.
+        assert!(player.handle().snapshot().ok().unwrap().failed);
+        let mut state=State::new("a".repeat(32),20);
+        state.playback_handle=Some(player.handle());state.queue.enabled=true;
+        let shared=Arc::new(Mutex::new(state));
+        shared.lock().unwrap().refresh(); // Publish the first failure interruption.
+        let mut changed=Some(player.handle().subscribe());
+        for inside_catalog in [false,true] {
+            for _ in 0..16 {assert!(queue_actor::natural(&shared,inside_catalog).is_none());}
+            assert!(!changed.as_ref().unwrap().has_changed().unwrap());
+        }
+        // A sibling IPC/timer task on the main runtime must still be polled.
+        assert!(tokio::time::timeout(Duration::from_millis(20),playback_change(&mut changed)).await.is_err());
+        player.close().await.ok().unwrap();session.shutdown();
+    }
 }

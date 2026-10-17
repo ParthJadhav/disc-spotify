@@ -121,3 +121,72 @@ fn scratch_refusal_keeps_current_row_and_never_increments_skips() {
     assert_eq!(reply(&read(),&s)["queue"]["current"],before);
     assert_ne!(s.queue.error,Some("track_unavailable"));
 }
+
+#[tokio::test(flavor="current_thread")]
+async fn restored_search_suffix_advances_once_and_keeps_cover_and_membership() {
+    use std::{io::{Read,Write},os::unix::{net::UnixListener,fs::{DirBuilderExt,PermissionsExt}}};
+    let dir=std::env::temp_dir().join(format!("disc-restored-end-{}",std::process::id()));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let path=dir.join("helper.sock");let listener=UnixListener::bind(&path).unwrap();
+    std::fs::set_permissions(&path,std::fs::Permissions::from_mode(0o600)).unwrap();
+    let peer=std::thread::spawn(move || {
+        let (mut stream,_)=listener.accept().unwrap();
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut data=0;
+        loop {
+            let mut header=[0;12];stream.read_exact(&mut header).unwrap();
+            let length=u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
+            assert!(length<=4096);
+            assert_eq!(header,crate::audio_transport::header(header[5],length));
+            let mut body=vec![0;length];stream.read_exact(&mut body).unwrap();
+            if header[5]==crate::audio_transport::DATA {data+=1;}
+            stream.write_all(&crate::audio_transport::header(header[5]|0x80,0)).unwrap();
+            if header[5]==crate::audio_transport::STOP {assert!(data>0);break;}
+        }
+    });
+    let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
+    let mut player=ResidentPlayer::new_helper_fixture(session.clone(),path.clone()).ok().unwrap();
+    let mut cancel:Cancellation=Box::pin(std::future::pending());
+    // Establish a real preceding generation without starting the helper stream.
+    player.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,0,true).ok().unwrap().await.unwrap().unwrap();
+    player.wait_restore(true,&mut cancel).await.ok().unwrap();
+    player.stop(&mut cancel).await.ok().unwrap();
+    let loaded=player.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,2900,true).ok().unwrap();
+    loaded.await.unwrap().unwrap();
+    player.wait_restore(true,&mut cancel).await.ok().unwrap();
+    let generation=player.handle().snapshot().ok().unwrap().generation;
+    let mut s=state();s.playback.generation=generation-1;s.playback.phase="paused";
+    s.tracks[0].uri=crate::playback::TRACK.into();
+    s.artwork=catalog::artwork::Engine::new(true);
+    use librespot_protocol::metadata::{Image,ImageGroup,image::Size};
+    s.tracks[0].art=catalog::artwork::ImagePair::from_group(Some(&ImageGroup{image:vec![Image{file_id:Some(vec![1;20]),size:Some(protobuf::EnumOrUnknown::new(Size::SMALL)),..Default::default()}],..Default::default()}));
+    seed(&mut s,0,None,None).ok().unwrap();
+    s.queue.owner.as_mut().unwrap().saved=Some(true);
+    assert_eq!(s.queue.owner.as_ref().unwrap().model.view().kind,model::Kind::Radio);
+    // Browser rows disappear during epoch replacement and can change after search.
+    s.clear();s.artwork.reset();
+    restored(&mut s.queue,generation).ok().unwrap();
+    rearm_restored_art(&mut s,generation-1);
+    let art=s.artwork.manifest(21,&[],Default::default(),generation,true,false);
+    assert_eq!(art["now"]["playback_generation"],generation);
+    assert!(!art["now"].is_null());assert_eq!(reply(&read(),&s)["queue"]["saved"],true);
+    s.playback_handle=Some(player.handle());
+    player.restore_control(false).ok().unwrap();
+    player.wait_restore(false,&mut cancel).await.ok().unwrap();
+    tokio::time::timeout(Duration::from_secs(4),async {
+        while !player.handle().completion_snapshot().ok().unwrap().terminal_observed {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.unwrap();
+    let completion=player.handle().completion_snapshot().ok().unwrap();
+    assert_eq!(completion.reason,"decoder_exhausted");
+    assert!(!completion.failed&&completion.sink_stop_ack&&completion.helper_stop_ack);
+    let proof=player.handle().structural_snapshot().ok().unwrap().unwrap();
+    assert!(!proof.complete_for(proof.play_request_id));
+    assert!(proof.exhausted_after_seek_for(proof.play_request_id));
+    let shared=Arc::new(Mutex::new(s));
+    assert!(natural(&shared,false).is_some());
+    assert!(natural(&shared,false).is_none());
+    player.close().await.ok().unwrap();session.shutdown();peer.join().unwrap();
+    std::fs::remove_file(path).unwrap();std::fs::remove_dir(dir).unwrap();
+}

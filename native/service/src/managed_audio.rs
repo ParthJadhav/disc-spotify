@@ -145,7 +145,12 @@ impl Owner {
     async fn activity(&self, deadline: Instant) {
         async fn readable(fd: &tokio::io::unix::AsyncFd<OwnedFd>, eof: bool) {
             if eof { std::future::pending::<()>().await; }
-            if let Ok(mut ready) = fd.readable().await { ready.clear_ready(); }
+            match fd.readable().await {
+                Ok(mut ready) => ready.clear_ready(),
+                // A failed registration must not become an always-ready arm.
+                // The owner still gets its bounded lifecycle/identity audit.
+                Err(_) => std::future::pending::<()>().await,
+            }
         }
         tokio::select! {
             _=readable(&self.watches[0], self.eof[0])=>{},
@@ -355,6 +360,7 @@ impl Owner {
                 self.failed = true;
             }
         }
+        let mut signal_open = true;
         let deadline = Instant::now() + TERM_GRACE;
         while self.exit.is_none() {
             if self.drain(!self.failed).is_err() {
@@ -367,7 +373,7 @@ impl Owner {
             }
             if self.exit.is_none() {
                 tokio::select! {
-                    _=child_signal.recv()=>{},
+                    signal=child_signal.recv(),if signal_open=>{signal_open=signal.is_some();},
                     _=self.activity(if self.forced { Instant::now()+PIPE_GRACE } else { deadline })=>{},
                 }
             }
@@ -608,6 +614,17 @@ mod playback_diagnostic_tests {
 #[cfg(test)]
 mod readiness_tests {
     use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn retired_helper_eof_is_not_a_permanently_ready_activity() {
+        let (directory,mut owner)=super::tests::fixture("healthy");
+        while !owner.ready {owner.poll().unwrap();if !owner.ready {owner.activity(owner.deadline).await;}}
+        owner.shutdown().await.unwrap();
+        assert_eq!(owner.eof,[true;2]);
+        // Re-draining EOF terminates, and both closed pipes are excluded from select.
+        owner.drain(false).unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(20),owner.activity(Instant::now()+Duration::from_secs(1))).await.is_err());
+        drop(owner);fs::remove_dir(directory).unwrap();
+    }
     #[tokio::test(flavor="current_thread")]
     async fn ready_helper_has_no_periodic_pipe_wakeup() {
         let (directory,mut owner)=super::tests::fixture("healthy");

@@ -127,6 +127,9 @@ pub fn natural(state:&Shared,inside_catalog:bool)->Option<model::Ticket> {
     if !inside_catalog {state.busy=true;state.work=WorkKind::Select;}
     Some(ticket)
 }
+pub fn rearm_restored_art(state:&mut State,before:u64) {
+    if let Some(owner)=&state.queue.owner {state.artwork.selected(owner.current.art,before);}
+}
 pub fn rearm_selection_art(state:&mut State,index:u8,generation:u64)->Result<()> {
     let pair=state.tracks.get(index as usize).ok_or_else(||Failure::new("queue_context",9))?.art;
     state.artwork.selected(pair,generation);Ok(())
