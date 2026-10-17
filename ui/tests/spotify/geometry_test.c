@@ -1111,6 +1111,12 @@ static void global_flows(void) {
     CHECK(lh_gate(&b1) == 0 && lh_gate(&b2) == 0 && count_sent(CAT_STOP, before) == 1, "a second intent replaces the first, one Stop");
     respond(1, true, true, NULL, &play); hstatus(&stopped);
     CHECK(ran_count == 1 && ran[0].kind == LH_PLAYLIST && ran[0].id == 42, "only the newest intent runs");
+    /* #56: a held source switch replaced by a newer local play un-marks its Working Mode row */
+    hidden_reset(); hstatus(&play);
+    { lh_intent sm = { .kind = LH_SOURCE_MODE, .pos = 0 }, pl = { .kind = LH_PLAYLIST, .id = 43, .pos = 1 }; int was = source_cancels;
+      CHECK(lh_gate(&sm) == 0 && source_cancels == was, "a held source switch keeps its row switching");
+      CHECK(lh_gate(&pl) == 0 && source_cancels == was + 1, "#56: a newer local play un-marks the replaced source switch");
+      respond(1, true, true, NULL, &play); hstatus(&stopped); }
 
     /* refused Stop */
     hidden_reset(); hstatus(&play); t0 = toasts;

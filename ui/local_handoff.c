@@ -16,14 +16,17 @@ static uint64_t lh_serial;               /* the release the held intent waits fo
 static int lh_running;                   /* the retained intent is executing: its own nested entry calls go ahead */
 int lh_pending(void) { return lh_held.kind != LH_NONE; }
 static void lh_drop(void) { free(lh_held.ids); memset(&lh_held, 0, sizeof lh_held); lh_serial = 0; }
+/* a held source switch shows its row "switching" in Working Mode: a newer different intent must un-mark it (#56) */
+static void lh_forget_source(lh_kind next) { if(lh_held.kind == LH_SOURCE_MODE && next != LH_SOURCE_MODE) modes_spotify_source_cancel(); }
 int lh_gate(lh_intent *in) {
     if(lh_running || !spotify_owns_audio()) {
-        if(lh_held.kind != LH_NONE && !lh_running) lh_drop();   /* Spotify already released: a newer direct play wins */
+        if(lh_held.kind != LH_NONE && !lh_running) { lh_forget_source(in->kind); lh_drop(); }   /* Spotify already released: a newer direct play wins */
         free(in->ids); in->ids = NULL;
         return 1;
     }
     if(in->kind == LH_PLAN && (in->count <= 0 || in->count > LH_PLAN_MAX)) { free(in->ids); in->ids = NULL; ui_toast("Stop Spotify first"); return 0; }
     int replacing = lh_held.kind != LH_NONE;
+    lh_forget_source(in->kind);
     uint64_t serial = lh_serial;
     free(lh_held.ids);
     lh_held = *in; in->ids = NULL;       /* the newest intent; an older one is gone for good */
