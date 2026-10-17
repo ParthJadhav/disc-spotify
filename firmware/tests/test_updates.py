@@ -13,8 +13,11 @@ import struct
 import subprocess
 import tempfile
 import unittest
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'firmware/tests'))
+from mips_fixture import hard_elf
 spec = importlib.util.spec_from_file_location('package_update', ROOT / 'firmware/update/package.py')
 packager = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(packager)
@@ -35,9 +38,7 @@ class Updates(unittest.TestCase):
         for index, relative in enumerate(packager.COMPONENTS.values()):
             path = cls.build / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            elf = bytearray(4096 + index)
-            elf[:6] = b'\x7fELF\x01\x01'
-            elf[18:20] = b'\x08\x00'
+            elf = hard_elf(4096 + index)
             path.write_bytes(elf)
 
     @classmethod
@@ -80,6 +81,18 @@ class Updates(unittest.TestCase):
         self.source.unlink(missing_ok=True)
         packager.package(self.build, self.source, self.key, self.public, version, epoch)
         return self.source
+
+    def test_packaging_rejects_wrong_float_abi(self):
+        path = self.build / 'helper/disc-audio'
+        original = path.read_bytes()
+        try:
+            elf = bytearray(original)
+            elf[123] = 3
+            path.write_bytes(elf)
+            with self.assertRaisesRegex(ValueError, 'fp_abi'):
+                self.bundle()
+        finally:
+            path.write_bytes(original)
 
     def run_update(self, command='boot', success=True):
         result = subprocess.run([str(self.exe), command], capture_output=True, text=True, timeout=20)

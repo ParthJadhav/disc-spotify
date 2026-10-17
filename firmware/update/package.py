@@ -7,8 +7,12 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'firmware/image'))
+from mips_elf import check as check_mips_elf
+
 COMPAT = 'disc-spotify-v2-fiio257-mipsel'
 COMPONENTS = {'mq_ui': 'ui/mq_ui', 'disc-resident-service': 'native/disc-resident-service',
               'disc-audio': 'helper/disc-audio', 'diskos-artdec': 'ui/diskos-artdec'}
@@ -34,6 +38,8 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
         path = build / relative
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'missing regular build output: {relative}')
+        if path.name in ('disc-resident-service', 'disc-audio'):
+            check_mips_elf(path, os.environ.get('DISC_FLOAT', 'hard'))
         data = path.read_bytes()
         if len(data) < 20 or data[:6] != b'\x7fELF\x01\x01' or data[18:20] != b'\x08\x00':
             raise ValueError(f'not ELF32 little-endian MIPS: {relative}')

@@ -2,9 +2,14 @@
 
 ## Toolchain
 
-All device binaries are static `mipsel` (MIPS32r2, soft-float, NaN2008, musl 1.2.6, GCC 13.3) for the Ingenic X2000.
-The SDK lives in a Docker volume `disc-softfloat-sdk` mounted at `/stage` and is built once by
-`scripts/build-softfloat-sdk.sh` (musl-cross-make `227df8b9`). The build image is `disc-devkit:phone-auth`
+Native and helper device binaries are static `mipsel` (MIPS32r2, O32,
+NaN2008, musl 1.2.6, GCC 13.3). Hard-float is the default following ROOT
+validation on the Ingenic X2000. `DISC_FLOAT=soft` selects the fallback; hard uses
+with 64-bit FPU registers (`-mhard-float -mfp64`, GNU FP ABI 6), matching the
+reported stock FP64 NaN2008 userland. Both modes link musl and libgcc statically;
+neither uses the stock glibc loader.
+The SDK lives in a mode-specific Docker volume mounted at `/stage` and is built once by
+`scripts/build-mips-sdk.sh` (musl-cross-make `227df8b9`). The build image is `disc-devkit:phone-auth`
 (Debian 12 + Rust 1.96.1 + rust-src). Override with `DOCKER_CONTEXT`, `DISC_BUILD_IMAGE`, `DISC_SDK_VOLUME`.
 
 On macOS the Docker VM (colima) only sees paths under `$HOME`, so keep the checkout under your home directory.
@@ -48,19 +53,19 @@ alternative (host fixture CI uses this Dockerfile too):
 docker --context colima-disc-browser build -t disc-spotify-rust - < firmware/mips/Dockerfile.rust
 export DISC_BUILD_IMAGE=disc-spotify-rust
 # Only if the SDK volume has not already been populated; requires ample disk/time:
-scripts/build-softfloat-sdk.sh
+scripts/build-mips-sdk.sh
 scripts/build-native.sh
 scripts/build-helper.sh
 scripts/test-native.sh
 ```
 
 On Linux use `DOCKER_CONTEXT=default`. Scripts accept `DISC_BUILD_IMAGE`,
-`DISC_SDK_VOLUME` (default `disc-softfloat-sdk`), `DISC_CARGO_CACHE` (default
+`DISC_SDK_VOLUME` (default `disc-softfloat-sdk` or `disc-hardfloat-sdk-fresh-20261018` by mode), `DISC_CARGO_CACHE` (default
 `disc-spotify-cargo`, Docker registry-cache volume), and `DISC_SKIP_FETCH=1`
 (only after the cache is populated). Source and SDK mounts are read-only while
 compiling. The SDK creation command refuses to overwrite an installed SDK;
 choose a fresh volume to rebuild it. Its musl-cross-make commit and component
-versions are pinned in `firmware/mips/mcm-softfloat-config.mak`.
+versions are pinned in `firmware/mips/mcm-{soft,hard}float-config.mak`.
 
 Rust 1.96.1 rebuilds `std,panic_abort` for the committed JSON target with
 `RUSTC_BOOTSTRAP=1 -Z json-target-spec -Z build-std=std,panic_abort`. The
@@ -105,6 +110,82 @@ flags for comparison. The helper's six C units and vendored D-Bus also receive
 this flag. Keep separate copies of each binary and build log
 before reusing an output directory. Analyze ELF load segments separately from
 file size: symbol stripping saves storage, not the loaded code/data footprint.
+
+### Default hard-float toolchain and verification
+
+```sh
+# Existing SDK builder selects the matching pinned config and a separate volume.
+scripts/build-mips-sdk.sh
+scripts/build-native.sh build/hard-native
+scripts/build-helper.sh build/hard-helper
+DISC_FLOAT=soft scripts/build-native.sh build/soft-native
+DISC_FLOAT=soft scripts/build-helper.sh build/soft-helper
+scripts/test-native.sh
+```
+
+SDK creation uses a 6 GiB container limit because GCC's MIPS `genautomata`
+exceeds the ordinary Rust build's 2 GiB limit. Set `DISC_SDK_MEMORY` to override
+it; `DISC_DOCKER_MEMORY` controls ordinary build/test limits. Ensure the Docker
+VM has sufficient available RAM. A failed partial SDK is never silently reused
+by the SDK creation script.
+
+Do not point a mode at the other mode's SDK volume. Both SDK creation and
+compilation select the compiler triple, Rust JSON target, and C flags together.
+The hard SDK config uses `--with-float=hard --with-abi=32 --with-fp-32=64
+--with-nan=2008 --with-arch=mips32r2`. The Rust target uses
+`+mips32r2,+fp64,+nan2008` without soft-float, with the same O32 data layout.
+No MSA instructions are requested. The native release profile keeps `z` globally
+and uses level 3 for `symphonia-codec-vorbis`, `symphonia-core`,
+`symphonia-utils-xiph`, `librespot-playback`, and `librespot-audio`.
+
+Every native/helper build runs `scripts/check-mips-elf.py` and writes
+`abi-check.txt`. It requires ELF32 little-endian MIPS32r2 O32, EF_MIPS_NAN2008,
+PT_MIPS_ABIFLAGS, 32-bit GPRs, and FP ABI 6 / 64-bit FPRs for hard mode
+(or FP ABI 3 / no FPR requirement for soft). PT_INTERP and PT_DYNAMIC are
+rejected, as are setuid/setgid output files. This check is independent of
+readelf's presentation and runs after stripping. Use it manually with
+`python3 scripts/check-mips-elf.py --float hard PATH`.
+
+For a credential-free decoder comparison, the build image needs `qemu-user`
+(included in `Dockerfile.rust`; the retained historical image also has it):
+
+```sh
+DISC_FLOAT=soft scripts/check-float-pcm.sh build/float-pcm-soft
+DISC_FLOAT=hard scripts/check-float-pcm.sh build/float-pcm-hard
+python3 scripts/compare-float-pcm.py build/float-pcm-soft/tone.f64le build/float-pcm-hard/tone.f64le
+python3 scripts/compare-float-pcm.py build/float-pcm-soft/highpacket.f64le build/float-pcm-hard/highpacket.f64le
+python3 scripts/compare-rust-builds.py build/soft-native/disc-resident-service build/hard-native/disc-resident-service build/float-comparison.json
+```
+
+The harness is copied into a temporary workspace; it calls the production
+strict Symphonia decoder, requires structural completion and finite samples,
+and emits interleaved f64 little-endian PCM. QEMU uses `-cpu P5600` for
+FP64/NaN2008. The comparator requires equal sample counts and maximum absolute
+sample error <= 1e-6 by default. QEMU timing is not device CPU evidence.
+`compare-rust-builds.py` only compares ELF bytes and sections; it executes nothing.
+
+O32 FP64 requires FR=1. Linux selects the process FP mode from the executable's
+PT_MIPS_ABIFLAGS even for a static binary (see
+[Linux MIPS ELF mode selection](https://github.com/torvalds/linux/blob/v4.4/arch/mips/kernel/elf.c)).
+ROOT has now verified playback on the actual DISC kernel: hard native 6.0% CPU
+versus soft 26.6%, decode thread 4.8% versus 25%, and play/next/pause/resume OK.
+On-device tone/highpacket PCM is bit-identical between modes; hard decode is 5.8x
+faster. These are supplied ROOT observations, not a device run by this build task.
+Hard is the default; `DISC_FLOAT=soft` remains an explicit fallback. Do not mix
+FP32/FPXX shared objects into either static binary. Both hard executables fail
+closed at startup unless PR_GET_FP_MODE reports FR=1 and FCSR has NAN2008 set.
+
+The hard SDK defaults to the freshly rebuilt `disc-hardfloat-sdk-fresh-20261018`
+volume; `DISC_SDK_VOLUME` overrides it. Soft retains `disc-softfloat-sdk`.
+Each artifact directory includes `FLOAT`, `abi-check.txt`, `sdk-macros.txt` and
+`sdk-sha256.txt` (libc.a, libgcc.a, crt1.o). The SDK defaults are checked for FP64
+and NaN2008; linker float-ABI mismatch warnings fail the build. The ELF gate
+requires ET_EXEC and PT_LOAD as well as the ABI fields above. Image and OTA
+packaging repeat the pure Python gate; installer bundles carry the same code.
+The updater remains explicitly soft-float, using `DISC_UPDATER_SDK_VOLUME`
+(default `disc-softfloat-sdk`) independently of `DISC_SDK_VOLUME`.
+`build-softfloat-sdk.sh` is a compatibility wrapper selecting soft unless
+DISC_FLOAT is explicitly set. Use separate output directories for soft builds.
 
 ## Development images: Debug SSH at every boot
 

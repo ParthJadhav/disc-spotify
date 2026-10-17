@@ -5,7 +5,7 @@
 // emit_capture assertion is omitted. Crypto/control are exact retained modules. It adds only `const _` assertions: no new main, behavior,
 // dependency, build script or runtime check. Expectations mirror the completed
 // C witness bridge-mips-abi-v1.c. ROOT alone compiles; nothing is qualified here.
-// Custom target JSON, mips32r2, o32, soft-float, NaN2008, panic and codegen
+// Custom target JSON, mips32r2, o32, selected float ABI, NaN2008, panic and codegen
 // policy are not visible in this cfg and stay external obligations (README).
 #[cfg(all(target_arch = "mips", not(all(target_os = "linux", target_arch = "mips", target_endian = "little",
               target_pointer_width = "32", target_env = "musl"))))]

@@ -19,3 +19,20 @@ panic = "abort"
 
 [patch.crates-io]
 symphonia-format-ogg = { path = "third_party/symphonia-format-ogg" }
+
+# Vorbis/IMDCT and PCM conversion are CPU-bound on the device FPU.
+
+[profile.release.package.symphonia-codec-vorbis]
+opt-level = 3
+
+[profile.release.package.symphonia-core]
+opt-level = 3
+
+[profile.release.package.symphonia-utils-xiph]
+opt-level = 3
+
+[profile.release.package.librespot-playback]
+opt-level = 3
+
+[profile.release.package.librespot-audio]
+opt-level = 3

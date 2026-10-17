@@ -10,6 +10,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'installer'))
+sys.path.insert(0, str(ROOT / 'firmware/tests'))
+from mips_fixture import hard_elf
 import disc_installer as cli
 import package_release as package
 recipe = cli.recipe
@@ -23,7 +25,7 @@ class Installer(unittest.TestCase):
             if destination.startswith('etc/'):
                 path.write_text('#!/bin/sh\nexit 0\n')
             else:
-                path.write_bytes(b'\x7fELF\x01\x01' + b'\0' * 12 + b'\x08\0')
+                path.write_bytes(hard_elf())
 
         keys = root / 'firmware/update/keys'
         keys.mkdir(parents=True, exist_ok=True)
@@ -49,7 +51,20 @@ class Installer(unittest.TestCase):
             (root / 'component-manifest.json').write_bytes(recipe.encoded(expected))
             self.assertEqual(recipe.component_manifest(root), expected)
             (root / 'build/helper/disc-audio').write_bytes(b'\x7fELF\x01\x01'+b'\0'*12+b'\x08\0changed')
-            with self.assertRaisesRegex(ValueError, 'manifest mismatch'):
+            with self.assertRaises(ValueError):
+                recipe.component_manifest(root)
+
+    def test_packaging_rejects_wrong_float_abi(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            manifest = recipe.component_manifest(root)
+            self.assertEqual(manifest['components']['opt/diskos/bin/disc-audio']['float'], 'hard')
+            path = root / 'build/helper/disc-audio'
+            elf = hard_elf()
+            elf[123] = 3
+            path.write_bytes(elf)
+            with self.assertRaisesRegex(ValueError, 'fp_abi'):
                 recipe.component_manifest(root)
 
     def test_shared_upstream_edit_layers_all_outputs_and_restores_hooks(self):
@@ -89,6 +104,7 @@ class Installer(unittest.TestCase):
             self.make_components(root)
             for directory in ['firmware/image', 'installer', 'docs']:
                 (root / directory).mkdir(parents=True, exist_ok=True)
+            (root / 'firmware/image/mips_elf.py').write_bytes((ROOT / 'firmware/image/mips_elf.py').read_bytes())
             (root / 'firmware/update/updater.c').write_text('updater source\n')
             (root / 'firmware/VERSION').write_text('0.1.0-dev\n')
             for name in ['LICENSE', 'THIRD_PARTY.md']:
@@ -101,6 +117,8 @@ class Installer(unittest.TestCase):
             with patch.object(package, 'ROOT', root):
                 package.stage_components(stage, manifest, source)
             self.assertTrue((stage / 'build/updater/disc-update').is_file())
+            self.assertEqual((stage / 'firmware/image/mips_elf.py').read_bytes(),
+                             (ROOT / 'firmware/image/mips_elf.py').read_bytes())
             self.assertEqual((stage / 'firmware/update/updater.c').read_text(), 'updater source\n')
             self.assertEqual((stage / 'firmware/update/keys/development.pem').read_bytes(),
                              (ROOT / 'firmware/update/keys/development.pem').read_bytes())

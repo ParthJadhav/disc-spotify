@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* SOURCE_HOLD: independent Linux MIPS32r2/o32 soft-float NaN2008 witness.
+/* SOURCE_HOLD: independent Linux MIPS32r2/o32 NaN2008 layout witness.
+ * Soft-float by default; DISC_HARD_FLOAT_FP64 explicitly requires hard FP64.
  * Compile only; no main, constructors, calls or runtime checks. All six held
  * headers are covered. bridge-v1.rs uses repr(C), usize, c_uint, c_int and
  * Option<unsafe extern "C" fn(...)>; this checks their expected C side only.
@@ -17,8 +18,14 @@
 #if !defined(_MIPS_SIM) || !defined(_ABIO32) || _MIPS_SIM != _ABIO32 || _ABIO32 != 1
 #error "This witness requires the o32 ABI."
 #endif
+#if defined(DISC_HARD_FLOAT_FP64)
+#if !defined(__mips_hard_float) || defined(__mips_soft_float) || !defined(__mips_fpr) || __mips_fpr != 64
+#error "Hard-float qualification requires 64-bit FPU registers."
+#endif
+#else
 #if !defined(__mips_soft_float) || defined(__mips_hard_float)
 #error "This witness requires soft-float, not the stock hard-FP64 ABI."
+#endif
 #endif
 #if !defined(__mips_nan2008) || __mips_nan2008 != 1
 #error "This witness requires NaN2008."

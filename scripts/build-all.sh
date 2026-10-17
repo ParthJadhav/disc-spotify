@@ -12,13 +12,15 @@ FW=$1; OUT=${2:-$ROOT/build/image}
 if [[ -n $(git -C "$ROOT" status --porcelain --untracked-files=no) ]]; then
   echo "refusing: uncommitted changes; an image must map to one commit" >&2; exit 3
 fi
+export DISC_FLOAT=${DISC_FLOAT:-hard}
 COMMIT=$(git -C "$ROOT" rev-parse HEAD)
 echo "building all components at $COMMIT"
 "$ROOT/scripts/build-native.sh" "$ROOT/build/native"
 "$ROOT/scripts/build-helper.sh" "$ROOT/build/helper"
 "$ROOT/scripts/build-updater.sh" "$ROOT/build/updater"
-"$ROOT/scripts/build-ui.sh" "$ROOT/build/ui"
+DISC_SDK_VOLUME=${DISC_UI_SDK_VOLUME:-disc-softfloat-sdk} "$ROOT/scripts/build-ui.sh" "$ROOT/build/ui"
 "$ROOT/scripts/build-image.sh" "$FW" "$OUT"
-echo "$COMMIT" > "$OUT/SOURCE_COMMIT"
+printf "%s\nfloat=%s\n" "$COMMIT" "$DISC_FLOAT" > "$OUT/SOURCE_COMMIT"
+printf "%s\n" "$DISC_FLOAT" > "$OUT/FLOAT"
 [[ ${DISC_DEV_SSH:-} == 1 ]] && echo "DEVELOPMENT IMAGE: Debug SSH at boot (DISC_DEV_SSH=1); never release it" | tee "$OUT/DEVELOPMENT"
 echo "image at $OUT (source $COMMIT)"

@@ -34,3 +34,6 @@ offline-native-catalog-test = ["librespot-core/__offline-http-fixture"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[build-dependencies]
+cc = "1"

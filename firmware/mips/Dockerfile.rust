@@ -3,7 +3,7 @@
 FROM rust:1.96.1-slim-bookworm@sha256:e18a79fc84dfcfc3ab5ba72290398a644c135c97eaa881447fddc354ee4701a3
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential pkg-config libssl-dev python3 perl curl wget git ca-certificates \
-    bison flex gawk texinfo patch xz-utils bzip2 bc cpio unzip \
+    qemu-user bison flex gawk texinfo patch xz-utils bzip2 bc cpio unzip \
     && rm -rf /var/lib/apt/lists/* \
     && rustup component add rust-src
 ENV PATH=/usr/local/cargo/bin:$PATH
