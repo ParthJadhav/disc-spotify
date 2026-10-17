@@ -4,13 +4,11 @@ include!("../src/bridge.rs");
 mod performance_tests {
     use super::*;
     #[test]
-    fn idle_data_is_connection_scoped_but_start_and_partial_frames_stay_fatal() {
+    fn idle_stream_is_terminal_with_the_existing_deadline_code() {
         let (control,_peer,_udp)=control::synthetic_idle();
         let (stream,_hold)=UnixStream::pair().unwrap();stream.set_nonblocking(true).unwrap();
         let result=request(&stream,Instant::now()+Duration::from_millis(20),Some(&control));
         assert!(matches!(result,Err(Fault::StreamIdle)));
-        assert!(Fault::StreamIdle.stream_reset()&&Fault::ResendRequired.stream_reset());
-        assert!(!Fault::Deadline.stream_reset()&&!Fault::Dscp.stream_reset()&&!Fault::Control.stream_reset());
         assert_eq!(Fault::StreamIdle.code(),Fault::Deadline.code());
     }
     #[test]

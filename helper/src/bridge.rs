@@ -268,7 +268,6 @@ pub(crate) enum Fault {
 }
 type Result<T> = std::result::Result<T, Fault>;
 impl Fault {
-    fn stream_reset(self)->bool {matches!(self,Self::ResendRequired|Self::StreamIdle)}
     fn code(self) -> u8 {
         match self {
             Self::Input=>1, Self::PublicKey=>2, Self::Entropy=>3, Self::Crypto=>4,
@@ -974,20 +973,9 @@ fn run(state:&mut Runtime)->Result<()> {
             report(PublicState::Listening,0,state.epoch,state.completed,&state.counts,true,false,false,&state.start)?;
             let Some(stream)=accept_idle(&listener,&owned,cfg.listen)? else { return Ok(()); };
             cfg.generation=state.epoch; // Local connection correlation, not native generation.
-            match serve_one(stream,&cfg,material,&mut state.counts,&mut state.peer,state.completed,&mut state.start) {
-                Ok(()) => {},
-                Err(error) if error.stream_reset() && !CANCEL.load(Ordering::Acquire) => {
-                    // The failed stream is abort-accounted, never completed or ACKed.
-                    // Fresh material and a fresh epoch are prepared before LISTENING.
-                    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()==Some(std::ffi::OsStr::new("1")) {
-                        use std::io::Write;
-                        let _=writeln!(std::io::stderr().lock(),"{{\"event\":\"disc_helper_stream_reset_v1\",\"kind\":{}}}",error.code());
-                    }
-                    state.epoch=state.epoch.checked_add(1).ok_or(Fault::Bounds)?;
-                    continue;
-                },
-                Err(error) => return Err(error),
-            }
+            // Stream faults terminate this helper. Reusing stock RECORD state after
+            // a stall/resend refusal has no device qualification; require retirement.
+            serve_one(stream,&cfg,material,&mut state.counts,&mut state.peer,state.completed,&mut state.start)?;
             state.completed=state.completed.checked_add(1).ok_or(Fault::Bounds)?;
             owned.current()?;
             report(PublicState::Stopped,0,state.epoch,state.completed,&state.counts,true,true,false,&state.start)?;
