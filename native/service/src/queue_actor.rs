@@ -112,13 +112,6 @@ pub fn save_finished(state:&Shared,generation:u64,uri:&str,saved:bool,result:&Re
         _=>{},
     }
 }
-pub fn prefetch_target(state:&Shared)->Option<String> {
-    let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
-    if state.busy||state.mutations_closed||!state.queue.enabled||!state.grant_present {return None;}
-    let mut next=state.queue.owner.as_ref()?.model.clone();
-    let ticket=next.manual(model::Direction::Next,playback(state.playback)).ok()?;
-    next.target(ticket).ok()?.map(str::to_owned)
-}
 pub fn natural(state:&Shared,inside_catalog:bool)->Option<model::Ticket> {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
     if !state.queue.enabled||state.control_queued||state.mutations_closed||!state.grant_present

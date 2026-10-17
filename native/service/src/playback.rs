@@ -470,34 +470,6 @@ where
     }
 }
 
-// One session-owned entry, never serialized or written to disk. No spool is
-// opened speculatively; the authoritative exact reservation still occurs at Select.
-pub(crate) struct Prefetched {
-    pub(crate) requested: String,
-    at: Instant,
-    prepared: librespot_playback::player::PreparedAudio,
-}
-pub(crate) async fn prefetch(session: &Session, uri: &str) -> Result<Prefetched> {
-    let prepared = prepare_audio_admitted(uri, |id| AudioItem::get_file(session,id),
-        |id,file,_| session.audio_key().request(id,file), |_,_|Ok(())).await?;
-    // Warm the storage/CDN connection with a strictly bounded encrypted prefix.
-    // The prefix is discarded; it never bypasses the real spool's length/admission checks.
-    let _ = async {
-        use http_body_util::BodyExt;
-        let cdn=librespot_core::cdn_url::CdnUrl::new(prepared.file).resolve_audio(session).await.map_err(|_|Failure::new("prefetch",14))?;
-        let urls=cdn.try_get_urls().map_err(|_|Failure::new("prefetch",14))?;
-        let Some(url)=urls.first() else {return Err(Failure::new("prefetch",14));};
-        let request=hyper::Request::builder().method("GET").uri(*url).header("Range","bytes=0-4095")
-            .body(bytes::Bytes::new()).map_err(|_|Failure::new("prefetch",3))?;
-        let response=session.http_client().request_fut(request).map_err(|_|Failure::new("prefetch",14))?
-            .await.map_err(|_|Failure::new("prefetch",14))?;
-        if response.status()!=hyper::StatusCode::PARTIAL_CONTENT {return Err(Failure::new("prefetch",14));}
-        http_body_util::Limited::new(response.into_body(),4096).collect().await.map_err(|_|Failure::new("prefetch",8))?;
-        Ok::<_,Failure>(())
-    }.await;
-    Ok(Prefetched { requested:uri.to_owned(), at:Instant::now(), prepared })
-}
-
 #[derive(Default)]
 pub(crate) struct PrepareTiming {
     pub stop_ms:u64, pub scratch_ms:u64, pub metadata_ms:u64, pub stream_ms:u64, pub key_ms:u64,
@@ -506,30 +478,14 @@ fn millis(start:Instant)->u64 {start.elapsed().as_millis().min(u64::MAX as u128)
 pub(super) async fn preflight_resident(
     session: &Session, uri: &str, retry_key_timeout: bool, cancellation: &mut Cancellation,
 ) -> Result<librespot_playback::player::PreparedAudio> {
-    preflight_cached(session,uri,retry_key_timeout,cancellation,None,&mut PrepareTiming::default()).await
+    preflight_timed(session,uri,retry_key_timeout,cancellation,&mut PrepareTiming::default()).await
 }
-pub(crate) async fn preflight_cached(session:&Session,uri:&str,retry_key_timeout:bool,cancellation:&mut Cancellation,
-    cached:Option<Prefetched>, timing:&mut PrepareTiming) -> Result<librespot_playback::player::PreparedAudio> {
+pub(crate) async fn preflight_timed(session:&Session,uri:&str,retry_key_timeout:bool,cancellation:&mut Cancellation,
+    timing:&mut PrepareTiming) -> Result<librespot_playback::player::PreparedAudio> {
     if !crate::catalog::valid_track(uri) { return Err(Failure::new("metadata", 3)); }
     let scratch_started=Instant::now();
     wait_scratch_idle(librespot_audio::scratch::reserved_bytes, cancellation).await?;
     timing.scratch_ms=millis(scratch_started);
-    if let Some(cached)=cached.filter(|c|c.requested==uri && c.at.elapsed()<Duration::from_secs(30) && !session.is_invalid()) {
-        let mut prepared=cached.prepared;
-        if advisory_bytes(prepared.item.duration_ms,prepared.format).is_none_or(|n|advisory_admit(n,prepared.format).is_ok()) {
-            let start=Instant::now();
-            let rate=(bitrate(prepared.format)*1024/8)as usize;
-            let opened=bounded("track_prepare",30,async {
-                librespot_playback::player::PreparedSpool::open(session,prepared.file,rate).await.map_err(|e|Failure::core("audio_file",e))
-            },cancellation).await;
-            timing.stream_ms=millis(start);
-            match opened {
-                Ok(spool)=>{prepared.spool=Some(spool);return Ok(prepared);},
-                Err(e) if e.phase=="cancelled"=>return Err(e),
-                Err(_)=>{}, // A stale/admission-refused candidate gets the ordinary resolver.
-            }
-        }
-    }
     let measured=Mutex::new(PrepareTiming::default());
     // Includes all metadata/key/exact spool attempts, not a timeout per alternative.
     let spool = Mutex::new(None);

@@ -479,13 +479,11 @@ impl PlaybackHandle {
     }
 }
 
-enum PrefetchState { Attempted(String), Ready(playback::Prefetched) }
 pub struct ResidentPlayer {
     owner: Option<NativeOwner>,
     closing: Option<ClosingOwner>,
     session: Session,
     handle: PlaybackHandle,
-    prefetched: Mutex<Option<PrefetchState>>,
 }
 impl ResidentPlayer {
     pub fn new(session: Session) -> Self {
@@ -521,7 +519,6 @@ impl ResidentPlayer {
             closing: None,
             session,
             handle,
-            prefetched: Mutex::new(None),
         }
     }
     pub fn handle(&self) -> PlaybackHandle {
@@ -629,25 +626,6 @@ impl ResidentPlayer {
         if !self.session.is_invalid(){return Err(failure());}
         self.handle.latch_failure();Ok(())
     }
-    pub async fn prefetch(&self,uri:&str) {
-        let attempted={
-            let mut cache=self.prefetched.lock().unwrap_or_else(|e|e.into_inner());
-            let same=match cache.as_ref() {
-                Some(PrefetchState::Attempted(target))=>target==uri,
-                Some(PrefetchState::Ready(entry))=>entry.requested==uri,
-                None=>false,
-            };
-            if !same {*cache=Some(PrefetchState::Attempted(uri.to_owned()));}
-            same
-        };
-        if !attempted {
-            let result=tokio::time::timeout(Duration::from_secs(10),playback::prefetch(&self.session,uri)).await;
-            if let Ok(Ok(prefetched))=result { *self.prefetched.lock().unwrap_or_else(|e|e.into_inner())=Some(PrefetchState::Ready(prefetched)); }
-        }
-        // Optional failure/cancellation is attempted once per target. Periodic
-        // Player events must not turn a failed prefetch into a retry loop.
-        std::future::pending::<()>().await;
-    }
     pub async fn select(&self, uri: &str, cancellation: &mut Cancellation) -> Result<()> {
         self.select_at(uri,cancellation,Instant::now(),0).await
     }
@@ -662,10 +640,7 @@ impl ResidentPlayer {
         }
         let before_prepare_ms=started.elapsed().as_millis()as u64;
         let mut timing=playback::PrepareTiming{stop_ms,..Default::default()};
-        let cached=match self.prefetched.lock().unwrap_or_else(|e|e.into_inner()).take() {
-            Some(PrefetchState::Ready(entry))=>Some(entry),_=>None,
-        };
-        let prepared=playback::preflight_cached(&self.session,uri,true,cancellation,cached,&mut timing).await?;
+        let prepared=playback::preflight_timed(&self.session,uri,true,cancellation,&mut timing).await?;
         if prepared.requested.to_uri().ok().as_deref()!=Some(uri) { return Err(failure()); }
         self.handle.output.arm_timing(started,before_prepare_ms,timing);
         self.enqueue_prepared(prepared)?;

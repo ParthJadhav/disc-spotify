@@ -19,7 +19,7 @@ async fn actual_failed_player_join_preserves_session_for_explicit_replacement() 
 async fn cancelled_join_observation_retains_owner_until_real_join() {
     let session=session();let release=Arc::new((Mutex::new(false),std::sync::Condvar::new()));
     let handle=PlaybackHandle::new();handle.model.lock().unwrap().controller.request_close().unwrap();
-    let mut player=ResidentPlayer{owner:None,closing:Some(ClosingOwner::held_fixture(release.clone())),session:session.clone(),handle,prefetched:Mutex::new(None)};
+    let mut player=ResidentPlayer{owner:None,closing:Some(ClosingOwner::held_fixture(release.clone())),session:session.clone(),handle};
     assert!(tokio::time::timeout(Duration::from_millis(20),player.retire_playback()).await.is_err());
     assert!(player.closing.is_some());assert!(!player.handle().snapshot().ok().unwrap().join_complete);
     assert!(!session.is_invalid());

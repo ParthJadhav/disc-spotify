@@ -2202,7 +2202,6 @@ async fn worker_cycle(
         }
         let mut stop_wait = stopping.clone();
         let mut playback_changed=player.as_ref().map(|p|p.handle().subscribe());
-        let prefetch_target=if fixture || context.as_ref().is_some_and(|c|c.fixture.is_some()) {None}else{queue_actor::prefetch_target(&state)};
         let job = tokio::select! {biased;
             _=stop_wait.wait_for(|v|*v)=>break,
             command=playback_controls.recv()=>{
@@ -2231,10 +2230,6 @@ async fn worker_cycle(
             },
             _=async{if let Some(d)=budget{tokio::time::sleep_until(d).await}else{std::future::pending::<()>().await}}=>break,
             job=jobs.recv()=>match job{Some(job)=>job,None=>break},
-            _=async {
-                if let (Some(player),Some(uri))=(player.as_ref(),prefetch_target.as_deref()) {player.prefetch(uri).await;}
-                else {std::future::pending::<()>().await;}
-            }=>{continue;},
             ticket=async {
                 if let Some(ticket)=queue_actor::natural(&state,false) {return Some(ticket);}
                 if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}
