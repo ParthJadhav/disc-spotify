@@ -22,3 +22,4 @@ credentials*
 /captures/
 ui/disc_version.h
 .claude/worktrees/
+.venv/

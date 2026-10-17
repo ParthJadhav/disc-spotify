@@ -28,6 +28,11 @@ COMPONENTS = {
     'opt/diskos/bin/disc-update': 'build/updater/disc-update',
     'etc/profile.d/disc-spotify-update.sh': 'firmware/update/profile.sh',
 }
+# Development images only (DISC_DEV_SSH=1): Debug SSH at every boot with a developer-provisioned
+# password hash kept on the device's /usr/data, never in the image. Release builds leave this unset.
+DEV_SSH = os.environ.get('DISC_DEV_SSH') == '1'
+if DEV_SSH:
+    COMPONENTS['etc/init.d/S98disc_dev_ssh'] = 'firmware/init/S98disc_dev_ssh'
 VERSION = (ROOT / 'firmware/VERSION').read_text().strip()
 
 
@@ -70,6 +75,8 @@ def component_manifest(root):
               'update_base_epoch': int(epoch),
               'diskos_commit': '4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9',
               'firmware_zip_sha256': FIRMWARE_SHA256}
+    if DEV_SSH:
+        result['development_ssh_at_boot'] = True
     pin = root / 'component-manifest.json'
     if pin.exists() and json.loads(pin.read_text()) != result:
         raise ValueError('component bundle manifest mismatch')
