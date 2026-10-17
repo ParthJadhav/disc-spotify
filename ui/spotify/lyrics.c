@@ -33,11 +33,12 @@ static struct {
     bool has_start[LYR_MAX];
     uint64_t retry_at, user_until, status_at, status_pos;
     int current;
+    int lit;   /* the one synced line painted as sung (-1: none); a line change repaints only it and the new one */
 } lyr;
 static bool lyrics_anim=true;   /* host tests turn the centring animation off to measure the result */
 static void lyrics_forget(void) {
     for(unsigned i=0;i<LYR_MAX&&lyr_labels[i];i++) hidden(lyr_labels[i],true);
-    memset(&lyr,0,sizeof lyr);lyr.current=-1;
+    memset(&lyr,0,sizeof lyr);lyr.current=lyr.lit=-1;
 }
 /* the next request worth sending: the first window, a poll while native is still loading, or the next window */
 static bool lyrics_due(uint64_t now,uint32_t *offset) {
@@ -84,6 +85,7 @@ static void lyrics_take(int result,uint64_t now) {
         unsigned k=lyr.count++;
         lyr.has_start[k]=l->lines[i].has_start;lyr.start_ms[k]=l->lines[i].start_ms;
         lv_label_set_text(lyr_labels[k],l->lines[i].text[0]?l->lines[i].text:" ");   /* an empty line is a stanza break */
+        text_color(lyr_labels[k],lyr.synced?SP_TEXT2:SP_TEXT);   /* a reused label may still be lit from the last song */
         lv_obj_set_style_base_dir(lyr_labels[k],lyr.rtl?LV_BASE_DIR_RTL:LV_BASE_DIR_LTR,0);
         lyrics_place(k);hidden(lyr_labels[k],false);
     }
@@ -121,7 +123,7 @@ static void render_lyrics(bool on) {
     else if(lyr.phase==CAT_LYRICS_ERROR) state="Couldn't load lyrics";
     else if(!lyr.count) state="No lyrics for this song";
     hidden(lyr_state,!state);if(state) label_text(lyr_state,state);
-    lv_obj_set_style_text_color(lyr_state,sp(lyr.phase==CAT_LYRICS_ERROR?SP_DANGER:SP_TEXT2),0);
+    text_color(lyr_state,lyr.phase==CAT_LYRICS_ERROR?SP_DANGER:SP_TEXT2);
     hidden(lyr_list,state!=NULL);
     if(state) { hidden(lyr_fade_top,true);hidden(lyr_fade_bottom,true);return; }
     /* the sung line: native's position, carried forward between polls while playing */
@@ -130,8 +132,13 @@ static void render_lyrics(bool on) {
         if(!strcmp(p->phase,"playing")&&lyr.status_pos==at&&lyr.status_at) at+=now-lyr.status_at; else { lyr.status_pos=at;lyr.status_at=now; }
         for(unsigned i=0;i<lyr.count;i++) if(lyr.has_start[i]&&lyr.start_ms[i]<=at+250) current=(int)i;
     }
-    for(unsigned i=0;i<lyr.count;i++)
-        lv_obj_set_style_text_color(lyr_labels[i],sp(!lyr.synced||(int)i==current?SP_TEXT:SP_TEXT2),0);
+    /* every line arrives dim (synced) or bright (unsynced, lyrics_take): a new sung line repaints only itself and the
+     * line it takes over from */
+    if(lyr.synced&&current!=lyr.lit) {
+        if(lyr.lit>=0&&(unsigned)lyr.lit<lyr.count) text_color(lyr_labels[lyr.lit],SP_TEXT2);
+        if(current>=0) text_color(lyr_labels[current],SP_TEXT);
+        lyr.lit=current;
+    }
     bool moved=current!=lyr.current;
     lyr.current=current;
     /* centre the sung line on the glass: on a new line, and again whenever the column drifted off it (a scroll bounded
