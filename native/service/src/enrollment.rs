@@ -1784,7 +1784,11 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
             result = future.as_mut().unwrap().as_mut() => return result.map(Operation::Complete),
             ticket=async {
                 if let Some(ticket)=queue_actor::natural(state,true) {return Some(ticket);}
-                if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}
+                // Recovery/work/control state can change without a Player event.
+                tokio::select! {
+                    _=async {if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{},
+                }
                 queue_actor::natural(state,true)
             },if !selecting=>{
                 if let Some(ticket)=ticket {
@@ -2232,7 +2236,11 @@ async fn worker_cycle(
             job=jobs.recv()=>match job{Some(job)=>job,None=>break},
             ticket=async {
                 if let Some(ticket)=queue_actor::natural(&state,false) {return Some(ticket);}
-                if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}
+                // Recovery/work/control state can change without a Player event.
+                tokio::select! {
+                    _=async {if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{},
+                }
                 queue_actor::natural(&state,false)
             }=>{if let Some(ticket)=ticket{Job::QueueStep(ticket)}else{continue;}},
         };
