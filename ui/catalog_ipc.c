@@ -13,9 +13,12 @@
 
 void cat_init(cat_client *c) { memset(c,0,sizeof *c); c->fd=-1; c->page_size=CAT_LEGACY_PAGE; }
 static void scrub(void *value,size_t length) { volatile unsigned char *p=value; while(length--) *p++=0; }
-void cat_clear_pairing(cat_client *c) { scrub(&c->pairing,sizeof c->pairing); scrub(c->response,sizeof c->response); }
-void cat_cancel(cat_client *c) { if(c->fd>=0) close(c->fd); c->fd=-1; c->stage=0; c->state.native_next_link_body_validated=false; cat_clear_pairing(c); }
-static void finish(cat_client *c) { if(c->fd>=0) close(c->fd); c->fd=-1;c->stage=0;scrub(c->response,sizeof c->response); }
+/* Only recv writes the reply buffer, at [0, received): every byte past it is already zero (each exchange's bytes are
+ * scrubbed before received restarts at 0), so a scrub covers what arrived, not all 32 KiB, three times per STATUS. */
+static void scrub_response(cat_client *c) { scrub(c->response,c->received<sizeof c->response?c->received:sizeof c->response); }
+void cat_clear_pairing(cat_client *c) { scrub(&c->pairing,sizeof c->pairing); scrub_response(c); }
+void cat_cancel(cat_client *c) { if(c->fd>=0) close(c->fd); c->fd=-1; c->stage=0; c->state.native_next_link_body_validated=false; cat_clear_pairing(c); c->received=0; }
+static void finish(cat_client *c) { if(c->fd>=0) close(c->fd); c->fd=-1;c->stage=0;scrub_response(c);c->received=0; }
 static bool instance_id(const char *value) {
     if(strlen(value)!=32) return false;
     for(unsigned i=0;i<32;i++) if(!((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f'))) return false;
@@ -694,7 +697,19 @@ static int connect_request(cat_client *c,const char *path,cat_command command,in
     if(result<0&&errno!=EINPROGRESS) return fail(c,"catalog_unavailable");
     cat_clear_pairing(c);c->request_started=now;
     c->command=command; c->stage=result==0?2:1; c->sent=c->received=0;
-    c->ok=c->accepted=false; c->state.native_next_link_body_validated=false; c->error[0]=0; c->deadline=now+1500; c->request_len=(size_t)n; return 0;
+    c->ok=c->accepted=false; c->state.native_next_link_body_validated=false; c->error[0]=0; c->deadline=now+1500; c->request_len=(size_t)n;
+    /* A local socket is usually connected at once: send now, so the first step can already read the reply. Anything
+     * short of a complete send (a busy socket, a wrong peer, an error) is left to cat_step, which repeats the same
+     * checks and fails there as before. */
+    if(c->stage==2&&!peer(c->fd)) {
+#ifdef MSG_NOSIGNAL
+        ssize_t sent=send(c->fd,c->request,c->request_len,MSG_NOSIGNAL);
+#else
+        ssize_t sent=send(c->fd,c->request,c->request_len,0);
+#endif
+        if(sent>0) { c->sent=(size_t)sent; if(c->sent==c->request_len) c->stage=3; }
+    }
+    return 0;
 }
 int cat_step(cat_client *c,uint64_t now) {
     if(!cat_busy(c)) return -1;
@@ -711,7 +726,8 @@ int cat_step(cat_client *c,uint64_t now) {
         ssize_t n=send(c->fd,c->request+c->sent,c->request_len-c->sent,0);
 #endif
         if(n<=0) return n<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)?0:fail(c,"request_failed");
-        c->sent+=(size_t)n; if(c->sent==c->request_len) c->stage=3; return 0;
+        c->sent+=(size_t)n; if(c->sent<c->request_len) return 0;
+        c->stage=3;   /* sent: read on, the reply may be here already */
     }
     if(c->received==sizeof c->response) return fail(c,"response_too_large");
     ssize_t n=recv(c->fd,c->response+c->received,sizeof c->response-c->received,0);
