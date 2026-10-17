@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build every shipped component from this checkout, then the flashable image.
 #   scripts/build-all.sh <FiiO V2.57 zip> [out-directory]
+#   DISC_DEV_SSH=1 adds the development-only Debug-SSH-at-boot hook (firmware/init/S98disc_dev_ssh).
 # build-image.sh only packages what is already in build/{native,helper,updater,ui}; running it alone can ship a stale
 # component. This rebuilds all four from the current commit first and refuses a dirty tree, so an image always maps to
 # one commit. Host-only: no device, USB or flasher is touched.
@@ -19,4 +20,5 @@ echo "building all components at $COMMIT"
 "$ROOT/scripts/build-ui.sh" "$ROOT/build/ui"
 "$ROOT/scripts/build-image.sh" "$FW" "$OUT"
 echo "$COMMIT" > "$OUT/SOURCE_COMMIT"
+[[ ${DISC_DEV_SSH:-} == 1 ]] && echo "DEVELOPMENT IMAGE: Debug SSH at boot (DISC_DEV_SSH=1); never release it" | tee "$OUT/DEVELOPMENT"
 echo "image at $OUT (source $COMMIT)"

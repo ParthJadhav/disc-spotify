@@ -1,0 +1,20 @@
+#!/bin/sh
+# DEVELOPMENT IMAGES ONLY: packaged only when the image is built with DISC_DEV_SSH=1, never in a release.
+# Turns diskOS Debug SSH on at every boot with a fixed root password, so testing needs no Debug Mode
+# toggle after each restart. The password is NOT in the image or the repository: the developer places
+# its sha512-crypt hash in /usr/data/disc-spotify/dev-ssh.hash (root-owned regular file, mode 0600;
+# /usr/data survives rootfs flashes). Without that file this script does nothing. Delete the file (or
+# flash a release image) to stop it. Uses the same fail-closed diskos-debug.sh path as the UI toggle.
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+case "$1" in start) ;; *) exit 0;; esac
+HASHFILE=/usr/data/disc-spotify/dev-ssh.hash
+DBG=/usr/project/diskos-debug.sh
+[ -f "$HASHFILE" ] && [ ! -L "$HASHFILE" ] && [ -x "$DBG" ] || exit 0
+set -- $(ls -ln "$HASHFILE")
+[ "$1" = "-rw-------" ] && [ "$3" = 0 ] || exit 0
+hash=$(head -n 1 "$HASHFILE")
+case "$hash" in '$6$'*) ;; *) exit 0;; esac
+case "$hash" in *[!A-Za-z0-9./\$]*) exit 0;; esac
+# In the background so boot never waits on it; the UI's Debug screen reads the live dropbear state.
+( sleep 10; "$DBG" ssh-on "$hash" >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+exit 0

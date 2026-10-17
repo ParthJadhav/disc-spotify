@@ -17,5 +17,5 @@ docker --context "$CONTEXT" build -f "$ROOT/firmware/image/Dockerfile" -t "$IMAG
 docker --context "$CONTEXT" run --rm --network none --cpus 4 --memory 2g \
   --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
   --security-opt no-new-privileges \
-  -v "$ROOT:/source:ro" -v "$FW:/firmware/official.zip:ro" -v "$OUT:/out" \
+  -e DISC_DEV_SSH="${DISC_DEV_SSH:-}" -v "$ROOT:/source:ro" -v "$FW:/firmware/official.zip:ro" -v "$OUT:/out" \
   "$IMAGE" /firmware/official.zip /out/disc-spotify.bin

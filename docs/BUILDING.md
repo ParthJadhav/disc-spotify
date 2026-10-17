@@ -105,3 +105,22 @@ flags for comparison. The helper's six C units and vendored D-Bus also receive
 this flag. Keep separate copies of each binary and build log
 before reusing an output directory. Analyze ELF load segments separately from
 file size: symbol stripping saves storage, not the loaded code/data footprint.
+
+## Development images: Debug SSH at every boot
+
+While the project is in device testing, the owner asked for Debug SSH to come up on every boot with
+the same password, so testing never waits for someone to re-enable Debug Mode on the player.
+
+- Build with `DISC_DEV_SSH=1 scripts/build-all.sh <FiiO zip> <out>` (and set the same variable for
+  `installer/package_release.py` / `disc_installer.py install` when flashing through the installer).
+  This adds `firmware/init/S98disc_dev_ssh` and records `"development_ssh_at_boot": true` in the image
+  manifest; the output folder gets a `DEVELOPMENT` marker. **Never publish such an image.** Release
+  builds leave `DISC_DEV_SSH` unset and contain no hook.
+- The password is not in the image or this repository. It lives in the developer's macOS Keychain
+  (service `SNOWSKY DISC Debug SSH`). Its sha512-crypt hash is provisioned once on the player at
+  `/usr/data/disc-spotify/dev-ssh.hash` (root, 0600; `/usr/data` survives rootfs flashes):
+  `security find-generic-password -s 'SNOWSKY DISC Debug SSH' -a root@<ip> -w | tr -d '\n' | openssl passwd -6 -stdin | ssh root@<ip> 'umask 077; cat > /usr/data/disc-spotify/dev-ssh.hash'`
+- At boot the hook calls the same fail-closed `/usr/project/diskos-debug.sh ssh-on <hash>` that the UI's
+  Debug Mode toggle uses. No hash file, wrong owner/mode or a malformed hash: it does nothing.
+- Toggling Debug Mode in the UI replaces the password with a random one until the next reboot.
+- To stop: delete the hash file, or flash a release image.
