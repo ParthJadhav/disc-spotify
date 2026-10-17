@@ -87,11 +87,32 @@ static void magnifier_at(lv_obj_t *parent,int x,int y,uint32_t color) {
     lv_obj_clear_flag(line,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(line,LV_OBJ_FLAG_EVENT_BUBBLE);
 }
 static void magnifier(lv_obj_t *parent) { magnifier_at(parent,18,15,SP_BG); }
+/* a 40 px diagonal gradient (LVGL draws only horizontal/vertical ones here), made once into a static RGB888 image */
+#define TILE_ART 40
+static uint8_t tile_pixels[3][TILE_ART*TILE_ART*3];
+static lv_image_dsc_t tile_images[3];
+static const lv_image_dsc_t *diagonal(unsigned slot,uint32_t from,uint32_t to) {
+    uint8_t *p=tile_pixels[slot];
+    for(unsigned y=0;y<TILE_ART;y++) for(unsigned x=0;x<TILE_ART;x++) {
+        unsigned t=(x+y)*255/(2*(TILE_ART-1));
+        for(unsigned c=0;c<3;c++) {   /* B, G, R */
+            unsigned a=(from>>(8*c))&0xFF,b=(to>>(8*c))&0xFF;
+            p[(y*TILE_ART+x)*3+c]=(uint8_t)((a*(255-t)+b*t+127)/255);
+        }
+    }
+    lv_image_dsc_t *d=&tile_images[slot];memset(d,0,sizeof *d);
+    d->header.magic=LV_IMAGE_HEADER_MAGIC;d->header.cf=LV_COLOR_FORMAT_RGB888;d->header.w=d->header.h=TILE_ART;d->header.stride=TILE_ART*3;
+    d->data_size=sizeof tile_pixels[slot];d->data=p;
+    return d;
+}
 static lv_obj_t *tile(lv_obj_t *parent,int x,const char *name,const char *symbol,list_root kind,const char *action) {
     lv_obj_t *object=button(parent,x,142,100,94,NULL,browse,(void*)(uintptr_t)kind,action);
-    lv_obj_set_style_bg_color(object,sp(SP_SURFACE),0);
-    lv_obj_t *art=box(object,30,14,40,40,6,kind==ROOT_LIKED?SP_LIKED_A:SP_RAISED);
-    if(kind==ROOT_LIKED) { lv_obj_set_style_bg_grad_color(art,sp(SP_LIKED_B),0);lv_obj_set_style_bg_grad_dir(art,LV_GRAD_DIR_VER,0); }
+    lv_obj_set_style_bg_color(object,sp(SP_SURFACE),0);lv_obj_set_style_radius(object,R_CARD,0);
+    lv_obj_t *art=box(object,30,14,TILE_ART,TILE_ART,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(art,true,0);
+    unsigned slot=kind==ROOT_LIKED?0:kind==ROOT_ALBUMS?1:2;
+    lv_obj_t *wash=lv_image_create(art);lv_obj_set_pos(wash,0,0);lv_obj_set_size(wash,TILE_ART,TILE_ART);
+    lv_image_set_src(wash,diagonal(slot,slot==0?SP_LIKED_A:slot==1?SP_ALBUMS_A:SP_PLAYLISTS_A,slot==0?SP_LIKED_B:slot==1?SP_ALBUMS_B:SP_PLAYLISTS_B));
+    lv_obj_remove_flag(wash,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(wash,LV_OBJ_FLAG_EVENT_BUBBLE);
     glyph(art,symbol,ui_face(20),SP_TEXT);
     lv_obj_t *label=caption(object,4,62,92,user_face(14)->line_height+2,user_face(14),SP_TEXT,name);
     lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
@@ -127,16 +148,16 @@ static void build_home(lv_obj_t *root) {
     home_albums=tile(home,130,"Albums",LV_SYMBOL_IMAGE,ROOT_ALBUMS,"spotify.catalog.albums");
     home_playlists=tile(home,236,"Playlists",LV_SYMBOL_LIST,ROOT_PLAYLISTS,"spotify.catalog.playlists");
     /* the now-playing slot is always there, so nothing moves when playback starts */
-    home_idle=box(home,56,242,248,52,12,SP_SURFACE);   /* the same slot as the mini-player */
-    lv_obj_t *idle_art=box(home_idle,8,6,40,40,4,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
+    home_idle=box(home,56,242,248,52,R_CARD,SP_SURFACE);   /* the same slot as the mini-player */
+    lv_obj_t *idle_art=box(home_idle,8,6,40,40,R_ART,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
     idle_title=caption(home_idle,56,6,180,user_face(16)->line_height,user_face(16),SP_TEXT,"Nothing playing");
     lv_obj_set_style_text_align(idle_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_title,LV_LABEL_LONG_DOT);
     idle_note=caption(home_idle,56,28,180,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
     lv_obj_set_style_text_align(idle_note,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_note,LV_LABEL_LONG_DOT);
     /* the card spans the toggle too (a mini-player), so the toggle no longer floats beside it */
     home_card=button(home,56,242,248,52,NULL,open_playing,NULL,"spotify.nowplaying.open");
-    lv_obj_set_style_bg_color(home_card,sp(SP_SURFACE),0);
-    lv_obj_t *card_art=box(home_card,8,6,40,40,4,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
+    lv_obj_set_style_bg_color(home_card,sp(SP_SURFACE),0);lv_obj_set_style_radius(home_card,R_CARD,0);
+    lv_obj_t *card_art=box(home_card,8,6,40,40,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
     card_note=glyph(card_art,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);
     /* the Now Playing cover (148 px) shown at 40 px: one fetch serves both, so opening Now Playing shows it at once */
     card_image=lv_image_create(card_art);lv_obj_set_size(card_image,40,40);lv_obj_center(card_image);
@@ -189,7 +210,7 @@ static void build_list(lv_obj_t *root) {
     head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
     head_sub=caption(list_head,82,23,COL_W-90,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
     /* an album or playlist opens on its cover, name, Play and Shuffle (first window only; render places them) */
-    head_cover=box(list_head,8,4,64,64,4,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
+    head_cover=box(list_head,8,4,64,64,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
     head_glyph=glyph(head_cover,LV_SYMBOL_AUDIO,ui_face(20),SP_TEXT2);
     head_image=lv_image_create(head_cover);lv_obj_set_size(head_image,64,64);lv_obj_center(head_image);
     lv_image_set_inner_align(head_image,LV_IMAGE_ALIGN_STRETCH);lv_obj_clear_flag(head_image,LV_OBJ_FLAG_CLICKABLE);
@@ -236,12 +257,12 @@ static void build_list(lv_obj_t *root) {
     int top=(ROW_H-title_height-sub_height-2)/2;
     for(unsigned i=0;i<CAT_PAGE_MAX;i++) {
         rows[i]=button(list,0,0,COL_W,ROW_H,NULL,NULL,NULL,NULL);
-        lv_obj_set_style_bg_opa(rows[i],LV_OPA_TRANSP,0);lv_obj_set_style_bg_opa(rows[i],LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_style_radius(rows[i],8,0);
+        lv_obj_set_style_bg_opa(rows[i],LV_OPA_TRANSP,0);lv_obj_set_style_bg_opa(rows[i],LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_style_radius(rows[i],R_CARD,0);
         ui_on(rows[i],row_tap,LV_EVENT_SHORT_CLICKED,(void*)(uintptr_t)i,"spotify.catalog.result",UI_CORE);
         lv_obj_add_event_cb(rows[i],row_peek,LV_EVENT_LONG_PRESSED,(void*)(uintptr_t)i);
         lv_obj_add_event_cb(rows[i],catalog_press,LV_EVENT_PRESSED,&row_gestures[i]);
         /* neutral art placeholder; artwork transport comes separately (DESIGN.md section 6) */
-        lv_obj_t *art=box(rows[i],6,8,42,42,4,SP_RAISED);lv_obj_set_style_clip_corner(art,true,0);
+        lv_obj_t *art=box(rows[i],6,8,42,42,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(art,true,0);
         row_glyphs[i]=glyph(art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
         row_images[i]=art_image(art,42);
         titles[i]=lv_label_create(rows[i]); lv_obj_set_pos(titles[i],60,top); lv_obj_set_size(titles[i],COL_W-72,title_height);

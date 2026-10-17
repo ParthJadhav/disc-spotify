@@ -74,7 +74,7 @@ static void build_settings(lv_obj_t *root) {
     art_circle=art_option(184,"Full circle",ART_CIRCLE,"spotify.settings.art.circle");
     /* the account entry: the Spotify sign-in this DISC keeps, and the way to sign out */
     settings_account=button(settings_panel,56,204,248,56,NULL,open_account,NULL,"spotify.account.open");
-    lv_obj_set_style_radius(settings_account,8,0);lv_obj_set_style_bg_color(settings_account,sp(SP_SURFACE),0);
+    lv_obj_set_style_radius(settings_account,R_CARD,0);lv_obj_set_style_bg_color(settings_account,sp(SP_SURFACE),0);
     spotify_icon(settings_account,14,16,24);
     lv_obj_t *name=caption(settings_account,50,9,160,user_face(16)->line_height+2,user_face(16),SP_TEXT,"Spotify account");
     lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);

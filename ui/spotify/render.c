@@ -101,7 +101,7 @@ static void render_rows(bool listing) {
         int th=lv_font_get_line_height(lv_obj_get_style_text_font(titles[i],0)),sh=lv_font_get_line_height(lv_obj_get_style_text_font(subtitles[i],0));
         lv_obj_set_y(titles[i],sub[0]?(ROW_H-th-sh-2)/2:(ROW_H-th)/2);hidden(subtitles[i],!sub[0]);
         label_text(row_glyphs[i],glyph_text);
-        lv_obj_set_style_radius(lv_obj_get_parent(row_glyphs[i]),round?LV_RADIUS_CIRCLE:4,0);   /* artists are round, as in Spotify */
+        lv_obj_set_style_radius(lv_obj_get_parent(row_glyphs[i]),round?LV_RADIUS_CIRCLE:R_ART,0);   /* artists are round, as in Spotify */
         hidden(chevrons[i],!box);
         lv_obj_set_width(titles[i],box?COL_W-60-34:COL_W-60-12);lv_obj_set_width(subtitles[i],box?COL_W-60-34:COL_W-60-12);
         long_mode(titles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);

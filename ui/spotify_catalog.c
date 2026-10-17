@@ -77,7 +77,19 @@
  * guidelines allow the green icon only on black or white; the greys and the error pink are design choices
  * (circular-experience/DESIGN.md section 1). */
 enum { SP_BG=0x000000, SP_SURFACE=0x1F1F1F, SP_RAISED=0x2A2A2A, SP_PRESSED=0x3E3E3E, SP_TEXT=0xFFFFFF,
-       SP_TEXT2=0xB3B3B3, SP_GREEN=0x1ED760, SP_INK=0x000000, SP_DANGER=0xF3727F, SP_LIKED_A=0x450AF5, SP_LIKED_B=0x8E8CE8 };
+       SP_TEXT2=0xB3B3B3, SP_GREEN=0x1ED760, SP_INK=0x000000, SP_DANGER=0xF3727F };
+/* Home's collection tiles, diagonal (top-left to bottom-right) gradients in Spotify's manner: Liked Songs is Spotify's own
+ * purple-blue to pale mint; Albums a deep raspberry to apricot; Playlists a deep navy to soft sky */
+#define SP_LIKED_A 0x450AF5
+#define SP_LIKED_B 0xC4EFD9
+#define SP_ALBUMS_A 0x8E1840
+#define SP_ALBUMS_B 0xF2AE7E
+#define SP_PLAYLISTS_A 0x0E2A66
+#define SP_PLAYLISTS_B 0x7CC8E4
+/* Corner radii (Spotify Encore): artwork 4 px (the 148 px Now Playing cover 6), cards and tiles 8, buttons and search
+ * fields a full pill */
+#define R_ART 4
+#define R_CARD 8
 static lv_color_t sp(uint32_t rgb) { return theme_color_from_rgb(rgb); }
 /* Spotify's typeface, not the active theme's pixel face: chrome is Montserrat (theme_font_base) and every label
  * that can carry catalog text uses the same faces with the international/CJK fallback chain (ui_text_font). Both
