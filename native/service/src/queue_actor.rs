@@ -206,7 +206,8 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
             let mut never:Cancellation=Box::pin(std::future::pending());
             catalog::collection::contains(&session,&uri,&mut never).await.ok()
         };
-        let selected=playback::select_with_lookup(player.select_at(&uri,cancel,select_started,stop_ms),lookup).await;
+        let mut selection_cancel:Cancellation=Box::pin(std::future::pending());
+        let selected=playback::select_with_lookup(player.select_at(&uri,&mut selection_cancel,select_started,stop_ms),lookup,cancel).await;
         let saved=match selected {
             Err(failure) if failure.phase=="track_unavailable" => {
                 // select returns this only before enqueue_load: no Player state to recover,

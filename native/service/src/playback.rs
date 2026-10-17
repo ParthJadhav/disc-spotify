@@ -470,13 +470,20 @@ where
     }
 }
 
-// Membership is advisory: selection failure/cancellation drops its in-flight request.
+// Membership is advisory: selection failure or real cancellation drops both
+// futures, including when selection completed before the membership request.
 pub(crate) async fn select_with_lookup(
     selection:impl std::future::Future<Output=Result<()>>,
     lookup:impl std::future::Future<Output=Option<bool>>,
+    cancellation:&mut Cancellation,
 )->Result<Option<bool>> {
-    let (_,saved)=tokio::try_join!(selection,async {Ok::<_,Failure>(lookup.await)})?;
-    Ok(saved)
+    tokio::select! {biased;
+        _=&mut *cancellation=>Err(Failure::new("resident_playback",1)),
+        result=async {
+            let (_,saved)=tokio::try_join!(selection,async {Ok::<_,Failure>(lookup.await)})?;
+            Ok(saved)
+        }=>result,
+    }
 }
 
 #[derive(Default)]
@@ -1271,10 +1278,20 @@ mod selection_lookup_tests {
             impl Drop for Guard<'_> {fn drop(&mut self){self.0.set(true);}}
             let guard=Guard(&dropped);
             let lookup=async move {let _guard=guard;std::future::pending::<Option<bool>>().await};
+            let mut cancel:Cancellation=Box::pin(std::future::pending());
             let result=tokio::time::timeout(Duration::from_millis(100),select_with_lookup(
-                async {Err(Failure::new(phase,1))},lookup)).await.unwrap();
+                async {Err(Failure::new(phase,1))},lookup,&mut cancel)).await.unwrap();
             assert_eq!(result.err().unwrap().phase,phase);assert!(dropped.get());
         }
-        assert_eq!(select_with_lookup(async {Ok(())},async {Some(true)}).await.ok(),Some(Some(true)));
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        assert_eq!(select_with_lookup(async {Ok(())},async {Some(true)},&mut cancel).await.ok(),Some(Some(true)));
+        // Cancellation must still win after successful first PCM while lookup waits.
+        for select_done in [false,true] {
+            let mut cancel:Cancellation=Box::pin(async {tokio::time::sleep(Duration::from_millis(5)).await;Ok(())});
+            let result=tokio::time::timeout(Duration::from_millis(100),select_with_lookup(
+                async {if !select_done {std::future::pending::<()>().await;}Ok(())},
+                std::future::pending(),&mut cancel)).await.unwrap();
+            let error=result.err().unwrap();assert_eq!((error.phase,error.kind),("resident_playback",1));
+        }
     }
 }

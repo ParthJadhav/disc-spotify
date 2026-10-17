@@ -2570,7 +2570,8 @@ async fn worker_cycle(
                             if queue_enabled {if let Some(session)=session {return catalog::collection::contains(&session,uri,&mut never).await.ok();}}
                             None
                         };
-                        membership=playback::select_with_lookup(retained.select_at(uri,&mut cancel,select_started,stop_ms),lookup).await?;
+                        let mut selection_cancel:Cancellation=Box::pin(std::future::pending());
+                        membership=playback::select_with_lookup(retained.select_at(uri,&mut selection_cancel,select_started,stop_ms),lookup,&mut cancel).await?;
                         Ok(())
                     },true,Some(retained),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
                 };
