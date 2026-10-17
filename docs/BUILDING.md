@@ -2,7 +2,12 @@
 
 ## Toolchain
 
-All device binaries are static `mipsel` (MIPS32r2, soft-float, NaN2008, musl 1.2.6, GCC 13.3) for the Ingenic X2000.
+Native and helper device binaries are static `mipsel` (MIPS32r2, O32,
+NaN2008, musl 1.2.6, GCC 13.3). `DISC_FLOAT=soft` remains the default until
+hard-float is verified on the Ingenic X2000. `DISC_FLOAT=hard` selects hard-float
+with 64-bit FPU registers (`-mhard-float -mfp64`, GNU FP ABI 6), matching the
+reported stock FP64 NaN2008 userland. Both modes link musl and libgcc statically;
+neither uses the stock glibc loader.
 The SDK lives in a Docker volume `disc-softfloat-sdk` mounted at `/stage` and is built once by
 `scripts/build-softfloat-sdk.sh` (musl-cross-make `227df8b9`). The build image is `disc-devkit:phone-auth`
 (Debian 12 + Rust 1.96.1 + rust-src). Override with `DOCKER_CONTEXT`, `DISC_BUILD_IMAGE`, `DISC_SDK_VOLUME`.
@@ -55,7 +60,7 @@ scripts/test-native.sh
 ```
 
 On Linux use `DOCKER_CONTEXT=default`. Scripts accept `DISC_BUILD_IMAGE`,
-`DISC_SDK_VOLUME` (default `disc-softfloat-sdk`), `DISC_CARGO_CACHE` (default
+`DISC_SDK_VOLUME` (default `disc-softfloat-sdk` or `disc-hardfloat-sdk` by mode), `DISC_CARGO_CACHE` (default
 `disc-spotify-cargo`, Docker registry-cache volume), and `DISC_SKIP_FETCH=1`
 (only after the cache is populated). Source and SDK mounts are read-only while
 compiling. The SDK creation command refuses to overwrite an installed SDK;
@@ -105,3 +110,69 @@ flags for comparison. The helper's six C units and vendored D-Bus also receive
 this flag. Keep separate copies of each binary and build log
 before reusing an output directory. Analyze ELF load segments separately from
 file size: symbol stripping saves storage, not the loaded code/data footprint.
+
+### Opt-in hard-float toolchain and verification
+
+```sh
+# Existing SDK builder selects the matching pinned config and a separate volume.
+DISC_FLOAT=hard scripts/build-softfloat-sdk.sh
+DISC_FLOAT=hard scripts/build-native.sh build/hard-native
+DISC_FLOAT=hard scripts/build-helper.sh build/hard-helper
+DISC_FLOAT=soft scripts/build-native.sh build/soft-native
+DISC_FLOAT=soft scripts/build-helper.sh build/soft-helper
+scripts/test-native.sh
+```
+
+SDK creation uses a 6 GiB container limit because GCC's MIPS `genautomata`
+exceeds the ordinary Rust build's 2 GiB limit. Set `DISC_SDK_MEMORY` to override
+it; `DISC_DOCKER_MEMORY` controls ordinary build/test limits. Ensure the Docker
+VM has sufficient available RAM. A failed partial SDK is never silently reused
+by the SDK creation script.
+
+Do not point a mode at the other mode's SDK volume. Both SDK creation and
+compilation select the compiler triple, Rust JSON target, and C flags together.
+The hard SDK config uses `--with-float=hard --with-abi=32 --with-fp-32=64
+--with-nan=2008 --with-arch=mips32r2`. The Rust target uses
+`+mips32r2,+fp64,+nan2008` without soft-float, with the same O32 data layout.
+No MSA instructions are requested. The native release profile keeps `z` globally
+and uses level 3 for `symphonia-codec-vorbis`, `symphonia-core`,
+`symphonia-utils-xiph`, `librespot-playback`, and `librespot-audio`.
+
+Every native/helper build runs `scripts/check-mips-elf.py` and writes
+`abi-check.txt`. It requires ELF32 little-endian MIPS32r2 O32, EF_MIPS_NAN2008,
+PT_MIPS_ABIFLAGS, 32-bit GPRs, and FP ABI 6 / 64-bit FPRs for hard mode
+(or FP ABI 3 / no FPR requirement for soft). PT_INTERP and PT_DYNAMIC are
+rejected, as are setuid/setgid output files. This check is independent of
+readelf's presentation and runs after stripping. Use it manually with
+`python3 scripts/check-mips-elf.py --float hard PATH`.
+
+For a credential-free decoder comparison, the build image needs `qemu-user`
+(included in `Dockerfile.rust`; the retained historical image also has it):
+
+```sh
+DISC_FLOAT=soft scripts/check-float-pcm.sh build/float-pcm-soft
+DISC_FLOAT=hard scripts/check-float-pcm.sh build/float-pcm-hard
+python3 scripts/compare-float-pcm.py build/float-pcm-soft/tone.f64le build/float-pcm-hard/tone.f64le
+python3 scripts/compare-float-pcm.py build/float-pcm-soft/highpacket.f64le build/float-pcm-hard/highpacket.f64le
+python3 scripts/compare-rust-builds.py build/soft-native/disc-resident-service build/hard-native/disc-resident-service build/float-comparison.json
+```
+
+The harness is copied into a temporary workspace; it calls the production
+strict Symphonia decoder, requires structural completion and finite samples,
+and emits interleaved f64 little-endian PCM. QEMU uses `-cpu P5600` for
+FP64/NaN2008. The comparator requires equal sample counts and maximum absolute
+sample error <= 1e-6 by default. QEMU timing is not device CPU evidence.
+`compare-rust-builds.py` only compares ELF bytes and sections; it executes nothing.
+
+O32 FP64 requires FR=1. Linux selects the process FP mode from the executable's
+PT_MIPS_ABIFLAGS even for a static binary (see
+[Linux MIPS ELF mode selection](https://github.com/torvalds/linux/blob/v4.4/arch/mips/kernel/elf.c)).
+The reported stock ABI 6 binaries support the inference that this kernel supports
+FR=1 and NaN2008; no device execution or kernel configuration check is claimed
+here. A fully static executable does not mix its FP ABI with the parent's ABI
+or a glibc interpreter. No setuid installation or PR_SET_FP_MODE call is needed;
+that prctl is relevant when changing a process's FP requirements dynamically
+([Linux documentation](https://man7.org/linux/man-pages/man2/pr_set_fp_mode.2const.html)).
+Do not introduce FP32/FPXX shared objects into these binaries. Hardware acceptance
+still needs launch, threaded playback, signals/unwind, and CPU measurements on the
+actual kernel. Keep soft-float available until those checks pass.
