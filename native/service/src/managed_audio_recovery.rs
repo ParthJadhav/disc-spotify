@@ -57,6 +57,7 @@ pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
         fn drop(&mut self){if let Ok(mut slot)=RETRY.lock(){*slot=None;}AVAILABLE.store(false,Ordering::Release);}
     }
     let _registration=Registration;
+    let mut child_signal=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
     let mut owner=Some(spawn_configured()?);
     let mut retry_allowed=false;
     let mut held=false;
@@ -95,7 +96,14 @@ pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
                     pending=Some(reply);
                 } else {let _=reply.send(false);}
             },
-            _=tokio::time::sleep(TICK)=>{},
+            _=child_signal.recv()=>{},
+            _=async {
+                if let Some(current)=owner.as_ref().filter(|_|!held) {
+                    // One identity audit/s; pipe EOF and SIGCHLD wake immediately.
+                    let deadline=if current.ready {Instant::now()+Duration::from_secs(1)} else {current.deadline};
+                    current.activity(deadline).await;
+                } else { std::future::pending::<()>().await; }
+            }=>{},
         }
     }
     if let Some(reply)=pending.take(){let _=reply.send(false);}

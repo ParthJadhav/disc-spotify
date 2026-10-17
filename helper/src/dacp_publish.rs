@@ -5,10 +5,12 @@ use dbus::{
     Message, Path,
     blocking::{BlockingSender, Connection},
     channel::Channel,
+    message::MatchRule,
 };
 use std::{
     io::{self, Write},
     time::{Duration, Instant},
+    sync::{Arc, atomic::{AtomicI32, AtomicBool, Ordering}},
 };
 
 const AVAHI: &str = "org.freedesktop.Avahi";
@@ -43,13 +45,26 @@ pub(crate) fn run(port: u16) -> io::Result<()> {
             server.method_call("org.freedesktop.Avahi.Server", "EntryGroupNew", ())?;
         connection
             .send_with_reply_and_block(service(&owner, &path, interface as i32, port), TIMEOUT)?;
+        let state = Arc::new(AtomicI32::new(-1));
+        let observed = state.clone();
+        connection.add_match(MatchRule::new_signal(GROUP, "StateChanged").with_sender(owner.clone()).with_path(path.clone()),
+            move |(value, _error): (i32, String), _, _| { observed.store(value, Ordering::Release); true })?;
+        let lost = Arc::new(AtomicBool::new(false));
+        let changed = lost.clone();
+        connection.add_match(MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged").with_sender("org.freedesktop.DBus"),
+            move |(name, _old, _new): (String, String, String), _, _| { if name == AVAHI { changed.store(true, Ordering::Release); } true })?;
         let group = connection.with_proxy(&owner, path, TIMEOUT);
         group.method_call::<(), _, _, _>(GROUP, "Commit", ())?;
         let end = Instant::now() + Duration::from_secs(5);
         let mut ready = false;
+        let (initial,): (i32,) = group.method_call(GROUP, "GetState", ())?;
+        state.store(initial, Ordering::Release);
+        // Consume registration transitions queued before the GetState reply,
+        // so an old REGISTERING signal cannot revoke a newer ESTABLISHED snapshot.
+        while connection.process(Duration::ZERO)? {}
         loop {
-            let (state,): (i32,) = group.method_call(GROUP, "GetState", ())?;
-            match state {
+            if lost.load(Ordering::Acquire) { return Err("publication lost".into()); }
+            match state.load(Ordering::Acquire) {
                 2 => {
                     if !ready {
                         io::stdout().write_all(b"R")?;
@@ -61,7 +76,8 @@ pub(crate) fn run(port: u16) -> io::Result<()> {
                 0 | 1 if !ready && Instant::now() < end => (),
                 _ => return Err("publication lost".into()),
             }
-            std::thread::sleep(Duration::from_millis(250));
+            let wait = if ready { Duration::from_secs(3600) } else { end.saturating_duration_since(Instant::now()) };
+            connection.process(wait)?;
         }
     })();
     result.map_err(|_| {

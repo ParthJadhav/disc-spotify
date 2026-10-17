@@ -37,7 +37,7 @@ pub fn header(op: u8, length: usize) -> [u8; HEADER] {
 struct Cancellation {
     epoch: AtomicU32,
     exhausted: AtomicBool,
-    active: Mutex<Option<UnixStream>>,
+    active: Mutex<Option<i32>>,
 }
 #[derive(Clone, Default)]
 pub struct IoCancellation(Arc<Cancellation>);
@@ -49,11 +49,11 @@ impl IoCancellation {
     pub fn cancel(&self) {
         let guard = self.0.active.lock().unwrap_or_else(|e| e.into_inner());
         if self.0.epoch.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value|value.checked_add(1)).is_err() { self.0.exhausted.store(true,Ordering::SeqCst); }
-        if let Some(stream) = guard.as_ref() {
-            let _ = stream.shutdown(std::net::Shutdown::Both);
+        if let Some(fd) = *guard {
+            unsafe { libc::shutdown(fd, libc::SHUT_RDWR); }
         }
     }
-    fn begin(&self, stream: &UnixStream, epoch: u64) -> io::Result<Active> {
+    fn begin<'a>(&self, stream: &'a UnixStream, epoch: u64) -> io::Result<Active<'a>> {
         let mut active = self
             .0
             .active
@@ -62,18 +62,20 @@ impl IoCancellation {
         if self.0.exhausted.load(Ordering::SeqCst) || active.is_some() || u64::from(self.0.epoch.load(Ordering::SeqCst)) != epoch {
             return Err(error(io::ErrorKind::ConnectionAborted));
         }
-        *active = Some(stream.try_clone()?);
+        *active = Some(stream.as_raw_fd());
         Ok(Active {
             token: self.clone(),
             epoch,
+            _stream: std::marker::PhantomData,
         })
     }
 }
-struct Active {
+struct Active<'a> {
+    _stream: std::marker::PhantomData<&'a UnixStream>,
     token: IoCancellation,
     epoch: u64,
 }
-impl Active {
+impl Active<'_> {
     fn check(&self) -> io::Result<()> {
         if self.token.0.exhausted.load(Ordering::SeqCst) || u64::from(self.token.0.epoch.load(Ordering::SeqCst)) != self.epoch {
             Err(error(io::ErrorKind::ConnectionAborted))
@@ -82,7 +84,7 @@ impl Active {
         }
     }
 }
-impl Drop for Active {
+impl Drop for Active<'_> {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.token.0.active.lock() {
             guard.take();
@@ -100,7 +102,7 @@ fn wait(stream: &UnixStream, events: i16, deadline: Instant, active: &Active) ->
             events,
             revents: 0,
         };
-        let ms = remaining.as_millis().min(20).max(1) as i32;
+        let ms = remaining.as_millis().min(i32::MAX as u128).max(1) as i32;
         let result = unsafe { libc::poll(&mut fd, 1, ms) };
         active.check()?;
         if Instant::now() >= deadline { return Err(error(io::ErrorKind::TimedOut)); }
@@ -122,34 +124,27 @@ fn wait(stream: &UnixStream, events: i16, deadline: Instant, active: &Active) ->
         }
     }
 }
-fn write(
-    stream: &UnixStream,
-    mut bytes: &[u8],
-    deadline: Instant,
-    active: &Active,
-) -> io::Result<()> {
-    while !bytes.is_empty() {
+// sendmsg is writev with per-call DONTWAIT/NOSIGNAL, including partial-vector writes.
+fn write_frame(stream: &UnixStream, head: &[u8], payload: &[u8], deadline: Instant, active: &Active) -> io::Result<()> {
+    let mut parts = [head, payload];
+    while !parts.iter().all(|p| p.is_empty()) {
         wait(stream, libc::POLLOUT, deadline, active)?;
-        let n = unsafe {
-            libc::send(
-                stream.as_raw_fd(),
-                bytes.as_ptr().cast(),
-                bytes.len(),
-                libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
-            )
-        };
+        let mut vectors = parts.map(|p| libc::iovec { iov_base: p.as_ptr() as *mut _, iov_len: p.len() });
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_iov = vectors.as_mut_ptr();
+        message.msg_iovlen = vectors.len() as _;
+        let n = unsafe { libc::sendmsg(stream.as_raw_fd(), &message, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
         if n > 0 {
-            bytes = &bytes[n as usize..];
-        } else if n == 0 {
-            return Err(error(io::ErrorKind::WriteZero));
-        } else {
-            let e = io::Error::last_os_error();
-            if !matches!(
-                e.kind(),
-                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-            ) {
-                return Err(e);
+            let mut consumed = n as usize;
+            for part in &mut parts {
+                let take = consumed.min(part.len());
+                *part = &part[take..];
+                consumed -= take;
             }
+        } else if n == 0 { return Err(error(io::ErrorKind::WriteZero)); }
+        else {
+            let e = io::Error::last_os_error();
+            if !matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) { return Err(e); }
         }
     }
     active.check()
@@ -196,8 +191,7 @@ fn exchange(
     if payload.len() > PCM_BYTES {
         return Err(error(io::ErrorKind::InvalidInput));
     }
-    write(stream, &header(op, payload.len()), deadline, active)?;
-    write(stream, payload, deadline, active)?;
+    write_frame(stream, &header(op, payload.len()), payload, deadline, active)?;
     let mut ack = [0; HEADER];
     read(stream, &mut ack, deadline, active)?;
     if Instant::now() >= deadline { return Err(error(io::ErrorKind::TimedOut)); }
@@ -286,7 +280,7 @@ fn connect(
     token: &IoCancellation,
     deadline: Instant,
     epoch: u64,
-) -> io::Result<(UnixStream, Active)> {
+) -> io::Result<UnixStream> {
     let (directory, name, parent) = private_parent(path)?;
     let before = socket_stat(&directory, &name)?;
     // Address through the held parent fd, then recheck original path identity after connect.
@@ -388,7 +382,8 @@ fn connect(
         return Err(io::Error::last_os_error());
     }
     active.check()?;
-    Ok((stream, active))
+    drop(active);
+    Ok(stream)
 }
 pub struct Transport {
     path: std::path::PathBuf,
@@ -409,7 +404,8 @@ impl Transport {
         }
         let epoch = self.token.epoch();
         let deadline = Instant::now() + START_TIMEOUT;
-        let (stream, active) = connect(&self.path, &self.token, deadline, epoch)?;
+        let stream = connect(&self.path, &self.token, deadline, epoch)?;
+        let active = self.token.begin(&stream, epoch)?;
         exchange(
             &stream,
             START,

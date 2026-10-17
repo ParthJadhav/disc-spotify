@@ -112,6 +112,13 @@ pub fn save_finished(state:&Shared,generation:u64,uri:&str,saved:bool,result:&Re
         _=>{},
     }
 }
+pub fn prefetch_target(state:&Shared)->Option<String> {
+    let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
+    if state.busy||state.mutations_closed||!state.queue.enabled||!state.grant_present {return None;}
+    let mut next=state.queue.owner.as_ref()?.model.clone();
+    let ticket=next.manual(model::Direction::Next,playback(state.playback)).ok()?;
+    next.target(ticket).ok()?.map(str::to_owned)
+}
 pub fn natural(state:&Shared,inside_catalog:bool)->Option<model::Ticket> {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
     if !state.queue.enabled||state.control_queued||state.mutations_closed||!state.grant_present
@@ -175,7 +182,9 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         (owner.model.clone(),owner.context.clone(),state.active_session.clone().ok_or_else(||Failure::new("queue_stale",9))?)
     };
     let player=player.ok_or_else(||Failure::new("resident_playback",9))?;
+    let select_started=std::time::Instant::now();
     if ticket.stop_required {player.stop(cancel).await?;}
+    let stop_ms=select_started.elapsed().as_millis()as u64;
     let stopped=player.handle().snapshot()?;
     if stopped.failed||stopped.sink_running||stopped.control_pending||stopped.load_pending||stopped.phase!="stopped" {
         return Err(Failure::new("resident_playback",9));
@@ -200,8 +209,12 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         {let status=state.lock().unwrap_or_else(|e|e.into_inner());
             if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(ticket).is_ok()){return Err(Failure::new("queue_stale",9));}
         }
-        let saved=catalog::collection::contains(&session,&uri,cancel).await.ok();
-        match player.select(&uri,cancel).await {
+        let lookup=async {
+            let mut never:Cancellation=Box::pin(std::future::pending());
+            catalog::collection::contains(&session,&uri,&mut never).await.ok()
+        };
+        let (selected,saved)=tokio::join!(player.select_at(&uri,cancel,select_started,stop_ms),lookup);
+        match selected {
             Err(failure) if failure.phase=="track_unavailable" => {
                 // select returns this only before enqueue_load: no Player state to recover,
                 // no failure latch to clear, and no synthetic terminal evidence.

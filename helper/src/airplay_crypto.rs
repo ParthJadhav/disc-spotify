@@ -363,7 +363,3 @@ mod random_fault {
         })
     }
 }
-
-// Prepared, unrun. Root places the file at `airplay_crypto/fixture_cases.rs`.
-#[cfg(test)]
-mod fixture_cases;

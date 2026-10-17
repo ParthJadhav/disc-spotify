@@ -47,6 +47,8 @@ pub struct Pacer {
     clock_frames: u64,
     admitted: u64,
     persistent: bool,
+    immediate: bool,
+    first: bool,
 }
 impl Pacer {
     pub fn persistent() -> Self {
@@ -55,6 +57,7 @@ impl Pacer {
             ..Default::default()
         }
     }
+    pub fn persistent_immediate() -> Self { Self {immediate:true,..Self::persistent()} }
     pub fn start(&mut self, epoch: u64, now: Duration) -> Result<(), Error> {
         if self.closed {
             return Err(Error::Closed);
@@ -77,6 +80,7 @@ impl Pacer {
         self.last_clock = now;
         self.deadline = now;
         self.clock_frames = 0;
+        self.first = true;
         Ok(())
     }
     pub fn reserve(&mut self, epoch: u64, frames: u64, now: Duration) -> Result<Plan, Error> {
@@ -116,7 +120,10 @@ impl Pacer {
             .ok_or(Error::Overflow)?;
         // First decode after start/resume still waits one full packet. A genuinely
         // missed complete-packet deadline also rebases, without catch-up bursts.
-        let (anchor, clock_frames, deadline) = if self.clock_frames == 0 || projected < now {
+        let (anchor, clock_frames, deadline) = if self.immediate && self.first {
+            // One priming packet, then full audio-rate intervals. No catch-up burst.
+            (now, 0, now)
+        } else if (self.clock_frames == 0 && !self.immediate) || projected < now {
             (now, frames, now.checked_add(duration(frames)?).ok_or(Error::Overflow)?)
         } else {
             (self.anchor, projected_frames, projected)
@@ -156,6 +163,7 @@ impl Pacer {
         self.deadline = plan.deadline;
         self.last_clock = now;
         self.pending = None;
+        self.first = false;
         Ok(())
     }
     pub fn cancel(&mut self, plan: Plan) -> Result<(), Error> {
@@ -361,4 +369,24 @@ pub fn clock_fixture_checks() -> Result<u32, Error> {
     overflow.start(1, Duration::MAX)?;
     check(overflow.reserve(1, 1, Duration::MAX) == Err(Error::Overflow))?;
     Ok(checks)
+}
+
+#[cfg(test)]
+mod immediate_tests {
+    use super::*;
+    #[test]
+    fn first_packet_primes_once_then_tracks_audio_time_and_resume() {
+        let mut p=Pacer::persistent_immediate();p.start(1,Duration::ZERO).unwrap();
+        let a=p.reserve(1,441,Duration::ZERO).unwrap();assert_eq!(a.deadline(),Duration::ZERO);
+        p.cancel(a).unwrap();
+        let a=p.reserve(1,441,Duration::ZERO).unwrap();p.commit(a,Duration::ZERO).unwrap();
+        for n in 1..100 {
+            let a=p.reserve(1,441,Duration::from_millis((n-1)*10)).unwrap();
+            assert_eq!(a.deadline(),Duration::from_millis(n*10));p.commit(a,a.deadline()).unwrap();
+        }
+        p.stop();p.start(1,Duration::from_secs(3)).unwrap();
+        let a=p.reserve(1,441,Duration::from_secs(3)).unwrap();assert_eq!(a.deadline(),Duration::from_secs(3));
+        p.commit(a,a.deadline()).unwrap();
+        let late=p.reserve(1,441,Duration::from_secs(4)).unwrap();assert_eq!(late.deadline(),Duration::from_millis(4010));
+    }
 }

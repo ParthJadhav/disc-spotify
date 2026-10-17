@@ -290,3 +290,13 @@ fn v82_search_body_carries_the_query_as_data_only() {
     assert_eq!(body["operationName"], "searchDesktop");
     assert_eq!(body["extensions"]["persistedQuery"]["sha256Hash"], SEARCH_HASHES[0]);
 }
+
+#[test]
+fn typed_search_skips_large_unused_fields_and_wrong_optional_shapes() {
+    let mut row=hit("track",uri("track",4),"Kept");
+    row["item"]["data"]["images"]=json!([{"unused":"x".repeat(300_000)}]);
+    row["item"]["data"]["artists"]=json!({"items":[{"profile":false}]});
+    let body=pathfinder(vec![("track",vec![json!(false),json!({"item":[]}),row])]);
+    let parsed=fixture(search_sections(&body));
+    assert_eq!(parsed[0].1.len(),1);assert_eq!(parsed[0].1[0].title,"Kept");assert_eq!(parsed[0].1[0].artist,"");
+}

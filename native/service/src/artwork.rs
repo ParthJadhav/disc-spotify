@@ -122,7 +122,7 @@ enum Command {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    v: u8,
+    pub v: u8,
     command: Command,
     pub instance_id: String,
     pub generation: u64,
@@ -136,7 +136,7 @@ pub struct Request {
     request_id: u64,
 }
 impl Request {
-    fn validate(&self) -> ArtResult<()> {
+    pub fn validate(&self) -> ArtResult<()> {
         if !matches!(self.v,7|8) || !hex32(&self.instance_id) {
             return Err("invalid_request");
         }
@@ -187,6 +187,21 @@ pub fn envelope(result: ArtResult<Value>) -> Value {
     match result {
         Ok(value) => json!({"v":7,"ok":true,"accepted":false,"error":null,"art":value}),
         Err(error) => json!({"v":7,"ok":false,"accepted":false,"error":error,"art":null}),
+    }
+}
+#[derive(serde::Serialize)]
+pub struct Manifest {
+    epoch:u64, rows:Vec<ManifestImage>, context:Option<ManifestImage>, now:Option<ManifestImage>,
+}
+#[derive(serde::Serialize)]
+struct ManifestImage {
+    image_id:String, small:bool, default:bool,
+    #[serde(skip_serializing_if="Option::is_none")] index:Option<usize>,
+    #[serde(skip_serializing_if="Option::is_none")] playback_generation:Option<u64>,
+}
+impl ManifestImage {
+    fn new(reference:Reference)->Self {
+        Self{image_id:reference.id,small:reference.pair.small.is_some(),default:reference.pair.default.is_some(),index:None,playback_generation:None}
     }
 }
 #[derive(Clone)]
@@ -356,10 +371,10 @@ impl Engine {
         self.refs.push(value.clone());
         Some(value)
     }
-    fn view(reference: &Reference) -> Value {
-        json!({"image_id":reference.id,"small":reference.pair.small.is_some(),"default":reference.pair.default.is_some()})
+    pub fn manifest(&mut self,generation:u64,rows:&[ImagePair],context:ImagePair,playback_generation:u64,active:bool,failed:bool)->Value {
+        serde_json::to_value(self.manifest_snapshot(generation,rows,context,playback_generation,active,failed)).expect("manifest serialization")
     }
-    pub fn manifest(
+    pub fn manifest_snapshot(
         &mut self,
         generation: u64,
         rows: &[ImagePair],
@@ -367,7 +382,7 @@ impl Engine {
         playback_generation: u64,
         active: bool,
         failed: bool,
-    ) -> Value {
+    ) -> Manifest {
         self.navigate(generation);
         self.reap();
         if self
@@ -410,21 +425,21 @@ impl Engine {
         {
             self.cancel();
         }
-        let mut output = Vec::new();
+        let mut output = Vec::with_capacity(rows.len().min(super::ROWS));
         for (index, pair) in rows.iter().take(super::ROWS).enumerate() {
             if let Some(r) = self.reference(*pair) {
-                let mut v = Self::view(&r);
-                v["index"] = json!(index);
+                let mut v = ManifestImage::new(r);
+                v.index = Some(index);
                 output.push(v);
             }
         }
-        let context = self.reference(context).map(|r| Self::view(&r));
+        let context = self.reference(context).map(ManifestImage::new);
         let now = now.and_then(|p| self.reference(p)).map(|r| {
-            let mut v = Self::view(&r);
-            v["playback_generation"] = json!(playback_generation);
+            let mut v = ManifestImage::new(r);
+            v.playback_generation = Some(playback_generation);
             v
         });
-        json!({"epoch":self.epoch,"rows":output,"context":context,"now":now})
+        Manifest{epoch:self.epoch,rows:output,context,now}
     }
     pub fn request(&mut self, request: &Request, session: Option<&Session>) -> ArtResult<Value> {
         request.validate()?;

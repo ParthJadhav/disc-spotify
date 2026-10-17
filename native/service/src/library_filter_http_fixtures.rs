@@ -334,13 +334,13 @@ async fn v85_http_album_bound_artist_match_open_back() {
             check_filter_collection,
             Reply::ok(Bytes::from(page.write_to_bytes().unwrap())),
         ));
-        for offset in (0..count).step_by(ROWS) {
+        for offset in (0..count).step_by(50) {
             steps.push(step(
                 AP,
                 check_filter_metadata,
                 Reply::ok(filter_album_metadata(
                     start + offset,
-                    (count - offset).min(ROWS),
+                    (count - offset).min(50),
                 )),
             ));
         }
