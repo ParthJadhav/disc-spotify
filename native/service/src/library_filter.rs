@@ -444,11 +444,13 @@ async fn native_filter(
                             }
                         }
                     }
-                    for row in chunk.iter() {
-                        matches.push(row.clone());
-                    }
                 }
-                if !saved_parent {
+                if saved_parent {
+                    // Later pages have no parent snapshot to retain. Move their
+                    // strings instead of cloning every scanned row.
+                    matches.extend(rows);
+                } else {
+                    matches.extend(rows.iter().cloned());
                     let take = (ROWS - parent.rows.len()).min(rows.len());
                     parent.rows.extend(rows.iter().take(take).cloned());
                     if root == FilterRoot::Playlists {
