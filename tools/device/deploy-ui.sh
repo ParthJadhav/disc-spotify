@@ -24,6 +24,9 @@ echo "ui pid=$UI_PID start=$UI_START comm=$UI_COMM old=${OLD_SHA:0:8} new=${NEW_
 # hot-replace check needs that binding to exist: stand a copy of the current helper there for the swap, then remove it.
 RESTORED=$(ssh_ "h=\$(tr '\0' '\n' < /proc/$UI_PID/environ | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); case \"\$h\" in /tmp/disc-dev/*/disc-audio) [ -e \"\$h\" ] || { umask 077; mkdir -p \"\${h%/disc-audio}\" && cp '$HELPER' \"\$h\" && echo \"\${h%/disc-audio}\"; };; esac")
 [ -n "$RESTORED" ] && echo "restored old helper binding for the swap: $RESTORED"
+# the same for the art decoder binding (DISC_SPOTIFY_ARTDEC_PATH) of a UI started against an earlier dev run
+RESTORED_ART=$(ssh_ "a=\$(tr '\0' '\n' < /proc/$UI_PID/environ | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); case \"\$a\" in /tmp/*/diskos-artdec) [ -e \"\$a\" ] || { umask 077; mkdir -p \"\${a%/diskos-artdec}\" && cp '$RUN/diskos-artdec' \"\$a\" && echo \"\$a\"; };; esac")
+[ -n "$RESTORED_ART" ] && echo "restored old art decoder binding for the swap: $RESTORED_ART"
 # the running UI's own bindings (what the hot-replace check compares against), from its environment
 read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/environ; h=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); a=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); [ -f \"\$h\" ] || h=; [ -f \"\$a\" ] || a=; echo \${h:--} \$([ -n \"\$h\" ] && sha256sum \$h | cut -d' ' -f1 || echo -) \${a:--} \$([ -n \"\$a\" ] && sha256sum \$a | cut -d' ' -f1 || echo -)")
 OLD_ENV=()
@@ -36,6 +39,7 @@ python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$C
   --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$RUN/diskos-artdec" --art-decoder-sha256 "$ART_SHA" \
   ${OLD_ENV[@]+"${OLD_ENV[@]}"} --execute || status=$?
 [ -n "$RESTORED" ] && ssh_ "rm -rf '$RESTORED'"
+[ -n "$RESTORED_ART" ] && ssh_ "rm -f '$RESTORED_ART'; rmdir '${RESTORED_ART%/diskos-artdec}' 2>/dev/null; true"
 # Every stage keeps a full copy of the UI it replaced on /usr/data (UBIFS, ~69 MB, shared with settings, the music DB
 # and the Spotify vault); 24 stages filled it to 100 %. After a successful swap keep only this stage and the oldest one
 # (the backup of the UI that was running before the first dev swap, normally stock diskOS).
