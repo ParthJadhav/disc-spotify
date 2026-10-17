@@ -247,3 +247,83 @@ device launch/kernel FP mode, physical FP64/NaN behavior,
 denormals, threaded playback, signal/unwind behavior, audio quality, sustained
 CPU/thermal reduction, loaded memory, and update/install behavior. Retain soft as an explicit fallback. The supplied ROOT acceptance above supersedes
 the earlier device-launch/PCM/playback/CPU unknowns; other untested cases remain open.
+
+## Default-build review fixes and fresh SDK verification
+
+Implementation commit: `a9602da188819f7a13f512137cd04a4ad9b2461b`, after merging
+`origin/main` at `a2253bfc67336345ad80fdb1bd608d1c1dac4be3` (merge `c4e2b78`).
+This follow-up changes the default to hard, adds fail-closed FR/NAN2008 startup
+checks, ET_EXEC/PT_LOAD and packaging gates, rejects linker FP-ABI mismatch
+warnings, and separates the soft updater SDK. Helper ABI witness selection
+uses the actual Cargo `fp64` target feature. `FLOAT`, ABI reports and SDK hashes
+accompany the native/helper binaries. No task edits were made to `ui/`.
+
+The SDK was rebuilt from source into the previously nonexistent volume
+`disc-hardfloat-sdk-fresh-20261018`, now the hard default. No Docker volumes
+were deleted. The initial invocation completed installation but could not see
+the newly added verification script in its existing source mount. A fresh
+container ran that final verification successfully; no interrupted SDK from a
+previous run was adopted. GCC 13.3.0 defaults report `__mips_fpr 64` and
+`__mips_nan2008 1`. Fresh and recovered SDK library hashes are identical:
+
+```
+libc.a   fa80ac5b7a507cecb27f7d5ae7c0671788e9b3cd554b64babef4ff81213079f4
+libgcc.a 10a995c4a3f1474d60dcfc8d939098cdea71047ae63d8e7a730454847f1b68ea
+crt1.o   b6024dbbfdf24f05e802df4bfeb5629859b86deaa73a534afe5800f14dbe07c8
+```
+
+Default native/helper builds used fresh target directories and the fresh SDK.
+Both binaries are byte-identical to same-source builds using the recovered SDK.
+The same-source soft builds also passed their ABI gates. Sizes and SHA-256s:
+
+- `build/native/disc-resident-service`: 10,531,872 bytes;
+  SHA-256 `86f6cac6ce35b1382f12e3c0446197418f7ecfbc481a3bd4534dbc22d4379647`.
+- `build/helper/disc-audio`: 3,375,452 bytes;
+  SHA-256 `f3191464a8fa3f300e37fd8050c81087a8ae0affec41bde1106b424d758391a5`.
+- `build/soft-current-native/disc-resident-service`: 10,597,668 bytes;
+  SHA-256 `32b26805b2f3d1bc76edc39211ea6322ba593288f5af34d4504299bb0a998e1c`.
+- `build/soft-current-helper/disc-audio`: 3,375,532 bytes;
+  SHA-256 `06ed9f06be42c4bfd10ed413b75c9d00eb40c2bbde994650749f037ab742dd04`.
+- `build/updater/disc-update`: 83,140 bytes;
+  SHA-256 `a3646bb406fbde2a16397f0a0ea95a017ea97ceb7601829729e2ffd399a45436`.
+
+Hard native saves 65,796 bytes versus soft (10,531,872 vs 10,597,668).
+Hard helper saves 80 bytes (3,375,452 vs 3,375,532).
+
+Validation completed:
+
+- `scripts/test-native.sh`: 237 service tests, scratch/trust checks, helper
+  2,495-check self-check, receiver-volume tests and 23 DACP tests passed.
+- Firmware tests: 18 passed. Installer tests: 10 passed, including retained
+  validator code in release staging and wrong-float rejection at packaging.
+- ELF mutation tests passed on current hard/soft native/helper outputs,
+  including ET_DYN, missing PT_LOAD, wrong ABI, truncation and setuid rejection.
+- QEMU `-cpu P5600`: hard and soft native PCM conversion fixtures passed
+  475,286 comparisons, 4,096 dither comparisons, zero mismatches, and all sink
+  checks. Hard and soft helper self-checks passed all 2,495 checks. The exact
+  fresh default artifacts passed again. PR_GET_FP_MODE returned FR=1 and the
+  FCSR probe returned `0x000c0000`; the hard startup checks were exercised.
+- No linker FP-ABI mismatch warnings occurred. The soft updater builds and
+  passes its own ABI gate independently of the hard SDK.
+- From the clean implementation commit, the exact requested `build-all.sh`
+  command rebuilt every component and completed the image's full extraction,
+  content/mode/manifest and NAND size checks. Both native/helper manifest
+  entries record `"float": "hard"`; output `FLOAT` is `hard`, and
+  `SOURCE_COMMIT` records the implementation commit and `float=hard`.
+
+Image remains only at `build/fw-hard/disc-spotify.bin`: 100,663,296 bytes.
+Squashfs uses 89,760,006 bytes, padded to 89,763,840;
+headroom is **10,899,456 bytes** (10.39 MiB), positive.
+Image SHA-256: `399ff7a4a38a0dd9cede38509841f5bdd5dea9cdc5ab10e4cb9080f0fc20ccb4`.
+Manifest SHA-256: `bad8aefc196a34e969343a901df0cc4c3180eb6b1813de2a7541b36cfe2010a0`.
+Logs and machine-readable results are in `build/hardfloat-default-results.json`,
+`build/fw-hard-run.log`, `build/sdk-fresh/`, `build/fp-mode-check/`, and the
+individual artifact directories. This documentation-only follow-up does not
+change the implementation commit recorded in the image.
+
+No device access, flashing, credential additions to the repository, image
+sharing or image copies were performed. The new startup guard and newly built
+image have not been run on the physical DISC. ROOT's supplied device evidence
+covers the earlier hard binaries, not a physical test of these new guards.
+Denormals, signal/unwind stress, sustained thermal/memory behavior and actual
+update/install remain outside this host-only verification.
