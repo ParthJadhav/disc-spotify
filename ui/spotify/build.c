@@ -311,9 +311,9 @@ static void build_playing(lv_obj_t *root) {
     lv_obj_add_flag(now_ring,LV_OBJ_FLAG_HIDDEN);lv_obj_move_to_index(now_ring,0);
     /* the 148 px cover (layout N1): the real Spotify art when its exact binding holds, else a neutral placeholder;
      * art is never invented, cropped, scaled or overlaid */
-    lv_obj_t *cover=box(now_panel,106,NP_COVER_Y,148,148,6,SP_RAISED);lv_obj_set_style_clip_corner(cover,true,0);
-    now_glyph=glyph(cover,LV_SYMBOL_AUDIO,theme_font_base(20),SP_TEXT2);
-    now_image=art_image(cover,148);
+    now_cover=box(now_panel,106,NP_COVER_Y,148,148,6,SP_RAISED);lv_obj_set_style_clip_corner(now_cover,true,0);
+    now_glyph=glyph(now_cover,LV_SYMBOL_AUDIO,theme_font_base(20),SP_TEXT2);
+    now_image=art_image(now_cover,148);
     int title_h=user_face(20)->line_height+2, artist_h=user_face(16)->line_height+2;
     /* title + one second line fit between the cover and the controls at 258: the artist, or the playback state
      * when it says more than the Pause/Resume button already does */
@@ -361,6 +361,21 @@ static void build_playing(lv_obj_t *root) {
     now_time=caption(now_panel,130,322,100,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");hidden(now_time,true);
     now_back=outline(now_panel,116,266,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");
     now_retry=primary(now_panel,116,266,128,44,"Try again",retry_playing,NULL,"spotify.nowplaying.retry");hidden(now_retry,true);
+    /* Settings > Album art > Full circle: the cover decoded at 360 px fills the glass behind everything, darkened the way
+     * Spotify darkens art under text: an even scrim, deeper towards the top edge (the chevron) and much deeper under the
+     * title and the transport row, so white text and controls stay legible on any cover */
+    now_backdrop=lv_image_create(now_panel);lv_obj_set_pos(now_backdrop,0,0);lv_obj_set_size(now_backdrop,360,360);
+    lv_image_set_inner_align(now_backdrop,LV_IMAGE_ALIGN_STRETCH);   /* 360 shown 1:1; the square fallback stretched */
+    lv_obj_remove_flag(now_backdrop,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(now_backdrop,LV_OBJ_FLAG_EVENT_BUBBLE);
+    now_scrim=box(now_panel,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(now_scrim,LV_OPA_40,0);
+    now_scrim_top=box(now_panel,0,0,360,72,0,SP_INK);lv_obj_set_style_bg_grad_dir(now_scrim_top,LV_GRAD_DIR_VER,0);
+    lv_obj_set_style_bg_grad_color(now_scrim_top,sp(SP_INK),0);lv_obj_set_style_bg_main_opa(now_scrim_top,LV_OPA_50,0);lv_obj_set_style_bg_grad_opa(now_scrim_top,LV_OPA_TRANSP,0);
+    now_scrim_bottom=box(now_panel,0,150,360,210,0,SP_INK);lv_obj_set_style_bg_grad_dir(now_scrim_bottom,LV_GRAD_DIR_VER,0);
+    lv_obj_set_style_bg_grad_color(now_scrim_bottom,sp(SP_INK),0);lv_obj_set_style_bg_main_opa(now_scrim_bottom,LV_OPA_TRANSP,0);
+    lv_obj_set_style_bg_grad_opa(now_scrim_bottom,LV_OPA_80,0);lv_obj_set_style_bg_main_stop(now_scrim_bottom,0,0);lv_obj_set_style_bg_grad_stop(now_scrim_bottom,120,0);
+    /* under the ring and every control */
+    lv_obj_move_to_index(now_scrim_bottom,0);lv_obj_move_to_index(now_scrim_top,0);lv_obj_move_to_index(now_scrim,0);lv_obj_move_to_index(now_backdrop,0);
+    hidden(now_backdrop,true);hidden(now_scrim,true);hidden(now_scrim_top,true);hidden(now_scrim_bottom,true);
 }
 static void build_auth(lv_obj_t *root) {
     auth_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(auth_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(auth_panel,LV_OBJ_FLAG_EVENT_BUBBLE);

@@ -123,6 +123,7 @@ static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE
 static lv_obj_t *pill, *pill_text, *pill_note, *fade_top, *fade_bottom;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
+static lv_obj_t *now_cover, *now_backdrop, *now_scrim, *now_scrim_top, *now_scrim_bottom;   /* square cover / full circle */
 static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button, *title_fade_l, *title_fade_r;
 /* lyrics.c (included last): the view, its fetches and its construction */
 static void render_lyrics(bool on);
@@ -486,7 +487,7 @@ static void keep_spotify_styles(lv_obj_t *object) {
 }
 void spotify_catalog_create(lv_obj_t *root) {
     if(timer) { lv_timer_delete(timer); cat_cancel(&client); }
-    memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=NULL;art_forget();art_in_list=art_np=art_home=false;
+    memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=now_backdrop=NULL;art_forget();art_in_list=art_np=art_home=false;
     cat_init(&client);auth_code=NULL;settings_load();
     memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
     visible=valid=rendered=ever_valid=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;

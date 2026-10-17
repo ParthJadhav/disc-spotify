@@ -28,7 +28,8 @@ void art_sidecar_signature(const char *track, uint64_t *h);
 /* Vinyl saver cover: 360x360 top-down BGRA for the track (embedded, else sidecar). Blocking - worker threads only. */
 int art_make_saver(const char *track, const char *out_raw, int64_t deadline_ms);   /* CLOCK_MONOTONIC ms */
 /* Spotify artwork (spotify_art.c). <input> is one already-downloaded 64x64 or 300x300 JPEG/PNG in a private tmpfs
- * file; `diskos-artdec spotify64|spotify300 <input> <outdir>` writes exactly <outdir>/s.bmp (42 or 148 px). No SD,
+ * file; `diskos-artdec spotify64|spotify300|spotify360 <input> <outdir>` writes exactly <outdir>/s.bmp (42, 148 or
+ * 360 px; size 360 decodes the 300 px image for the full-circle Now Playing). No SD,
  * tag, sidecar, netart or backdrop. Same owned-child lifecycle as the local decodes: own process group, every fd
  * closed, registered for art_kill_all(), killed at deadline_ms (CLOCK_MONOTONIC ms) and reaped within ~1 s. Only
  * art_spotify_cancel() cancels it: a local-music skip (art_cancel) never touches it and it never touches theirs.

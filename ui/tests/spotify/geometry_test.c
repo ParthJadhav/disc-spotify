@@ -906,6 +906,18 @@ static uint8_t *pixels(unsigned side, uint8_t b, uint8_t g, uint8_t r) {
     for(size_t i = 0; i < (size_t)side * side; i++) { p[i * 3] = b; p[i * 3 + 1] = g; p[i * 3 + 2] = r; }
     return p;
 }
+/* synthetic "album art" for the full-circle scenes: a warm diagonal wash with a pale sun right where the title and the
+ * controls sit (the hardest case for white text) */
+static uint8_t *art_pattern(unsigned side) {
+    uint8_t *p = malloc((size_t)side * side * 3);
+    for(unsigned y = 0; y < side; y++) for(unsigned x = 0; x < side; x++) {
+        double dx = x - side * 0.62, dy = y - side * 0.58, d = sqrt(dx * dx + dy * dy) / side, sun = d < 0.22 ? 1.0 : d < 0.32 ? (0.32 - d) / 0.10 : 0.0;
+        double r = 230 - 140.0 * y / side, g = 90 + 70.0 * x / side, b = 70 + 120.0 * (x + y) / (2.0 * side);
+        r += (250 - r) * sun; g += (236 - g) * sun; b += (200 - b) * sun;
+        uint8_t *q = p + ((size_t)y * side + x) * 3; q[0] = (uint8_t)b; q[1] = (uint8_t)g; q[2] = (uint8_t)r;
+    }
+    return p;
+}
 static void answer(int status, unsigned side, uint8_t *px) {
     art_answer.serial = art_job.serial; art_answer.status = status; art_answer.side = side; art_answer.pixels = px; art_answer_ready = true;
     tick(NULL);
@@ -996,6 +1008,31 @@ static void art_flows(void) {
     CHECK(showing(card_image) && !shown(card_note) && art_find_now() && lv_image_get_src(card_image) == &art_find_now()->dsc && art_sent_count == sent_before,
           "Home card cover reuses the Now Playing cover");
     view = keep_view; render();
+    /* Settings > Album art > Full circle: the same 300 px image decoded to 360 px fills the glass behind Now Playing */
+    album_art = ART_CIRCLE; render();
+    CHECK(art_job.active && art_job.now && art_job.side == 360 && art_sent[art_sent_count - 1].size == 360
+          && !strcmp(art_sent[art_sent_count - 1].image_id, play2.art.now.image_id), "full circle asks for the 360 px decode of the now image");
+    answer(SPOTIFY_ART_DONE, 360, art_pattern(360));
+    { lv_area_t bd; lv_obj_get_coords(now_backdrop, &bd);
+      CHECK(showing(now_backdrop) && art_find_now_side(360) && lv_image_get_src(now_backdrop) == &art_find_now_side(360)->dsc && !shown(now_cover)
+            && shown(now_scrim) && shown(now_scrim_bottom) && bd.x1 == 0 && bd.y1 == 0 && lv_area_get_width(&bd) == 360 && lv_area_get_height(&bd) == 360,
+            "full circle: the 360 px art fills the glass under a scrim, no square cover"); }
+    CHECK(lv_obj_get_index(now_backdrop) == 0 && lv_obj_get_index(now_scrim) == 1 && lv_obj_get_index(now_ring) > lv_obj_get_index(now_scrim_bottom),
+          "full circle: the art and its scrim lie under the ring and every control");
+    CHECK(art_find_now_side(148) && art_bytes() <= ART_BUDGET, "both decodes of the cover fit the art budget (%u bytes)", (unsigned)art_bytes());
+    scene("N10-now-full-circle");
+    /* the setting back to Square: the 148 px cover again, nothing refetched */
+    sent_before = art_sent_count; album_art = ART_SQUARE; render();
+    CHECK(showing(now_image) && shown(now_cover) && !showing(now_backdrop) && !shown(now_scrim) && art_sent_count == sent_before, "square again at once");
+    /* a full-circle decode that fails falls back to the square decode, stretched over the glass */
+    album_art = ART_CIRCLE;
+    cat_state circle = play2; playback(&circle, "playing", 23, true); with_art(&circle, 5, 0x500, -1, 23, 0x790); status(&circle);
+    CHECK(art_job.active && art_job.side == 360, "a new track asks for its 360 px decode");
+    answer(SPOTIFY_ART_FAILED, 360, NULL);
+    CHECK(art_job.active && art_job.side == 148 && art_sent[art_sent_count - 1].size == 300, "a failed 360 decode falls back to the square one");
+    answer(SPOTIFY_ART_DONE, 148, pixels(148, 0x40, 0x30, 0xa0));
+    CHECK(showing(now_backdrop) && lv_image_get_src(now_backdrop) == &art_find_now_side(148)->dsc && !art_job.active, "the square decode fills the glass, nothing retried");
+    album_art = ART_SQUARE; status(&play2); render();
     /* the manifest's now must match the playback generation; otherwise nothing is shown */
     cat_state mismatch = play2; mismatch.art.now_playback_generation = 20;
     status(&mismatch);
@@ -1510,6 +1547,16 @@ static void v8_flows(void) {
     respond(1, true, true, NULL, &play); liked.saved = true; fake_queue = liked; respond(1, true, false, NULL, NULL);
     CHECK(setting_wait == CAT_STATUS && !strcmp(text(like_glyph), "\xEF\x80\x84"), "v8: solid heart once native confirms");
     scene("V6-liked");
+    {   /* Full circle with every control: the art fills the glass, the ring, heart, lyrics, shuffle and repeat on the scrim */
+        album_art = ART_CIRCLE; client.art_capable = true;
+        cat_state pa = play; with_art(&pa, 7, 0x600, -1, 41, 0x601); qpoll(&pa, &liked, false);
+        if(art_job.active && art_job.side == 360) answer(SPOTIFY_ART_DONE, 360, art_pattern(360));
+        render(); scene("V20-now-full-circle-controls");
+        CHECK(showing(now_backdrop) && shown(like_button) && shown(lyrics_button) && shown(shuffle_button) && shown(now_ring) && !shown(now_cover)
+              && lv_obj_get_style_arc_opa(now_ring, LV_PART_MAIN) == LV_OPA_30, "full circle: every control over the art, the ring's track translucent");
+        album_art = ART_SQUARE; client.art_capable = false; qpoll(&play, &liked, false);
+        CHECK(!showing(now_backdrop) && shown(now_cover), "square again");
+    }
     {   /* the icon scale: every secondary control one 44 px target with a 22 px glyph (the heart scaled to it),
          * previous/next one 52 px target, play/pause one 60 px disc */
         lv_obj_t *secondary[] = { like_button, lyrics_button, shuffle_button, repeat_button, now_list, stop_button };

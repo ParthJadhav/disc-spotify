@@ -330,7 +330,15 @@ static void render_settings(bool failed) {
 static void render_playing(bool np) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     hidden(now_panel,!np);
-    art_show(now_image,now_glyph,np?art_find_now():NULL);
+    /* Settings' full-circle look: the 360 px decode behind everything (or, if only the square decode exists, that one
+     * stretched); without any art yet it keeps the square placeholder */
+    art_entry *backdrop=np&&album_art==ART_CIRCLE?(art_find_now_side(360)?art_find_now_side(360):art_find_now_side(148)):NULL;
+    bool full=backdrop!=NULL;
+    art_show(now_backdrop,NULL,backdrop);
+    hidden(now_scrim,!full);hidden(now_scrim_top,!full);hidden(now_scrim_bottom,!full);hidden(now_cover,full);
+    art_show(now_image,now_glyph,np&&!full?art_find_now_side(148):NULL);
+    /* the ring's track: dark grey on black, a translucent white over art */
+    lv_obj_set_style_arc_color(now_ring,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);lv_obj_set_style_arc_opa(now_ring,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);
     if(!np) return;
     bool failed=playback_failed()&&!s->reconnecting, active=playback_active(p)&&!failed;
     /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
@@ -377,7 +385,7 @@ static void render_playing(bool np) {
     /* the end fades only while the title is too long and scrolls */
     const char *tt=lv_label_get_text(now_title);
     bool scrolls=lv_text_get_width(tt,(uint32_t)strlen(tt),lv_obj_get_style_text_font(now_title,0),0)>lv_obj_get_width(now_title);
-    hidden(title_fade_l,!scrolls);hidden(title_fade_r,!scrolls);
+    hidden(title_fade_l,!scrolls||full);hidden(title_fade_r,!scrolls||full);   /* black fades would read as bars over art */
     hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;

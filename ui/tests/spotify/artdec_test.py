@@ -114,6 +114,19 @@ for side, out in ((64, 42), (300, 148)):
     code, files, _ = run(OVERLAY, mode, image(side, side, 'JPEG'), preexisting=True)
     check(code == 7, '%s never overwrites an existing output' % mode)
 
+# spotify360: the same 300 px input, decoded up to 360 px for the full-circle Now Playing; nothing else accepted
+for name, data in (('baseline JPEG', image(300, 300, 'JPEG')), ('PNG', image(300, 300, 'PNG'))):
+    code, files, raw = run(OVERLAY, 'spotify360', data)
+    check(code == 0 and files == ['s.bmp'] and bmp_ok(raw, 360), 'spotify360 %s -> one 360 px BMP (exit %d, %s)' % (name, code, files))
+    if raw and bmp_ok(raw, 360):
+        check(near(pixel(raw, 360, 4, 4), (230, 30, 30)) and near(pixel(raw, 360, 355, 355), (20, 60, 220))
+              and near(pixel(raw, 360, 90, 90), (230, 30, 30)) and near(pixel(raw, 360, 270, 270), (20, 60, 220)),
+              'spotify360 %s orientation and colour kept, quadrants in place' % name)
+for name, data, want in (('64 px input', image(64, 64, 'JPEG'), 5), ('360 px input', image(360, 360, 'PNG'), 5),
+                         ('over the compressed cap', image(300, 300, 'JPEG') + b'\0' * 98304, 6)):
+    code, files, _ = run(OVERLAY, 'spotify360', data)
+    check(code == want and files == [], 'spotify360 %s refused with %d, nothing written (exit %d)' % (name, want, code))
+
 # the Spotify modes never read tags: an MP3 with an embedded cover is not an image here
 id3 = b'ID3\x03\x00\x00\x00\x00\x00\x10' + b'\0' * 16 + image(64, 64, 'JPEG')
 code, files, _ = run(OVERLAY, 'spotify64', id3)

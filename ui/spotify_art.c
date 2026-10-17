@@ -10,7 +10,8 @@
  *     length and EOF of every chunk.
  *  3. the bytes go to an exclusive 0600 file in a fresh 0700 tmpfs directory; under the global decode lock,
  *     art_make_spotify runs the decoder's spotify64/spotify300 mode within SA_DECODE_MS (lock wait included).
- *  4. the exact 42/148 BMP is validated, read as top-down B,G,R rows, and every file is removed.
+ *  4. the exact 42/148/360 BMP is validated, read as top-down B,G,R rows, and every file is removed.
+ * Size 360 fetches the same 300 px image as size 300 and decodes it to 360 px (spotify360) for the full-circle cover.
  * A newer submit or a cancel stops the transfer (one art_cancel for a known request ID) or kills the decoder.
  * Failures are reported once; nothing is retried here. No URL, provider ID or byte is logged. */
 #include "spotify_art.h"
@@ -44,6 +45,9 @@ static uint64_t sa_decoding_serial;
 static spotify_art_result sa_done;          /* sa_done.serial 0: nothing to take */
 static cat_client sa_client;                /* worker thread only */
 
+/* the image native serves for a job, and the side the decoder makes of it */
+static unsigned sa_fetch_size(unsigned size) { return size==64?64u:300u; }
+static unsigned sa_side(unsigned size) { return size==64?42u:size==360?360u:148u; }
 static uint64_t sa_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u; }
 static bool sa_current(uint64_t serial) { pthread_mutex_lock(&sa_mu); bool r=sa_wanted.serial==serial; pthread_mutex_unlock(&sa_mu); return r; }
 void spotify_art_free(uint8_t *pixels) { free(pixels); }
@@ -56,7 +60,7 @@ static int sa_exchange(const spotify_art_job *job,cat_command command,uint32_t o
     c->native_pinned=c->art_capable=true;
     snprintf(c->native_instance,sizeof c->native_instance,"%s",job->instance);
     c->native_inode=job->native_inode;c->native_device=job->native_device;
-    if(cat_begin_art(c,job->socket,command,job->instance,job->generation,job->epoch,job->image_id,job->size,offset,request_id,sa_now())) return -1;
+    if(cat_begin_art(c,job->socket,command,job->instance,job->generation,job->epoch,job->image_id,sa_fetch_size(job->size),offset,request_id,sa_now())) return -1;
     for(;;) {
         int r=cat_step(c,sa_now());
         if(r>0) return 0;
@@ -127,7 +131,7 @@ done:
     free(file);close(fd);return pixels;
 }
 static int sa_decode(const spotify_art_job *job,const uint8_t *bytes,uint32_t total,uint8_t **pixels) {
-    unsigned side=job->size==64?42:148;
+    unsigned side=sa_side(job->size);
     char dir[160], input[192], bmp[192];
     snprintf(dir,sizeof dir,"%s/.disc-spotify-art-XXXXXX",SPOTIFY_ART_STAGE);
     if(!mkdtemp(dir)) return SPOTIFY_ART_FAILED;
@@ -168,7 +172,7 @@ static void *sa_worker(void *unused) {
         while(!sa_wanted.serial) pthread_cond_wait(&sa_cv,&sa_mu);
         spotify_art_job job=sa_wanted;
         pthread_mutex_unlock(&sa_mu);
-        spotify_art_result result={job.serial,SPOTIFY_ART_FAILED,job.size==64?42u:148u,NULL};
+        spotify_art_result result={job.serial,SPOTIFY_ART_FAILED,sa_side(job.size),NULL};
         uint8_t *bytes=NULL;uint32_t total=0;
         result.status=sa_fetch(&job,&bytes,&total);
         if(result.status==SPOTIFY_ART_DONE) { result.status=sa_decode(&job,bytes,total,&result.pixels);free(bytes); }

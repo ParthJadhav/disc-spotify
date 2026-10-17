@@ -13,12 +13,13 @@ typedef struct {
     char socket[108], instance[33], image_id[33];
     uint64_t native_inode, native_device;   /* the socket the main client pinned at INFO */
     uint64_t generation, epoch;             /* catalog generation and art epoch the handle belongs to */
-    unsigned size;                          /* 64 (row, 42 px) or 300 (Now Playing, 148 px) */
+    unsigned size;                          /* 64 (row, 42 px), 300 (cover, 148 px) or 360 (the 300 px image decoded
+                                             * to 360 px for the full-circle Now Playing) */
 } spotify_art_job;
 typedef struct {
     uint64_t serial;
     int status;                             /* SPOTIFY_ART_*: STALE = the bindings moved on, not a failure */
-    unsigned side;                          /* 42 or 148 */
+    unsigned side;                          /* 42, 148 or 360 */
     uint8_t *pixels;                        /* side*side*3 bytes B,G,R (LVGL RGB888) when DONE; free with spotify_art_free */
 } spotify_art_result;
 bool spotify_art_submit(const spotify_art_job *job);   /* false: no worker could be started */
