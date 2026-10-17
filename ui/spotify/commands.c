@@ -2,10 +2,16 @@
 /* Spotify screen part: commands: requests, replies, gestures, navigation.
  * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
 /* ---------------- commands ---------------- */
+/* native-state settling (busy, loading, pending) is followed fast only this long after the user's last request: a load
+ * native never finishes must not keep ~16 round trips a second going while the screen is on */
+#define SETTLE_WINDOW_MS 5000u
+static uint64_t settle_until;
 static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index) {
     /* hidden: the status loop and playback controls (Home, Quick Settings, local hand-off) only */
     if(!visible&&command!=CAT_STATUS&&command!=CAT_INFO&&command!=CAT_PAUSE&&command!=CAT_RESUME&&command!=CAT_STOP
        &&command!=CAT_QUEUE_STATUS&&command!=CAT_QUEUE_NEXT&&command!=CAT_QUEUE_PREVIOUS) return;
+    if(command!=CAT_STATUS&&command!=CAT_QUEUE_STATUS&&command!=CAT_INFO&&command!=CAT_PAIRING&&command!=CAT_LYRICS)
+        settle_until=sp_now_ms()+SETTLE_WINDOW_MS;
     if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())) cat_cancel(&client); else return; }
     if(command==CAT_STATUS&&!client.native_pinned) command=CAT_INFO;
     uint64_t now=sp_now_ms();
@@ -110,6 +116,26 @@ static void reload_once(void) {
     else if(root_kind==ROOT_SEARCH) search_begin();
     else library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:root_kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS,0);
 }
+/* ---- the status cadence ----
+ * Something the user started that native has not finished (a catalog load or search, a track loading, a control,
+ * next/previous or setting still unconfirmed, a row switch, a local hand-off's Stop) is followed at POLL_SETTLE, so
+ * its result shows within a frame or two instead of half a second later; then 500 ms on screen, 1 s hidden, and 5 s
+ * with the panel off (spotify_catalog_screen_off). A reconnect is not a request: it waits at the normal pace. */
+#define POLL_SETTLE 120u
+static bool screen_off;
+static bool settling(void) {
+    const cat_state *s=&client.state;const cat_playback *p=&s->playback;const cat_queue *q=queue_view();
+    if(rel.active||control_wait!=CAT_STATUS||queue_wait!=CAT_STATUS) return true;   /* also hidden: Home, Quick Settings */
+    if(!visible) return false;
+    return setting_wait!=CAT_STATUS||sw.active||(cat_busy(&client)&&client.command==CAT_SELECT)
+        ||(valid&&!s->reconnecting&&!recovering()&&sp_now_ms()<settle_until&&(s->busy||s->load_queued||p->load_pending||p->control_pending||!strcmp(p->phase,"loading")||(q&&q->pending)));
+}
+static uint32_t poll_interval(void) { return settling()?POLL_SETTLE:visible?500u:screen_off?5000u:1000u; }
+/* the timer between requests: the poll cadence, or 100 ms while a pair code counts down or local playback is watched */
+static uint32_t tick_period(void) {
+    uint32_t period=poll_interval();
+    return (awaiting_code()&&visible)||rel.active||lp.active?(period<100u?period:100u):period;
+}
 static void tick(lv_timer_t *unused) {
     (void)unused;uint64_t now=sp_now_ms();
     if(art_job.active) { art_collect();if(!art_job.active) render(); }
@@ -130,7 +156,7 @@ static void tick(lv_timer_t *unused) {
             if(result>0&&!client.queue_capable) queue_hold_latch=false;
             valid=false;control_wait=queue_wait=CAT_STATUS;logout_pending=false;clear_page();clear_code();code_fetched=false;code_attempt=0;code_deadline=0;code_instance[0]=0;last_poll=now;
             cancel_switch(NULL);render();
-            if(result>0) begin(CAT_STATUS,NULL,0,0,0);else lv_timer_set_period(timer,500);
+            if(result>0) begin(CAT_STATUS,NULL,0,0,0);else lv_timer_set_period(timer,tick_period());
             return;
         }
         if(command==CAT_QUEUE_STATUS) {   /* a read-only side view: never the catalog state, ownership verdict or a toast */
@@ -142,12 +168,12 @@ static void tick(lv_timer_t *unused) {
             if(result>0) skip_notice();
             if(result>0&&!cat_busy(&client)) lyrics_request(now);
             if(result>0&&!cat_busy(&client)) shuffle_after_step(now);
-            lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();return;
+            lv_timer_set_period(timer,tick_period());render();return;
         }
         if(command==CAT_LYRICS) {   /* a read-only side view, like queue_status */
             if(result<0) valid=false;
             lyrics_take(result,now);
-            lv_timer_set_period(timer,visible?500:1000);render();
+            lv_timer_set_period(timer,tick_period());render();
             if(!cat_busy(&client)) lyrics_request(now);
             return;
         }
@@ -210,7 +236,7 @@ static void tick(lv_timer_t *unused) {
         if(valid&&!client.state.busy) logout_pending=false;
         if(result<0&&command!=CAT_STATUS) ui_toast(command==CAT_SELECT?"Selection unconfirmed":"Request did not respond");
         else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(message(client.error));
-        last_poll=now;lv_timer_set_period(timer,awaiting_code()&&visible?100:rel.active||lp.active?100:visible?500:1000);render();
+        last_poll=now;lv_timer_set_period(timer,tick_period());render();
         if(fire) {
             unsigned index=sw.index;memset(&sw,0,sizeof sw);
             if(can_select()) start_select(index); else ui_toast("Couldn't switch tracks");
@@ -218,15 +244,17 @@ static void tick(lv_timer_t *unused) {
         }
         if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
         else if(visible) reload_once();
-        /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native */
-        if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||setting||control)) begin(CAT_QUEUE_STATUS,NULL,0,0,0);
+        /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native;
+         * with the panel off only while Spotify holds the audio (its verdict and hand-off read the view) */
+        if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||setting||control)
+           &&(!screen_off||spotify_owns_audio())) begin(CAT_QUEUE_STATUS,NULL,0,0,0);
         if(!cat_busy(&client)) lyrics_request(now);
-    } else if(now-last_poll>=(visible||rel.active?500u:1000u)) { last_poll=now;begin(CAT_STATUS,NULL,0,0,0); }
+    } else if(now-last_poll>=poll_interval()) { last_poll=now;begin(CAT_STATUS,NULL,0,0,0); }
     else if(shown_code[0]) render();
 }
 static void open_list(list_root kind) {
     cancel_switch(NULL);list_serial++;
-    root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek=-1;
+    root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek_stop();
     filtering=false;filter_query[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
 }
@@ -238,7 +266,7 @@ static void filter_begin(void) {
 }
 /* the same list, re-opened on other content (the matches, or the full list again): nothing of the old window shows */
 static void filter_reopen(void) {
-    cancel_switch(NULL);list_serial++;clear_page();peek=-1;list_refusal[0]=0;
+    cancel_switch(NULL);list_serial++;clear_page();list_refusal[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
 }
 static void on_filter(const char *value) {
@@ -562,7 +590,7 @@ bool spotify_catalog_back(void) {
         if(filtering&&filter_window()&&can_act()&&page_current()) { filter_clear();render();return true; }
         /* inside an album or playlist, Back restores the parent window (native: no network request) */
         if(library_root()&&family_ok()&&l->present&&l->can_back&&can_act()&&page_current()) { library_action(CAT_LIBRARY_BACK,0);return true; }
-        view=VIEW_HOME;peek=-1;lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;
+        view=VIEW_HOME;peek_stop();lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;
     }
     return false;
 }

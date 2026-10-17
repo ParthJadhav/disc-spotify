@@ -289,6 +289,7 @@ static void art_request_cases(void) {
      * connections in the old backlog) */
     close(listener); unlink(path); rmdir(dir); serve(); signal(SIGPIPE, SIG_IGN);
     cat_client x; CHECK(begin_art(&x, CAT_ART_GET, 64, 0, 0) == 0, "begin");
+    CHECK(x.stage == 3 && x.sent == x.request_len, "a connected local socket gets the request at begin, before any step");
     int peer = accept(listener, NULL, NULL);
     for(int i = 0; i < 50 && x.stage < 3; i++) cat_step(&x, 1001);
     char got[512] = ""; ssize_t n = read(peer, got, sizeof got - 1); got[n > 0 ? n : 0] = 0;
@@ -297,6 +298,24 @@ static void art_request_cases(void) {
     CHECK(write(peer, reply, strlen(reply)) == (ssize_t)strlen(reply), "write");
     int r = 0; for(int i = 0; i < 100 && !r; i++) r = cat_step(&x, 1002);
     CHECK(r == 1 && x.ok && x.art_reply.phase == CAT_ART_PENDING && x.art_reply.request_id == 3, "pending reply over the socket");
+    bool clean = x.received == 0; for(size_t i = 0; i < sizeof x.response; i++) clean = clean && !x.response[i];
+    CHECK(clean, "the reply buffer is scrubbed after the exchange");
+    close(peer);
+    /* a reply already waiting is read by the very first step (the request went out at begin) */
+    CHECK(begin_art(&x, CAT_ART_GET, 64, 0, 0) == 0, "begin again");
+    peer = accept(listener, NULL, NULL); n = read(peer, got, sizeof got - 1); got[n > 0 ? n : 0] = 0;
+    CHECK(!strcmp(got, x.request) && write(peer, reply, strlen(reply)) == (ssize_t)strlen(reply), "the request is there without a step");
+    usleep(20000);
+    CHECK(cat_step(&x, 1003) == 1 && x.art_reply.request_id == 3, "one step reads the waiting reply");
+    clean = x.received == 0; for(size_t i = 0; i < sizeof x.response; i++) clean = clean && !x.response[i];
+    CHECK(clean, "scrubbed again");
+    /* a reply cut short: the bytes that came are scrubbed with the cancel */
+    CHECK(begin_art(&x, CAT_ART_GET, 64, 0, 0) == 0, "begin a third");
+    peer = accept(listener, NULL, NULL); n = read(peer, got, sizeof got - 1);
+    CHECK(write(peer, reply, 20) == 20, "a partial reply"); usleep(20000);
+    CHECK(cat_step(&x, 1004) == 0 && x.received == 20, "partial reply held");
+    cat_cancel(&x); clean = x.received == 0; for(size_t i = 0; i < sizeof x.response; i++) clean = clean && !x.response[i];
+    CHECK(clean, "a cancel scrubs what arrived");
     close(peer);
     close(listener); unlink(path); rmdir(dir);
 }
