@@ -11,6 +11,7 @@ if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then
 fi
 docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
   -v "$OUT:/out" -e CARGO_TARGET_DIR=/out/target \
+  -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
   -e CARGO_BUILD_JOBS=2 "$IMAGE" sh -euc '
     cd /source/native
     cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test -- --test-threads=1

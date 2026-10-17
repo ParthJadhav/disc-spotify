@@ -2284,6 +2284,8 @@ async fn worker_cycle(
                         &state,&counts,&mut playback_controls,&stopping,&control,budget).await
                 } else {Err(Failure::new("collection_unavailable",9))};
                 queue_actor::save_finished(&state,*generation,uri,*saved,&result);
+                // A like/unlike changes Liked Songs: the next Liked filter must rescan, never serve the cached snapshot.
+                filter_cache.forget(catalog::library_browser::FilterRoot::Liked);
                 // A collection failure never tears down playback, auth or the browser.
                 match result {Ok(Operation::Logout)=>Ok(Operation::Logout),_=>Ok(Operation::Complete(None))}
             }

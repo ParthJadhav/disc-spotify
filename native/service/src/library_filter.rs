@@ -16,6 +16,10 @@ impl FilterCache {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+    /// Drop one root's cached scan (e.g. Liked after a save/unsave on this DISC), keeping owners and other roots.
+    pub fn forget(&mut self, root: FilterRoot) {
+        self.scans.retain(|(r, _, _, _)| *r != root);
+    }
     fn bind(&mut self, session: &Session) {
         let id = session.session_id();
         if self.session != id || session.is_invalid() {
@@ -528,6 +532,18 @@ mod filter_tests {
             assert!(!load);
             assert_eq!(back.current.page, 3);
         }
+    }
+    #[test]
+    fn v85_forget_drops_only_that_roots_scan() {
+        let mut cache = FilterCache::default();
+        let albums = container(FilterRoot::Albums, 41);
+        let now = tokio::time::Instant::now();
+        for root in [FilterRoot::Liked, FilterRoot::Albums] {
+            cache.scans.push((root, now, albums.current.clone(), albums.current.clone()));
+        }
+        cache.forget(FilterRoot::Liked);
+        assert_eq!(cache.scans.len(), 1);
+        assert!(cache.scans.iter().all(|(r, _, _, _)| *r == FilterRoot::Albums));
     }
     #[test]
     fn v85_ascii_matching_query_bytes_and_non_ascii_exactness() {
