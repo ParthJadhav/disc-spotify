@@ -267,8 +267,9 @@ impl Owner {
         }
         let mut block = [0u8; 1024];
         for stream in 0..2 {
-            for _ in 0..8 {
-                // Fixed work/memory per tick; no lifetime output accumulation.
+            loop {
+                // Readiness was consumed: drain through WouldBlock so a queued tail
+                // never depends on another write or the one-second health audit.
                 let result = if stream == 0 {
                     self.output.read(&mut block)
                 } else {
@@ -456,6 +457,25 @@ while True: time.sleep(.01)
         command.args(["-I", "-S", "-B", "-c", FAKE, mode]);
         let owner = Owner::spawn(command, directory.join("audio.sock"), None).unwrap();
         (directory, owner)
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn one_drain_consumes_more_than_eight_kib_from_both_streams() {
+        use std::os::unix::net::UnixStream;
+        let (directory,mut owner)=fixture("normal");
+        let until=Instant::now()+Duration::from_secs(2);
+        while !owner.ready {owner.poll().unwrap();assert!(Instant::now()<until);tokio::time::sleep(TICK).await;}
+        let (out,mut out_writer)=UnixStream::pair().unwrap();
+        let (err,mut err_writer)=UnixStream::pair().unwrap();
+        out.set_nonblocking(true).unwrap();err.set_nonblocking(true).unwrap();
+        out_writer.write_all(&[b'x';24576]).unwrap();err_writer.write_all(&[b'x';24576]).unwrap();
+        let output=std::mem::replace(&mut owner.output,ChildStdout::from(OwnedFd::from(out)));
+        let errors=std::mem::replace(&mut owner.errors,ChildStderr::from(OwnedFd::from(err)));
+        owner.drain(false).unwrap();
+        let mut byte=[0];
+        assert_eq!(owner.output.read(&mut byte).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        assert_eq!(owner.errors.read(&mut byte).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        owner.output=output;owner.errors=errors;
+        owner.shutdown().await.unwrap();drop(owner);fs::remove_dir(directory).unwrap();
     }
     #[test]
     fn config_binds_native_identity_and_public_asset() {
