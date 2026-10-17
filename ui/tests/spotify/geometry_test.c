@@ -73,8 +73,8 @@ int ui_local_intent_run(const lh_intent *in) {
 }
 int theme_font_size(void) { return font_size_setting; }
 /* theme.c theme_font_base / ui.c ui_text_font: Montserrat; the fallback chain does not change ASCII metrics */
-const lv_font_t *theme_font_base(int px) { return px >= 20 ? &lv_font_montserrat_20 : px >= 18 ? &lv_font_montserrat_18 : px >= 16 ? &lv_font_montserrat_16 : &lv_font_montserrat_14; }
-const lv_font_t *ui_text_font(int px) { return theme_font_base(px); }
+const lv_font_t *theme_font_base(int px) { return px >= 28 ? &lv_font_montserrat_28 : px >= 26 ? &lv_font_montserrat_26 : px >= 24 ? &lv_font_montserrat_24 : px >= 22 ? &lv_font_montserrat_22 : px >= 20 ? &lv_font_montserrat_20 : px >= 18 ? &lv_font_montserrat_18 : px >= 16 ? &lv_font_montserrat_16 : &lv_font_montserrat_14; }
+const lv_font_t *ui_text_font(int px) { return theme_font_base(px > 20 ? 20 : px); }
 #define KIT_DONE_FLAG LV_OBJ_FLAG_USER_4   /* theme_kit.c KIT_DONE */
 void kit_keep(lv_obj_t *obj) { if(obj) lv_obj_add_flag(obj, KIT_DONE_FLAG); }
 void theme_screen_solid(lv_obj_t *root) { if(root) lv_obj_set_style_bg_image_src(root, NULL, 0); }

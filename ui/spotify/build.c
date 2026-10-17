@@ -130,7 +130,7 @@ static void build_header(lv_obj_t *root) {
     title_back=button(root,78,TITLE_Y,TITLE_MAX_W,TITLE_H,NULL,header_back,NULL,"spotify.list.back");
     lv_obj_set_style_radius(title_back,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(title_back,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(title_back,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(title_back,4);
-    title_chevron=glyph(title_back,LV_SYMBOL_LEFT,&lv_font_montserrat_18,SP_TEXT);
+    title_chevron=glyph(title_back,LV_SYMBOL_LEFT,theme_font_base(18),SP_TEXT);
     title_label=lv_label_create(title_back);lv_label_set_long_mode(title_label,LV_LABEL_LONG_DOT);lv_label_set_text(title_label,"");
     lv_obj_set_style_text_font(title_label,ui_face(20),0);lv_obj_set_style_text_color(title_label,sp(SP_TEXT),0);
     hidden(title_back,true);
@@ -237,7 +237,7 @@ static void build_list(lv_obj_t *root) {
     filter_clear_button=button(filter_row,FILTER_W-40,(FILTER_H-36)/2,36,36,NULL,filter_clear_cb,NULL,"spotify.library.filter.clear");
     lv_obj_set_style_radius(filter_clear_button,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(filter_clear_button,sp(SP_PRESSED),0);
     lv_obj_set_style_bg_color(filter_clear_button,sp(SP_TEXT2),LV_STATE_PRESSED);
-    glyph(filter_clear_button,LV_SYMBOL_CLOSE,&lv_font_montserrat_14,SP_TEXT);
+    glyph(filter_clear_button,LV_SYMBOL_CLOSE,theme_font_base(14),SP_TEXT);
     hidden(filter_row,true);
     note_label=lv_label_create(list); lv_obj_set_width(note_label,COL_W-16); lv_label_set_long_mode(note_label,LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(note_label,user_face(14),0); lv_obj_set_style_text_color(note_label,sp(SP_TEXT2),0);
@@ -314,7 +314,7 @@ static void build_playing(lv_obj_t *root) {
     now_collapse=button(now_panel,158,16,TARGET_S,36,NULL,leave_playing,NULL,"spotify.nowplaying.collapse");
     lv_obj_set_style_radius(now_collapse,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(now_collapse,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(now_collapse,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(now_collapse,6);
-    glyph(now_collapse,LV_SYMBOL_DOWN,&lv_font_montserrat_18,SP_TEXT2);
+    glyph(now_collapse,LV_SYMBOL_DOWN,theme_font_base(18),SP_TEXT2);
     /* the progress ring hugs the glass (radius 166..170), drawn first so everything else sits on top of it */
     now_ring=lv_arc_create(now_panel);lv_obj_remove_style_all(now_ring);
     lv_obj_set_pos(now_ring,10,10);lv_obj_set_size(now_ring,340,340);lv_obj_clear_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);

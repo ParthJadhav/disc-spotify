@@ -89,7 +89,8 @@ char       *theme_upper(char *dst, int cap, const char *src);
 void        theme_screen_bg(lv_obj_t *root);       /* a screen root's background: canvas, plus the dot grid if any */
 void        theme_screen_solid(lv_obj_t *root);    /* this screen is plain canvas even in a dot-grid theme */
 const lv_font_t *theme_font_base(int px);          /* Montserrat 14/16/18/20: the symbol-carrying base of the
-                                                    * international/CJK fallback chains (never themed) */
+                                                    * international/CJK fallback chains (never themed); 22/24/26/28
+                                                    * for glyph-only labels (the Spotify icon scale) */
 lv_color_t  theme_color(theme_color_role_t role);
 lv_color_t  theme_color_from_rgb(uint32_t rgb);     /* runtime colours: album accent, user-picked RGB */
 lv_color_t  theme_on_color(lv_color_t bg);          /* readable text on a fill of bg (ON_ACCENT, else black/white) */

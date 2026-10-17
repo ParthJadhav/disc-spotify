@@ -363,8 +363,9 @@ lv_color_t theme_color(theme_color_role_t role){ return lv_color_hex(theme_rgb(r
 lv_color_t theme_color_from_rgb(uint32_t rgb){ return lv_color_hex(rgb & 0xFFFFFFu); }
 
 const lv_font_t *theme_font_base(int px){
-    return px >= 20 ? &lv_font_montserrat_20 : px >= 18 ? &lv_font_montserrat_18 : px >= 16 ? &lv_font_montserrat_16
-                    : &lv_font_montserrat_14;
+    return px >= 28 ? &lv_font_montserrat_28 : px >= 26 ? &lv_font_montserrat_26 : px >= 24 ? &lv_font_montserrat_24
+         : px >= 22 ? &lv_font_montserrat_22 : px >= 20 ? &lv_font_montserrat_20 : px >= 18 ? &lv_font_montserrat_18
+         : px >= 16 ? &lv_font_montserrat_16 : &lv_font_montserrat_14;
 }
 int theme_trait(theme_trait_t t){ return (unsigned)t < THEME_TRAIT_COUNT && (g_traits >> t & 1u); }
 

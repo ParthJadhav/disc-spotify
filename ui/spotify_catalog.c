@@ -55,9 +55,9 @@
  *   secondary  heart, lyrics, shuffle, repeat, list, stop   22 px glyph, 44 px target
  *   transport  previous, next                               26 px glyph, 52 px target
  *   primary    play / pause (and the armed-gap Stop)        24 px glyph on a 60 px green disc */
-#define ICON_S (&lv_font_montserrat_22)
-#define ICON_T (&lv_font_montserrat_26)
-#define ICON_P (&lv_font_montserrat_24)
+#define ICON_S theme_font_base(22)
+#define ICON_T theme_font_base(26)
+#define ICON_P theme_font_base(24)
 #define TARGET_S 44
 #define TARGET_T 52
 #define TARGET_P 60
