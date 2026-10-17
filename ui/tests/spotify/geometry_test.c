@@ -1309,6 +1309,44 @@ static void vstatus(const cat_state *st) {
     status(st);
     if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
 }
+/* Device ly-h (2026-10-16): the sung line sat at y~250 and neighbours overlapped. The device placed lines from label
+ * heights LVGL had not laid out yet (wrapped multi-line labels). Here the centring runs inside a layout pass (LVGL's
+ * lv_obj_update_layout is then a no-op), before the new wrapped lines have any layout: the sung line must still end
+ * up centred, every line centred horizontally, as tall as its wrapped text, and no two lines may overlap. */
+static bool reenter_render;
+static void reentrant_render(lv_event_t *e) { (void)e; if(reenter_render) { reenter_render = false; render(); } }
+static void lyrics_wrapped(cat_lyrics *ly) {
+    static const char *const words[] = { "A first line that is long enough to wrap onto a second line", "Short", "",
+        "Telling me (yeah)", "That you really mean it, why try to hide it? Ooh, this one wraps onto three rows", "Talk is cheap, so show me",
+        "The last line of the window" };
+    static const uint64_t starts[] = { 0, 20000, 40000, 60000, 80000, 95000, 100000 };
+    unsigned n = sizeof words / sizeof *words;
+    lv_obj_t *probe = lv_obj_create(screen); lv_obj_remove_style_all(probe); lv_obj_move_to_index(probe, 0);
+    lv_obj_add_event_cb(probe, reentrant_render, LV_EVENT_SIZE_CHANGED, NULL); lv_obj_update_layout(screen);
+    lyrics_forget(); lyr.generation = ly->generation; snprintf(lyr.instance, sizeof lyr.instance, "%s", client.native_instance);
+    ly->phase = CAT_LYRICS_AVAILABLE; ly->synced = true; ly->offset = 0; ly->total = n; ly->count = n; ly->has_more = false;
+    for(unsigned i = 0; i < n; i++) { ly->lines[i].has_start = true; ly->lines[i].start_ms = starts[i]; snprintf(ly->lines[i].text, sizeof ly->lines[i].text, "%s", words[i]); }
+    client.ok = true; lyrics_take(1, fake_now);
+    lyrics_anim = false; lyr.current = -1;
+    reenter_render = true; lv_obj_set_size(probe, 3, 3); lv_obj_update_layout(screen);
+    CHECK(!reenter_render, "lyrics: the probe rendered from inside a layout pass");
+    render(); fake_now += 500; render();   /* the next polls */
+    scene("V19-lyrics-wrapped");
+    CHECK(lyr.current == 4, "lyrics: the wrapped line 5 is sung (%d)", lyr.current);
+    if(lyr.current >= 0) {
+        lv_area_t sung; lv_obj_get_coords(lyr_labels[lyr.current], &sung); int mid = (sung.y1 + sung.y2) / 2;
+        CHECK(mid >= 176 && mid <= 184, "lyrics: the sung wrapped line is centred on the glass (centre y %d) (ly-h)", mid);
+    }
+    for(unsigned i = 0; i < n; i++) {
+        lv_area_t a; lv_obj_get_coords(lyr_labels[i], &a);
+        const lv_font_t *f = lv_obj_get_style_text_font(lyr_labels[i], 0); lv_point_t size;
+        lv_text_get_size(&size, lv_label_get_text(lyr_labels[i]), f, 0, 0, lv_obj_get_content_width(lyr_labels[i]), LV_TEXT_FLAG_NONE);
+        CHECK(lv_area_get_height(&a) >= size.y + 16, "lyrics: line %u is as tall as its wrapped text (%d < %d)", i, (int)lv_area_get_height(&a), (int)size.y + 16);
+        CHECK(abs((a.x1 + a.x2 + 1) / 2 - 180) <= 1, "lyrics: line %u is centred horizontally (%d..%d)", i, (int)a.x1, (int)a.x2);
+        if(i) { lv_area_t p; lv_obj_get_coords(lyr_labels[i - 1], &p); CHECK(a.y1 > p.y2, "lyrics: line %u does not overlap line %u (%d <= %d)", i, i - 1, (int)a.y1, (int)p.y2); }
+    }
+    lv_obj_delete(probe); lyrics_anim = true;
+}
 static void v8_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
     cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); status(&idle);
@@ -1403,16 +1441,17 @@ static void v8_flows(void) {
     { lv_area_t sung; lv_obj_get_coords(lyr_labels[1], &sung); int mid = (sung.y1 + sung.y2) / 2;
       CHECK(mid > 168 && mid < 192, "v8.3: the sung line is centred on the glass (centre y %d) (#44)", mid); }
     lyrics_anim = true;
-    CHECK(!shown(lyr_state) && shown(lyr_list) && shown(lyr_labels[2]) && !shown(lyr_labels[3]) && !strcmp(text(lyr_credit), "Lyrics by Musixmatch"),
-          "v8.3: three lines with the provider credit");
+    CHECK(!shown(lyr_state) && shown(lyr_list) && shown(lyr_labels[2]) && !shown(lyr_labels[3]),
+          "v8.3: three lines, no provider credit on the glass");
     CHECK(lv_color_to_u32(lv_obj_get_style_text_color(lyr_labels[1], 0)) == lv_color_to_u32(sp(SP_TEXT))
           && lv_color_to_u32(lv_obj_get_style_text_color(lyr_labels[0], 0)) == lv_color_to_u32(sp(SP_TEXT2)), "v8.3: the sung line (1:23 -> line 2) is bright");
     while(cat_busy(&client)) { if(client.command == CAT_QUEUE_STATUS) { fake_queue = qp; respond(1, true, false, NULL, NULL); } else respond(1, true, false, NULL, &play); }
     before = sent_count; lv_obj_send_event(lyr_labels[2], LV_EVENT_SHORT_CLICKED, NULL);
     CHECK(sent[before] == CAT_SEEK && sent_offset[before] == 90000, "v8.3: tapping a synced line seeks to it");
     respond(1, true, true, NULL, &play); if(cat_busy(&client)) { fake_queue = qp; respond(1, true, false, NULL, NULL); }
+    lyrics_wrapped(ly);
     lyr.phase = CAT_LYRICS_UNAVAILABLE; render(); scene("V16-lyrics-none");
-    CHECK(!strcmp(text(lyr_state), "No lyrics for this song") && !shown(lyr_credit), "v8.3: no lyrics says so, no credit");
+    CHECK(!strcmp(text(lyr_state), "No lyrics for this song") && !shown(lyr_list), "v8.3: no lyrics says so");
     CHECK(spotify_catalog_back() && view == VIEW_PLAYING, "v8.3: Back returns to Now Playing");
     /* shuffle and repeat: native's state, one fenced setting at a time, settled by a fresh view */
     CHECK(shown(shuffle_button) && shown(repeat_button) && !shown(shuffle_dot) && !shown(repeat_dot), "v8: shuffle/repeat offered, both off");
