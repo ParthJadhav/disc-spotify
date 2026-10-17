@@ -609,7 +609,7 @@ impl Publication {
 }
 impl Drop for Publication {
     fn drop(&mut self) {
-        if !self.running() {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
             return;
         }
         unsafe {

@@ -14,8 +14,11 @@ static SIGNAL: OnceLock<Pipe> = OnceLock::new();
 static WRITER: AtomicI32 = AtomicI32::new(-1);
 pub(crate) fn init() -> io::Result<()> {
     let pipe = Pipe::new()?;
-    WRITER.store(pipe.1.as_raw_fd(), Ordering::Release);
-    SIGNAL.set(pipe).map_err(|_| io::Error::other("wake pipe already installed"))
+    SIGNAL.set(pipe).map_err(|_| io::Error::other("wake pipe already installed"))?;
+    // Publish only the retained pipe. A second init must not leave the signal
+    // handler writing to the rejected (and now closed) descriptor.
+    WRITER.store(SIGNAL.get().unwrap().1.as_raw_fd(), Ordering::Release);
+    Ok(())
 }
 pub(crate) fn signal() {
     // Preserve errno for the syscall interrupted by the signal handler.
@@ -30,6 +33,14 @@ pub(crate) fn signal_fd() -> i32 { SIGNAL.get().map_or(-1, |p| p.0.as_raw_fd()) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn duplicate_init_preserves_signal_writer() {
+        init().unwrap();
+        let fd=WRITER.load(Ordering::Acquire);
+        assert!(init().is_err());
+        assert_eq!(WRITER.load(Ordering::Acquire),fd);
+        assert!(unsafe {libc::fcntl(fd,libc::F_GETFD)}>=0);
+    }
     #[test]
     fn wake_is_retained_when_it_arrives_before_poll() {
         let p=Pipe::new().unwrap();p.wake();
