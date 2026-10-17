@@ -1,3 +1,4 @@
+use std::os::fd::AsRawFd;
 // SOURCE_HOLD: isolated STOCK_ONLY derivative; old strict control stays immutable.
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::{airplay_crypto::{ReceiverKey, Session}, ffi};
@@ -492,22 +493,17 @@ impl ControlSession {
     fn no_unsolicited(&self, budget: &mut Budget<'_>) -> Result<(), Error> {
         budget.check()?;
         let stream = self.tcp.as_ref().ok_or(Error::State)?;
-        stream.set_nonblocking(true).map_err(|_| Error::Io)?;
-        // Admission can fail after changing the descriptor. Always restore it
-        // before returning, including cancellation/deadline/step exhaustion.
-        let result = (|| {
-            budget.check()?;
-            let mut byte = [0];
-            match stream.peek(&mut byte) {
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
-                Ok(0) => Err(Error::Eof), Ok(_) => Err(Error::Framing), Err(_) => Err(Error::Io),
-            }
-        })();
-        let restore = stream.set_nonblocking(false);
+        let mut byte = [0u8];
+        let n = unsafe { libc::recv(stream.as_raw_fd(), byte.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
         budget.check()?;
-        restore.map_err(|_| Error::Io)?;
-        result
+        match n {
+            0 => Err(Error::Eof),
+            1.. => Err(Error::Framing),
+            _ if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock => Ok(()),
+            _ => Err(Error::Io),
+        }
     }
+
     pub(crate) fn flush(&mut self, epoch: Epoch) -> Result<(), Error> {
         self.flush_until(epoch, Instant::now() + OPERATION)
     }
@@ -586,20 +582,6 @@ fn rtp_info(epoch: Epoch, range: bool) -> Result<Buffer<REQUEST_CAP>, Error> {
     Ok(b)
 }
 
-#[cfg(test)]
-#[path = "fixture_cases.rs"]
-mod fixture_cases;
-
-// Joined DSCP v2 simulator wiring ONLY (test builds). Above this comment is the
-// control-session SOURCE3 control.rs plus ONLY the marked v2 DJ01/DJ02 repairs
-// (README "Changes against v1"). Nested here so the test-only children reach
-// the private cfg(test) fixture_open/fixture_open_until constructors.
-#[cfg(test)]
-#[path = "peer.rs"]
-mod peer;
-#[cfg(test)]
-#[path = "joined_cases.rs"]
-mod joined_cases;
 
 // Pure checks used by the existing helper --self-check; no sockets, crypto or sleeps.
 pub(crate) fn startup_budget_checks() -> Result<usize, Error> {

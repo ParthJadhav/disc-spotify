@@ -41,17 +41,22 @@ struct Output {
     starts: u64,
     stops: u64,
     waiting: bool,
+    notify_pcm: bool,
+    pacer_ms: u64,
+    decoded_ms: u64,
     interrupt_epoch: u64,
     admission_interrupted: bool,
     helper_started: bool,
     helper_stops: u64,
     seek_baseline: u64,
+    timing: Option<(Instant,u64,crate::playback::PrepareTiming,Instant)>,
 }
 struct Shared {
     output: Mutex<Output>,
     wake: Condvar,
     clock: Instant,
     io: IoCancellation,
+    changed: tokio::sync::watch::Sender<()>,
 }
 #[derive(Clone)]
 pub struct PcmState(Arc<Shared>);
@@ -60,7 +65,7 @@ impl PcmState {
         Self(Arc::new(Shared {
             output: Mutex::new(Output {
                 pacer: if crate::service_config::settings().is_some_and(|s| s.persistent) {
-                    Pacer::persistent()
+                    Pacer::persistent_immediate()
                 } else {
                     Pacer::default()
                 },
@@ -69,8 +74,16 @@ impl PcmState {
             wake: Condvar::new(),
             clock: Instant::now(),
             io: IoCancellation::default(),
+            changed: tokio::sync::watch::channel(()).0,
         }))
     }
+    pub(crate) fn arm_timing(&self,start:Instant,before:u64,timing:crate::playback::PrepareTiming) {
+        if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()==Some(std::ffi::OsStr::new("1")) {
+            self.0.output.lock().unwrap_or_else(|e|e.into_inner()).timing=Some((start,before,timing,Instant::now()));
+        }
+    }
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> { self.0.changed.subscribe() }
+    pub(crate) fn notify(&self) { self.0.changed.send_replace(()); }
     pub fn begin_epoch(&self, epoch: u64) -> Result<(), ()> {
         let mut state = self.0.output.lock().map_err(|_| ())?;
         if state.running || state.closing || state.failed || epoch <= state.epoch {
@@ -118,6 +131,7 @@ impl PcmState {
           self.0.wake.notify_all(); }
         // Publish closing before shutdown so its expected I/O abort cannot latch failure.
         self.0.io.cancel();
+        self.notify();
         Ok(())
     }
     // Called on the decoder thread after the matching helper FLUSH ACK, before new PCM.
@@ -159,17 +173,19 @@ impl PacedSink {
             state.pacer.stop();
             self.state.0.wake.notify_all();
         }
+        self.state.notify();
         sink_error()
     }
 }
 fn sink_error() -> SinkError {
     SinkError::OnWrite("qualification_paced_sink_refused".into())
 }
-fn fail_locked(state: &mut Output, wake: &Condvar) -> SinkError {
+fn fail_locked(state: &mut Output, shared: &Shared) -> SinkError {
     state.failed = true;
     state.running = false;
     state.pacer.stop();
-    wake.notify_all();
+    shared.wake.notify_all();
+    shared.changed.send_replace(());
     sink_error()
 }
 impl Sink for PacedSink {
@@ -184,27 +200,30 @@ impl Sink for PacedSink {
             .start(epoch, self.state.0.clock.elapsed())
             .is_err()
         {
-            return Err(fail_locked(&mut state, &self.state.0.wake));
+            return Err(fail_locked(&mut state, &self.state.0));
         }
         let Some(starts) = state.starts.checked_add(1) else {
-            return Err(fail_locked(&mut state, &self.state.0.wake));
+            return Err(fail_locked(&mut state, &self.state.0));
         };
         state.starts = starts;
         state.running = true;
+        state.notify_pcm = true;
         state.admission_interrupted = false;
+        self.state.notify();
         Ok(())
     }
     fn stop(&mut self) -> SinkResult<()> {
         let mut state = self.state.0.output.lock().map_err(|_| sink_error())?;
         if state.running {
             let Some(stops) = state.stops.checked_add(1) else {
-                return Err(fail_locked(&mut state, &self.state.0.wake));
+                return Err(fail_locked(&mut state, &self.state.0));
             };
             state.stops = stops;
         }
         state.running = false;
         state.pacer.stop();
         self.state.0.wake.notify_all();
+        self.state.notify();
         Ok(())
     }
     fn flush(&mut self) -> SinkResult<()> {self.state.seek_flushed().map_err(|_|sink_error())}
@@ -214,6 +233,14 @@ impl Sink for PacedSink {
 }
 
 impl PacedSink {
+    fn first_pcm(state:&mut Output)->Option<String> {
+        state.timing.take().map(|(start,before,timing,load)|format!(
+            "{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
+            start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.key_ms,load.elapsed().as_millis(),state.decoded_ms))
+    }
+    fn report_first_pcm(line:Option<String>) {
+        if let Some(line)=line {use std::io::Write;let _=writeln!(std::io::stderr().lock(),"{line}");}
+    }
     fn write_packet(
         &mut self,
         packet: AudioPacket,
@@ -243,6 +270,9 @@ impl PacedSink {
         if state.admission_interrupted {
             return Ok(());
         }
+        if state.notify_pcm {
+            if let Some((_,_,_,load))=state.timing.as_ref() {state.decoded_ms=load.elapsed().as_millis()as u64;}
+        }
         let epoch = state.epoch;
         let interrupt_epoch = state.interrupt_epoch;
         let io_epoch = self.state.0.io.epoch();
@@ -251,8 +281,9 @@ impl PacedSink {
             .reserve(epoch, frames, self.state.0.clock.elapsed())
         {
             Ok(plan) => plan,
-            Err(_) => return Err(fail_locked(&mut state, &self.state.0.wake)),
+            Err(_) => return Err(fail_locked(&mut state, &self.state.0)),
         };
+        let wait_started=Instant::now();
         loop {
             if !state.running
                 || state.closing
@@ -267,7 +298,7 @@ impl PacedSink {
                 state.waiting = false;
                 break;
             }
-            let wait = (plan.deadline() - now).min(Duration::from_millis(20));
+            let wait = plan.deadline() - now;
             // Condvar releases the mutex while waiting: STATUS/control are never blocked by pacing.
             state.waiting = true;
             let result = self
@@ -278,6 +309,7 @@ impl PacedSink {
                 .map_err(|_| sink_error())?;
             state = result.0;
         }
+        if state.notify_pcm {state.pacer_ms=wait_started.elapsed().as_millis()as u64;}
         // Keep socket I/O outside the output mutex so STATUS and cancellation stay responsive.
         drop(state);
         if let Some(transport) = helper.as_mut() {
@@ -311,10 +343,14 @@ impl PacedSink {
                 // arrived during that exchange. Never send another chunk afterward.
                 let mut observed=self.state.0.output.lock().map_err(|_|sink_error())?;
                 if observed.epoch!=epoch || observed.failed {return Err(sink_error());}
-                let Some(total)=observed.samples.checked_add(chunk.len() as u64) else {return Err(fail_locked(&mut observed,&self.state.0.wake));};
-                let Some(positive)=observed.nonzero.checked_add(chunk_nonzero) else {return Err(fail_locked(&mut observed,&self.state.0.wake));};
+                let Some(total)=observed.samples.checked_add(chunk.len() as u64) else {return Err(fail_locked(&mut observed,&self.state.0));};
+                let Some(positive)=observed.nonzero.checked_add(chunk_nonzero) else {return Err(fail_locked(&mut observed,&self.state.0));};
+                let diagnostic=if observed.notify_pcm {observed.notify_pcm=false;self.state.notify();Self::first_pcm(&mut observed)}else{None};
                 observed.samples=total;observed.nonzero=positive;
-                if observed.closing || observed.interrupt_epoch!=interrupt_epoch {return Ok(());}
+                let interrupted=observed.closing || observed.interrupt_epoch!=interrupt_epoch;
+                drop(observed);
+                Self::report_first_pcm(diagnostic);
+                if interrupted {return Ok(());}
             }
         }
         let mut state = self.state.0.output.lock().map_err(|_| sink_error())?;
@@ -326,20 +362,25 @@ impl PacedSink {
             return Ok(());
         }
         let Some(total) = (if using_helper {Some(state.samples)} else {state.samples.checked_add(samples.len() as u64)}) else {
-            return Err(fail_locked(&mut state, &self.state.0.wake));
+            return Err(fail_locked(&mut state, &self.state.0));
         };
         let Some(positive) = (if using_helper {Some(state.nonzero)} else {state.nonzero.checked_add(nonzero)}) else {
-            return Err(fail_locked(&mut state, &self.state.0.wake));
+            return Err(fail_locked(&mut state, &self.state.0));
         };
         if state
             .pacer
             .commit(plan, self.state.0.clock.elapsed())
             .is_err()
         {
-            return Err(fail_locked(&mut state, &self.state.0.wake));
+            return Err(fail_locked(&mut state, &self.state.0));
         }
+        let first = state.notify_pcm;
+        state.notify_pcm = false;
         state.samples = total;
         state.nonzero = positive;
+        let diagnostic=if first {self.state.notify();Self::first_pcm(&mut state)}else{None};
+        drop(state);
+        Self::report_first_pcm(diagnostic);
         Ok(())
     }
 }
@@ -371,7 +412,7 @@ impl HelperSink {
             if now>=target {state.waiting=false;return Ok(true);}
             state.waiting=true;
             state=self.paced.state.0.wake.wait_timeout(state,
-                target.min(work_end).saturating_duration_since(now).min(Duration::from_millis(20)))
+                target.min(work_end).saturating_duration_since(now))
                 .map_err(|_|sink_error())?.0;
         }
     }
@@ -1290,5 +1331,26 @@ mod playback_diagnostic_tests {
         let error = std::io::Error::from_raw_os_error(13);
         assert!(helper_start_failure_line(Stage::Transport, Some(&error)).contains("\"io_errno\":13"));
         assert!(helper_start_failure_line(Stage::Unavailable, None).contains("\"io_kind\":\"none\""));
+    }
+}
+
+#[cfg(test)]
+mod failure_wake_tests {
+    use super::*;
+    #[tokio::test]
+    async fn terminal_sink_changes_wake_without_player_events() {
+        let pcm=PcmState::new();
+        let mut changed=pcm.subscribe();
+        let sink=PacedSink::new(pcm.clone());
+        sink.fail_packet();
+        tokio::time::timeout(Duration::from_millis(100),changed.changed()).await.unwrap().unwrap();
+        assert!(pcm.snapshot().unwrap().3);
+        let pcm=PcmState::new();let mut changed=pcm.subscribe();
+        {let mut output=pcm.0.output.lock().unwrap();fail_locked(&mut output,&pcm.0);}
+        tokio::time::timeout(Duration::from_millis(100),changed.changed()).await.unwrap().unwrap();
+        assert!(pcm.snapshot().unwrap().3);
+        let pcm=PcmState::new();let mut changed=pcm.subscribe();pcm.closing().unwrap();
+        tokio::time::timeout(Duration::from_millis(100),changed.changed()).await.unwrap().unwrap();
+        assert!(pcm.recovery_status().unwrap().0);
     }
 }

@@ -22,11 +22,104 @@ fn search_body(query: &str, hash: &str) -> Result<Vec<u8>> {
     }))
     .map_err(|_| fail(3))
 }
-fn persisted_query_missing(body: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(body).ok().and_then(|v| v.get("errors").cloned())
-        .and_then(|e| e.as_array().cloned()).is_some_and(|errors| errors.iter().any(|e| {
-            e.get("message").and_then(|m| m.as_str()).is_some_and(|m| m.contains("PersistedQueryNotFound"))
-        }))
+// Unknown fields (images, related entities and presentation data) are skipped
+// by serde without constructing a Value tree. Malformed individual hits remain
+// skippable, just like the original selective Value projection.
+#[derive(Default)]
+struct SearchMaybe<T>(Option<T>);
+trait SearchShape { const KIND:u8; }
+impl SearchShape for String { const KIND:u8=3; }
+impl<T> SearchShape for Vec<T> { const KIND:u8=2; }
+impl<'de,T:serde::Deserialize<'de>+SearchShape> serde::Deserialize<'de> for SearchMaybe<T> {
+    fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error> {
+        struct Visitor<T>(std::marker::PhantomData<T>);
+        impl<'de,T:serde::Deserialize<'de>+SearchShape> serde::de::Visitor<'de> for Visitor<T> {
+            type Value=SearchMaybe<T>;
+            fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result {f.write_str("optional search field")}
+            fn visit_map<A:serde::de::MapAccess<'de>>(self,mut map:A)->std::result::Result<Self::Value,A::Error> {
+                if T::KIND==1 {return T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(|v|SearchMaybe(Some(v)));}
+                while map.next_entry::<serde::de::IgnoredAny,serde::de::IgnoredAny>()?.is_some(){}
+                Ok(SearchMaybe(None))
+            }
+            fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Self::Value,A::Error> {
+                if T::KIND==2 {return T::deserialize(serde::de::value::SeqAccessDeserializer::new(seq)).map(|v|SearchMaybe(Some(v)));}
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some(){}
+                Ok(SearchMaybe(None))
+            }
+            fn visit_str<E:serde::de::Error>(self,v:&str)->std::result::Result<Self::Value,E> {
+                if T::KIND==3 {T::deserialize(serde::de::value::StrDeserializer::new(v)).map(|v|SearchMaybe(Some(v)))}else{Ok(SearchMaybe(None))}
+            }
+            fn visit_bool<E:serde::de::Error>(self,_:bool)->std::result::Result<Self::Value,E>{Ok(SearchMaybe(None))}
+            fn visit_i64<E:serde::de::Error>(self,_:i64)->std::result::Result<Self::Value,E>{Ok(SearchMaybe(None))}
+            fn visit_u64<E:serde::de::Error>(self,_:u64)->std::result::Result<Self::Value,E>{Ok(SearchMaybe(None))}
+            fn visit_f64<E:serde::de::Error>(self,_:f64)->std::result::Result<Self::Value,E>{Ok(SearchMaybe(None))}
+            fn visit_unit<E:serde::de::Error>(self)->std::result::Result<Self::Value,E>{Ok(SearchMaybe(None))}
+        }
+        d.deserialize_any(Visitor(std::marker::PhantomData))
+    }
+}
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchName { name: SearchMaybe<String> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchArtist { profile: SearchMaybe<SearchName> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchArtists { items: SearchMaybe<Vec<SearchMaybe<SearchArtist>>> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchOwner { data: SearchMaybe<SearchName> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchData {
+    #[serde(rename="__typename")] typename: SearchMaybe<String>,
+    uri: SearchMaybe<String>, name: SearchMaybe<String>, profile: SearchMaybe<SearchName>,
+    artists: SearchMaybe<SearchArtists>, #[serde(rename="ownerV2")] owner: SearchMaybe<SearchOwner>,
+}
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchInner { data: SearchMaybe<SearchData> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchHit { data: SearchMaybe<SearchData>, item: SearchMaybe<SearchInner> }
+#[derive(serde::Deserialize)]
+struct SearchCategory { items: Vec<SearchMaybe<SearchHit>> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchResults {
+    #[serde(rename="tracksV2")] tracks: Option<SearchCategory>,
+    artists: Option<SearchCategory>,
+    #[serde(rename="albumsV2")] albums: Option<SearchCategory>,
+    playlists: Option<SearchCategory>,
+}
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchEnvelope { #[serde(rename="searchV2")] results: Option<SearchResults> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchError { message: SearchMaybe<String> }
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct SearchReply { data: SearchMaybe<SearchEnvelope>, errors: SearchMaybe<Vec<SearchMaybe<SearchError>>> }
+impl SearchShape for SearchName { const KIND:u8=1; }
+impl SearchShape for SearchArtist { const KIND:u8=1; }
+impl SearchShape for SearchArtists { const KIND:u8=1; }
+impl SearchShape for SearchOwner { const KIND:u8=1; }
+impl SearchShape for SearchData { const KIND:u8=1; }
+impl SearchShape for SearchInner { const KIND:u8=1; }
+impl SearchShape for SearchHit { const KIND:u8=1; }
+impl SearchShape for SearchEnvelope { const KIND:u8=1; }
+impl SearchShape for SearchError { const KIND:u8=1; }
+impl SearchReply {
+    fn missing(&self)->bool {
+        self.errors.0.as_ref().is_some_and(|errors|errors.iter().any(|e|
+            e.0.as_ref().and_then(|e|e.message.0.as_ref()).is_some_and(|m|m.contains("PersistedQueryNotFound"))))
+    }
+}
+#[cfg(test)]
+fn persisted_query_missing(body:&[u8])->bool {
+    serde_json::from_slice::<SearchReply>(body).is_ok_and(|r|r.missing())
 }
 // Opt-in (DISC_PLAYBACK_DIAGNOSTIC=1): which hash slot answered and how. Never the query, names, URIs or tokens.
 fn search_diagnostic(slot: usize, status: u16, bytes: usize, outcome: &str) {
@@ -60,7 +153,7 @@ async fn pathfinder_post(session: &Session, body: Vec<u8>, status: &mut u16) -> 
         .collect().await.map(|b| b.to_bytes()).map_err(|_| fail(8))
 }
 // One budgeted search: each known hash in turn, at most 10 s each, stopping at the first real answer.
-async fn pathfinder_search(session: &Session, username: &str, query: &str, budget: &mut Budget) -> Result<Bytes> {
+async fn pathfinder_search(session: &Session, username: &str, query: &str, budget: &mut Budget) -> Result<SearchReply> {
     session_matches(session, username)?;
     if budget.used == REQUESTS {
         return Err(limit());
@@ -75,13 +168,15 @@ async fn pathfinder_search(session: &Session, username: &str, query: &str, budge
             .map_err(|_| fail(4))?;
         session_matches(session, username)?;
         match result {
-            Ok(bytes) if persisted_query_missing(&bytes) => {
-                search_diagnostic(slot, status, bytes.len(), "unknown_hash");
-                last = fail(7);
-            }
             Ok(bytes) => {
-                search_diagnostic(slot, status, bytes.len(), "ok");
-                return Ok(bytes);
+                let reply:SearchReply=serde_json::from_slice(&bytes).map_err(|_|fail(3))?;
+                if reply.missing() {
+                    search_diagnostic(slot,status,bytes.len(),"unknown_hash");
+                    last=fail(7);
+                } else {
+                    search_diagnostic(slot,status,bytes.len(),"ok");
+                    return Ok(reply);
+                }
             }
             Err(error) if matches!(status, 400 | 404 | 412) => {
                 search_diagnostic(slot, status, 0, "refused");
@@ -97,74 +192,43 @@ async fn pathfinder_search(session: &Session, username: &str, query: &str, budge
 }
 // data.searchV2.{tracksV2,artists,albumsV2,playlists}.items[]: a track sits one level deeper (items[].item.data).
 // Restricted, unavailable or malformed hits are skipped, never the whole search.
+#[cfg(test)]
 fn search_sections(body: &[u8]) -> Result<Vec<(Kind, Vec<Entry>)>> {
-    if body.len() > SEARCH_BODY {
-        return Err(limit());
-    }
-    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| fail(3))?;
-    let results = value
-        .pointer("/data/searchV2")
-        .and_then(|v| v.as_object())
-        .ok_or_else(|| fail(3))?;
-    let mut sections = Vec::new();
-    for (key, kind, entity) in [
-        ("tracksV2", Kind::Tracks, "track"),
-        ("artists", Kind::Artists, "artist"),
-        ("albumsV2", Kind::Albums, "album"),
-        ("playlists", Kind::Playlists, "playlist"),
+    if body.len()>SEARCH_BODY {return Err(limit());}
+    search_reply_sections(serde_json::from_slice(body).map_err(|_|fail(3))?)
+}
+fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
+    let results=reply.data.0.and_then(|d|d.results).ok_or_else(||fail(3))?;
+    let mut sections=Vec::with_capacity(4);
+    for (category,kind,entity) in [
+        (results.tracks,Kind::Tracks,"track"), (results.artists,Kind::Artists,"artist"),
+        (results.albums,Kind::Albums,"album"), (results.playlists,Kind::Playlists,"playlist"),
     ] {
-        let mut rows = Vec::new();
-        if let Some(category) = results.get(key).filter(|v| !v.is_null()) {
-            let items = category
-                .get("items")
-                .and_then(|v| v.as_array())
-                .ok_or_else(|| fail(3))?;
-            if items.len() > ROWS {
-                return Err(limit());
-            }
-            let mut seen = HashSet::new();
-            for item in items {
-                let data = if entity == "track" { item.pointer("/item/data") } else { item.get("data") };
-                let Some(data) = data else { continue };
-                let typename = data.get("__typename").and_then(|v| v.as_str()).unwrap_or_default();
-                if matches!(typename, "NotFound" | "RestrictedContent") {
-                    continue;
-                }
-                let Some(raw) = data.get("uri").and_then(|v| v.as_str()) else { continue };
-                let uri = if entity == "playlist" {
-                    match playlist_uri(raw) {
-                        Ok(Some(uri)) => uri,
-                        _ => continue,
-                    }
-                } else {
-                    if typed_id(raw, entity).is_err() {
-                        continue;
-                    }
-                    raw.to_owned()
-                };
-                let name = if entity == "artist" { data.pointer("/profile/name") } else { data.get("name") };
-                let Some(name) = name.and_then(|v| v.as_str()) else { continue };
-                if !seen.insert(uri.clone()) {
-                    continue;
-                }
-                let artist = match entity {
-                    "artist" => None,
-                    "playlist" => data.pointer("/ownerV2/data/name"),
-                    _ => data.pointer("/artists/items/0/profile/name"),
-                }
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-                rows.push(Entry {
-                    owner: String::new(),
-                    uri,
-                    title: title(name, entity),
-                    artist: text(artist, 96),
-                    art: Default::default(),
-                    duration_ms: None,
-                });
+        let mut rows=Vec::with_capacity(ROWS);
+        if let Some(category)=category {
+            if category.items.len()>ROWS {return Err(limit());}
+            let mut seen=HashSet::new();
+            for hit in category.items {
+                let Some(hit)=hit.0 else {continue;};
+                let data=if entity=="track" {hit.item.0.and_then(|v|v.data.0)} else {hit.data.0};
+                let Some(data)=data else {continue;};
+                if matches!(data.typename.0.as_deref(),Some("NotFound"|"RestrictedContent")){continue;}
+                let Some(raw)=data.uri.0 else {continue;};
+                let uri=if entity=="playlist" {match playlist_uri(&raw){Ok(Some(uri))=>uri,_=>continue}}
+                    else {if typed_id(&raw,entity).is_err(){continue;} raw};
+                let name=if entity=="artist" {data.profile.0.and_then(|p|p.name.0)} else {data.name.0};
+                let Some(name)=name else {continue;};
+                if !seen.insert(uri.clone()){continue;}
+                let artist=match entity {
+                    "artist"=>None,
+                    "playlist"=>data.owner.0.and_then(|o|o.data.0).and_then(|d|d.name.0),
+                    _=>data.artists.0.and_then(|a|a.items.0).and_then(|a|a.into_iter().next()).and_then(|a|a.0)
+                        .and_then(|a|a.profile.0).and_then(|p|p.name.0),
+                }.unwrap_or_default();
+                rows.push(Entry{owner:String::new(),uri,title:title(&name,entity),artist:text(&artist,96),art:Default::default(),duration_ms:None});
             }
         }
-        sections.push((kind, rows));
+        sections.push((kind,rows));
     }
     Ok(sections)
 }

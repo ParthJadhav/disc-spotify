@@ -71,7 +71,7 @@ struct PrivatePair {
     uri: String,
     deadline: Instant,
 }
-#[derive(Serialize)]
+#[derive(Clone,Serialize)]
 struct Authorization {
     id: u64,
     phase: &'static str,
@@ -611,7 +611,10 @@ fn record_playback(counts: &Counters, view: &PlaybackView) {
     counts.playback_join_complete = view.join_complete;
     counts.pcm_samples_numeric = view.pcm_samples;
 }
-fn artwork_manifest(state: &mut State) -> Option<Value> {
+fn artwork_manifest(state:&mut State)->Option<Value> {
+    artwork_snapshot(state).map(|snapshot|serde_json::to_value(snapshot).expect("manifest serialization"))
+}
+fn artwork_snapshot(state: &mut State) -> Option<catalog::artwork::Manifest> {
     if !state.artwork.enabled || !state.grant_present || state.mutations_closed
         || state.active_session.as_ref().is_none_or(|s|s.is_invalid()) {
         state.artwork.cancel();return None;
@@ -622,7 +625,7 @@ fn artwork_manifest(state: &mut State) -> Option<Value> {
     } else {state.tracks.iter().map(|r|r.art).collect()};
     let p=&state.playback;
     let active=matches!(p.phase,"loading"|"playing"|"paused")&&!p.join_complete;
-    Some(state.artwork.manifest(state.generation,&rows,if ready{state.context_art}else{Default::default()},p.generation,active,p.failed))
+    Some(state.artwork.manifest_snapshot(state.generation,&rows,if ready{state.context_art}else{Default::default()},p.generation,active,p.failed))
 }
 fn artwork_reply(request: std::result::Result<catalog::artwork::Request,&'static str>, shared:&Shared) -> Value {
     let mut state=shared.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
@@ -639,6 +642,63 @@ fn artwork_reply(request: std::result::Result<catalog::artwork::Request,&'static
 async fn artwork_join(state:&Shared) {
     let task={state.lock().unwrap_or_else(|e|e.into_inner()).artwork.take_shutdown()};
     if let Some(task)=task {let _=task.await;}
+}
+#[derive(Serialize)]
+struct StatusSnapshot {
+    grant_present: bool,
+    authorization: Authorization,
+    phase: &'static str,
+    busy: bool,
+    generation: u64,
+    query: String,
+    offset: u32,
+    tracks: Vec<Row>,
+    has_more: bool,
+    error: Option<&'static str>,
+    load_queued: bool,
+    paging_qualified: bool,
+    native_next_link_body_validated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    library: Option<catalog::library_browser::View>,
+    playback: PlaybackView,
+    #[serde(skip_serializing_if="std::ops::Not::not")]
+    reconnecting: bool,
+    #[serde(skip_serializing_if="Option::is_none")]
+    art: Option<catalog::artwork::Manifest>,
+}
+#[derive(Serialize)]
+struct StatusReply {
+    v: u8, ok: bool, accepted: bool, error: Option<&'static str>, state: StatusSnapshot,
+}
+fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusReply {
+    let snapshot = {
+        let mut state=shared.lock().unwrap_or_else(|e|e.into_inner());
+        state.refresh();
+        let mut count=counts.lock().unwrap_or_else(|e|e.into_inner());
+        count.checks=if crate::service_config::persistent(){count.checks.saturating_add(1)}else{count.checks.saturating_add(1).min(MAX_JOBS)};
+        let art=artwork_snapshot(&mut state);
+        StatusSnapshot {
+            grant_present: state.grant_present,
+            authorization: state.authorization.clone(),
+            phase: state.phase,
+            busy: state.busy,
+            generation: state.generation,
+            query: state.query.clone(),
+            offset: state.offset,
+            tracks: state.tracks.clone(),
+            has_more: state.has_more,
+            error: state.error,
+            load_queued: state.load_queued,
+            paging_qualified: state.paging_qualified,
+            native_next_link_body_validated: state.native_next_link_body_validated,
+            library: state.library.clone(),
+            playback: state.playback,
+            reconnecting: state.reconnecting,
+            art,
+        }
+    };
+    let result=request.validate();
+    StatusReply {v: if request.v==8 {8}else{7}, ok:result.is_ok(), accepted:false, error:result.err(), state:snapshot}
 }
 fn reply(state: &mut State, result: std::result::Result<bool, &'static str>) -> Value {
     state.refresh();
@@ -1171,6 +1231,29 @@ fn dispatch(
     })();
     reply(&mut state, result)
 }
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Incoming { Request(Request), Art(catalog::artwork::Request), Invalid(Value) }
+// Polls deserialize straight into Request, avoiding untagged Content buffering.
+// Malformed requests retain the existing fallback and refusal envelopes.
+fn parse_incoming(bytes:&[u8])->serde_json::Result<Incoming> {
+    if let Ok(request)=serde_json::from_slice::<Request>(bytes) {return Ok(Incoming::Request(request));}
+    serde_json::from_slice(bytes)
+}
+async fn request_line(stream:&mut UnixStream)->std::io::Result<Zeroizing<Vec<u8>>> {
+    let mut bytes=Zeroizing::new(Vec::with_capacity(512));
+    let mut block=Zeroizing::new([0u8;512]);
+    loop {
+        let room=512-bytes.len();
+        if room==0 {return Err(std::io::ErrorKind::InvalidData.into());}
+        let n=stream.read(&mut block[..room]).await?;
+        if n==0 {return Err(std::io::ErrorKind::UnexpectedEof.into());}
+        if let Some(end)=block[..n].iter().position(|b|*b==b'\n') {
+            bytes.extend_from_slice(&block[..end]);return Ok(bytes);
+        }
+        bytes.extend_from_slice(&block[..n]);
+    }
+}
 async fn handle(
     mut stream: UnixStream,
     state: Shared,
@@ -1183,31 +1266,35 @@ async fn handle(
         return;
     }
     let exchange = async {
-        let mut bytes = Zeroizing::new(Vec::new());
-        loop {
-            let mut byte = [0];
-            if stream.read(&mut byte).await.ok() != Some(1) {
-                return;
-            }
-            if byte[0] == b'\n' {
-                break;
-            }
-            if bytes.len() >= 511 {
-                return;
-            }
-            bytes.push(byte[0]);
-        }
-        let mut response = if let Some(request)=catalog::artwork::parse(&bytes) {artwork_reply(request,&state)} else {match serde_json::from_slice::<Request>(&bytes) {
-            Ok(request) => dispatch(request, &state, &jobs, &playback_controls, &cancel, &counts),
-            Err(_) => catalog_geometry_parse_error(&bytes).or_else(||track_durations_parse_error(&bytes)).or_else(|| completion_parse_error(&bytes)).unwrap_or_else(|| reply(
-                &mut state.lock().unwrap_or_else(|e| e.into_inner()),
-                Err("invalid_request"),
-            )),
-        }};
-        // v8 is additive; keep v7 callers and all original fencing rules accepted.
-        if serde_json::from_slice::<Value>(&bytes).ok().and_then(|v|v.get("v").and_then(Value::as_u64))==Some(8) {
-            response["v"]=8.into();
-        }
+        let Ok(bytes)=request_line(&mut stream).await else {return;};
+        let (mut response, version) = match parse_incoming(&bytes) {
+            Ok(Incoming::Request(request)) => {
+                let version=request.v;
+                if request.command==Command::Status {
+                    if let Ok(encoded)=serde_json::to_vec(&status_reply(request,&state,&counts)) {
+                        let mut encoded=Zeroizing::new(encoded);
+                        if encoded.len()<=catalog::RESPONSE_MAX {encoded.push(b'\n');let _=stream.write_all(&encoded).await;}
+                    }
+                    return;
+                }
+                let response=dispatch(request, &state, &jobs, &playback_controls, &cancel, &counts);
+                (response,version as u64)
+            },
+            Ok(Incoming::Art(request)) => { let version=request.v; (artwork_reply(request.validate().map(|_|request),&state),version as u64) },
+            parsed => {
+                let value=match parsed {Ok(Incoming::Invalid(value))=>value,_=>Value::Null};
+                let version=value.get("v").and_then(Value::as_u64).unwrap_or(7);
+                let response=match value.get("command").and_then(Value::as_str) {
+                    Some("art_get"|"art_cancel")=>catalog::artwork::envelope(Err("invalid_request")),
+                    Some("completion")=>completion_reply(Err("invalid_request")),
+                    Some("catalog_geometry")=>json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","catalog_geometry":null}),
+                    Some("track_durations")=>json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","track_durations":null}),
+                    _=>reply(&mut state.lock().unwrap_or_else(|e|e.into_inner()),Err("invalid_request")),
+                };
+                (response,version)
+            },
+        };
+        if version==8 { response["v"]=8.into(); }
         let encoded = serde_json::to_vec(&response);
         // Value owns a temporary private code copy; erase it even on serialization/write failure.
         if let Some(Value::String(code)) = response.pointer_mut("/pairing/user_code") {
@@ -1669,6 +1756,7 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
     budget: Option<Instant>,
 ) -> Result<Operation<T>> {
     let mut future = Some(Box::pin(future));
+    let mut playback_changed = player.map(|p|p.handle().subscribe());
     loop {
         tokio::select! { biased;
             control = controls.recv() => {
@@ -1694,8 +1782,16 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
                 if selecting && future.is_none() { return Ok(Operation::Stopped); }
             }
             result = future.as_mut().unwrap().as_mut() => return result.map(Operation::Complete),
-            _=tokio::time::sleep(Duration::from_millis(100)),if !selecting && state.lock().unwrap_or_else(|e|e.into_inner()).queue.enabled=>{
-                if let Some(ticket)=queue_actor::natural(state,true) {
+            ticket=async {
+                if let Some(ticket)=queue_actor::natural(state,true) {return Some(ticket);}
+                // Recovery/work/control state can change without a Player event.
+                tokio::select! {
+                    _=async {if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{},
+                }
+                queue_actor::natural(state,true)
+            },if !selecting=>{
+                if let Some(ticket)=ticket {
                     let mut cancel=cancellation(stopping.clone(),authorization_cancel.clone(),0,budget);
                     let result=Box::pin(during(queue_actor::run(ticket,player,state,&mut cancel),true,player,
                         state,counts,controls,stopping,authorization_cancel,budget)).await;
@@ -2109,6 +2205,7 @@ async fn worker_cycle(
             }
         }
         let mut stop_wait = stopping.clone();
+        let mut playback_changed=player.as_ref().map(|p|p.handle().subscribe());
         let job = tokio::select! {biased;
             _=stop_wait.wait_for(|v|*v)=>break,
             command=playback_controls.recv()=>{
@@ -2137,9 +2234,15 @@ async fn worker_cycle(
             },
             _=async{if let Some(d)=budget{tokio::time::sleep_until(d).await}else{std::future::pending::<()>().await}}=>break,
             job=jobs.recv()=>match job{Some(job)=>job,None=>break},
-            _=tokio::time::sleep(Duration::from_millis(100)),if state.lock().unwrap_or_else(|e|e.into_inner()).queue.enabled=>{
-                if let Some(ticket)=queue_actor::natural(&state,false){Job::QueueStep(ticket)}else{continue;}
-            },
+            ticket=async {
+                if let Some(ticket)=queue_actor::natural(&state,false) {return Some(ticket);}
+                // Recovery/work/control state can change without a Player event.
+                tokio::select! {
+                    _=async {if let Some(changed)=playback_changed.as_mut(){let _=changed.changed().await;}else{std::future::pending::<()>().await;}}=>{},
+                    _=tokio::time::sleep(Duration::from_secs(1))=>{},
+                }
+                queue_actor::natural(&state,false)
+            }=>{if let Some(ticket)=ticket{Job::QueueStep(ticket)}else{continue;}},
         };
         if let Job::Authorize(id) = job {
             // Logout consumed its owner; re-acquire/validate empty storage before a fresh grant.
@@ -2398,6 +2501,7 @@ async fn worker_cycle(
                 }
             }
             Job::Select(uri, index) => async {
+                let select_started=std::time::Instant::now();
                 if context.as_ref().and_then(|c|c.fixture.as_ref()).is_some_and(|f|f.lock().unwrap_or_else(|e|e.into_inner()).paging) {
                     // Explicit fixture-only pending selection: exercise actual
                     // row/generation admission and owned Stop cancellation,
@@ -2419,6 +2523,7 @@ async fn worker_cycle(
                         }
                     }
                 }
+                let stop_ms=select_started.elapsed().as_millis()as u64;
                 let prepared=during(crate::bounded("audio_retry",22,async {
                     if let Some(retained)=player.as_mut() {
                         if retained.handle().snapshot()?.failed {
@@ -2460,10 +2565,14 @@ async fn worker_cycle(
                     during(async {
                         let session=state.lock().unwrap_or_else(|e|e.into_inner()).active_session.clone();
                         let queue_enabled=state.lock().unwrap_or_else(|e|e.into_inner()).queue.enabled;
-                        if queue_enabled {
-                            if let Some(session)=session {membership=catalog::collection::contains(&session,uri,&mut cancel).await.ok();}
-                        }
-                        retained.select(uri,&mut cancel).await
+                        let lookup=async {
+                            let mut never:Cancellation=Box::pin(std::future::pending());
+                            if queue_enabled {if let Some(session)=session {return catalog::collection::contains(&session,uri,&mut never).await.ok();}}
+                            None
+                        };
+                        let mut selection_cancel:Cancellation=Box::pin(std::future::pending());
+                        membership=playback::select_with_lookup(retained.select_at(uri,&mut selection_cancel,select_started,stop_ms),lookup,&mut cancel).await?;
+                        Ok(())
                     },true,Some(retained),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
                 };
                 if let Ok(Operation::Complete(()))=&result {
@@ -3849,7 +3958,7 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
     let (cancel,control)=watch::channel(None);
     let work=worker_epoch(false,Scenario::Success,state.clone(),counts.clone(),receiver,control_receiver,stopped,control,Some(context.clone()),false);
     tokio::pin!(work);
-    let mut monitor=tokio::time::interval(Duration::from_millis(250));
+    let mut monitor=tokio::time::interval(Duration::from_secs(1));
     monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut global=context.global_stop.clone();let mut stop_seen=false;
     let mut handlers=tokio::task::JoinSet::new();
@@ -3869,6 +3978,8 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
             _=monitor.tick(),if !stop_seen=>{
                 context.expire_resume(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
                 context.observe_invalid(&state);
+                let reconnecting=state.lock().unwrap_or_else(|e|e.into_inner()).reconnecting;
+                monitor.reset_after(if reconnecting {Duration::from_millis(250)}else{Duration::from_secs(1)});
             },
             result=&mut work=>{
                 state.lock().unwrap_or_else(|e|e.into_inner()).fence_shutdown();
@@ -4063,4 +4174,63 @@ pub(crate) fn assert_filter_queue_seed(browser:&catalog::library_browser::Browse
     assert_eq!(reply["queue"]["kind"],"liked");
     assert_eq!(reply["queue"]["can_previous"],true);
     assert_eq!(queue_actor::resume_uri(&state.queue),Some(state.tracks[index as usize].uri.as_str()));
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+    #[tokio::test]
+    async fn bounded_buffered_request_framing() {
+        for (length,valid) in [(0,true),(511,true),(512,false)] {
+            let (mut a,mut b)=UnixStream::pair().unwrap();
+            let writer=async {a.write_all(&vec![b' ';length]).await.unwrap();a.write_all(b"\ntrailing").await.unwrap();};
+            let (_,line)=tokio::join!(writer,request_line(&mut b));
+            assert_eq!(line.is_ok(),valid);
+            if valid {assert_eq!(line.unwrap().len(),length);}
+        }
+        let (a,mut b)=UnixStream::pair().unwrap();drop(a);
+        assert_eq!(request_line(&mut b).await.unwrap_err().kind(),std::io::ErrorKind::UnexpectedEof);
+    }
+    #[test]
+    fn single_parse_rejects_duplicate_fields_and_keeps_art_refusals() {
+        assert!(matches!(parse_incoming(br#"{"v":8,"command":"status"}"#).unwrap(),Incoming::Request(_)));
+        assert!(matches!(parse_incoming(br#"{"v":8,"v":7,"command":"status"}"#).unwrap(),Incoming::Invalid(_)));
+        assert!(matches!(parse_incoming(br#"{"v":8,"command":"status","query":null}"#).unwrap(),Incoming::Invalid(_)));
+    }
+    #[test]
+    fn status_snapshot_preserves_wire_values() {
+        let shared=Arc::new(Mutex::new(State::new("0123456789abcdef0123456789abcdef".into(),7)));
+        let counts=Arc::new(Mutex::new(Stats::default()));
+        for (version,reconnecting) in [(7,false),(7,true),(8,false),(8,true)] {
+            {let mut s=shared.lock().unwrap();s.reconnecting=reconnecting;s.tracks.push(Row{art:Default::default(),uri:"synthetic".into(),title:"Title".into(),artist:"Artist".into(),duration_ms:Some(1)});}
+            let request=serde_json::from_value(json!({"v":version,"command":"status"})).unwrap();
+            // JSON object member order has no wire meaning; the shipped UI
+            // parses fields by name. Direct serialization uses declaration order,
+            // while the former Value intermediate sorted keys alphabetically.
+            let snapshot=serde_json::to_value(status_reply(request,&shared,&counts)).unwrap();
+            let mut original=reply(&mut shared.lock().unwrap(),Ok(false));
+            original["v"]=version.into();
+            assert_eq!(serde_json::to_vec(&snapshot).unwrap(),serde_json::to_vec(&original).unwrap());
+        }
+    }
+    #[test]
+    #[ignore = "host microbenchmark; run with --ignored --nocapture"]
+    fn status_poll_cost() {
+        use std::hint::black_box;
+        let shared=Arc::new(Mutex::new(State::new("0123456789abcdef0123456789abcdef".into(),7)));
+        let counts=Arc::new(Mutex::new(Stats::default()));
+        {let mut state=shared.lock().unwrap();for _ in 0..10 {state.tracks.push(Row{art:Default::default(),uri:"spotify:track:synthetic".into(),title:"Synthetic title".into(),artist:"Synthetic artist".into(),duration_ms:Some(1000)});}}
+        let bytes=br#"{"v":8,"command":"status"}"#;
+        for direct in [false,true] {
+            let started=std::time::Instant::now();
+            for _ in 0..5000 {
+                let request=match if direct {parse_incoming(black_box(bytes))}else{serde_json::from_slice::<Incoming>(black_box(bytes))}.unwrap() {Incoming::Request(r)=>r,_=>panic!("request")};
+                let response=status_reply(request,&shared,&counts);
+                let encoded=if direct {serde_json::to_vec(&response).unwrap()}else{serde_json::to_vec(&serde_json::to_value(response).unwrap()).unwrap()};
+                black_box(encoded);
+            }
+            eprintln!("status_poll direct={direct} iterations=5000 elapsed_us={}",started.elapsed().as_micros());
+        }
+    }
+
 }

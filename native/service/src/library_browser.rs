@@ -416,7 +416,7 @@ fn collection_page(body: &[u8], cursor: &mut Cursor, seen: &HashSet<String>) -> 
     Ok(rows)
 }
 fn album_request(uris: &[String]) -> Result<Vec<u8>> {
-    if uris.is_empty() || uris.len() > ROWS {
+    if uris.is_empty() || uris.len() > 50 {
         return Err(limit());
     }
     let mut seen = HashSet::new();
@@ -443,10 +443,11 @@ fn album_request(uris: &[String]) -> Result<Vec<u8>> {
     .map_err(|_| fail(3))
 }
 fn albums_from_metadata(body: &[u8], uris: &[String]) -> Result<HashMap<String, Album>> {
-    if uris.is_empty() || uris.len() > ROWS {
+    if uris.is_empty() || uris.len() > 50 {
         return Err(limit());
     }
-    let value: BatchedExtensionResponse = decode(body)?;
+    if body.len()>super::metadata_limit(uris.len()) {return Err(limit());}
+    let value = BatchedExtensionResponse::parse_from_bytes(body).map_err(|_|fail(3))?;
     if value.extended_metadata.len() != 1 {
         return Err(fail(3));
     }
@@ -601,6 +602,10 @@ async fn fetch(
     } else {
         RequestMedia::Protobuf
     };
+    let response_limit=if matches!(target,Target::Metadata) {
+        let count=body.as_ref().and_then(|b|BatchedEntityRequest::parse_from_bytes(b).ok()).map_or(1,|v|v.entity_request.len());
+        super::metadata_limit(count)
+    }else{MAX_BODY};
     let operation = async {
         let raw = session
             .spclient()
@@ -610,7 +615,7 @@ async fn fetch(
         let url = target_url(&raw, username, &session.country(), &target)?;
         let mut attempted = false;
         let mut status = 0;
-        request_media(
+        super::request_media_bounded(
             session,
             url,
             body,
@@ -618,6 +623,7 @@ async fn fetch(
             "library_browser",
             &mut attempted,
             &mut status,
+            response_limit,
         )
         .await
     };
@@ -651,7 +657,7 @@ async fn load_frame(
         return Ok(());
     } else if frame.kind == Kind::Search {
         let body = pathfinder_search(session, username, &frame.uri, budget).await?;
-        frame.sections = search_sections(&body)?;
+        frame.sections = search_reply_sections(body)?;
         frame.rows = section_rows(&frame.sections);
         frame.next.terminal = true;
         return Ok(());

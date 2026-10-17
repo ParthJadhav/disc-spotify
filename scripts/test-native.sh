@@ -19,6 +19,7 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test scratch::tests -- --test-threads=1
     cargo test --offline --locked -p disc-trust -- --test-threads=1
     cd /source/helper
+    cargo test --offline --locked -- --test-threads=1
     cargo build --offline --locked
     /out/target/debug/disc-audio --self-check
     python3 tests/test_volume.py

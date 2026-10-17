@@ -4,7 +4,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::{
-        fd::AsRawFd,
+        fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{
             fs::{FileTypeExt, MetadataExt, OpenOptionsExt},
             process::CommandExt,
@@ -18,6 +18,7 @@ use std::{
 use tokio::sync::watch;
 
 const PEM: &[u8] = include_bytes!("receiver-public.pem");
+#[cfg(test)]
 const TICK: Duration = Duration::from_millis(25);
 const STARTUP: Duration = Duration::from_secs(5);
 const TERM_GRACE: Duration = Duration::from_secs(5);
@@ -41,7 +42,7 @@ fn config(path: &Path) -> io::Result<Vec<u8>> {
     frame.extend_from_slice(&std::process::id().to_be_bytes());
     frame.extend_from_slice(&unsafe { libc::geteuid() }.to_be_bytes());
     frame.extend_from_slice(&1u64.to_be_bytes()); // Helper-local seed, not a Spotify generation.
-    frame.extend_from_slice(&1000u32.to_be_bytes()); // Resident accept polling window.
+    frame.extend_from_slice(&5000u32.to_be_bytes()); // Resident socket-identity audit window; accept itself blocks.
     frame.extend_from_slice(&5000u32.to_be_bytes());
     frame.extend_from_slice(&(PEM.len() as u32).to_be_bytes());
     frame.extend_from_slice(&(name.len() as u16).to_be_bytes());
@@ -118,6 +119,7 @@ fn helper_report_diagnostic(report: &Report) {
 }
 
 struct Owner {
+    watches: [tokio::io::unix::AsyncFd<OwnedFd>;2],
     child: Child,
     input: Option<ChildStdin>,
     output: ChildStdout,
@@ -140,6 +142,17 @@ struct Owner {
 }
 
 impl Owner {
+    async fn activity(&self, deadline: Instant) {
+        async fn readable(fd: &tokio::io::unix::AsyncFd<OwnedFd>, eof: bool) {
+            if eof { std::future::pending::<()>().await; }
+            if let Ok(mut ready) = fd.readable().await { ready.clear_ready(); }
+        }
+        tokio::select! {
+            _=readable(&self.watches[0], self.eof[0])=>{},
+            _=readable(&self.watches[1], self.eof[1])=>{},
+            _=tokio::time::sleep_until(deadline.into())=>{},
+        }
+    }
     fn spawn(mut command: Command, path: PathBuf, file: Option<File>) -> io::Result<Self> {
         AVAILABLE.store(false, Ordering::Release);
         // An existing node is never adopted or removed by this owner.
@@ -185,7 +198,17 @@ impl Owner {
                 flags >= 0
                     && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0
             });
+        let watch = |fd| -> io::Result<_> {
+            let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+            if duplicate < 0 { return Err(io::Error::last_os_error()); }
+            tokio::io::unix::AsyncFd::new(unsafe { OwnedFd::from_raw_fd(duplicate) })
+        };
+        let watches = match (watch(output.as_raw_fd()), watch(errors.as_raw_fd())) {
+            (Ok(a), Ok(b)) => [a,b],
+            _ => { let _=child.kill(); let _=child.wait(); return Err(fault()); }
+        };
         Ok(Self {
+            watches,
             child,
             input: Some(input),
             output,
@@ -244,8 +267,9 @@ impl Owner {
         }
         let mut block = [0u8; 1024];
         for stream in 0..2 {
-            for _ in 0..8 {
-                // Fixed work/memory per tick; no lifetime output accumulation.
+            loop {
+                // Readiness was consumed: drain through WouldBlock so a queued tail
+                // never depends on another write or the one-second health audit.
                 let result = if stream == 0 {
                     self.output.read(&mut block)
                 } else {
@@ -319,6 +343,7 @@ impl Owner {
     async fn shutdown(&mut self) -> io::Result<()> {
         AVAILABLE.store(false, Ordering::Release);
         self.stopping = true;
+        let mut child_signal=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
         self.input.take();
         if self.exit.is_none() {
             self.exit = self.child.try_wait()?;
@@ -341,7 +366,10 @@ impl Owner {
                 self.forced = true;
             }
             if self.exit.is_none() {
-                tokio::time::sleep(TICK).await;
+                tokio::select! {
+                    _=child_signal.recv()=>{},
+                    _=self.activity(if self.forced { Instant::now()+PIPE_GRACE } else { deadline })=>{},
+                }
             }
         }
         let pipes_end = Instant::now() + PIPE_GRACE;
@@ -350,7 +378,7 @@ impl Owner {
                 self.failed = true;
             }
             if self.eof != [true; 2] {
-                tokio::time::sleep(TICK).await;
+                self.activity(pipes_end).await;
             }
         }
         if self.failed
@@ -413,7 +441,7 @@ elif sys.argv[1]!='silent': report(1,False)
 if sys.argv[1]=='early': sys.exit(0)
 while True: time.sleep(.01)
 "#;
-    fn fixture(mode: &str) -> (PathBuf, Owner) {
+    pub(super) fn fixture(mode: &str) -> (PathBuf, Owner) {
         let directory = std::env::temp_dir().join(format!(
             "disc-managed-{}-{}",
             std::process::id(),
@@ -429,6 +457,25 @@ while True: time.sleep(.01)
         command.args(["-I", "-S", "-B", "-c", FAKE, mode]);
         let owner = Owner::spawn(command, directory.join("audio.sock"), None).unwrap();
         (directory, owner)
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn one_drain_consumes_more_than_eight_kib_from_both_streams() {
+        use std::os::unix::net::UnixStream;
+        let (directory,mut owner)=fixture("normal");
+        let until=Instant::now()+Duration::from_secs(2);
+        while !owner.ready {owner.poll().unwrap();assert!(Instant::now()<until);tokio::time::sleep(TICK).await;}
+        let (out,mut out_writer)=UnixStream::pair().unwrap();
+        let (err,mut err_writer)=UnixStream::pair().unwrap();
+        out.set_nonblocking(true).unwrap();err.set_nonblocking(true).unwrap();
+        out_writer.write_all(&[b'x';24576]).unwrap();err_writer.write_all(&[b'x';24576]).unwrap();
+        let output=std::mem::replace(&mut owner.output,ChildStdout::from(OwnedFd::from(out)));
+        let errors=std::mem::replace(&mut owner.errors,ChildStderr::from(OwnedFd::from(err)));
+        owner.drain(false).unwrap();
+        let mut byte=[0];
+        assert_eq!(owner.output.read(&mut byte).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        assert_eq!(owner.errors.read(&mut byte).unwrap_err().kind(),io::ErrorKind::WouldBlock);
+        owner.output=output;owner.errors=errors;
+        owner.shutdown().await.unwrap();drop(owner);fs::remove_dir(directory).unwrap();
     }
     #[test]
     fn config_binds_native_identity_and_public_asset() {
@@ -555,5 +602,20 @@ mod playback_diagnostic_tests {
         assert_eq!(json["start_error"], 4);
         assert_eq!(json["start_elapsed_ms"], 4000);
         assert_eq!(json["start_completed_ms"], serde_json::json!([1,4,800,0,0]));
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn ready_helper_has_no_periodic_pipe_wakeup() {
+        let (directory,mut owner)=super::tests::fixture("healthy");
+        while !owner.ready {owner.poll().unwrap(); if !owner.ready {owner.activity(owner.deadline).await;}}
+        // Consume any cached readiness edge after draining the readiness report.
+        let until=Instant::now()+Duration::from_secs(1);
+        let _=tokio::time::timeout(Duration::from_millis(10),owner.activity(until)).await;
+        assert!(tokio::time::timeout(Duration::from_millis(120),owner.activity(until)).await.is_err());
+        owner.shutdown().await.unwrap();drop(owner);fs::remove_dir(directory).unwrap();
     }
 }

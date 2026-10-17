@@ -105,6 +105,33 @@ mod control {
         transaction.check()
         // Drop closes the one TCP connection locally, without TEARDOWN/retry.
     }
+    #[cfg(test)]
+    pub(crate) fn synthetic_idle() -> (ControlSession,TcpStream,UdpSocket) {
+        let listener=std::net::TcpListener::bind((LOOPBACK,0)).unwrap();
+        let tcp=TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (peer,_)=listener.accept().unwrap();
+        let server=UdpSocket::bind((LOOPBACK,0)).unwrap();
+        let control=UdpSocket::bind((LOOPBACK,0)).unwrap();
+        let timing=UdpSocket::bind((LOOPBACK,0)).unwrap();
+        let endpoint=|s:&UdpSocket|LoopbackEndpoint{port:s.local_addr().unwrap().port()};
+        let endpoints=Endpoints{server:endpoint(&server),control:endpoint(&server),timing:endpoint(&server),local_control:endpoint(&control),local_timing:endpoint(&timing)};
+        let session=ControlSession{tcp:Some(tcp),control:Some(control),timing:Some(timing),state:State::PeerRecordAcknowledged,
+            cseq:5,generation:1,sid:0,session:None,endpoints:Some(endpoints),cancel:Arc::new(AtomicBool::new(false)),write_chunk:usize::MAX};
+        session.sender_arm().ok().unwrap();(session,peer,server)
+    }
+    #[cfg(test)]
+    impl ControlSession {
+        pub(crate) fn synthetic_timing_fd(&self)->i32 {self.timing.as_ref().unwrap().as_raw_fd()}
+    }
+    #[cfg(test)]
+    #[test]
+    fn unsolicited_peek_preserves_descriptor_flags() {
+        let (session,_peer,_udp)=synthetic_idle();
+        let fd=session.tcp.as_ref().unwrap().as_raw_fd();
+        let before=unsafe{libc::fcntl(fd,libc::F_GETFL)};
+        session.no_unsolicited(&mut Budget::new(&session.cancel)).unwrap();
+        assert_eq!(unsafe{libc::fcntl(fd,libc::F_GETFL)},before);
+    }
     // Narrow accessors inside the original module; no fixture_open path.
     impl ControlSession {
         pub(crate) fn sender_open_until(material: &Session, epoch: Epoch,
@@ -117,20 +144,47 @@ mod control {
             if self.state != State::PeerRecordAcknowledged || self.cseq != 5 {
                 return Err(crate::Fault::Correlation);
             }
+            self.timing.as_ref().ok_or(crate::Fault::Control)?.set_nonblocking(true).map_err(|_| crate::Fault::Io)?;
             self.control.as_ref().ok_or(crate::Fault::Control)?
                 .set_nonblocking(true).map_err(|_| crate::Fault::Io)
         }
         pub(crate) fn sender_poll_control(&self) -> Result<(), crate::Fault> {
+            let mut fds = self.sender_fds()?;
+            let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
+            if n < 0 { return Err(crate::Fault::Io); }
+            if n == 0 { return Ok(()); }
+            self.sender_ready(&fds)
+        }
+        fn sender_fds(&self) -> Result<[libc::pollfd;3], crate::Fault> {
+            let fd = |n| libc::pollfd {fd:n,events:libc::POLLIN,revents:0};
+            Ok([fd(self.tcp.as_ref().ok_or(crate::Fault::Control)?.as_raw_fd()),
+                fd(self.control.as_ref().ok_or(crate::Fault::Control)?.as_raw_fd()),
+                fd(self.timing.as_ref().ok_or(crate::Fault::Control)?.as_raw_fd())])
+        }
+        fn sender_ready(&self, fds:&[libc::pollfd]) -> Result<(),crate::Fault> {
+            // Timing is not used by this fixed-clock sender. Drain bounded datagrams
+            // rather than leaving an unread socket full for the lifetime of a track.
+            if fds[2].revents != 0 {
+                let mut bytes=[0u8;2048];
+                for _ in 0..8 {
+                    match self.timing.as_ref().ok_or(crate::Fault::Control)?.recv_from(&mut bytes) {
+                        Ok(_) => {},
+                        Err(e) if e.kind()==io::ErrorKind::WouldBlock => break,
+                        Err(_) => return Err(crate::Fault::Io),
+                    }
+                }
+            }
             // UDP submission alone cannot detect a receiver that has closed RTSP.
             // One nonblocking peek on the existing TCP stream; no reconnect/replay.
             let mut budget = Budget::new(&self.cancel);
             budget.stop = Some(&crate::CANCEL);
-            self.no_unsolicited(&mut budget).map_err(|error| match error {
+            if fds[0].revents != 0 { self.no_unsolicited(&mut budget).map_err(|error| match error {
                 Error::Cancelled => crate::Fault::Cancelled,
                 Error::Deadline | Error::StepLimit => crate::Fault::Deadline,
                 Error::Io => crate::Fault::Io,
                 _ => crate::Fault::Control,
-            })?;
+            })?; }
+            if fds[1].revents == 0 {return Ok(());}
             let endpoint = self.endpoints().map_err(|_| crate::Fault::Control)?.control.address();
             let socket = self.control.as_ref().ok_or(crate::Fault::Control)?;
             let mut bytes = [0u8; 9]; // Detect oversized requests; retain none.
@@ -152,6 +206,20 @@ mod control {
                     }
                 }
             }
+        }
+        pub(crate) fn sender_wait(&self, fd:i32, end:Instant, cancel:&AtomicBool)->Result<bool,crate::Fault> {
+            crate::admitted(end,cancel)?;
+            let control=self.sender_fds()?;
+            let mut fds=[control[0],control[1],control[2],
+                libc::pollfd{fd,events:libc::POLLIN,revents:0},
+                libc::pollfd{fd:crate::dacp::wake::signal_fd(),events:libc::POLLIN,revents:0}];
+            let ms=end.saturating_duration_since(Instant::now()).as_millis().max(1).min(i32::MAX as u128)as i32;
+            let n=unsafe{libc::poll(fds.as_mut_ptr(),fds.len()as _,ms)};
+            crate::admitted(end,cancel)?;
+            if n<0 {return if io::Error::last_os_error().kind()==io::ErrorKind::Interrupted {Ok(false)}else{Err(crate::Fault::Io)};}
+            self.sender_ready(&fds[..3])?;
+            if fds[3].revents & (libc::POLLERR|libc::POLLHUP|libc::POLLNVAL)!=0 && fds[3].revents & libc::POLLIN==0 {return Err(crate::Fault::Io);}
+            Ok(fds[3].revents & libc::POLLIN !=0)
         }
         pub(crate) fn sender_datagram(&self, bytes: &[u8]) -> Result<(), crate::Fault> {
             let endpoint = self.endpoints().map_err(|_| crate::Fault::Control)?.server.address();
@@ -196,14 +264,14 @@ static CANCEL: AtomicBool = AtomicBool::new(false);
 pub(crate) enum Fault {
     Input, PublicKey, Entropy, Crypto, Io, Deadline, Cancelled, Dscp,
     Control, Correlation, ControlPeer, ControlDatagram, ResendRequired,
-    Packetizer, Datagram, Bounds, Helper, Ownership,
+    Packetizer, Datagram, Bounds, Helper, Ownership, StreamIdle,
 }
 type Result<T> = std::result::Result<T, Fault>;
 impl Fault {
     fn code(self) -> u8 {
         match self {
             Self::Input=>1, Self::PublicKey=>2, Self::Entropy=>3, Self::Crypto=>4,
-            Self::Io=>5, Self::Deadline=>6, Self::Cancelled=>7, Self::Dscp=>8,
+            Self::Io=>5, Self::Deadline|Self::StreamIdle=>6, Self::Cancelled=>7, Self::Dscp=>8,
             Self::Control=>9, Self::Correlation=>10, Self::ControlPeer=>11,
             Self::ControlDatagram=>12, Self::ResendRequired=>13, Self::Packetizer=>14,
             Self::Datagram=>15, Self::Bounds=>16, Self::Helper=>17, Self::Ownership=>18,
@@ -211,8 +279,9 @@ impl Fault {
     }
 }
 fn error(kind: io::ErrorKind) -> io::Error { io::Error::from(kind) }
-extern "C" fn cancelled(_: c_int) { CANCEL.store(true, Ordering::Relaxed); }
+extern "C" fn cancelled(_: c_int) { CANCEL.store(true, Ordering::Relaxed); dacp::wake::signal(); }
 fn install_signals() -> Result<()> {
+    dacp::wake::init().map_err(|_|Fault::Io)?;
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = cancelled as libc::sighandler_t;
     if unsafe { libc::sigemptyset(&mut action.sa_mask) } != 0 { return Err(Fault::Io); }
@@ -230,11 +299,13 @@ fn admitted(end: Instant, cancel: &AtomicBool) -> Result<()> {
 }
 fn poll_fd(fd: i32, events: i16, end: Instant, cancel: &AtomicBool) -> Result<bool> {
     admitted(end, cancel)?;
-    let ms = end.saturating_duration_since(Instant::now()).as_millis().min(20).max(1) as i32;
-    let mut p = libc::pollfd { fd, events, revents: 0 };
-    let n = unsafe { libc::poll(&mut p, 1, ms) };
+    let ms = end.saturating_duration_since(Instant::now()).as_millis().min(i32::MAX as u128).max(1) as i32;
+    let mut fds = [libc::pollfd { fd, events, revents: 0 },
+        libc::pollfd { fd: if std::ptr::eq(cancel,&CANCEL) {dacp::wake::signal_fd()}else{-1}, events: libc::POLLIN, revents: 0 }];
+    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) };
+    let p = fds[0];
     admitted(end, cancel)?;
-    if n < 0 { return Err(Fault::Io); }
+    if n < 0 { return if io::Error::last_os_error().kind()==io::ErrorKind::Interrupted {Ok(false)}else{Err(Fault::Io)}; }
     if n == 0 { return Ok(false); }
     if p.revents & events != 0 { return Ok(true); }
     if p.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 { return Err(Fault::Io); }
@@ -657,7 +728,6 @@ impl Wire {
         admitted(self.end,&CANCEL)?;
         if frames!=352 || body.len()!=1412 {return Err(Fault::Packetizer);}
         let next=self.counts.wire_next(self.padding_for_next)?;
-        self.control.sender_poll_control()?;
         let sealed=self.material.encrypt_alac_payload(frames,body).map_err(|_|Fault::Crypto)?;
         admitted(self.end,&CANCEL)?;
         let payload=sealed.as_bytes();let mut packet=[0u8;1424];
@@ -692,7 +762,8 @@ fn request_shape(op:u8,n:usize)->Result<()> {
 fn request(stream:&UnixStream,idle_end:Instant,
     control:Option<&control::ControlSession>)->Result<(u8,Vec<u8>,Instant,Instant)> {
     let mut h=[0u8;12];
-    helper_read(stream,&mut h[..1],idle_end,&CANCEL,control)?;
+    helper_read(stream,&mut h[..1],idle_end,&CANCEL,control).map_err(|e|
+        if control.is_some() && matches!(e,Fault::Deadline) {Fault::StreamIdle}else{e})?;
     let first=Instant::now();
     let end=first+IO_CAP;
     helper_read(stream,&mut h[1..],end,&CANCEL,control)?;
@@ -844,8 +915,9 @@ fn helper_read(stream: &UnixStream, mut bytes: &mut [u8], end: Instant,
     cancel: &AtomicBool, control: Option<&control::ControlSession>) -> Result<()> {
     for _ in 0..STEPS {
         if bytes.is_empty() { return admitted(end, cancel); }
-        if let Some(c) = control { c.sender_poll_control()?; }
-        if !poll_fd(stream.as_raw_fd(), libc::POLLIN, end, cancel)? { continue; }
+        let ready=if let Some(c)=control {c.sender_wait(stream.as_raw_fd(),end,cancel)?}
+            else {poll_fd(stream.as_raw_fd(),libc::POLLIN,end,cancel)?};
+        if !ready {continue;}
         let n = unsafe { libc::recv(stream.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT) };
         admitted(end, cancel)?;
         if n <= 0 { return Err(Fault::Dscp); }
@@ -901,6 +973,8 @@ fn run(state:&mut Runtime)->Result<()> {
             report(PublicState::Listening,0,state.epoch,state.completed,&state.counts,true,false,false,&state.start)?;
             let Some(stream)=accept_idle(&listener,&owned,cfg.listen)? else { return Ok(()); };
             cfg.generation=state.epoch; // Local connection correlation, not native generation.
+            // Stream faults terminate this helper. Reusing stock RECORD state after
+            // a stall/resend refusal has no device qualification; require retirement.
             serve_one(stream,&cfg,material,&mut state.counts,&mut state.peer,state.completed,&mut state.start)?;
             state.completed=state.completed.checked_add(1).ok_or(Fault::Bounds)?;
             owned.current()?;

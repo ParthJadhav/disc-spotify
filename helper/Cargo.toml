@@ -2,6 +2,8 @@
 name = "disc-audio"
 version = "0.1.0"
 edition = "2024"
+# dacp_cases.rs is included by dacp.rs, not a standalone integration crate.
+autotests = false
 license = "GPL-3.0-or-later"
 
 [[bin]]
@@ -15,6 +17,10 @@ libc = "=0.2.190"
 openssl = { version = "=0.10.81", features = ["vendored"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
+
+[[test]]
+name = "bridge"
+path = "tests/bridge.rs"
 
 [[test]]
 name = "dacp"

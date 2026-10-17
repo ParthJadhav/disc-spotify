@@ -517,3 +517,11 @@ fn v85_rootlist_owner_identity_stays_private_even_at_256_bytes() {
     assert!(browser.view().entries[0].artist.is_empty());
     assert!(!serde_json::to_string(&browser.view()).unwrap().contains(&"x".repeat(256)));
 }
+
+#[test]
+fn album_metadata_batch_is_bounded_at_fifty() {
+    let ids=(1..=50).map(|n|uri("album",n)).collect::<Vec<_>>();
+    let request=BatchedEntityRequest::parse_from_bytes(&album_request(&ids).unwrap_or_else(fixture_failure)).unwrap();
+    assert_eq!(request.entity_request.len(),50);
+    let mut too_many=ids;too_many.push(uri("album",51));assert!(album_request(&too_many).is_err());
+}

@@ -166,6 +166,7 @@ impl PlaybackHandle {
             session: None,
         }
     }
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<()> { self.output.subscribe() }
     pub fn current_track(&self)->Result<String> {Ok(self.model.lock().map_err(|_|failure())?.track.clone())}
     pub fn completion_snapshot(&self)->Result<CompletionView> {
         Ok(self.model.lock().map_err(|_|failure())?.completion)
@@ -223,6 +224,7 @@ impl PlaybackHandle {
         cancellation: &mut Cancellation,
     ) -> Result<()> {
         let handle = self.clone();
+        let mut changed = self.subscribe();
         let mut result = bounded(
             "resident_playback",
             seconds,
@@ -242,7 +244,7 @@ impl PlaybackHandle {
                         || (phase == "paused" && state.phase == "stopped" && terminal_pause)) {
                         return Ok(());
                     }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    changed.changed().await.map_err(|_| failure())?;
                 }
             },
             cancellation,
@@ -264,8 +266,12 @@ impl PlaybackHandle {
         // Failure cancels packet admission; it does not prove the sink stopped.
         // Actual retirement still closes and positively joins the Player.
         let _ = self.output.interrupt();
+        self.output.notify();
     }
     fn on_event(&self, event: &PlayerEvent) {
+        struct Changed<'a>(&'a PcmState);
+        impl Drop for Changed<'_> { fn drop(&mut self) { self.0.notify(); } }
+        let _changed = Changed(&self.output);
         // Native callback FIFO is serial. Stamp BEFORE acquiring the same mutex used by commands.
         let sequence = match self
             .ingress
@@ -621,6 +627,9 @@ impl ResidentPlayer {
         self.handle.latch_failure();Ok(())
     }
     pub async fn select(&self, uri: &str, cancellation: &mut Cancellation) -> Result<()> {
+        self.select_at(uri,cancellation,Instant::now(),0).await
+    }
+    pub async fn select_at(&self, uri:&str, cancellation:&mut Cancellation, started:Instant, stop_ms:u64)->Result<()> {
         let state = self.handle.snapshot()?;
         if state.failed
             || state.control_pending
@@ -629,8 +638,11 @@ impl ResidentPlayer {
         {
             return Err(failure());
         }
-        let prepared = playback::preflight_resident(&self.session, uri, true, cancellation).await?;
+        let before_prepare_ms=started.elapsed().as_millis()as u64;
+        let mut timing=playback::PrepareTiming{stop_ms,..Default::default()};
+        let prepared=playback::preflight_timed(&self.session,uri,true,cancellation,&mut timing).await?;
         if prepared.requested.to_uri().ok().as_deref()!=Some(uri) { return Err(failure()); }
+        self.handle.output.arm_timing(started,before_prepare_ms,timing);
         self.enqueue_prepared(prepared)?;
         self.handle.wait_for("playing", 45, cancellation).await
     }
@@ -744,6 +756,7 @@ impl ResidentPlayer {
         Ok(())
     }
     pub async fn seek(&self,generation:u64,position_ms:u32,cancellation:&mut Cancellation)->Result<()> {
+        let mut changed=self.handle.subscribe();
         let view=self.handle.snapshot()?;
         if view.generation!=generation||view.failed||view.load_pending||view.control_pending
             ||!matches!(view.phase,"playing"|"paused")||!view.duration_ms.is_some_and(|d|position_ms<d) {
@@ -765,7 +778,7 @@ impl ResidentPlayer {
                 let view=self.handle.snapshot()?;
                 if view.failed||!matches!(view.phase,"playing"|"paused"|"stopped") {return Err(failure());}
                 if self.handle.model.lock().map_err(|_|failure())?.seek_pending.is_none(){return Ok(());}
-                tokio::time::sleep(Duration::from_millis(5)).await;
+                changed.changed().await.map_err(|_|failure())?;
             }
         },cancellation).await;
         if result.is_err(){self.handle.latch_failure();}

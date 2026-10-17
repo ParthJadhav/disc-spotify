@@ -470,38 +470,109 @@ where
     }
 }
 
+// Membership is advisory: selection failure or real cancellation drops both
+// futures, including when selection completed before the membership request.
+pub(crate) async fn select_with_lookup(
+    selection:impl std::future::Future<Output=Result<()>>,
+    lookup:impl std::future::Future<Output=Option<bool>>,
+    cancellation:&mut Cancellation,
+)->Result<Option<bool>> {
+    tokio::select! {biased;
+        _=&mut *cancellation=>Err(Failure::new("resident_playback",1)),
+        result=async {
+            let (_,saved)=tokio::try_join!(selection,async {Ok::<_,Failure>(lookup.await)})?;
+            Ok(saved)
+        }=>result,
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PrepareTiming {
+    pub stop_ms:u64, pub scratch_ms:u64, pub metadata_ms:u64, pub stream_ms:u64, pub key_ms:u64,
+}
+fn millis(start:Instant)->u64 {start.elapsed().as_millis().min(u64::MAX as u128)as u64}
 pub(super) async fn preflight_resident(
     session: &Session, uri: &str, retry_key_timeout: bool, cancellation: &mut Cancellation,
 ) -> Result<librespot_playback::player::PreparedAudio> {
+    preflight_timed(session,uri,retry_key_timeout,cancellation,&mut PrepareTiming::default()).await
+}
+pub(crate) async fn preflight_timed(session:&Session,uri:&str,retry_key_timeout:bool,cancellation:&mut Cancellation,
+    timing:&mut PrepareTiming) -> Result<librespot_playback::player::PreparedAudio> {
     if !crate::catalog::valid_track(uri) { return Err(Failure::new("metadata", 3)); }
+    let scratch_started=Instant::now();
     wait_scratch_idle(librespot_audio::scratch::reserved_bytes, cancellation).await?;
+    timing.scratch_ms=millis(scratch_started);
+    let measured=Mutex::new(PrepareTiming::default());
     // Includes all metadata/key/exact spool attempts, not a timeout per alternative.
     let spool = Mutex::new(None);
     let prepared = bounded("track_prepare", 30, prepare_audio_admitted(uri,
-        |id| AudioItem::get_file(session, id),
+        |id| {let measured=&measured; async move {
+            let start=Instant::now();
+            let result=AudioItem::get_file(session,id).await;
+            measured.lock().unwrap().metadata_ms+=millis(start);
+            result
+        }},
         |id, file, format| {
             let spool = &spool;
+            let measured = &measured;
             async move {
                 let rate = (bitrate(format) * 1024 / 8) as usize;
-                let opened = librespot_playback::player::PreparedSpool::open(session, file, rate).await?;
-                let key = request_audio_key(|| session.audio_key().request(id, file), retry_key_timeout).await?;
+                let (opened, key) = tokio::join!(
+                    async {let start=Instant::now();let result=librespot_playback::player::PreparedSpool::open(session,file,rate).await;
+                        measured.lock().unwrap().stream_ms+=millis(start);result},
+                    async {let start=Instant::now();let result=request_audio_key(||session.audio_key().request(id,file),retry_key_timeout).await;
+                        measured.lock().unwrap().key_ms+=millis(start);result});
+                let opened = opened?;
+                let key = key?;
                 *spool.lock().unwrap() = Some(opened);
                 Ok(key)
             }
         }, advisory_admit), cancellation).await?;
+    let measured=measured.into_inner().unwrap();
+    timing.metadata_ms=measured.metadata_ms;timing.stream_ms+=measured.stream_ms;timing.key_ms=measured.key_ms;
     Ok(librespot_playback::player::PreparedAudio { spool: spool.into_inner().unwrap(), ..prepared })
 }
 
-async fn wait_scratch_idle(mut reserved: impl FnMut() -> u64, cancellation: &mut Cancellation) -> Result<()> {
-    for _ in 0..10 {
-        if reserved() == 0 { return Ok(()); }
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_millis(100)) => {},
-            _ = &mut *cancellation => return Err(Failure::new("cancelled", 1)),
-        }
+fn scratch_events(path:&Path)->std::io::Result<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>> {
+    use std::os::{fd::{AsRawFd,FromRawFd,OwnedFd},unix::ffi::OsStrExt};
+    let path=std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let fd=unsafe{libc::inotify_init1(libc::IN_NONBLOCK|libc::IN_CLOEXEC)};
+    if fd<0 {return Err(std::io::Error::last_os_error());}
+    let fd=unsafe{OwnedFd::from_raw_fd(fd)};
+    if unsafe{libc::inotify_add_watch(fd.as_raw_fd(),path.as_ptr(),libc::IN_CLOSE|libc::IN_ONLYDIR|libc::IN_DONT_FOLLOW)}<0 {
+        return Err(std::io::Error::last_os_error());
     }
-    // The exact admission remains authoritative if an old fetch outlives this grace.
-    Ok(())
+    tokio::io::unix::AsyncFd::new(fd)
+}
+async fn wait_scratch_idle(reserved:impl FnMut()->u64,cancellation:&mut Cancellation)->Result<()> {
+    wait_scratch_idle_at(crate::service_config::scratch_dir(),reserved,cancellation).await
+}
+async fn wait_scratch_idle_at(path:&Path,mut reserved:impl FnMut()->u64,cancellation:&mut Cancellation)->Result<()> {
+    use std::os::fd::AsRawFd;
+    if reserved()==0 {return Ok(());}
+    // Register before rechecking the predicate. Closing either handle of an
+    // unlinked spool notifies its parent; the last reservation owns a handle too.
+    let mut events=scratch_events(path).ok();
+    let deadline=tokio::time::Instant::now()+Duration::from_secs(1);
+    loop {
+        if reserved()==0 {return Ok(());}
+        tokio::select! {biased;
+            _=&mut *cancellation=>return Err(Failure::new("cancelled",1)),
+            _=tokio::time::sleep_until(deadline)=>return Ok(()),
+            result=async {
+                if let Some(events)=events.as_ref() {
+                    let mut ready=events.readable().await?;
+                    let mut bytes=[0u8;4096];
+                    let n=unsafe{libc::read(events.get_ref().as_raw_fd(),bytes.as_mut_ptr().cast(),bytes.len())};
+                    ready.clear_ready();
+                    if n<0 && std::io::Error::last_os_error().kind()!=std::io::ErrorKind::WouldBlock {return Err(std::io::Error::last_os_error());}
+                    Ok(())
+                }else{tokio::time::sleep(Duration::from_millis(75)).await;Ok(())}
+            }=>{if result.is_err(){events=None;}},
+        }
+        // The unchanged one-second grace only delays admission. Its expiry or
+        // an unavailable watcher cannot bypass the authoritative exact check.
+    }
 }
 
 async fn probe_track(
@@ -1076,15 +1147,37 @@ mod unplayable_tests {
     }
     #[tokio::test]
     async fn scratch_drain_waits_for_release_is_bounded_and_cancellable() {
-        let mut cancel: Cancellation=Box::pin(std::future::pending());
-        let mut calls=0;
-        wait_scratch_idle(||{calls+=1;if calls<3 {1}else{0}},&mut cancel).await.ok().unwrap();
-        assert_eq!(calls,3);
+        use std::sync::atomic::{AtomicU64,Ordering};
+        let directory=std::env::temp_dir().join(format!("disc-scratch-notify-{}",std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path=directory.join("unlinked");std::fs::write(&path,b"synthetic").unwrap();
+        let held=std::fs::File::open(&path).unwrap();std::fs::remove_file(path).unwrap();
+        let reserved=AtomicU64::new(1);
+        let release=async {tokio::time::sleep(Duration::from_millis(30)).await;reserved.store(0,Ordering::Release);drop(held);};
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        let start=Instant::now();
+        let (_,result)=tokio::join!(release,wait_scratch_idle_at(&directory,||reserved.load(Ordering::Acquire),&mut cancel));
+        result.ok().unwrap();assert!(start.elapsed()<Duration::from_millis(500));
         let start=Instant::now();let mut calls=0;
-        wait_scratch_idle(||{calls+=1;1},&mut cancel).await.ok().unwrap();
-        assert_eq!(calls,10);assert!(start.elapsed()<Duration::from_millis(1500));
-        let mut cancel: Cancellation=Box::pin(ready(Ok(())));
-        assert_eq!(wait_scratch_idle(||1,&mut cancel).await.err().unwrap().kind,1);
+        wait_scratch_idle_at(&directory,||{calls+=1;1},&mut cancel).await.ok().unwrap();
+        assert_eq!(calls,2);assert!(start.elapsed()<Duration::from_millis(1500));
+        let mut cancel:Cancellation=Box::pin(ready(Ok(())));
+        assert_eq!(wait_scratch_idle_at(&directory,||1,&mut cancel).await.err().unwrap().kind,1);
+        std::fs::remove_dir(directory).unwrap();
+    }
+    #[tokio::test]
+    async fn scratch_without_watcher_polls_release_and_cancellation() {
+        use std::sync::atomic::{AtomicU64,Ordering};
+        let missing=std::env::temp_dir().join(format!("disc-missing-scratch-{}",std::process::id()));
+        assert!(!missing.exists());
+        let reserved=AtomicU64::new(1);
+        let release=async {tokio::time::sleep(Duration::from_millis(20)).await;reserved.store(0,Ordering::Release);};
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        let start=Instant::now();
+        let (_,result)=tokio::join!(release,wait_scratch_idle_at(&missing,||reserved.load(Ordering::Acquire),&mut cancel));
+        result.ok().unwrap();assert!(start.elapsed()<Duration::from_millis(400));
+        let mut cancel:Cancellation=Box::pin(ready(Ok(())));
+        assert_eq!(wait_scratch_idle_at(&missing,||1,&mut cancel).await.err().unwrap().kind,1);
     }
     #[test]
     fn twenty_minute_track_uses_96_with_measured_ram_budget() {
@@ -1171,5 +1264,34 @@ mod unplayable_tests {
     fn same_file_id_is_not_retried_as_another_bitrate() {
         let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,1),(AudioFileFormat::OGG_VORBIS_320,2)]);
         assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_160,FileId([1;20])),(AudioFileFormat::OGG_VORBIS_320,FileId([2;20]))]);
+    }
+}
+
+#[cfg(test)]
+mod selection_lookup_tests {
+    use super::*;
+    #[tokio::test]
+    async fn failed_or_cancelled_select_drops_pending_membership() {
+        for phase in ["cancelled","track_unavailable"] {
+            let dropped=std::cell::Cell::new(false);
+            struct Guard<'a>(&'a std::cell::Cell<bool>);
+            impl Drop for Guard<'_> {fn drop(&mut self){self.0.set(true);}}
+            let guard=Guard(&dropped);
+            let lookup=async move {let _guard=guard;std::future::pending::<Option<bool>>().await};
+            let mut cancel:Cancellation=Box::pin(std::future::pending());
+            let result=tokio::time::timeout(Duration::from_millis(100),select_with_lookup(
+                async {Err(Failure::new(phase,1))},lookup,&mut cancel)).await.unwrap();
+            assert_eq!(result.err().unwrap().phase,phase);assert!(dropped.get());
+        }
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        assert_eq!(select_with_lookup(async {Ok(())},async {Some(true)},&mut cancel).await.ok(),Some(Some(true)));
+        // Cancellation must still win after successful first PCM while lookup waits.
+        for select_done in [false,true] {
+            let mut cancel:Cancellation=Box::pin(async {tokio::time::sleep(Duration::from_millis(5)).await;Ok(())});
+            let result=tokio::time::timeout(Duration::from_millis(100),select_with_lookup(
+                async {if !select_done {std::future::pending::<()>().await;}Ok(())},
+                std::future::pending(),&mut cancel)).await.unwrap();
+            let error=result.err().unwrap();assert_eq!((error.phase,error.kind),("resident_playback",1));
+        }
     }
 }

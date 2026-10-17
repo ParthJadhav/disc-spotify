@@ -20,6 +20,8 @@ const ACTIVE_REMOTE: &str = "1986535575";
 const HTTP_MAX: usize = 2048;
 const JSON_MAX: usize = 32768; // Includes LF (native v8).
 const TICK: Duration = Duration::from_millis(10);
+#[path = "wake.rs"]
+pub(crate) mod wake;
 const REQUEST_CAP: Duration = Duration::from_millis(400); // Stock HTTP receive timeout is 500 ms.
 const HEADER_CAP: Duration = Duration::from_millis(100);
 const PIN_CAP: Duration = Duration::from_secs(15);
@@ -607,7 +609,7 @@ impl Publication {
 }
 impl Drop for Publication {
     fn drop(&mut self) {
-        if !self.running() {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
             return;
         }
         unsafe {
@@ -625,6 +627,7 @@ impl Drop for Publication {
 pub(crate) struct Server {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    wake: Arc<wake::Pipe>,
 }
 impl Server {
     pub(crate) fn start(path: PathBuf, pid: libc::pid_t, uid: libc::uid_t) -> io::Result<Self> {
@@ -646,6 +649,8 @@ impl Server {
         listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = Arc::clone(&stop);
+        let wake = Arc::new(wake::Pipe::new()?);
+        let worker_wake = Arc::clone(&wake);
         let thread = thread::Builder::new().name("dacp".into()).spawn(move || {
             let _ = guarded("worker", || {
                 let stop = &*worker_stop;
@@ -720,13 +725,19 @@ impl Server {
                             }
                         }
                     }
-                    let idle = Budget {
-                        end: Instant::now() + TICK,
-                        stop,
-                    };
-                    if idle.wait(listener.as_raw_fd(), libc::POLLIN).is_err() {
-                        continue;
-                    }
+                    // The publisher's stdout closes on exit; no periodic waitpid needed.
+                    let mut fds = [
+                        libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: worker_wake.0.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: wake::signal_fd(), events: libc::POLLIN, revents: 0 },
+                        libc::pollfd { fd: publication.as_ref().and_then(|c| c.0.stdout.as_ref()).map_or(-1, AsRawFd::as_raw_fd), events: libc::POLLIN, revents: 0 },
+                    ];
+                    let deadline = if publication.is_none() { Some(next_publish) } else { None };
+                    let deadline = deadline.into_iter().chain(recovery_end).min();
+                    let ms = deadline.map_or(-1, |d| d.saturating_duration_since(Instant::now()).as_millis().max(1).min(i32::MAX as u128) as i32);
+                    let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, ms) };
+                    if n < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { return; }
+                    if fds[0].revents & libc::POLLIN == 0 { continue; }
                     let (mut stream, peer) = match listener.accept() {
                         Ok(accepted) => accepted,
                         Err(error) if transient(&error) => continue,
@@ -817,12 +828,14 @@ impl Server {
         Ok(Self {
             stop,
             thread: Some(thread),
+            wake,
         })
     }
 }
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.wake.wake();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

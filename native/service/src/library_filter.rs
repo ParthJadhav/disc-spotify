@@ -67,13 +67,14 @@ fn matched_browser(
     query: &str,
 ) -> Result<Browser> {
     frame.title = query.to_owned();
+    let folded = query.to_ascii_lowercase();
     let filter = frame.filter.as_mut().ok_or_else(|| fail(9))?;
     if filter.root == FilterRoot::Liked {
         filter.indices = filter
             .liked
             .iter()
             .enumerate()
-            .filter(|(_, row)| filter_match(&row.title, &row.artist, query))
+            .filter(|(_, row)| filter_match_folded(&row.title, &row.artist, &folded))
             .map(|(index, _)| index)
             .take(200)
             .collect();
@@ -84,7 +85,7 @@ fn matched_browser(
                 .take()
                 .ok_or_else(|| fail(9))?
                 .into_iter()
-                .filter(|row| filter_match(&row.title, &row.artist, query))
+                .filter(|row| filter_match_folded(&row.title, &row.artist, &folded))
                 .take(200)
                 .collect(),
         );
@@ -121,9 +122,12 @@ struct Filter {
 pub fn valid_filter_query(query: &str) -> bool {
     !query.trim().is_empty() && query.len() <= 96 && !query.chars().any(char::is_control)
 }
+#[cfg(test)]
 fn filter_match(title: &str, artist: &str, query: &str) -> bool {
-    let query = query.to_ascii_lowercase();
-    title.to_ascii_lowercase().contains(&query) || artist.to_ascii_lowercase().contains(&query)
+    filter_match_folded(title, artist, &query.to_ascii_lowercase())
+}
+fn filter_match_folded(title: &str, artist: &str, query: &str) -> bool {
+    title.to_ascii_lowercase().contains(query) || artist.to_ascii_lowercase().contains(query)
 }
 fn entry(row: &CatalogRow) -> Entry {
     Entry {
@@ -202,6 +206,14 @@ impl Browser {
         )))
     }
 }
+async fn owner_batch<F,Fut,T>(owners:Vec<String>,lookup:F)->[Option<T>;4]
+where F:Fn(String)->Fut,Fut:std::future::Future<Output=T> {
+    let lookup=&lookup;
+    let one=|owner:Option<String>|async move {if let Some(owner)=owner {Some(lookup(owner).await)}else{None}};
+    let mut owners=owners.into_iter();
+    let (a,b,c,d)=tokio::join!(one(owners.next()),one(owners.next()),one(owners.next()),one(owners.next()));
+    [a,b,c,d]
+}
 async fn owner_name(session: &Session, username: &str, owner: &str) -> Result<String> {
     if owner.is_empty() {
         return Ok(String::new());
@@ -210,6 +222,12 @@ async fn owner_name(session: &Session, username: &str, owner: &str) -> Result<St
         return Err(fail(3));
     }
     session_matches(session, username)?;
+    // The in-memory HTTP fixture deliberately rejects concurrent connections.
+    // Keep that transport's lane serial; owner_batch has its own concurrency test.
+    #[cfg(feature="offline-native-catalog-test")]
+    static FIXTURE_PROFILE_LANE:tokio::sync::Mutex<()>=tokio::sync::Mutex::const_new(());
+    #[cfg(feature="offline-native-catalog-test")]
+    let _fixture_lane=FIXTURE_PROFILE_LANE.lock().await;
     let raw = session
         .spclient()
         .base_url()
@@ -309,7 +327,7 @@ async fn native_filter(
             let mut seen = HashSet::new();
             let mut scanned = 0;
             let mut scans = 0;
-            let mut matches = Vec::new();
+            let mut matches = Vec::with_capacity(root.bound());
             let mut saved_parent = false;
             let mut owner_lookups = 0;
             while scanned < root.bound() && !cursor.terminal {
@@ -365,7 +383,7 @@ async fn native_filter(
                     scanned += count;
                     rows
                 };
-                for chunk in rows.chunks_mut(ROWS) {
+                for chunk in rows.chunks_mut(if root == FilterRoot::Albums { 50 } else { ROWS }) {
                     if root == FilterRoot::Albums && !chunk.is_empty() {
                         let uris = unique(chunk);
                         let body = fetch(
@@ -392,35 +410,47 @@ async fn native_filter(
                                 super::artwork::ImagePair::from_group(album.cover_group.as_ref());
                         }
                     } else if root == FilterRoot::Playlists {
-                        for row in chunk.iter_mut() {
-                            let owner = std::mem::take(&mut row.owner);
-                            row.artist = if let Some(name) = cache.owner(&owner) {
-                                name
-                            } else if !owner.is_empty() && owner_lookups < OWNER_LOOKUPS {
-                                owner_lookups += 1;
-                                // Missing/deleted profiles, 429s and malformed replies are
-                                // optional enrichment failures. Session invalidation is not.
-                                let name = tokio::time::timeout(
-                                    Duration::from_secs(1),
-                                    owner_name(session, username, &owner),
-                                )
-                                .await
-                                .ok()
-                                .and_then(Result::ok)
-                                .unwrap_or_default();
-                                session_matches(session, username)?;
-                                cache.remember_owner(owner, name.clone());
-                                name
-                            } else {
-                                String::new()
+                        // Check the cache first, deduplicate owners within each batch,
+                        // and never have more than four optional profile requests in flight.
+                        for batch in chunk.chunks_mut(4) {
+                            let mut pending = Vec::new();
+                            for row in batch.iter_mut() {
+                                let owner = std::mem::take(&mut row.owner);
+                                if let Some(name) = cache.owner(&owner) { row.artist = name; }
+                                else if !owner.is_empty() && (owner_lookups < OWNER_LOOKUPS || pending.contains(&owner)) {
+                                    row.artist.clear();
+                                    if !pending.contains(&owner) {
+                                        owner_lookups += 1;
+                                        pending.push(owner.clone());
+                                    }
+                                    row.owner = owner;
+                                } else { row.artist.clear(); }
+                            }
+                            let lookup = |owner:String| async move {
+                                let name = tokio::time::timeout(Duration::from_secs(1), owner_name(session, username, &owner))
+                                    .await.ok().and_then(Result::ok).unwrap_or_default();
+                                (owner,name)
                             };
+                            let results=owner_batch(pending,lookup).await;
+                            session_matches(session, username)?;
+                            for (owner, name) in results.into_iter().flatten() {
+                                cache.remember_owner(owner, name);
+                            }
+                            for row in batch {
+                                if !row.owner.is_empty() {
+                                    row.artist = cache.owner(&row.owner).unwrap_or_default();
+                                    row.owner.clear();
+                                }
+                            }
                         }
                     }
-                    for row in chunk.iter() {
-                        matches.push(row.clone());
-                    }
                 }
-                if !saved_parent {
+                if saved_parent {
+                    // Later pages have no parent snapshot to retain. Move their
+                    // strings instead of cloning every scanned row.
+                    matches.extend(rows);
+                } else {
+                    matches.extend(rows.iter().cloned());
                     let take = (ROWS - parent.rows.len()).min(rows.len());
                     parent.rows.extend(rows.iter().take(take).cloned());
                     if root == FilterRoot::Playlists {
@@ -502,6 +532,21 @@ mod filter_tests {
             parents: vec![parent],
             current,
         }
+    }
+    #[tokio::test]
+    async fn four_owner_lookups_make_progress_concurrently() {
+        let active=std::cell::Cell::new(0);
+        let gate=tokio::sync::Notify::new();
+        let gate=&gate;let active=&active;
+        let lookups=owner_batch((0..4).map(|n|n.to_string()).collect(),|owner|async move {
+            let wait=gate.notified();tokio::pin!(wait);wait.as_mut().enable();
+            active.set(active.get()+1);
+            if active.get()==4 {gate.notify_waiters();}
+            wait.await;owner
+        });
+        let values=tokio::time::timeout(Duration::from_secs(1),lookups).await.unwrap();
+        assert_eq!(active.get(),4);
+        assert_eq!(values,[Some("0".into()),Some("1".into()),Some("2".into()),Some("3".into())]);
     }
     #[test]
     fn v85_owner_lru_evicts_only_oldest_and_refilter_keeps_original_parent() {

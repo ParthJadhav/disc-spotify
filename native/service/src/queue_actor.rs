@@ -175,7 +175,9 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         (owner.model.clone(),owner.context.clone(),state.active_session.clone().ok_or_else(||Failure::new("queue_stale",9))?)
     };
     let player=player.ok_or_else(||Failure::new("resident_playback",9))?;
+    let select_started=std::time::Instant::now();
     if ticket.stop_required {player.stop(cancel).await?;}
+    let stop_ms=select_started.elapsed().as_millis()as u64;
     let stopped=player.handle().snapshot()?;
     if stopped.failed||stopped.sink_running||stopped.control_pending||stopped.load_pending||stopped.phase!="stopped" {
         return Err(Failure::new("resident_playback",9));
@@ -200,8 +202,13 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         {let status=state.lock().unwrap_or_else(|e|e.into_inner());
             if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(ticket).is_ok()){return Err(Failure::new("queue_stale",9));}
         }
-        let saved=catalog::collection::contains(&session,&uri,cancel).await.ok();
-        match player.select(&uri,cancel).await {
+        let lookup=async {
+            let mut never:Cancellation=Box::pin(std::future::pending());
+            catalog::collection::contains(&session,&uri,&mut never).await.ok()
+        };
+        let mut selection_cancel:Cancellation=Box::pin(std::future::pending());
+        let selected=playback::select_with_lookup(player.select_at(&uri,&mut selection_cancel,select_started,stop_ms),lookup,cancel).await;
+        let saved=match selected {
             Err(failure) if failure.phase=="track_unavailable" => {
                 // select returns this only before enqueue_load: no Player state to recover,
                 // no failure latch to clear, and no synthetic terminal evidence.
@@ -210,8 +217,8 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
                 continue;
             },
             Err(failure)=>return Err(failure),
-            Ok(())=>{},
-        }
+            Ok(saved)=>saved,
+        };
         let observed=player.handle().snapshot()?;
         if observed.failed||observed.phase!="playing"||!observed.sink_running||observed.pcm_samples==0||observed.control_pending {
             return Err(Failure::new("resident_playback",9));
