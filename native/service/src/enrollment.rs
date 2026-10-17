@@ -3977,6 +3977,8 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
             _=monitor.tick(),if !stop_seen=>{
                 context.expire_resume(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
                 context.observe_invalid(&state);
+                let reconnecting=state.lock().unwrap_or_else(|e|e.into_inner()).reconnecting;
+                monitor.reset_after(if reconnecting {Duration::from_millis(250)}else{Duration::from_secs(1)});
             },
             result=&mut work=>{
                 state.lock().unwrap_or_else(|e|e.into_inner()).fence_shutdown();

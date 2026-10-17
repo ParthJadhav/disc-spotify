@@ -233,12 +233,13 @@ impl Sink for PacedSink {
 }
 
 impl PacedSink {
-    fn first_pcm(state:&mut Output) {
-        if let Some((start,before,timing,load))=state.timing.take() {
-            use std::io::Write;
-            let _=writeln!(std::io::stderr().lock(),"{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
-                start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.key_ms,load.elapsed().as_millis(),state.decoded_ms);
-        }
+    fn first_pcm(state:&mut Output)->Option<String> {
+        state.timing.take().map(|(start,before,timing,load)|format!(
+            "{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
+            start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.key_ms,load.elapsed().as_millis(),state.decoded_ms))
+    }
+    fn report_first_pcm(line:Option<String>) {
+        if let Some(line)=line {use std::io::Write;let _=writeln!(std::io::stderr().lock(),"{line}");}
     }
     fn write_packet(
         &mut self,
@@ -344,9 +345,12 @@ impl PacedSink {
                 if observed.epoch!=epoch || observed.failed {return Err(sink_error());}
                 let Some(total)=observed.samples.checked_add(chunk.len() as u64) else {return Err(fail_locked(&mut observed,&self.state.0));};
                 let Some(positive)=observed.nonzero.checked_add(chunk_nonzero) else {return Err(fail_locked(&mut observed,&self.state.0));};
-                if observed.notify_pcm { observed.notify_pcm=false;Self::first_pcm(&mut observed);self.state.notify(); }
+                let diagnostic=if observed.notify_pcm {observed.notify_pcm=false;self.state.notify();Self::first_pcm(&mut observed)}else{None};
                 observed.samples=total;observed.nonzero=positive;
-                if observed.closing || observed.interrupt_epoch!=interrupt_epoch {return Ok(());}
+                let interrupted=observed.closing || observed.interrupt_epoch!=interrupt_epoch;
+                drop(observed);
+                Self::report_first_pcm(diagnostic);
+                if interrupted {return Ok(());}
             }
         }
         let mut state = self.state.0.output.lock().map_err(|_| sink_error())?;
@@ -374,7 +378,9 @@ impl PacedSink {
         state.notify_pcm = false;
         state.samples = total;
         state.nonzero = positive;
-        if first { Self::first_pcm(&mut state);self.state.notify(); }
+        let diagnostic=if first {self.state.notify();Self::first_pcm(&mut state)}else{None};
+        drop(state);
+        Self::report_first_pcm(diagnostic);
         Ok(())
     }
 }

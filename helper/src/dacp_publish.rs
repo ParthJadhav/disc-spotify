@@ -4,7 +4,7 @@ use super::{SERVICE, diagnostic};
 use dbus::{
     Message, Path,
     blocking::{BlockingSender, Connection},
-    channel::Channel,
+    channel::{Channel, MatchingReceiver},
     message::MatchRule,
 };
 use std::{
@@ -51,8 +51,16 @@ pub(crate) fn run(port: u16) -> io::Result<()> {
             move |(value, _error): (i32, String), _, _| { observed.store(value, Ordering::Release); true })?;
         let lost = Arc::new(AtomicBool::new(false));
         let changed = lost.clone();
-        connection.add_match(MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged").with_sender("org.freedesktop.DBus"),
-            move |(name, _old, _new): (String, String, String), _, _| { if name == AVAHI { changed.store(true, Ordering::Release); } true })?;
+        let rule=MatchRule::new_signal("org.freedesktop.DBus", "NameOwnerChanged").with_sender("org.freedesktop.DBus");
+        // dbus-rs MatchRule cannot express argument filters; install the bus
+        // subscription explicitly so unrelated owner changes never wake us.
+        connection.add_match_no_cb(&format!("{},arg0='{}'",rule.match_str(),AVAHI))?;
+        connection.start_receive(rule,Box::new(move |message,_| {
+            if message.read3::<String,String,String>().is_ok_and(|(name,_,_)|name==AVAHI) {
+                changed.store(true,Ordering::Release);
+            }
+            true
+        }));
         let group = connection.with_proxy(&owner, path, TIMEOUT);
         group.method_call::<(), _, _, _>(GROUP, "Commit", ())?;
         let end = Instant::now() + Duration::from_secs(5);
