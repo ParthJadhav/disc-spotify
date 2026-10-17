@@ -14,6 +14,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         (command==CAT_AUTHORIZE||command==CAT_CANCEL_AUTH||command==CAT_PAIRING)?
         cat_begin_authorization(&client,socket_path(),command,client.native_instance,command==CAT_AUTHORIZE?0:client.state.authorization.id,now):
         command==CAT_SEARCH_CATEGORIES?cat_begin_search_categories(&client,socket_path(),client.native_instance,generation,text,now):
+        command==CAT_LIBRARY_FILTER?cat_begin_library_filter(&client,socket_path(),client.native_instance,generation,filter_root_name(),text,now):
         library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
@@ -97,13 +98,15 @@ static bool switch_step(cat_command command,int result,bool stop_settled) {
 }
 static void library_action(cat_command command,unsigned index);
 static void search_begin(void);
+static void filter_begin(void);
 /* once per opened list and native instance, only when the screen shows nothing for it and nothing is pending */
 static void reload_once(void) {
     if(!nothing_loaded||view!=VIEW_LIST||sheet!=SHEET_NONE||sw.active||!can_act()||client.state.error[0]||list_refusal[0]
        ||(reloaded_serial==list_serial&&!strcmp(reloaded_instance,client.native_instance))) return;
     if(root_kind==ROOT_SEARCH&&!query[0]) return;
     reloaded_serial=list_serial;snprintf(reloaded_instance,sizeof reloaded_instance,"%s",client.native_instance);
-    if(root_kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
+    if(filtering) filter_begin();
+    else if(root_kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
     else if(root_kind==ROOT_SEARCH) search_begin();
     else library_action(root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:root_kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS,0);
 }
@@ -223,19 +226,48 @@ static void tick(lv_timer_t *unused) {
 }
 static void open_list(list_root kind) {
     cancel_switch(NULL);list_serial++;
-    root_kind=kind;view=VIEW_LIST;pending_title[0]=0;list_refusal[0]=0;last_library=CAT_STATUS;peek=-1;
+    root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek=-1;
+    filtering=false;filter_query[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
 }
+/* ---- v8.5 search inside a library list: native filters the user's own Liked Songs, albums or playlists ---- */
+static void filter_begin(void) {
+    if(!filter_root_name()||!filter_query[0]) return;
+    last_library=CAT_LIBRARY_FILTER;last_library_index=0;
+    begin(CAT_LIBRARY_FILTER,filter_query,0,client.state.generation,0);
+}
+/* the same list, re-opened on other content (the matches, or the full list again): nothing of the old window shows */
+static void filter_reopen(void) {
+    cancel_switch(NULL);list_serial++;clear_page();peek=-1;list_refusal[0]=0;
+    lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
+}
+static void on_filter(const char *value) {
+    if(!value||!can_act()||!filter_root_name()||!client.filter_capable) return;
+    if(strlen(value)>96) { ui_toast("Use a shorter search"); return; }
+    snprintf(filter_query,sizeof filter_query,"%s",value);filtering=true;
+    filter_reopen();filter_begin();
+}
+/* clear: back to the full list. Albums/Playlists: native's Back from the matches restores the unfiltered root window
+ * without a provider request; Liked Songs reloads its own first window. */
+static void filter_clear(void) {
+    bool matches=filter_window()&&library()->can_back;
+    filtering=false;filter_query[0]=0;
+    filter_reopen();
+    if(root_kind==ROOT_LIKED) { last_library=CAT_STATUS;begin(CAT_SAVED_TRACKS,NULL,0,0,0);return; }
+    cat_command root=root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:CAT_LIBRARY_PLAYLISTS;
+    if(matches) { library_action(CAT_LIBRARY_BACK,0);last_library=root; }   /* a Retry reloads the root */
+    else library_action(root,0);
+}
+static void filter_clear_cb(lv_event_t *event);
+static void filter_edit(lv_event_t *event);
 /* Search: native's categorized search when advertised (a library root), else the legacy track window */
 static void search_begin(void) {
     search_lib=client.search_categories_capable;
-    if(search_lib) { pending_title[0]=0;last_library=CAT_SEARCH_CATEGORIES;last_library_index=0;begin(CAT_SEARCH_CATEGORIES,query,0,client.state.generation,0); }
+    if(search_lib) { last_library=CAT_SEARCH_CATEGORIES;last_library_index=0;begin(CAT_SEARCH_CATEGORIES,query,0,client.state.generation,0); }
     else begin(CAT_SEARCH,query,0,0,0);
 }
 static void library_action(cat_command command,unsigned index) {
     const cat_state *s=&client.state;
-    pending_title[0]=0;
-    if(command==CAT_LIBRARY_OPEN&&index<s->library.entry_count) snprintf(pending_title,sizeof pending_title,"%s",s->library.entries[index].title);
     last_library=command;last_library_index=index;
     begin(command,NULL,0,s->generation,index);
 }
@@ -274,6 +306,13 @@ static void close_sheet(lv_event_t *event) {
 static void edit(lv_event_t *event) {
     if(clicked(event)&&visible&&can_act()) keyboard_open(lv_event_get_current_target(event)==query_row?query:"",on_query);
 }
+/* the list's own search pill: the keyboard (no song-search recents), then one library_filter */
+static void filter_edit(lv_event_t *event) {
+    if(clicked(event)&&visible&&can_act()&&client.filter_capable&&filter_root_name()) keyboard_open_with(filter_query,filter_hint(),false,on_filter);
+}
+static void filter_clear_cb(lv_event_t *event) {
+    if(clicked(event)&&visible&&can_act()&&filtering) { filter_clear();render(); }
+}
 static void browse(lv_event_t *event) {
     list_root kind=(list_root)(uintptr_t)lv_event_get_user_data(event);
     if(!clicked(event)||!can_act()) return;
@@ -286,6 +325,7 @@ static void library_retry(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
     cat_command root=root_kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:root_kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS;
     if(root_kind==ROOT_SEARCH) { search_begin();return; }
+    if(filtering&&last_library==CAT_LIBRARY_FILTER) { filter_begin();return; }
     /* a changed library needs its root again; otherwise repeat what failed, if this window still allows it */
     if(strcmp(s->error,"library_changed")&&family_ok()&&l->present) {
         if(last_library==CAT_LIBRARY_OPEN&&containers()&&last_library_index<l->entry_count) { library_action(CAT_LIBRARY_OPEN,last_library_index);return; }
@@ -293,7 +333,7 @@ static void library_retry(void) {
         if(last_library==CAT_LIBRARY_PREVIOUS&&l->can_previous) { library_action(CAT_LIBRARY_PREVIOUS,0);return; }
         if(last_library==CAT_LIBRARY_BACK&&l->can_back) { library_action(CAT_LIBRARY_BACK,0);return; }
     }
-    library_action(root,0);
+    if(filtering) filter_begin(); else library_action(root,0);
 }
 static void retry_list(lv_event_t *event) {
     if(!clicked(event)||!can_act()) return;
@@ -517,6 +557,8 @@ bool spotify_catalog_back(void) {
     if(view==VIEW_LIST) {
         cancel_switch(NULL);
         const cat_library *l=library();
+        /* from the matches of a search inside the list, Back returns to the full list (v8.5) */
+        if(filtering&&filter_window()&&can_act()&&page_current()) { filter_clear();render();return true; }
         /* inside an album or playlist, Back restores the parent window (native: no network request) */
         if(library_root()&&family_ok()&&l->present&&l->can_back&&can_act()&&page_current()) { library_action(CAT_LIBRARY_BACK,0);return true; }
         view=VIEW_HOME;peek=-1;lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;

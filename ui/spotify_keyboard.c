@@ -33,7 +33,8 @@ static lv_obj_t *kb_panel,*kb_field,*kb_text,*kb_caret,*kb_close,*kb_backspace,*
 static lv_obj_t *kb_keys[KB_KEYS],*kb_key_labels[KB_KEYS],*kb_chips[3],*kb_chip_labels[3];
 /* the query being typed and the last three searches: RAM only, this boot; both are wiped on close and sign-out */
 static char kb_value[KB_MAX+1], kb_recent[3][KB_MAX+1];
-static bool kb_symbol_page;
+static bool kb_symbol_page, kb_recents=true;   /* recent searches belong to song Search only */
+static const char *kb_hint="Search songs";
 static void (*kb_done)(const char *value);
 
 bool spotify_keyboard_active(void) { return kb_panel&&!lv_obj_has_flag(kb_panel,LV_OBJ_FLAG_HIDDEN); }
@@ -67,7 +68,7 @@ static void kb_show_text(void) {
         }
         snprintf(clipped,sizeof clipped,"...%s",kb_value+at);shown=clipped;
     }
-    label_text(kb_text,length?shown:"Search songs");
+    label_text(kb_text,length?shown:kb_hint);
     lv_obj_set_style_text_color(kb_text,sp(length?SP_INK:KB_HINT),0);
     lv_obj_set_x(kb_text,length?KB_TEXT_X:KB_TEXT_X+5);
     lv_obj_set_x(kb_caret,length?KB_TEXT_X+lv_text_get_width(shown,strlen(shown),font,0)+1:KB_TEXT_X);
@@ -77,7 +78,7 @@ static void kb_show_recent(void) {
     const lv_font_t *font=lv_obj_get_style_text_font(kb_chip_labels[0],0);
     int32_t width[3]={0},total=0;unsigned count=0;
     for(unsigned i=0;i<3;i++) {
-        bool on=!kb_value[0]&&kb_recent[i][0];
+        bool on=kb_recents&&!kb_value[0]&&kb_recent[i][0];
         hidden(kb_chips[i],!on);
         if(!on) continue;
         label_text(kb_chip_labels[i],kb_recent[i]);
@@ -160,12 +161,14 @@ static void kb_pick(lv_event_t *event) {
     kb_finish(value);
 }
 static void kb_cancel(lv_event_t *event) { if(lv_event_get_code(event)==LV_EVENT_CLICKED) kb_finish(NULL); }
-static void keyboard_open(const char *initial,void (*done)(const char *value)) {
+static void keyboard_open_with(const char *initial,const char *hint,bool recents,void (*done)(const char *value)) {
     if(!kb_panel) return;
+    kb_hint=hint;kb_recents=recents;
     snprintf(kb_value,sizeof kb_value,"%s",initial?initial:"");kb_done=done;kb_symbol_page=false;
     hidden(kb_panel,false);lv_obj_move_foreground(kb_panel);
     kb_relabel();kb_caret_restart();kb_render();
 }
+static void keyboard_open(const char *initial,void (*done)(const char *value)) { keyboard_open_with(initial,"Search songs",true,done); }
 /* Back, the screen hiding, sign-out: close without searching. False when it was not up. */
 static bool keyboard_close(void) {
     if(!spotify_keyboard_active()) return false;

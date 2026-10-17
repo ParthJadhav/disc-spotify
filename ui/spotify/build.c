@@ -76,15 +76,17 @@ lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *acti
     keep_spotify_styles(tile);   /* the theme pass restyled it on the device (grey, round): it keeps its brand styling */
     return tile;
 }
-/* a search glass from primitives (the built-in symbol font has none): a ring and a short handle */
-static void magnifier(lv_obj_t *parent) {
-    lv_obj_t *ring=box(parent,18,15,13,13,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(ring,LV_OPA_TRANSP,0);
-    lv_obj_set_style_border_width(ring,2,0);lv_obj_set_style_border_color(ring,sp(SP_BG),0);
+/* a search glass from primitives (the built-in symbol font has none): a ring and a short handle; (x,y) is the ring's
+ * top-left (18,15 centres it in a 48 px pill) */
+static void magnifier_at(lv_obj_t *parent,int x,int y,uint32_t color) {
+    lv_obj_t *ring=box(parent,x,y,13,13,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(ring,LV_OPA_TRANSP,0);
+    lv_obj_set_style_border_width(ring,2,0);lv_obj_set_style_border_color(ring,sp(color),0);
     static const lv_point_precise_t handle[2]={{0,0},{5,5}};
-    lv_obj_t *line=lv_line_create(parent);lv_line_set_points(line,handle,2);lv_obj_set_pos(line,29,26);
-    lv_obj_set_style_line_width(line,2,0);lv_obj_set_style_line_color(line,sp(SP_BG),0);lv_obj_set_style_line_rounded(line,true,0);
-    lv_obj_clear_flag(line,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *line=lv_line_create(parent);lv_line_set_points(line,handle,2);lv_obj_set_pos(line,x+11,y+11);
+    lv_obj_set_style_line_width(line,2,0);lv_obj_set_style_line_color(line,sp(color),0);lv_obj_set_style_line_rounded(line,true,0);
+    lv_obj_clear_flag(line,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(line,LV_OBJ_FLAG_EVENT_BUBBLE);
 }
+static void magnifier(lv_obj_t *parent) { magnifier_at(parent,18,15,SP_BG); }
 static lv_obj_t *tile(lv_obj_t *parent,int x,const char *name,const char *symbol,list_root kind,const char *action) {
     lv_obj_t *object=button(parent,x,142,100,94,NULL,browse,(void*)(uintptr_t)kind,action);
     lv_obj_set_style_bg_color(object,sp(SP_SURFACE),0);
@@ -103,6 +105,14 @@ static void build_header(lv_obj_t *root) {
     ui_on(back_button,header_back,LV_EVENT_CLICKED,NULL,"nav.back",UI_CORE);
     glyph(back_button,LV_SYMBOL_LEFT,ui_face(20),SP_TEXT);
     header_logo=spotify_icon(root,168,44,24);
+    /* every list's header: "< Title" as one back button, centred at the top of the glass (render sizes it) */
+    title_back=button(root,78,TITLE_Y,TITLE_MAX_W,TITLE_H,NULL,header_back,NULL,"spotify.list.back");
+    lv_obj_set_style_radius(title_back,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(title_back,LV_OPA_TRANSP,0);
+    lv_obj_set_style_bg_opa(title_back,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(title_back,4);
+    title_chevron=glyph(title_back,LV_SYMBOL_LEFT,&lv_font_montserrat_18,SP_TEXT);
+    title_label=lv_label_create(title_back);lv_label_set_long_mode(title_label,LV_LABEL_LONG_DOT);lv_label_set_text(title_label,"");
+    lv_obj_set_style_text_font(title_label,ui_face(20),0);lv_obj_set_style_text_color(title_label,sp(SP_TEXT),0);
+    hidden(title_back,true);
 }
 static void build_home(lv_obj_t *root) {
     home=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(home,LV_OPA_TRANSP,0);lv_obj_remove_flag(home,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -175,10 +185,10 @@ static void build_list(lv_obj_t *root) {
     lv_obj_add_event_cb(list,list_scroll_begin,LV_EVENT_SCROLL_BEGIN,NULL);
     lv_obj_add_event_cb(list,list_scroll_end,LV_EVENT_SCROLL_END,NULL);   /* the end of a window loads the next */
     list_head=box(list,0,0,COL_W,HEAD_H,0,SP_BG);lv_obj_set_style_bg_opa(list_head,LV_OPA_TRANSP,0);
-    head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"Liked Songs");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
-    head_sub=caption(list_head,8,23,COL_W-16,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
+    head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
+    head_sub=caption(list_head,82,23,COL_W-90,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
     /* an album or playlist opens on its cover, name, Play and Shuffle (first window only; render places them) */
-    head_cover=box(list_head,8,4,64,64,6,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
+    head_cover=box(list_head,8,4,64,64,4,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
     head_glyph=glyph(head_cover,LV_SYMBOL_AUDIO,ui_face(20),SP_TEXT2);
     head_image=lv_image_create(head_cover);lv_obj_set_size(head_image,64,64);lv_obj_center(head_image);
     lv_image_set_inner_align(head_image,LV_IMAGE_ALIGN_STRETCH);lv_obj_clear_flag(head_image,LV_OBJ_FLAG_CLICKABLE);
@@ -192,9 +202,21 @@ static void build_list(lv_obj_t *root) {
     magnifier(query_row);
     query_label=lv_label_create(query_row); lv_label_set_text(query_label,"");
     lv_obj_set_style_text_font(query_label,user_face(16),0); lv_obj_set_style_text_color(query_label,sp(SP_BG),0);
-    lv_obj_set_width(query_label,COL_W-48-60); lv_label_set_long_mode(query_label,LV_LABEL_LONG_DOT); lv_obj_align(query_label,LV_ALIGN_LEFT_MID,44,0);
-    range_label=lv_label_create(query_row); lv_label_set_text(range_label,"");
-    lv_obj_set_style_text_font(range_label,user_face(14),0); lv_obj_set_style_text_color(range_label,sp(SP_RAISED),0); lv_obj_align(range_label,LV_ALIGN_RIGHT_MID,-18,0);
+    lv_obj_set_width(query_label,COL_W-48-24); lv_label_set_long_mode(query_label,LV_LABEL_LONG_DOT); lv_obj_align(query_label,LV_ALIGN_LEFT_MID,44,0);
+    /* v8.5: "Search playlists" under the title; once searched, the query and a clear (x) that returns to the full list.
+     * A quiet raised pill (the white one is Home's song Search); its x is a 36 px target inside the 44 px pill. */
+    filter_row=button(list,0,0,FILTER_W,FILTER_H,NULL,filter_edit,NULL,"spotify.library.filter");
+    lv_obj_set_style_radius(filter_row,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(filter_row,sp(SP_RAISED),0);
+    lv_obj_set_style_bg_color(filter_row,sp(SP_PRESSED),LV_STATE_PRESSED);
+    magnifier_at(filter_row,16,(FILTER_H-16)/2,SP_TEXT);
+    filter_text=lv_label_create(filter_row);lv_label_set_text(filter_text,"");lv_label_set_long_mode(filter_text,LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(filter_text,user_face(16),0);lv_obj_set_style_text_color(filter_text,sp(SP_TEXT2),0);
+    lv_obj_set_size(filter_text,FILTER_W-48-18,user_face(16)->line_height);lv_obj_align(filter_text,LV_ALIGN_LEFT_MID,42,0);
+    filter_clear_button=button(filter_row,FILTER_W-40,(FILTER_H-36)/2,36,36,NULL,filter_clear_cb,NULL,"spotify.library.filter.clear");
+    lv_obj_set_style_radius(filter_clear_button,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(filter_clear_button,sp(SP_PRESSED),0);
+    lv_obj_set_style_bg_color(filter_clear_button,sp(SP_TEXT2),LV_STATE_PRESSED);
+    glyph(filter_clear_button,LV_SYMBOL_CLOSE,&lv_font_montserrat_14,SP_TEXT);
+    hidden(filter_row,true);
     note_label=lv_label_create(list); lv_obj_set_width(note_label,COL_W-16); lv_label_set_long_mode(note_label,LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(note_label,user_face(14),0); lv_obj_set_style_text_color(note_label,sp(SP_TEXT2),0);
     lv_obj_set_style_text_align(note_label,LV_TEXT_ALIGN_CENTER,0); lv_label_set_text(note_label,"");

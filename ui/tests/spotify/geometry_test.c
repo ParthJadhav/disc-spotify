@@ -88,12 +88,12 @@ static int art_frees;
 void spotify_art_free(uint8_t *pixels) { if(pixels) art_frees++; free(pixels); }
 lv_color_t theme_color(theme_color_role_t role) { (void)role; return lv_color_hex(0x808080); }
 lv_color_t theme_color_from_rgb(uint32_t rgb) { return lv_color_hex(rgb & 0xFFFFFFu); }   /* theme.c, verbatim */
-static struct { const char *name; lv_obj_t *obj; } actions[256];
+static struct { const char *name; lv_obj_t *obj; } actions[512];
 static int action_count;
 void ui_on(lv_obj_t *obj, lv_event_cb_t cb, lv_event_code_t code, void *data, const char *action, ui_tier_t tier) {
     (void)tier;
-    CHECK(action_count < 256, "action registry full: %s would go unaudited", action);
-    if(action_count < 256) { actions[action_count].name = action; actions[action_count].obj = obj; action_count++; }
+    CHECK(action_count < 512, "action registry full: %s would go unaudited", action);
+    if(action_count < 512) { actions[action_count].name = action; actions[action_count].obj = obj; action_count++; }
     lv_obj_add_event_cb(obj, cb, code, data);
 }
 static const char *action_of(const lv_obj_t *obj) {
@@ -110,7 +110,7 @@ void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) 
 }
 void screen_back(void) { screen_backs++; }
 static uint64_t fake_now = 1000000;
-static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8; static unsigned fake_page;
+static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8, fake_filter; static unsigned fake_page;
 static cat_queue fake_queue;   /* the scripted queue_status view (instance filled from the pinned native unless set) */
 uint64_t sp_now_ms(void) { return fake_now; }
 
@@ -155,10 +155,18 @@ int cat_begin_lyrics(cat_client *c, const char *path, const char *instance, uint
 bool cat_library_is_container(const cat_library *l) {
     static const char *const views[] = { "playlists", "albums", "search", "artists", "artist", "recent" };
     if(!l->present) return false;
+    if(!strcmp(l->view, "filter")) return strcmp(l->filter_root, "liked") != 0;   /* v8.5: liked matches are tracks */
     for(unsigned i = 0; i < 6; i++) if(!strcmp(l->view, views[i])) return true;
     return false;
 }
 
+/* v8.5 library_filter: the root in sent_filter_root, the query in sent_query (catalog_ipc.c checks the capability too) */
+static char sent_filter_root[16];
+int cat_begin_library_filter(cat_client *c, const char *path, const char *instance, uint64_t generation, const char *root, const char *query, uint64_t now) {
+    (void)path; (void)instance; (void)now; if(!c->filter_capable || !root || !query || !query[0]) return -1;
+    snprintf(sent_query, sizeof sent_query, "%s", query); snprintf(sent_filter_root, sizeof sent_filter_root, "%s", root);
+    return record(c, CAT_LIBRARY_FILTER, 0, generation, 0);
+}
 int cat_begin_search_categories(cat_client *c, const char *path, const char *instance, uint64_t generation, const char *query, uint64_t now) {
     (void)path; (void)instance; (void)now; snprintf(sent_query, sizeof sent_query, "%s", query ? query : "");
     return c->search_categories_capable ? record(c, CAT_SEARCH_CATEGORIES, 0, generation, 0) : -1;
@@ -182,7 +190,7 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; c->filter_capable = fake_filter; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -511,7 +519,8 @@ static void search_flows(void) {
     cat_state results = base_state(); with_tracks(&results, 5, 0, true, "fixture query");
     status(&results);
     scene("S2-search-results");
-    CHECK(shown(rows[0]) && !strcmp(text(range_label), "1-5") && !shown(list_head), "search results with range");
+    CHECK(shown(rows[0]) && shown(title_back) && !strcmp(text(title_label), "Search") && !shown(list_head) && !shown(back_button) && !shown(header_logo),
+          "search results under the \"< Search\" header, no range, no logo");
     spotify_catalog_back(); CHECK(view == VIEW_HOME, "Back from a list returns Home");
 }
 /* one search typed from Home, answered, and Back to Home */
@@ -595,7 +604,7 @@ static void liked_flows(void) {
     click(home_liked);
     CHECK(view == VIEW_LIST && root_kind == ROOT_LIKED && sent[sent_count - 1] == CAT_SAVED_TRACKS, "Liked loads saved tracks");
     scene("L1-liked-loading");
-    CHECK(!strcmp(text(state_label), "Loading liked songs...") && !strcmp(text(head_title), "Liked Songs"), "explicit liked loading");
+    CHECK(!strcmp(text(state_label), "Loading liked songs...") && !strcmp(text(title_label), "Liked Songs"), "explicit liked loading");
     cat_state err = base_state(); snprintf(err.phase, sizeof err.phase, "error"); snprintf(err.error, sizeof err.error, "catalog_unavailable");
     respond(1, true, true, NULL, &err); status(&err);
     scene("L6-liked-error");
@@ -613,7 +622,8 @@ static void liked_flows(void) {
     printf("font %d: %d of 5 rows fully visible before scrolling\n", font_size_setting, visible_rows);
     CHECK(visible_rows >= 2 && shown(rows[2]), "two whole rows and a peek of the third under the title");
     lv_area_t r0; lv_obj_get_coords(rows[0], &r0); CHECK(lv_area_get_height(&r0) == ROW_H && lv_area_get_width(&r0) == COL_W, "58 px rows, 256 wide");
-    CHECK(!strcmp(text(head_sub), "Songs 1-5"), "list range");
+    CHECK(shown(title_back) && !strcmp(text(title_label), "Liked Songs") && !shown(list_head) && !shown(header_logo) && !shown(back_button)
+          && !shown(filter_row), "list header: \"< Liked Songs\" only (no logo, no range; no search pill without filter)");
     CHECK(!shown(previous) && shown(next), "first page: no Previous, Show more present");
     CHECK(lv_obj_get_scroll_dir(list) == LV_DIR_VER && spotify_scroller() == list, "one vertical scroller, rim scroll drives it");
     for(unsigned i = 0; i < 5; i++) CHECK(!lv_obj_has_flag(rows[i], LV_OBJ_FLAG_SCROLLABLE), "rows do not scroll (no nested scroll)");
@@ -776,12 +786,12 @@ static void library_flows(void) {
     cat_state loading = admitted(&home_state);
     respond(1, true, true, NULL, &loading);
     scene("B0-albums-loading");
-    CHECK(shown(state_card) && !strcmp(text(state_label), "Loading albums...") && !shown(rows[0]) && !strcmp(text(head_title), "Albums"), "album loading, no Liked rows");
+    CHECK(shown(state_card) && !strcmp(text(state_label), "Loading albums...") && !shown(rows[0]) && !strcmp(text(title_label), "Albums"), "album loading, no Liked rows");
     cat_state root = loading; with_library(&root, "albums", "Albums", 5, 0, true, false);
     status(&root);
     scene("B1-albums");
     CHECK(shown(rows[0]) && shown(chevrons[0]) && !strncmp(text(titles[0]), "Synthetic Album 1", 17) && !strcmp(text(subtitles[0]), "Fixture Band 1")
-          && !strcmp(text(head_sub), "Saved albums 1-5") && !lv_obj_has_state(rows[0], LV_STATE_DISABLED), "album root rows");
+          && !strncmp(text(titles[0]), "Synthetic Album 1 ", 18) && !lv_obj_has_state(rows[0], LV_STATE_DISABLED), "album root rows");
     before = sent_count;
     lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF); lv_obj_update_layout(screen); user_scroll = true; lv_obj_send_event(list, LV_EVENT_SCROLL_END, NULL);
     CHECK(sent_count == before + 1 && sent[before] == CAT_LIBRARY_NEXT && sent_generation[before] == root.generation, "library: the end of the window loads the next");
@@ -789,7 +799,7 @@ static void library_flows(void) {
     CHECK(!strcmp(text(state_label), "Loading more..."), "loading more");
     cat_state root2 = more; with_library(&root2, "albums", "Albums", 3, 5, false, false);
     status(&root2);
-    CHECK(shown(previous) && !shown(next) && !strcmp(text(footer_label), "End of list") && !strcmp(text(head_sub), "Saved albums 6-8"), "second window");
+    CHECK(shown(previous) && !shown(next) && !strcmp(text(footer_label), "End of list") && !strncmp(text(titles[0]), "Synthetic Album 6 ", 18), "second window");
     before = sent_count; click(previous); CHECK(sent[before] == CAT_LIBRARY_PREVIOUS && sent_generation[before] == root2.generation, "library Previous");
     cat_state back1 = admitted(&root2); respond(1, true, true, NULL, &back1); root = back1; with_library(&root, "albums", "Albums", 5, 0, true, false); status(&root);
     /* a stale container gesture opens nothing */
@@ -801,11 +811,11 @@ static void library_flows(void) {
     CHECK(sent[before] == CAT_LIBRARY_OPEN && sent_index[before] == 1 && sent_generation[before] == root.generation && count_sent(CAT_SELECT, before) == 0, "a container row opens, never selects");
     cat_state opening = admitted(&root); respond(1, true, true, NULL, &opening);
     scene("B2-album-opening");
-    CHECK(!strcmp(text(state_label), "Opening album...") && !strncmp(text(head_title), "Synthetic Album 2", 17), "opening names the album");
+    CHECK(!strcmp(text(state_label), "Opening album...") && !strcmp(text(title_label), "Albums"), "opening says so under the Albums header");
     cat_state album = opening; with_library(&album, "album", "Synthetic Album 2 With A Long Name That Scrolls In The Header", 5, 0, true, true);
     status(&album);
     scene("B3-album-tracks");
-    CHECK(shown(rows[0]) && !shown(chevrons[0]) && !strncmp(text(titles[0]), "Album Track 1", 13) && !strcmp(text(head_sub), "Album songs 1-5")
+    CHECK(shown(rows[0]) && !shown(chevrons[0]) && !strncmp(text(titles[0]), "Album Track 1", 13) && shown(list_head) && !strcmp(text(head_sub), "Album")
           && lv_label_get_long_mode(head_title) == LV_LABEL_LONG_DOT, "album context title fits the compact header");
     before = sent_count; click(rows[0]);
     CHECK(sent[before] == CAT_SELECT && sent_generation[before] == album.generation && sent_index[before] == 0 && view == VIEW_PLAYING,
@@ -855,13 +865,13 @@ static void library_flows(void) {
     before = sent_count; click(home_playlists); CHECK(sent[before] == CAT_LIBRARY_PLAYLISTS, "Playlists starts the rootlist");
     cat_state pl = admitted(&now_home); respond(1, true, true, NULL, &pl); with_library(&pl, "playlists", "Playlists", 4, 0, false, false); status(&pl);
     scene("P1-playlists");
-    CHECK(!strcmp(text(subtitles[0]), "Playlist") && !strcmp(text(head_title), "Playlists") && !strcmp(text(row_glyphs[0]), LV_SYMBOL_LIST), "playlist rows");
+    CHECK(!strcmp(text(subtitles[0]), "Playlist") && !strcmp(text(title_label), "Playlists") && !strcmp(text(row_glyphs[0]), LV_SYMBOL_LIST), "playlist rows");
     click(rows[0]); cat_state plo = admitted(&pl); respond(1, true, true, NULL, &plo); with_library(&plo, "playlist", "Fixture Playlist 1", 0, 0, false, true); status(&plo);
     scene("P2-playlist-empty");
     CHECK(!strcmp(text(state_label), "This playlist is empty") && !strcmp(text(head_title), "Fixture Playlist 1"), "empty playlist");
     cat_state plt = plo; with_library(&plt, "playlist", "Fixture Playlist 1", 5, 0, true, true); status(&plt);
     scene("P4-playlist-tracks");
-    CHECK(shown(rows[4]) && !strcmp(text(head_sub), "Playlist songs 1-5"), "playlist tracks");
+    CHECK(shown(rows[4]) && !strcmp(text(head_title), "Fixture Playlist 1"), "playlist tracks");
     /* a window from another list never shows under this title */
     cat_state stray = liked; stray.generation = plt.generation + 1; status(&stray);
     CHECK(!shown(rows[0]) && shown(state_card), "Liked rows never shown under Playlists");
@@ -1359,7 +1369,7 @@ static void v8_flows(void) {
     cat_state w1 = base_state(); with_tracks(&w1, 20, 0, true, NULL);
     respond(1, true, false, NULL, &w1); fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL);
     int before = sent_count; click(home_liked); respond(1, true, true, NULL, &w1); vstatus(&w1);
-    CHECK(view == VIEW_LIST && sent[before] == CAT_SAVED_TRACKS && !strcmp(text(head_sub), "Songs 1-20"), "v8: Liked opens on a 20-row window");
+    CHECK(view == VIEW_LIST && sent[before] == CAT_SAVED_TRACKS && !strncmp(text(titles[0]), "Synthetic Track 1 ", 18), "v8: Liked opens on a 20-row window");
     unsigned shown_rows = 0; for(unsigned i = 0; i < CAT_PAGE_MAX; i++) shown_rows += shown(rows[i]);
     CHECK(shown_rows == 20 && !strncmp(text(titles[19]), "Synthetic Track 20", 18), "v8: all 20 rows built and named (%u)", shown_rows);
     scene("V1-liked-20");
@@ -1371,7 +1381,7 @@ static void v8_flows(void) {
     cat_state w2 = base_state(); w2.generation = w1.generation; with_tracks(&w2, 20, 20, true, NULL);
     respond(1, true, true, NULL, &w2); vstatus(&w2); lv_obj_update_layout(screen);
     lv_area_t r0, col; lv_obj_get_coords(rows[0], &r0); lv_obj_get_coords(list, &col);
-    CHECK(!strcmp(text(head_sub), "Songs 21-40") && shown(previous) && r0.y1 >= col.y1 && r0.y1 <= col.y1 + 8,
+    CHECK(!strncmp(text(titles[0]), "Synthetic Track 21 ", 19) && shown(previous) && r0.y1 >= col.y1 && r0.y1 <= col.y1 + 8,
           "v8: the next window opens on its first row (y %d, column %d), Previous above", (int)r0.y1, (int)col.y1);
     scene("V2-liked-window-2");
     /* Previous lands on the last row of the earlier window and never bounces forward */
@@ -1587,22 +1597,22 @@ static void v82_flows(void) {
     cat_state root = idle; lib_window(&root, "search", "doors", 4, "category", false);
     respond(1, true, true, NULL, &root); vstatus(&root);
     scene("V9-search-categories");
-    CHECK(shown(query_row) && !strcmp(text(query_label), "doors") && !strcmp(text(range_label), "") && shown(rows[3]) && !shown(rows[4])
+    CHECK(shown(query_row) && !strcmp(text(query_label), "doors") && shown(rows[3]) && !shown(rows[4])
           && !strcmp(text(titles[1]), "Artists") && shown(chevrons[0]), "v8.2: four categories under the query pill");
     before = sent_count; click(rows[1]);
     CHECK(sent[before] == CAT_LIBRARY_OPEN && sent_index[before] == 1 && sent_generation[before] == root.generation, "v8.2: a category opens");
     cat_state artists = root; lib_window(&artists, "artists", "Artists", 3, "artist", true);
     respond(1, true, true, NULL, &artists); vstatus(&artists);
     scene("V10-search-artists");
-    CHECK(!shown(query_row) && shown(list_head) && !strcmp(text(head_title), "Artists") && !strcmp(text(row_glyphs[0]), "F")
+    CHECK(!shown(query_row) && !shown(list_head) && !strcmp(text(title_label), "Artists") && !strcmp(text(row_glyphs[0]), "F")
           && lv_obj_get_style_radius(lv_obj_get_parent(row_glyphs[0]), 0) == LV_RADIUS_CIRCLE, "v8.2: artists as round initials under a title");
     before = sent_count; click(rows[0]); CHECK(sent[before] == CAT_LIBRARY_OPEN, "v8.2: an artist opens");
     cat_state artist = artists; lib_window(&artist, "artist", "fixture artist 1", 2, "category", true);
     artist.library.entries[1].kind[0] = 0; snprintf(artist.library.entries[1].kind, sizeof artist.library.entries[1].kind, "albums");
     snprintf(artist.library.entries[1].title, sizeof artist.library.entries[1].title, "Albums");
     respond(1, true, true, NULL, &artist); vstatus(&artist);
-    CHECK(!strcmp(text(head_title), "fixture artist 1") && !strcmp(text(titles[0]), "Top tracks"), "v8.2: the artist page lists Top tracks and Albums");
-    CHECK(!strcmp(text(head_sub), "Artist") && !shown(footer_label), "v8.2: an artist page is a menu: subtitle Artist, no End of list (%s)", text(head_sub));
+    CHECK(!strcmp(text(title_label), "fixture artist 1") && !strcmp(text(titles[0]), "Top tracks"), "v8.2: the artist page lists Top tracks and Albums");
+    CHECK(!shown(footer_label), "v8.2: an artist page is a menu: no End of list");
     before = sent_count; click(rows[0]);
     cat_state top = artist; with_library(&top, "tracks", "Top tracks", 0, 0, false, true); fill_tracks(&top, 5, 0, "Synthetic"); top.count = 5;
     respond(1, true, true, NULL, &top); vstatus(&top);
@@ -1625,7 +1635,7 @@ static void v82_flows(void) {
     CHECK(shown(state_card) && !strcmp(text(state_label), "Nothing played yet.\nSongs you play on\nthis DISC show up here"),
           "v8.2: an empty Recently played explains itself (%s)", text(state_label));
     vstatus(&recent); scene("V12-recent");
-    CHECK(!strcmp(text(head_title), "Recently played") && shown(rows[1]) && shown(chevrons[0]), "v8.2: recent entries listed");
+    CHECK(!strcmp(text(title_label), "Recently played") && shown(rows[1]) && shown(chevrons[0]) && !shown(filter_row), "v8.2: recent entries listed, no search pill");
     before = sent_count; click(rows[0]); CHECK(sent[before] == CAT_LIBRARY_OPEN, "v8.2: a recent entry opens");
     /* #46: a failed search keeps native's last good window (here saved Albums, whose view name a search category
      * shares): it must read as the search failing, never as the results */
@@ -1657,6 +1667,119 @@ static void v82_flows(void) {
     fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
     status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_account) == 143, "legacy: no Recently played, Account centred");
+}
+/* v8.5 search inside a library list (native/CONTRACT-v8.md): the "< Title" header with a search pill, the matches under
+ * it with the query and a clear (x), opening a match and Back through native, and Liked Songs' matches selectable and
+ * paged like the library */
+static void filter_matches(cat_state *st, const char *root, const char *q, unsigned n, bool more) {
+    with_library(st, "filter", q, 0, 0, more, true);
+    cat_library *l = &st->library; snprintf(l->filter_root, sizeof l->filter_root, "%s", root);
+    if(!strcmp(root, "liked")) { fill_tracks(st, n, 0, "Matched"); return; }
+    l->entry_count = n; l->scanning = false;
+    for(unsigned i = 0; i < n; i++) {
+        snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s Mix %u", !strcmp(root, "albums") ? "Album" : "Playlist", i + 1);
+        snprintf(l->entries[i].kind, sizeof l->entries[i].kind, "%s", !strcmp(root, "albums") ? "album" : "playlist");
+    }
+}
+static void filter_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); vstatus(&idle);
+    fake_queue_cap = true; fake_v8 = true; fake_page = 20; fake_filter = true;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&idle);
+    CHECK(client.filter_capable, "v8.5: filter advertised");
+    /* Playlists: "< Playlists" with "Search playlists" under it */
+    int before = sent_count; click(home_playlists);
+    cat_state root = idle; with_library(&root, "playlists", "Playlists", 5, 0, false, false);
+    respond(1, true, true, NULL, &root); vstatus(&root);
+    scene("F1-playlists-search-pill");
+    CHECK(sent[before] == CAT_LIBRARY_PLAYLISTS && shown(title_back) && !strcmp(text(title_label), "Playlists") && shown(filter_row)
+          && !strcmp(text(filter_text), "Search playlists") && !shown(filter_clear_button) && !shown(header_logo) && !shown(list_head) && shown(rows[0]),
+          "v8.5: the list header is \"< Playlists\" with a search pill, no logo or range");
+    { lv_area_t t, f; lv_obj_get_coords(title_back, &t); lv_obj_get_coords(filter_row, &f);
+      CHECK(f.y1 > t.y2 && abs((f.x1 + f.x2 + 1) / 2 - 180) <= 1 && abs((t.x1 + t.x2 + 1) / 2 - 180) <= 1, "v8.5: header and pill centred, pill under the title"); }
+    /* the pill opens the round keyboard with its own hint and no song-search recents */
+    keyboard_remember("a song search");
+    click(filter_row);
+    CHECK(spotify_keyboard_active() && !strcmp(text(kb_text), "Search playlists") && !shown(kb_chips[0]), "v8.5: the keyboard says what it searches, no song recents");
+    scene("F6-filter-keyboard");
+    type("mix"); before = sent_count; click(kb_search);
+    CHECK(!spotify_keyboard_active() && sent[before] == CAT_LIBRARY_FILTER && !strcmp(sent_query, "mix") && !strcmp(sent_filter_root, "playlists")
+          && sent_generation[before] == root.generation && filtering, "v8.5: a submitted query sends one library_filter for this root and generation");
+    cat_state loading = admitted(&root); respond(1, true, true, NULL, &loading);
+    scene("F5-filter-searching");
+    CHECK(shown(state_card) && !strcmp(text(state_label), "Searching playlists...") && !shown(rows[0]) && !strcmp(text(filter_text), "mix") && shown(filter_clear_button),
+          "v8.5: searching under the pill, the old rows gone (%s)", text(state_label));
+    cat_state matches = loading; filter_matches(&matches, "playlists", "mix", 2, false); vstatus(&matches);
+    scene("F2-filter-results");
+    CHECK(shown(rows[0]) && shown(rows[1]) && !shown(rows[2]) && !strcmp(text(titles[0]), "Playlist Mix 1") && !strcmp(text(title_label), "Playlists")
+          && !strcmp(text(filter_text), "mix") && shown(filter_clear_button) && !lv_obj_has_state(rows[0], LV_STATE_DISABLED),
+          "v8.5: the matches under the same header, the query and a clear in the pill");
+    CHECK(lv_color_to_u32(lv_obj_get_style_text_color(filter_text, 0)) == lv_color_to_u32(sp(SP_TEXT)), "v8.5: the query reads as typed text, not a hint");
+    /* a match opens like the unfiltered list: the album/playlist context with Play/Shuffle, no pill */
+    before = sent_count; click(rows[0]);
+    CHECK(sent[before] == CAT_LIBRARY_OPEN && sent_index[before] == 0 && sent_generation[before] == matches.generation, "v8.5: a match opens through native");
+    cat_state opened = admitted(&matches); respond(1, true, true, NULL, &opened);
+    cat_state context = opened; with_library(&context, "playlist", "Playlist Mix 1", 5, 0, false, true); vstatus(&context);
+    CHECK(shown(rows[0]) && shown(head_cover) && shown(head_play) && !shown(filter_row) && !strcmp(text(head_title), "Playlist Mix 1") && filtering,
+          "v8.5: an opened match keeps the compact context header, no pill");
+    /* Back from it returns to the matches (native's stack), still filtered */
+    before = sent_count; CHECK(spotify_catalog_back() && sent[before] == CAT_LIBRARY_BACK && filtering, "v8.5: Back from an opened match asks native for the matches");
+    respond(1, true, true, NULL, &matches); vstatus(&matches);
+    CHECK(shown(rows[1]) && shown(filter_row) && !strcmp(text(filter_text), "mix"), "v8.5: back on the matches");
+    /* Back from the matches: the full list again (native Back, no provider request) */
+    before = sent_count; CHECK(spotify_catalog_back() && sent[before] == CAT_LIBRARY_BACK && !filtering && view == VIEW_LIST, "v8.5: Back from the matches returns to the full list");
+    respond(1, true, true, NULL, &root); vstatus(&root);
+    CHECK(shown(rows[4]) && !strcmp(text(filter_text), "Search playlists") && !shown(filter_clear_button), "v8.5: the full list, the pill empty");
+    /* nothing matched: a successful empty window says so under the pill */
+    click(filter_row); type("zzz"); before = sent_count; click(kb_search);
+    respond(1, true, true, NULL, &loading);
+    cat_state none = loading; filter_matches(&none, "playlists", "zzz", 0, false); vstatus(&none);
+    scene("F3-filter-empty");
+    CHECK(shown(state_card) && !strcmp(text(state_label), "No playlists match\nthis search") && !shown(state_button) && shown(filter_clear_button),
+          "v8.5: an empty filter says so (%s)", text(state_label));
+    /* the clear (x) returns to the full list */
+    before = sent_count; click(filter_clear_button);
+    CHECK(sent[before] == CAT_LIBRARY_BACK && !filtering && !strcmp(text(filter_text), "Search playlists"), "v8.5: clear asks native for the full list");
+    respond(1, true, true, NULL, &root); vstatus(&root); CHECK(shown(rows[4]), "v8.5: cleared");
+    /* Liked Songs: its matches are selectable tracks in 20-row windows that page like the library */
+    view = VIEW_HOME; render(); before = sent_count; click(home_liked);
+    cat_state liked20 = idle; with_tracks(&liked20, 20, 0, true, NULL); respond(1, true, true, NULL, &liked20); vstatus(&liked20);
+    CHECK(sent[before] == CAT_SAVED_TRACKS && shown(filter_row) && !strcmp(text(filter_text), "Search liked songs"), "v8.5: Liked Songs has the pill");
+    scene("F7-liked-search-pill");
+    click(filter_row); type("water"); before = sent_count; click(kb_search);
+    CHECK(sent[before] == CAT_LIBRARY_FILTER && !strcmp(sent_filter_root, "liked") && !strcmp(sent_query, "water"), "v8.5: Liked filter request");
+    cat_state lload = admitted(&liked20); lload.paging_qualified = false; respond(1, true, true, NULL, &lload);
+    cat_state lm = lload; filter_matches(&lm, "liked", "water", 20, true); vstatus(&lm);
+    scene("F4-liked-filter-results");
+    CHECK(shown(rows[19]) && !strcmp(text(titles[0]), "Matched Track 1 With A Long Title") && can_select() && !lv_obj_has_state(rows[0], LV_STATE_DISABLED)
+          && !shown(chevrons[0]), "v8.5: Liked matches are selectable songs");
+    lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF); lv_obj_update_layout(screen);
+    before = sent_count; user_scroll = true; lv_obj_send_event(list, LV_EVENT_SCROLL_END, NULL);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_LIBRARY_NEXT && sent_generation[before] == lm.generation, "v8.5: the end of the matches pages on (auto-paging)");
+    cat_state lnext = admitted(&lm); respond(1, true, true, NULL, &lnext);
+    cat_state lm2 = lnext; filter_matches(&lm2, "liked", "water", 3, false); lm2.offset = 20; lm2.library.can_previous = true;
+    for(unsigned i = 0; i < 3; i++) snprintf(lm2.tracks[i].title, sizeof lm2.tracks[i].title, "Matched Track %u", 21 + i);
+    vstatus(&lm2);
+    CHECK(shown(rows[2]) && !shown(rows[3]) && !strcmp(text(titles[0]), "Matched Track 21") && shown(previous) && shown(footer_label), "v8.5: the second window of matches");
+    before = sent_count; click(rows[0]);
+    CHECK(sent[before] == CAT_SELECT && sent_index[before] == 0 && sent_generation[before] == lm2.generation, "v8.5: a matched song plays (Liked Songs context, native)");
+    respond(1, false, false, "playback_busy", &lm2); forget_now(); view = VIEW_LIST; vstatus(&lm2);
+    before = sent_count; click(filter_clear_button);
+    CHECK(sent[before] == CAT_SAVED_TRACKS && !filtering, "v8.5: clearing Liked Songs reloads its own first window");
+    respond(1, true, true, NULL, &liked20); vstatus(&liked20);
+    CHECK(shown(rows[0]) && !strncmp(text(titles[0]), "Synthetic Track 1 ", 18) && !strcmp(text(filter_text), "Search liked songs"), "v8.5: the full Liked Songs again");
+    /* a native without filter: no pill at all */
+    fake_filter = false;
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&liked20); render();
+    CHECK(!client.filter_capable && !shown(filter_row), "v8.5: no search pill unless native advertises filter");
+    /* back to the legacy native the next font pass starts from */
+    fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false; keyboard_forget();
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
+    if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
+    status(&idle); view = VIEW_HOME; render();
 }
 static void queue_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE;
@@ -1945,6 +2068,7 @@ static void pass(void) {
     queue_flows();
     v8_flows();
     v82_flows();
+    filter_flows();
 
     /* points for ROOT's touch automation (screen coordinates, this font size) */
     char path[64]; snprintf(path, sizeof path, "points-%d.json", font_size_setting);
