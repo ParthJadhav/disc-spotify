@@ -135,7 +135,7 @@ static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE
 static lv_obj_t *pill, *pill_text, *pill_note, *fade_top, *fade_bottom;
 /* Now Playing */
 static lv_obj_t *now_panel, *now_collapse, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
-static lv_obj_t *now_cover, *now_backdrop, *now_scrim, *now_scrim_top, *now_scrim_bottom;   /* square cover / full circle */
+static lv_obj_t *now_cover, *now_backdrop;   /* square cover / full circle */
 static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button, *title_fade_l, *title_fade_r;
 /* lyrics.c (included last): the view, its fetches and its construction */
 static void render_lyrics(bool on);

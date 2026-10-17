@@ -929,6 +929,40 @@ static bool all_kept(lv_obj_t *o) {
     for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) if(!all_kept(lv_obj_get_child(o, i))) return false;
     return true;
 }
+/* the baked full-circle decode draws exactly what the three full-glass overlays (an even 40% black scrim, a 50% -> 0
+ * top gradient over 72 rows, a 0 -> 80% bottom gradient from row 150 with its stop at 120) drew over the raw decode */
+static lv_obj_t *scrim_box(lv_obj_t *parent, int y, int h, lv_opa_t main, lv_opa_t grad, int grad_stop, bool gradient) {
+    lv_obj_t *b = lv_obj_create(parent); lv_obj_remove_style_all(b); lv_obj_set_pos(b, 0, y); lv_obj_set_size(b, 360, h);
+    lv_obj_set_style_bg_color(b, lv_color_black(), 0); lv_obj_set_style_bg_opa(b, gradient ? LV_OPA_COVER : main, 0);
+    if(gradient) {
+        lv_obj_set_style_bg_grad_dir(b, LV_GRAD_DIR_VER, 0); lv_obj_set_style_bg_grad_color(b, lv_color_black(), 0);
+        lv_obj_set_style_bg_main_opa(b, main, 0); lv_obj_set_style_bg_grad_opa(b, grad, 0);
+        lv_obj_set_style_bg_main_stop(b, 0, 0); lv_obj_set_style_bg_grad_stop(b, grad_stop, 0);
+    }
+    return b;
+}
+static void bake_matches_overlays(void) {
+    static uint8_t want[360 * 360 * 4];
+    uint8_t *raw = art_pattern(360);
+    lv_image_dsc_t raw_dsc = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB888, .w = 360, .h = 360, .stride = 360 * 3 },
+                               .data_size = 360 * 360 * 3, .data = raw };
+    lv_obj_t *ref = lv_obj_create(screen); lv_obj_remove_style_all(ref); lv_obj_set_pos(ref, 0, 0); lv_obj_set_size(ref, 360, 360);
+    lv_obj_t *img = lv_image_create(ref); lv_image_set_src(img, &raw_dsc); lv_obj_set_pos(img, 0, 0);
+    scrim_box(ref, 0, 360, LV_OPA_40, 0, 0, false); scrim_box(ref, 0, 72, LV_OPA_50, LV_OPA_TRANSP, 255, true);
+    scrim_box(ref, 150, 210, LV_OPA_TRANSP, LV_OPA_80, 120, true);
+    lv_obj_invalidate(screen); lv_refr_now(NULL); memcpy(want, lv_display_get_buf_active(NULL)->data, sizeof want);
+    lv_obj_clean(ref);
+    uint8_t *baked = art_bake(raw);
+    lv_image_dsc_t baked_dsc = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_XRGB8888, .w = 360, .h = 360, .stride = 360 * 4 },
+                                 .data_size = 360 * 360 * 4, .data = baked };
+    img = lv_image_create(ref); lv_image_set_src(img, &baked_dsc); lv_obj_set_pos(img, 0, 0);
+    lv_obj_invalidate(screen); lv_refr_now(NULL);
+    const uint8_t *got = lv_display_get_buf_active(NULL)->data; int differ = 0, worst = 0;
+    for(size_t i = 0; i < sizeof want; i++) if((i & 3) != 3 && got[i] != want[i]) { differ++; int d = abs(got[i] - want[i]); if(d > worst) worst = d; }
+    CHECK(differ == 0, "full circle: the baked decode draws the overlays' exact pixels (%d channels differ, worst by %d)", differ, worst);
+    lv_obj_delete(ref); lv_image_cache_drop(&raw_dsc); lv_image_cache_drop(&baked_dsc); lv_free(baked); free(raw);
+    lv_obj_invalidate(screen); lv_refr_now(NULL);
+}
 static void art_flows(void) {
     art_sent_count = art_cancels = art_frees = 0; memset(&art_answer, 0, sizeof art_answer); art_answer_ready = false;
     /* styling repair: plain canvas and every Spotify object kept from the theme pass */
@@ -1012,26 +1046,39 @@ static void art_flows(void) {
     album_art = ART_CIRCLE; render();
     CHECK(art_job.active && art_job.now && art_job.side == 360 && art_sent[art_sent_count - 1].size == 360
           && !strcmp(art_sent[art_sent_count - 1].image_id, play2.art.now.image_id), "full circle asks for the 360 px decode of the now image");
+    CHECK(showing(now_image) && shown(now_cover) && !showing(now_backdrop), "full circle pending: the square cover stays, never the 148 px one stretched");
     answer(SPOTIFY_ART_DONE, 360, art_pattern(360));
-    { lv_area_t bd; lv_obj_get_coords(now_backdrop, &bd);
-      CHECK(showing(now_backdrop) && art_find_now_side(360) && lv_image_get_src(now_backdrop) == &art_find_now_side(360)->dsc && !shown(now_cover)
-            && shown(now_scrim) && shown(now_scrim_bottom) && bd.x1 == 0 && bd.y1 == 0 && lv_area_get_width(&bd) == 360 && lv_area_get_height(&bd) == 360,
-            "full circle: the 360 px art fills the glass under a scrim, no square cover"); }
-    CHECK(lv_obj_get_index(now_backdrop) == 0 && lv_obj_get_index(now_scrim) == 1 && lv_obj_get_index(now_ring) > lv_obj_get_index(now_scrim_bottom),
-          "full circle: the art and its scrim lie under the ring and every control");
+    { lv_area_t bd; lv_obj_get_coords(now_backdrop, &bd); const art_entry *e = art_find_now_side(360);
+      CHECK(showing(now_backdrop) && e && e->baked && e->dsc.header.cf == LV_COLOR_FORMAT_XRGB8888 && lv_image_get_src(now_backdrop) == &e->dsc && !shown(now_cover)
+            && bd.x1 == 0 && bd.y1 == 0 && lv_area_get_width(&bd) == 360 && lv_area_get_height(&bd) == 360,
+            "full circle: the darkened 360 px art (XRGB8888) fills the glass, no square cover"); }
+    CHECK(lv_obj_get_index(now_backdrop) == 0 && lv_obj_get_index(now_ring) > 0, "full circle: the art lies under the ring and every control");
+    bake_matches_overlays();
     CHECK(art_find_now_side(148) && art_bytes() <= ART_BUDGET, "both decodes of the cover fit the art budget (%u bytes)", (unsigned)art_bytes());
     scene("N10-now-full-circle");
     /* the setting back to Square: the 148 px cover again, nothing refetched */
     sent_before = art_sent_count; album_art = ART_SQUARE; render();
-    CHECK(showing(now_image) && shown(now_cover) && !showing(now_backdrop) && !shown(now_scrim) && art_sent_count == sent_before, "square again at once");
-    /* a full-circle decode that fails falls back to the square decode, stretched over the glass */
+    CHECK(showing(now_image) && shown(now_cover) && !showing(now_backdrop) && art_sent_count == sent_before, "square again at once");
+    /* a full-circle decode that fails falls back to the square decode, shown as the square cover */
     album_art = ART_CIRCLE;
     cat_state circle = play2; playback(&circle, "playing", 23, true); with_art(&circle, 5, 0x500, -1, 23, 0x790); status(&circle);
     CHECK(art_job.active && art_job.side == 360, "a new track asks for its 360 px decode");
     answer(SPOTIFY_ART_FAILED, 360, NULL);
     CHECK(art_job.active && art_job.side == 148 && art_sent[art_sent_count - 1].size == 300, "a failed 360 decode falls back to the square one");
     answer(SPOTIFY_ART_DONE, 148, pixels(148, 0x40, 0x30, 0xa0));
-    CHECK(showing(now_backdrop) && lv_image_get_src(now_backdrop) == &art_find_now_side(148)->dsc && !art_job.active, "the square decode fills the glass, nothing retried");
+    CHECK(!showing(now_backdrop) && showing(now_image) && shown(now_cover) && lv_image_get_src(now_image) == &art_find_now_side(148)->dsc && !art_job.active,
+          "a failed full-circle decode leaves the square cover, nothing retried");
+    /* Home's card never shows the darkened full-circle decode: it asks for its own square one */
+    cat_state circle2 = play2; playback(&circle2, "playing", 24, true); with_art(&circle2, 5, 0x600, -1, 24, 0x791); status(&circle2);
+    CHECK(art_job.active && art_job.side == 360, "the next track asks for its 360 px decode");
+    answer(SPOTIFY_ART_DONE, 360, art_pattern(360));
+    CHECK(showing(now_backdrop) && art_find_now_side(360) && !art_find_now_side(148) && !art_find_now(), "only the full-circle decode so far");
+    view = VIEW_HOME; render();
+    CHECK(art_job.active && art_job.now && art_job.side == 148 && !showing(card_image) && shown(card_note), "Home's card asks for the square decode");
+    answer(SPOTIFY_ART_DONE, 148, pixels(148, 0x40, 0x30, 0xa0));
+    CHECK(showing(card_image) && lv_image_get_src(card_image) == &art_find_now_side(148)->dsc && art_bytes() <= ART_BUDGET,
+          "Home's card shows the un-darkened square decode, both within the budget (%u bytes)", (unsigned)art_bytes());
+    view = VIEW_PLAYING; render();
     album_art = ART_SQUARE; status(&play2); render();
     /* the manifest's now must match the playback generation; otherwise nothing is shown */
     cat_state mismatch = play2; mismatch.art.now_playback_generation = 20;
@@ -2186,6 +2233,7 @@ static void perf_flows(void) {
     paused.playback.position_ms -= 5000; lyrics_anim = true; view = VIEW_PLAYING; render();
     album_art = ART_CIRCLE; render();
     long np_circle_px = idle_polls(&play, &q, 5, 600);
+    CHECK(showing(now_backdrop) && !shown(now_cover), "perf: the full-circle polls ran over the art");
     album_art = ART_SQUARE; render();
     view = VIEW_LIST; root_kind = ROOT_LIKED; render();
     long list_px = idle_polls(&play, &q, 5, 600);

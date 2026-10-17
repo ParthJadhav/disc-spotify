@@ -333,12 +333,12 @@ static void render_playing(bool np) {
     /* the title marquee is an endless LVGL animation, and any running animation keeps main.c at 5 ms sleeps: it runs only
      * while Now Playing is on the glass */
     long_mode(now_title,np?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
-    /* Settings' full-circle look: the 360 px decode behind everything (or, if only the square decode exists, that one
-     * stretched); without any art yet it keeps the square placeholder */
-    art_entry *backdrop=np&&album_art==ART_CIRCLE?(art_find_now_side(360)?art_find_now_side(360):art_find_now_side(148)):NULL;
+    /* Settings' full-circle look: the darkened 360 px decode behind everything. Until it arrives (or if it failed) the
+     * square cover shows: the 148 px one stretched 2.4x over the glass was a full-screen transform on every repaint */
+    art_entry *backdrop=np&&album_art==ART_CIRCLE?art_find_now_side(360):NULL;
     bool full=backdrop!=NULL;
     art_show(now_backdrop,NULL,backdrop);
-    hidden(now_scrim,!full);hidden(now_scrim_top,!full);hidden(now_scrim_bottom,!full);hidden(now_cover,full);
+    hidden(now_cover,full);
     art_show(now_image,now_glyph,np&&!full?art_find_now_side(148):NULL);
     /* the ring's track: dark grey on black, a translucent white over art */
     style_color(now_ring,LV_STYLE_ARC_COLOR,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);style_num(now_ring,LV_STYLE_ARC_OPA,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);

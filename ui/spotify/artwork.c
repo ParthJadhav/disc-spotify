@@ -12,11 +12,12 @@
  * automatically; a new page (new handles) or reopening Now Playing asks again. */
 #define ART_SLOTS (CAT_PAGE_MAX+4)   /* every row of a full window, the cover, and a little reuse */
 /* a full window of rows (20 x 5.3 KiB), the context cover (64 KiB), the square cover (64 KiB) and the full-circle
- * cover (360 x 360 x 3 = 380 KiB) together, with room to spare: about 1/8 of the UI's ~8 MB */
+ * cover (360 x 360 x 4 = 506 KiB, XRGB8888) together, with room to spare: about 1/8 of the UI's ~8 MB */
 #define ART_BUDGET (1024u*1024u)
 #define ART_FAILED 16
 typedef struct {
     bool used, now, ctx;   /* ctx: the album/playlist cover (300 -> 148), bound like a row to the catalog generation */
+    bool baked;            /* the full-circle decode: darkened XRGB8888 in lv_malloc memory (art_bake), not the worker's */
     unsigned side;         /* 42, 148 or 360 (now only: the full-circle decode) */
     char instance[33], image_id[33];
     uint64_t epoch, generation, playback_generation, stamp;
@@ -63,8 +64,8 @@ static art_entry *art_find_now_side(unsigned side) {
     }
     return NULL;
 }
-/* any bound decode of the cover (Home's 40 px card stretches whichever exists) */
-static art_entry *art_find_now(void) { art_entry *e=art_find_now_side(148);return e?e:art_find_now_side(360); }
+/* Home's 40 px card: the square decode only (the full-circle one is darkened for Now Playing's text) */
+static art_entry *art_find_now(void) { return art_find_now_side(148); }
 /* the decode Settings asks for: the full-circle look wants the 360 px one */
 static unsigned art_now_want(void) { return album_art==ART_CIRCLE?360u:148u; }
 /* the open album/playlist's own cover, only the large (300) handle */
@@ -101,7 +102,7 @@ static void art_free(art_entry *e) {
     if(head_image&&lv_image_get_src(head_image)==&e->dsc) art_show(head_image,head_glyph,NULL);
     if(now_backdrop&&lv_image_get_src(now_backdrop)==&e->dsc) art_show(now_backdrop,NULL,NULL);
     lv_image_cache_drop(&e->dsc);
-    spotify_art_free(e->pixels);
+    if(e->baked) lv_free(e->pixels); else spotify_art_free(e->pixels);
     memset(e,0,sizeof *e);
 }
 static void art_stop(void) { if(art_job.active) spotify_art_cancel(); memset(&art_job,0,sizeof art_job); }
@@ -171,22 +172,63 @@ static bool art_job_bound(void) {
     for(unsigned i=0;i<CAT_PAGE_MAX;i++) { const cat_art_ref *ref=art_row_ref(i); if(ref&&!strcmp(ref->image_id,art_job.image_id)) return true; }
     return false;
 }
+/* Settings' full-circle look darkens the art the way Spotify darkens art under text: an even 40% black scrim, a
+ * gradient 50% -> 0 over the top 72 rows (the chevron) and 0 -> 80% from row 150, full by 98 rows down (the title
+ * and the transport row). Baked once into the 360 px decode instead of three full-glass overlays blended on every
+ * repaint, in LVGL 9.2's own integer arithmetic so the pixels are the ones those overlays drew: the vertical
+ * gradient's opacity per row (lv_gradient_color_calculate, range = the box height) and a black fill blended at that
+ * opacity onto 8-bit channels (lv_color_24_24_mix: skipped at <= LV_OPA_MIN, black from LV_OPA_MAX, else
+ * c * (255 - opa) >> 8), overlay after overlay. Stored as XRGB8888, the display's format: LVGL then copies whole rows
+ * (rgb888_image_blend's memcpy path) instead of converting every pixel of the glass on every draw. */
+#define SCRIM_TOP_H 72
+#define SCRIM_BOTTOM_Y 150
+static lv_opa_t art_grad_opa(int32_t row,int32_t range,uint8_t frac0,lv_opa_t opa0,uint8_t frac1,lv_opa_t opa1) {
+    int32_t min=(frac0*range)>>8,max=(frac1*range)>>8;
+    if(row<=min) return opa0;
+    if(row>=max) return opa1;
+    lv_opa_t mix=(lv_opa_t)(((row-min)*255)/(max-min)),imix=255-mix;
+    return (lv_opa_t)LV_UDIV255(opa1*mix+opa0*imix);
+}
+static uint8_t art_darken(uint8_t c,lv_opa_t opa) {
+    if(opa<=LV_OPA_MIN) return c;
+    if(opa>=LV_OPA_MAX) return 0;
+    return (uint8_t)(((uint32_t)c*(255-opa))>>8);
+}
+static uint8_t *art_bake(const uint8_t *bgr) {
+    uint8_t *out=lv_malloc((size_t)360*360*4);
+    if(!out) return NULL;
+    uint8_t lut[256];
+    for(int32_t y=0;y<360;y++) {
+        lv_opa_t top=y<SCRIM_TOP_H?art_grad_opa(y,SCRIM_TOP_H,0,LV_OPA_50,255,LV_OPA_TRANSP):LV_OPA_TRANSP;
+        lv_opa_t bottom=y>=SCRIM_BOTTOM_Y?art_grad_opa(y-SCRIM_BOTTOM_Y,360-SCRIM_BOTTOM_Y,0,LV_OPA_TRANSP,120,LV_OPA_80):LV_OPA_TRANSP;
+        for(unsigned c=0;c<256;c++) lut[c]=art_darken(art_darken(art_darken((uint8_t)c,LV_OPA_40),top),bottom);
+        const uint8_t *in=bgr+(size_t)y*360*3;uint8_t *o=out+(size_t)y*360*4;
+        for(unsigned x=0;x<360;x++) { o[x*4]=lut[in[x*3]];o[x*4+1]=lut[in[x*3+1]];o[x*4+2]=lut[in[x*3+2]];o[x*4+3]=0xFF; }
+    }
+    return out;
+}
 /* main thread: take the worker's answer; only a still-bound success is stored */
 static void art_collect(void) {
     spotify_art_result r;
     while(spotify_art_take(&r)) {
         if(!art_job.active||r.serial!=art_job.serial) { spotify_art_free(r.pixels);continue; }
         art_job.active=false;
-        size_t size=(size_t)r.side*r.side*3;
+        bool circle=art_job.now&&art_job.side==360;
+        size_t size=(size_t)r.side*r.side*(circle?4:3);
         art_entry *e=NULL;
         if(r.status==SPOTIFY_ART_DONE&&r.pixels&&r.side==art_job.side&&art_job_bound()&&(e=art_slot(size))) {
+            uint8_t *pixels=r.pixels;
+            if(circle) {   /* no darkened copy, no full-circle look: this handle failed, the square cover shows */
+                pixels=art_bake(r.pixels);spotify_art_free(r.pixels);
+                if(!pixels) { art_fail(false);continue; }
+            }
             memset(e,0,sizeof *e);
             e->used=true;e->now=art_job.now;e->ctx=art_job.ctx;e->side=art_job.side;e->epoch=art_job.epoch;e->generation=art_job.generation;
-            e->playback_generation=art_job.playback_generation;e->stamp=++art_clock;e->pixels=r.pixels;
+            e->playback_generation=art_job.playback_generation;e->stamp=++art_clock;e->pixels=pixels;e->baked=circle;
             snprintf(e->instance,sizeof e->instance,"%s",art_job.instance);snprintf(e->image_id,sizeof e->image_id,"%s",art_job.image_id);
-            e->dsc.header.magic=LV_IMAGE_HEADER_MAGIC;e->dsc.header.cf=LV_COLOR_FORMAT_RGB888;
-            e->dsc.header.w=e->dsc.header.h=r.side;e->dsc.header.stride=r.side*3;
-            e->dsc.data_size=(uint32_t)size;e->dsc.data=r.pixels;
+            e->dsc.header.magic=LV_IMAGE_HEADER_MAGIC;e->dsc.header.cf=circle?LV_COLOR_FORMAT_XRGB8888:LV_COLOR_FORMAT_RGB888;
+            e->dsc.header.w=e->dsc.header.h=r.side;e->dsc.header.stride=r.side*(circle?4:3);
+            e->dsc.data_size=(uint32_t)size;e->dsc.data=pixels;
             continue;
         }
         spotify_art_free(r.pixels);
@@ -206,8 +248,9 @@ static void art_schedule(void) {
     art_prune();
     if(visible&&sheet==SHEET_NONE&&!logout_pending&&art_usable()) {
         if(art_np||art_home) {
-            /* the decode Settings wants; a full-circle decode that failed falls back to the square one, shown stretched */
-            ref=art_now_ref();now=true;side=art_now_want();
+            /* Now Playing: the decode Settings wants, and the square one if a full-circle decode failed; Home's card: the
+             * square one (the full-circle decode is darkened) */
+            ref=art_now_ref();now=true;side=art_np?art_now_want():148u;
             if(ref&&art_find_now_side(side)) ref=NULL;
             else if(ref&&art_failed_match_kind(true,false,side,ref)) {
                 if(side==360&&!art_find_now_side(148)&&!art_failed_match_kind(true,false,148,ref)) side=148; else ref=NULL;
