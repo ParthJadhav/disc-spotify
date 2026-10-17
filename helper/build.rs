@@ -8,7 +8,12 @@ fn main() {
     println!("cargo:rerun-if-changed=c");
     c.compile("disc_airplay_native_decoder_join_sim_v2");
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("mips") {
-        cc::Build::new().no_default_flags(true).include("c").flag("-std=c11")
+        println!("cargo:rerun-if-env-changed=DISC_FLOAT");
+        let mut witness = cc::Build::new();
+        if std::env::var("DISC_FLOAT").as_deref() == Ok("hard") {
+            witness.define("DISC_HARD_FLOAT_FP64", "1");
+        }
+        witness.no_default_flags(true).include("c").flag("-std=c11")
             .flag("-O2").flag("-fno-short-enums").file("c/bridge-mips-abi-v1.c")
             .compile("disc_airplay_abi_witness");
     }
