@@ -39,6 +39,27 @@
 #define ROW_H 52        /* 3 whole rows under the title; the swipe guard drops a tap after 16 px */
 #define PAGE_H 44
 #define HEAD_H 44
+/* Icon scale (docs/SPOTIFY-UI.md). One glyph size and one round touch target per role, the same on every screen and
+ * at every font-size setting (glyph-only labels never follow the text size):
+ *   secondary  heart, lyrics, shuffle, repeat, list, stop   22 px glyph, 44 px target
+ *   transport  previous, next                               26 px glyph, 52 px target
+ *   primary    play / pause (and the armed-gap Stop)        24 px glyph on a 60 px green disc */
+#define ICON_S (&lv_font_montserrat_22)
+#define ICON_T (&lv_font_montserrat_26)
+#define ICON_P (&lv_font_montserrat_24)
+#define TARGET_S 44
+#define TARGET_T 52
+#define TARGET_P 60
+/* the heart only exists in the 28 px icon font: shown scaled to the 22 px secondary size */
+#define HEART_SCALE (256*22/28)
+/* Now Playing rhythm (square cover): chevron 16..52, cover 54..202, title 202, the transport row's centre at 288,
+ * its outer controls centred at x 110 and 250, the elapsed time under it at 322 */
+#define NP_COVER_Y 54
+#define NP_TITLE_Y 202
+#define NP_ROW_Y 258
+#define NP_PRIMARY_X 150
+#define NP_LEFT_X 110
+#define NP_RIGHT_X 250
 
 /* Spotify's own palette. Like the real app this screen does not follow the system theme, so these are
  * brand constants, not theme roles: green #1ED760 from the official logo asset; the canvas is pure black because the
@@ -86,7 +107,7 @@ static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button,
 static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE_MAX], *subtitles[CAT_PAGE_MAX], *chevrons[CAT_PAGE_MAX], *row_images[CAT_PAGE_MAX];
 static lv_obj_t *pill, *pill_text, *pill_note, *fade_top, *fade_bottom;
 /* Now Playing */
-static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
+static lv_obj_t *now_panel, *now_collapse, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
 static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button, *title_fade_l, *title_fade_r;
 /* lyrics.c (included last): the view, its fetches and its construction */
 static void render_lyrics(bool on);
@@ -131,7 +152,6 @@ static char pending_title[129], list_refusal[48];
 /* Now Playing identity: only the row this UI selected, kept while the playback that Select
  * started is the one native reports. The wire has no track identity or position. */
 static char now_track[129], now_by[97], now_instance[33];
-static const char *now_from;
 static bool now_known, now_accepted, now_bound;
 static uint64_t now_before, now_generation;
 /* Stop -> Select switching. One explicit tap on another row stops the current track; the Select for
@@ -150,7 +170,7 @@ static catalog_gesture row_gestures[CAT_PAGE_MAX], page_gestures[2];
 /* rows per window: what INFO advertised (v8 page), or the legacy 5 */
 static unsigned page_rows(void) { return client.page_size&&client.page_size<=CAT_PAGE_MAX?client.page_size:5; }
 static uint64_t auto_paged_generation;   /* the window whose end already asked for the next one (commands.c) */
-static char held_title[129], held_artist[97], held_source[32];
+static char held_title[129], held_artist[97];
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
@@ -395,7 +415,7 @@ static void update_deadline(uint64_t now) {
 }
 static void forget_now(void) {
     now_known=now_accepted=now_bound=false;now_before=now_generation=0;
-    now_track[0]=now_by[0]=now_instance[0]=0;now_from=NULL;
+    now_track[0]=now_by[0]=now_instance[0]=0;
 }
 static bool playback_active(const cat_playback *p) {
     return p->load_pending||!strcmp(p->phase,"loading")||!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused")||!strcmp(p->phase,"ended");

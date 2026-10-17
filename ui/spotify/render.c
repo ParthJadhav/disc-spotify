@@ -307,10 +307,8 @@ static void render_playing(bool np) {
     bool moving=s->reconnecting||(!failed&&(queue_wait!=CAT_STATUS||(qv&&qv->pending)||p->load_pending||!strcmp(p->phase,"loading")));
     if(named()&&!failed) {
         snprintf(held_title,sizeof held_title,"%s",named_title());snprintf(held_artist,sizeof held_artist,"%s",named_artist());
-        snprintf(held_source,sizeof held_source,"%s",source_label());
-    } else if(!moving) held_title[0]=held_artist[0]=held_source[0]=0;
+    } else if(!moving) held_title[0]=held_artist[0]=0;
     bool hold=!named()&&moving&&held_title[0];
-    label_text(now_collapse_label,hold?held_source:source_label());
     label_text(now_title,named()?named_title():hold?held_title:s->reconnecting?"":failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
     label_text(now_artist,named()?named_artist():hold?held_artist:active?"Track details unavailable":"");
     const char *state=s->reconnecting||named()||active?playback_text():"";
@@ -327,15 +325,16 @@ static void render_playing(bool np) {
     hidden(now_state,plain);hidden(now_artist,!plain);
     bool paused=!strcmp(p->phase,"paused");
     /* queue layout (N2): previous/next flank play/pause. Like Spotify there is no Stop on this surface: a local play
-     * already ends Spotify with one fenced Stop (local hand-off), and the collapse header returns to the list. A native
+     * already ends Spotify with one fenced Stop (local hand-off), and the collapse chevron returns to the list. A native
      * without the queue keeps the legacy Stop / Play / List row. */
     bool queue=client.queue_capable&&!failed;
     /* between tracks with progression armed nothing can be paused, yet native may start audio by itself: the centre
      * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
     /* not while a step is already under way (the user's next/previous, or native's own skip): that is not a pause */
     bool gap=!s->reconnecting&&(queue&&queue_holds()&&!playback_active(p)&&!paused&&queue_wait==CAT_STATUS&&!(qv&&qv->pending));
-    if(gap) { lv_obj_set_pos(stop_button,150,258);lv_obj_set_size(stop_button,60,60);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
-    else { lv_obj_set_pos(stop_button,88,264);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
+    if(gap) { lv_obj_set_pos(stop_button,NP_PRIMARY_X,NP_ROW_Y);lv_obj_set_size(stop_button,TARGET_P,TARGET_P);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
+    else { lv_obj_set_pos(stop_button,NP_LEFT_X-TARGET_S/2,NP_ROW_Y+(TARGET_P-TARGET_S)/2);lv_obj_set_size(stop_button,TARGET_S,TARGET_S);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
+    lv_obj_set_style_text_font(lv_obj_get_child(stop_button,0),gap?ICON_P:ICON_S,0);
     hidden(prev_button,!queue||s->reconnecting);hidden(next_button,!queue||s->reconnecting);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
     hidden(stop_button,failed||(queue&&!gap&&!s->reconnecting));hidden(now_list,failed||(queue&&!s->reconnecting));

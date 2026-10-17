@@ -651,7 +651,8 @@ static void playing_flows(void) {
     int before = sent_count; click(rows[1]);
     CHECK(sent[before] == CAT_SELECT && sent_index[before] == 1 && sent_generation[before] == liked.generation, "row selects its index in this generation");
     CHECK(view == VIEW_PLAYING && !strncmp(text(now_title), "Synthetic Track 2", 17) && !strcmp(text(now_artist), "Fixture Artist 2"), "Now Playing names the selected row");
-    CHECK(!shown(back_button) && shown(now_collapse) && strstr(text(now_collapse_label), "Liked Songs"), "collapse names the source");
+    CHECK(!shown(back_button) && shown(now_collapse) && lv_obj_get_child_count(now_collapse) == 1 && lv_obj_check_type(lv_obj_get_child(now_collapse, 0), &lv_label_class)
+          && !strcmp(lv_label_get_text(lv_obj_get_child(now_collapse, 0)), LV_SYMBOL_DOWN), "the collapse is a bare chevron: no source text, no logo");
     cat_state queued = liked; queued.load_queued = true;
     respond(1, true, true, NULL, &queued);
     scene("N4-loading");
@@ -807,8 +808,8 @@ static void library_flows(void) {
     CHECK(shown(rows[0]) && !shown(chevrons[0]) && !strncmp(text(titles[0]), "Album Track 1", 13) && !strcmp(text(head_sub), "Album songs 1-5")
           && lv_label_get_long_mode(head_title) == LV_LABEL_LONG_DOT, "album context title fits the compact header");
     before = sent_count; click(rows[0]);
-    CHECK(sent[before] == CAT_SELECT && sent_generation[before] == album.generation && sent_index[before] == 0 && view == VIEW_PLAYING
-          && strstr(text(now_collapse_label), "Album"), "a library track selects with the catalog generation");
+    CHECK(sent[before] == CAT_SELECT && sent_generation[before] == album.generation && sent_index[before] == 0 && view == VIEW_PLAYING,
+          "a library track selects with the catalog generation");
     respond(1, false, false, "playback_busy", &album); forget_now(); view = VIEW_LIST; render();
     before = sent_count; spotify_catalog_back();
     CHECK(sent[before] == CAT_LIBRARY_BACK && sent_generation[before] == album.generation && view == VIEW_LIST, "Back in an album restores its parent");
@@ -1419,7 +1420,7 @@ static void v8_flows(void) {
     CHECK(!strcmp(text(now_time), "1:53 / 3:45") && !seek_hold_until, "v8.3: native's position takes over once it arrives");
     qpoll(&play, &qp, false);
     /* lyrics (v8.3): the microphone opens them; native's lines, the sung one centred and bright, the credit shown */
-    CHECK(shown(lyrics_button), "v8.3: a microphone beside the title");
+    CHECK(shown(lyrics_button), "v8.3: a lyrics button beside the title");
     while(cat_busy(&client)) { if(client.command == CAT_QUEUE_STATUS) { fake_queue = qp; respond(1, true, false, NULL, NULL); } else respond(1, true, false, NULL, &play); }
     before = sent_count; click(lyrics_button);
     CHECK(view == VIEW_LYRICS && sent[before] == CAT_LYRICS && sent_offset[before] == 0 && sent_generation[before] == 41, "v8.3: lyrics asked for playback 41 from line 0");
@@ -1491,6 +1492,22 @@ static void v8_flows(void) {
     respond(1, true, true, NULL, &play); liked.saved = true; fake_queue = liked; respond(1, true, false, NULL, NULL);
     CHECK(setting_wait == CAT_STATUS && !strcmp(text(like_glyph), "\xEF\x80\x84"), "v8: solid heart once native confirms");
     scene("V6-liked");
+    {   /* the icon scale: every secondary control one 44 px target with a 22 px glyph (the heart scaled to it),
+         * previous/next one 52 px target, play/pause one 60 px disc */
+        lv_obj_t *secondary[] = { like_button, lyrics_button, shuffle_button, repeat_button, now_list, stop_button };
+        for(unsigned i = 0; i < sizeof secondary / sizeof *secondary; i++) {
+            lv_obj_t *o = secondary[i]; lv_obj_t *g = lv_obj_get_child(o, 0);
+            CHECK(lv_obj_get_width(o) == TARGET_S && lv_obj_get_height(o) == TARGET_S, "icon scale: %s is %dx%d, not 44", action_of(o), (int)lv_obj_get_width(o), (int)lv_obj_get_height(o));
+            if(o == like_button) CHECK(lv_obj_get_style_transform_scale_x(g, 0) == HEART_SCALE, "icon scale: the heart is scaled to 22 px");
+            else if(o == lyrics_button) { lv_obj_update_layout(o); CHECK(lv_obj_get_width(g) == 22, "icon scale: the lyrics icon is 22 px wide"); }
+            else CHECK(lv_obj_get_style_text_font(g, 0) == ICON_S, "icon scale: %s glyph is the 22 px secondary font", action_of(o));
+        }
+        CHECK(lv_obj_get_width(prev_button) == TARGET_T && lv_obj_get_width(next_button) == TARGET_T
+              && lv_obj_get_style_text_font(lv_obj_get_child(next_button, 0), 0) == ICON_T, "icon scale: previous/next are one transport size");
+        CHECK(lv_obj_get_width(pause_button) == TARGET_P && lv_obj_get_width(resume_button) == TARGET_P
+              && lv_obj_get_style_text_font(lv_obj_get_child(pause_button, 0), 0) == ICON_P, "icon scale: play/pause are one primary size");
+        CHECK(!lv_obj_check_type(lv_obj_get_child(lyrics_button, 0), &lv_label_class), "the lyrics control is a drawn text icon, not the microphone glyph");
+    }
     before = sent_count; click(like_button); CHECK(sent[before] == CAT_SAVE && sent_index[before] == 0, "v8: tapping again removes it");
     respond(1, true, true, NULL, &play); cat_queue failed_save = liked; snprintf(failed_save.error, sizeof failed_save.error, "save_unavailable");
     fake_queue = failed_save; respond(1, true, false, NULL, NULL);
@@ -1534,8 +1551,8 @@ static void v8_flows(void) {
     cat_state between = alb_play; playback(&between, "loading", 78, false); between.playback.load_pending = true;
     cat_queue moving = qview("album", 77, NULL, false, true, true, true); moving.skipped = 3;
     qpoll(&between, &moving, false); scene("V8-step-in-flight");
-    CHECK(!strcmp(text(now_title), "Album Track") && !strcmp(text(now_collapse_label), "Album") && !shown(stop_button),
-          "v8: the last track stays during the step and no Stop appears (title '%s', source '%s')", text(now_title), text(now_collapse_label));
+    CHECK(!strcmp(text(now_title), "Album Track") && !shown(stop_button),
+          "v8: the last track stays during the step and no Stop appears (title '%s')", text(now_title));
     CHECK(!shown(now_ring) && !shown(now_time), "v8: no progress while the old title is held");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
@@ -1659,9 +1676,9 @@ static void queue_flows(void) {
     cat_queue q1 = qview("playlist", 21, "First Song", true, false, false, true);
     forget_now(); qpoll(&play, &q1, false); view = VIEW_PLAYING; playing_return = VIEW_LIST;
     scene("Q1-queue-playing");
-    CHECK(!strcmp(text(now_title), "First Song") && !strcmp(text(now_artist), "Queue Band") && strstr(text(now_collapse_label), "Playlist"),
-          "Now Playing names the queue's current item and its kind (title '%s' label '%s' view %d valid %d qv %p qn %p qgen %llu pgen %llu kind %s cur %d)",
-          text(now_title), text(now_collapse_label), view, valid, (void *)queue_view(), (void *)queue_now(), (unsigned long long)client.queue.generation,
+    CHECK(!strcmp(text(now_title), "First Song") && !strcmp(text(now_artist), "Queue Band"),
+          "Now Playing names the queue's current item (title '%s' view %d valid %d qv %p qn %p qgen %llu pgen %llu kind %s cur %d)",
+          text(now_title), view, valid, (void *)queue_view(), (void *)queue_now(), (unsigned long long)client.queue.generation,
           (unsigned long long)client.state.playback.generation, client.queue.kind, client.queue.has_current);
     CHECK(shown(prev_button) && shown(next_button) && !shown(now_list) && lv_obj_has_state(prev_button, LV_STATE_DISABLED)
           && !lv_obj_has_state(next_button, LV_STATE_DISABLED) && !shown(stop_button) && shown(pause_button),
@@ -1878,7 +1895,7 @@ static void wifi_resume_flows(void) {
       snprintf(client.queue.instance,sizeof client.queue.instance,"%s",client.native_instance); render(); scene("N9-wifi-reconnecting-queue");
       CHECK(named()&&!strcmp(text(now_title),"Queue Song"),"#53: the reconnecting queue track is named (%s)",text(now_title));
       CHECK(!shown(now_ring)&&!shown(now_time)&&!can_seek(),"#51: no frozen, scrubbable ring while reconnecting");
-      CHECK(shown(stop_button)&&shown(now_list)&&!shown(prev_button)&&!shown(next_button)&&lv_obj_get_x(stop_button)+lv_obj_get_x(now_list)+48==360,
+      CHECK(shown(stop_button)&&shown(now_list)&&!shown(prev_button)&&!shown(next_button)&&lv_obj_get_x(stop_button)+lv_obj_get_x(now_list)+TARGET_S==360,
             "#52: the reconnecting row is Stop | Play/Pause | List, symmetric about the centre");
       memset(&client.queue,0,sizeof client.queue); client.queue_capable=qc;client.seek_capable=sc;client.position_capable=pc; status(&s); render(); }
     before=sent_count;click(pause_button);CHECK(sent[before]==CAT_PAUSE,"centre toggles back to Pause");respond(1,true,true,NULL,&s);

@@ -76,8 +76,6 @@ static void start_select(unsigned index) {
     snprintf(now_track,sizeof now_track,"%s",track->title[0]?track->title:"Untitled");
     snprintf(now_by,sizeof now_by,"%s",track->artist);
     snprintf(now_instance,sizeof now_instance,"%s",client.native_instance);
-    now_from=root_kind==ROOT_SEARCH?"Search":root_kind==ROOT_ALBUMS?"Album":
-        root_kind==ROOT_PLAYLISTS?"Playlist":"Liked Songs";
     now_before=client.state.playback.generation;now_known=true;
     begin(CAT_SELECT,NULL,0,client.state.generation,index);
     if(cat_busy(&client)&&client.command==CAT_SELECT) { playing_return=VIEW_LIST;view=VIEW_PLAYING;render(); }
