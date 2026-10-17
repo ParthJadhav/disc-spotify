@@ -72,14 +72,6 @@ static void skip_notice(void) {
     }
     skip_seen=q->skipped;
 }
-static const char *queue_label(void) {
-    const cat_queue *q=queue_now();
-    if(!q) return NULL;
-    if(!strcmp(q->kind,"playlist")) return "Playlist";
-    if(!strcmp(q->kind,"album")) return "Album";
-    if(!strcmp(q->kind,"liked")) return "Liked Songs";
-    return "Autoplay";
-}
 static const char *queue_message(const char *error) {
     if(!strcmp(error,"radio_unavailable")) return "Autoplay isn't available";
     if(!strcmp(error,"queue_limit")) return "Queue limit reached";
@@ -133,11 +125,6 @@ static bool now_showable(void) {
     /* queue_holds: between two tracks of a queue (pending skip, armed progression) the next one is native's to start,
      * so Now Playing stays instead of closing for the gap */
     return s->reconnecting||now_known||sw.active||queue_now()||queue_holds()||(valid&&s->grant_present&&(playback_active(&s->playback)||s->load_queued||playback_failed()));
-}
-static const char *source_label(void) {
-    if(queue_label()) return queue_label();
-    if(!now_from) return "Spotify";
-    return now_from;
 }
 static void cancel_switch(const char *why) {
     if(!sw.active) return;

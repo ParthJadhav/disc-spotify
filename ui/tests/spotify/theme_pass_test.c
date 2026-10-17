@@ -12,8 +12,8 @@ static int failures, checks;
 
 /* ---- theme seams the pass and the screen read (theme.c / ui.c / screenmgr.c) ---- */
 int theme_font_size(void) { return 1; }
-const lv_font_t *theme_font_base(int px) { return px >= 20 ? &lv_font_montserrat_20 : px >= 18 ? &lv_font_montserrat_18 : px >= 16 ? &lv_font_montserrat_16 : &lv_font_montserrat_14; }
-const lv_font_t *ui_text_font(int px) { return theme_font_base(px); }
+const lv_font_t *theme_font_base(int px) { return px >= 28 ? &lv_font_montserrat_28 : px >= 26 ? &lv_font_montserrat_26 : px >= 24 ? &lv_font_montserrat_24 : px >= 22 ? &lv_font_montserrat_22 : px >= 20 ? &lv_font_montserrat_20 : px >= 18 ? &lv_font_montserrat_18 : px >= 16 ? &lv_font_montserrat_16 : &lv_font_montserrat_14; }
+const lv_font_t *ui_text_font(int px) { return theme_font_base(px > 20 ? 20 : px); }
 const lv_font_t *theme_font(theme_font_role_t role) { (void)role; return &lv_font_montserrat_12; }   /* the theme's "pixel" face */
 const lv_font_t *theme_font_substitute(const lv_font_t *f) { return f == &lv_font_montserrat_12 ? NULL : &lv_font_montserrat_12; }
 const lv_font_t *theme_font_smaller(const lv_font_t *f) { (void)f; return NULL; }

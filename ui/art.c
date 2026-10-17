@@ -436,9 +436,9 @@ static void art_spotify_resolve(void){
 }
 const char *art_spotify_decoder(void){ pthread_once(&g_spotify_path_once, art_spotify_resolve); return g_spotify_path; }
 int art_make_spotify(const char *input, const char *outdir, int size, int64_t deadline_ms, unsigned gen0){
-    if(size != 64 && size != 300) return -1;
+    if(size != 64 && size != 300 && size != 360) return -1;
     const char *decoder = art_spotify_decoder();
-    char *argv[] = { "diskos-artdec", size == 64 ? "spotify64" : "spotify300", (char *)input, (char *)outdir, NULL };
+    char *argv[] = { "diskos-artdec", size == 64 ? "spotify64" : size == 360 ? "spotify360" : "spotify300", (char *)input, (char *)outdir, NULL };
     struct rlimit nof; int have_lim = getrlimit(RLIMIT_NOFILE, &nof) == 0;
     int maxfd = (have_lim && nof.rlim_cur <= 65536) ? (int)nof.rlim_cur : 65536;
     int fallback_complete = have_lim && nof.rlim_cur <= 65536;

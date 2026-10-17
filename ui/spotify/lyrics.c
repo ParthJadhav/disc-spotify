@@ -1,13 +1,27 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Spotify screen part: lyrics (v8.3 lyrics): fetch the current track's lines window by window, show them on the round
- * glass with the sung line centred and bright, keep the provider credit visible.
+ * glass with the sung line centred and bright.
  * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
 /* ---------------- lyrics (native/CONTRACT-v8.md, v8.3) ----------------
  * Only native's own lyrics for the current playback generation; nothing is invented or timed by the UI. Synced lines
  * follow STATUS's position (interpolated between polls while playing), unsynced lyrics are a plain column. A tap on a
  * synced line seeks there (when seek is advertised). Lines are read in native's windows of <=40 up to LYR_MAX. */
 #define LYR_MAX 160
-static lv_obj_t *lyr_panel, *lyr_collapse, *lyr_list, *lyr_state, *lyr_credit, *lyr_fade_top, *lyr_fade_bottom, *lyr_labels[LYR_MAX];
+/* The column: 44..316 x 60..300, centred on the glass (its middle is y 180). Lines are placed by this file, never by a
+ * flex layout: each line's height is measured from its own wrapped text when it arrives (LYR_W wide, LYR_PAD above and
+ * below, so a line is a >= 36 px seek target), and stacked LYR_GAP apart. The sung line's scroll target is then plain
+ * arithmetic that cannot read a label LVGL has not laid out yet (device ly-h, 2026-10-16: the sung line sat at y~250
+ * and wrapped neighbours overlapped). LYR_EDGE of padding above the first and below the last line lets both reach
+ * the middle. */
+#define LYR_X 44
+#define LYR_Y 60
+#define LYR_BOX_W 272
+#define LYR_BOX_H 240
+#define LYR_W 248
+#define LYR_PAD 8
+#define LYR_GAP 2
+#define LYR_EDGE (LYR_BOX_H/2)
+static lv_obj_t *lyr_panel, *lyr_collapse, *lyr_list, *lyr_state, *lyr_fade_top, *lyr_fade_bottom, *lyr_labels[LYR_MAX];
 static struct {
     uint64_t generation;          /* the playback generation these lines belong to (0 = none) */
     char instance[33];
@@ -15,10 +29,10 @@ static struct {
     bool known, synced, rtl, has_more, fetching;
     unsigned count, total;
     uint64_t start_ms[LYR_MAX];
+    int32_t top[LYR_MAX], height[LYR_MAX];   /* each line's place in the column, from its measured wrapped text */
     bool has_start[LYR_MAX];
     uint64_t retry_at, user_until, status_at, status_pos;
     int current;
-    char provider[201];
 } lyr;
 static bool lyrics_anim=true;   /* host tests turn the centring animation off to measure the result */
 static void lyrics_forget(void) {
@@ -44,6 +58,17 @@ static void lyrics_request(uint64_t now) {
     begin(CAT_LYRICS,NULL,offset,client.state.playback.generation,0);
     if(!(cat_busy(&client)&&client.command==CAT_LYRICS)) { lyr.fetching=false;lyr.retry_at=now+2000; }
 }
+/* place line k under line k-1: its height is its own wrapped text in this label's font (not LVGL's cached self size) */
+static void lyrics_place(unsigned k) {
+    lv_obj_t *t=lyr_labels[k];lv_point_t size;
+    lv_text_get_size(&size,lv_label_get_text(t),lv_obj_get_style_text_font(t,0),lv_obj_get_style_text_letter_space(t,0),
+                     lv_obj_get_style_text_line_space(t,0),LYR_W,LV_TEXT_FLAG_NONE);
+    lyr.height[k]=size.y+2*LYR_PAD;
+    lyr.top[k]=k?lyr.top[k-1]+lyr.height[k-1]+LYR_GAP:0;
+    lv_obj_set_pos(t,(LYR_BOX_W-LYR_W)/2,lyr.top[k]);lv_obj_set_size(t,LYR_W,lyr.height[k]);
+}
+/* the scroll that puts line k's middle on the column's middle (the glass centre) */
+static int32_t lyrics_target(int k) { return lyr.top[k]+lyr.height[k]/2+LYR_EDGE-LYR_BOX_H/2; }
 /* a lyrics reply: only for the generation and instance we asked for, appended at exactly the offset we hold */
 static void lyrics_take(int result,uint64_t now) {
     const cat_lyrics *l=&client.lyrics;
@@ -53,14 +78,14 @@ static void lyrics_take(int result,uint64_t now) {
     if(l->phase==CAT_LYRICS_LOADING) { lyr.retry_at=now+800;return; }
     if(l->phase!=CAT_LYRICS_AVAILABLE) return;
     if(l->offset!=lyr.count) return;   /* not the window we hold next: ignore, the next due request asks again */
-    if(!lyr.count) { lyr.synced=l->synced;lyr.rtl=l->rtl;snprintf(lyr.provider,sizeof lyr.provider,"%s",l->provider); }
+    if(!lyr.count) { lyr.synced=l->synced;lyr.rtl=l->rtl; }
     lyr.total=l->total;lyr.has_more=l->has_more;
     for(unsigned i=0;i<l->count&&lyr.count<LYR_MAX;i++) {
         unsigned k=lyr.count++;
         lyr.has_start[k]=l->lines[i].has_start;lyr.start_ms[k]=l->lines[i].start_ms;
         lv_label_set_text(lyr_labels[k],l->lines[i].text[0]?l->lines[i].text:" ");   /* an empty line is a stanza break */
         lv_obj_set_style_base_dir(lyr_labels[k],lyr.rtl?LV_BASE_DIR_RTL:LV_BASE_DIR_LTR,0);
-        hidden(lyr_labels[k],false);
+        lyrics_place(k);hidden(lyr_labels[k],false);
     }
 }
 static void lyrics_line_tap(lv_event_t *event) {
@@ -98,9 +123,6 @@ static void render_lyrics(bool on) {
     hidden(lyr_state,!state);if(state) label_text(lyr_state,state);
     lv_obj_set_style_text_color(lyr_state,sp(lyr.phase==CAT_LYRICS_ERROR?SP_DANGER:SP_TEXT2),0);
     hidden(lyr_list,state!=NULL);
-    char credit[232]="";
-    if(!state&&lyr.provider[0]) snprintf(credit,sizeof credit,"Lyrics by %s",lyr.provider);
-    hidden(lyr_credit,!credit[0]);label_text(lyr_credit,credit);
     if(state) { hidden(lyr_fade_top,true);hidden(lyr_fade_bottom,true);return; }
     /* the sung line: native's position, carried forward between polls while playing */
     int current=-1;
@@ -110,15 +132,16 @@ static void render_lyrics(bool on) {
     }
     for(unsigned i=0;i<lyr.count;i++)
         lv_obj_set_style_text_color(lyr_labels[i],sp(!lyr.synced||(int)i==current?SP_TEXT:SP_TEXT2),0);
-    if(current!=lyr.current) {
-        lyr.current=current;
-        if(current>=0&&now>=lyr.user_until) {   /* centre the sung line on the glass */
-            /* absolute centres, so the list's padding and the current scroll are accounted for (#44) */
-            lv_obj_update_layout(lyr_list);lv_area_t line,box_area;
-            lv_obj_get_coords(lyr_labels[current],&line);lv_obj_get_coords(lyr_list,&box_area);
-            int32_t y=lv_obj_get_scroll_y(lyr_list)+(line.y1+line.y2)/2-(box_area.y1+box_area.y2)/2;
-            lv_obj_scroll_to_y(lyr_list,y<0?0:y,lyrics_anim?LV_ANIM_ON:LV_ANIM_OFF);
-        }
+    bool moved=current!=lyr.current;
+    lyr.current=current;
+    /* centre the sung line on the glass: on a new line, and again whenever the column drifted off it (a scroll bounded
+     * by extents LVGL had not laid out yet, a layout pass that was running when the line changed): the follow heals
+     * itself on the next render instead of waiting for the next line */
+    if(current>=0&&now>=lyr.user_until&&!touch_down()&&(moved||!lv_anim_get(lyr_list,NULL))) {
+        int32_t target=lyrics_target(current);
+        lv_obj_update_layout(lyr_list);
+        int32_t off=lv_obj_get_scroll_y(lyr_list)-target;
+        if(moved||off>1||off<-1) lv_obj_scroll_to_y(lyr_list,target,lyrics_anim&&moved?LV_ANIM_ON:LV_ANIM_OFF);
     }
     lyrics_scrolled(NULL);
 }
@@ -132,30 +155,27 @@ static void build_lyrics(lv_obj_t *root) {
     lv_obj_t *name=lv_label_create(lyr_collapse);lv_obj_set_width(name,100);lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(name,user_face(14),0);lv_obj_set_style_text_color(name,sp(SP_TEXT2),0);
     lv_obj_align(name,LV_ALIGN_LEFT_MID,30,0);lv_label_set_text(name,"Lyrics");
-    /* one centred column; its width follows the circle's widest band, its edges fade */
-    lyr_list=lv_obj_create(lyr_panel);lv_obj_remove_style_all(lyr_list);lv_obj_set_pos(lyr_list,44,60);lv_obj_set_size(lyr_list,272,240);
-    lv_obj_set_flex_flow(lyr_list,LV_FLEX_FLOW_COLUMN);lv_obj_set_flex_align(lyr_list,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(lyr_list,2,0);lv_obj_set_style_pad_ver(lyr_list,100,0);   /* room to centre the first and last lines */
+    /* one centred column; its width follows the circle's widest band, its edges fade. No layout: lyrics_place stacks it */
+    lyr_list=lv_obj_create(lyr_panel);lv_obj_remove_style_all(lyr_list);lv_obj_set_pos(lyr_list,LYR_X,LYR_Y);lv_obj_set_size(lyr_list,LYR_BOX_W,LYR_BOX_H);
+    lv_obj_set_style_pad_ver(lyr_list,LYR_EDGE,0);   /* room to centre the first and last lines */
     lv_obj_set_scroll_dir(lyr_list,LV_DIR_VER);lv_obj_set_scrollbar_mode(lyr_list,LV_SCROLLBAR_MODE_OFF);
     lv_obj_add_flag(lyr_list,LV_OBJ_FLAG_SCROLL_MOMENTUM);
     lv_obj_add_event_cb(lyr_list,lyrics_scrolled,LV_EVENT_SCROLL,NULL);
     for(unsigned i=0;i<LYR_MAX;i++) {
         lv_obj_t *t=lv_label_create(lyr_list);lyr_labels[i]=t;
-        lv_obj_set_width(t,248);lv_label_set_long_mode(t,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(t,LV_TEXT_ALIGN_CENTER,0);
+        lv_obj_set_pos(t,(LYR_BOX_W-LYR_W)/2,0);lv_obj_set_size(t,LYR_W,2*LYR_PAD);lv_label_set_long_mode(t,LV_LABEL_LONG_WRAP);lv_obj_set_style_text_align(t,LV_TEXT_ALIGN_CENTER,0);
         lv_obj_set_style_text_font(t,user_face(20),0);lv_obj_set_style_text_color(t,sp(SP_TEXT2),0);lv_label_set_text(t,"");
-        lv_obj_set_style_pad_ver(t,8,0);   /* each line is a tap target (seek there): at least 36 px tall */
+        lv_obj_set_style_pad_ver(t,LYR_PAD,0);   /* each line is a tap target (seek there): at least 36 px tall */
         lv_obj_add_flag(t,LV_OBJ_FLAG_CLICKABLE);ui_on(t,lyrics_line_tap,LV_EVENT_SHORT_CLICKED,(void*)(uintptr_t)i,"spotify.lyrics.line",UI_CORE);
         hidden(t,true);
     }
-    lyr_fade_top=box(lyr_panel,44,60,272,28,0,SP_BG);
+    lyr_fade_top=box(lyr_panel,LYR_X,LYR_Y,LYR_BOX_W,28,0,SP_BG);
     lv_obj_set_style_bg_grad_dir(lyr_fade_top,LV_GRAD_DIR_VER,0);lv_obj_set_style_bg_grad_color(lyr_fade_top,sp(SP_BG),0);
     lv_obj_set_style_bg_main_opa(lyr_fade_top,LV_OPA_COVER,0);lv_obj_set_style_bg_grad_opa(lyr_fade_top,LV_OPA_TRANSP,0);
-    lyr_fade_bottom=box(lyr_panel,44,272,272,28,0,SP_BG);
+    lyr_fade_bottom=box(lyr_panel,LYR_X,LYR_Y+LYR_BOX_H-28,LYR_BOX_W,28,0,SP_BG);
     lv_obj_set_style_bg_grad_dir(lyr_fade_bottom,LV_GRAD_DIR_VER,0);lv_obj_set_style_bg_grad_color(lyr_fade_bottom,sp(SP_BG),0);
     lv_obj_set_style_bg_main_opa(lyr_fade_bottom,LV_OPA_TRANSP,0);lv_obj_set_style_bg_grad_opa(lyr_fade_bottom,LV_OPA_COVER,0);
     lyr_state=caption(lyr_panel,50,150,260,3*user_face(16)->line_height+6,user_face(16),SP_TEXT2,"");
     lv_label_set_long_mode(lyr_state,LV_LABEL_LONG_WRAP);
-    /* the provider credit stays visible under the lyrics (required attribution) */
-    lyr_credit=caption(lyr_panel,90,304,180,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");lv_label_set_long_mode(lyr_credit,LV_LABEL_LONG_DOT);
     hidden(lyr_panel,true);lyrics_forget();
 }

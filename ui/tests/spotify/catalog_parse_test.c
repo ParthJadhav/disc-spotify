@@ -573,6 +573,51 @@ static void wifi_resume_cases(void) {
     CHECK(!c.wifi_resume_capable&&parse_raw(&c,CAT_STATUS,wire)<0,"unadvertised flag rejected");
     CHECK(parse_raw(&c,CAT_INFO,INFO_CAP("{\"wifi_resume\":2}"))<0,"unknown resume version rejected");
 }
+
+/* v8.5 library_filter: the capability, the "filter" window (liked tracks / album and playlist entries) and the request */
+static void v85_cases(void) {
+    const char *info=INFO_CAP("{\"page\":20,\"filter\":1}");
+    cat_client c;cat_init(&c);
+    CHECK(parse_raw(&c,CAT_INFO,info)==0&&c.filter_capable,"v8.5 filter capability");
+    CHECK(parse_raw(&c,CAT_INFO,INFO_CAP("{\"page\":20,\"filter\":2}"))<0,"unknown filter version refused");
+    parse_raw(&c,CAT_INFO,info);
+    char library[2048];fixture f={"ready",NULL,"[]",NULL,library,false,true,false,false,0,10};
+    snprintf(library,sizeof library,"{\"view\":\"filter\",\"title\":\"love\",\"entries\":[{\"title\":\"Love Album\",\"artist\":\"Band\",\"kind\":\"album\"}],\"can_previous\":false,\"can_back\":true,\"scanning\":false,\"filter_root\":\"albums\"}");
+    CHECK(parse(&c,CAT_STATUS,&f)==0&&!strcmp(c.state.library.view,"filter")&&!strcmp(c.state.library.filter_root,"albums")
+          &&cat_library_is_container(&c.state.library)&&c.state.library.entry_count==1&&!strcmp(c.state.library.title,"love"),"album matches are openable entries");
+    snprintf(library,sizeof library,"{\"view\":\"filter\",\"title\":\"love\",\"entries\":[{\"title\":\"Love Album\",\"artist\":\"Band\",\"kind\":\"album\"}],\"can_previous\":false,\"can_back\":true,\"scanning\":false,\"filter_root\":\"playlists\"}");
+    CHECK(parse(&c,CAT_STATUS,&f)<0,"playlist matches carry playlist entries only");
+    snprintf(library,sizeof library,"{\"view\":\"filter\",\"title\":\"love\",\"entries\":[],\"can_previous\":false,\"can_back\":true,\"scanning\":false,\"filter_root\":\"liked\"}");
+    f.tracks=TRACKS5;
+    CHECK(parse(&c,CAT_STATUS,&f)==0&&!cat_library_is_container(&c.state.library)&&c.state.count==5,"liked matches are selectable tracks");
+    f.tracks="[]";f.has_more=false;
+    CHECK(parse(&c,CAT_STATUS,&f)==0&&!c.state.count&&c.state.library.present,"no matches is a successful empty window");
+    snprintf(library,sizeof library,"{\"view\":\"filter\",\"title\":\"love\",\"entries\":[],\"can_previous\":false,\"can_back\":true,\"scanning\":false,\"filter_root\":\"recent\"}");
+    CHECK(parse(&c,CAT_STATUS,&f)<0,"unknown filter root refused");
+    snprintf(library,sizeof library,"{\"view\":\"filter\",\"title\":\"love\",\"entries\":[],\"can_previous\":false,\"can_back\":true,\"scanning\":false}");
+    CHECK(parse(&c,CAT_STATUS,&f)<0,"a filter window names its root");
+    snprintf(library,sizeof library,"{\"view\":\"albums\",\"title\":\"Albums\",\"entries\":[],\"can_previous\":false,\"can_back\":false,\"scanning\":false,\"filter_root\":\"albums\"}");
+    CHECK(parse(&c,CAT_STATUS,&f)<0,"filter_root only on a filter window");
+    cat_init(&c);parse_raw(&c,CAT_INFO,INFO_LEGACY);
+    snprintf(library,sizeof library,"{\"view\":\"filter\",\"title\":\"love\",\"entries\":[],\"can_previous\":false,\"can_back\":true,\"scanning\":false,\"filter_root\":\"liked\"}");
+    CHECK(!c.filter_capable&&parse(&c,CAT_STATUS,&f)<0,"a filter window from a native that never advertised it is refused");
+    serve();struct stat st;stat(path,&st);
+    cat_init(&c);parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    c.state.generation=31;c.state.grant_present=true;
+    CHECK(cat_begin_library_filter(&c,path,INST,31,"liked","wa\"ter",1000)==0&&strstr(c.request,"\"v\":8,\"command\":\"library_filter\"")
+          &&strstr(c.request,"\"generation\":31")&&strstr(c.request,"\"root\":\"liked\"")&&strstr(c.request,"\"query\":\"wa\\\"ter\"")&&c.command==CAT_LIBRARY_FILTER,
+          "filter request carries instance, catalog generation, root and escaped query: %s",c.request);cat_cancel(&c);
+    CHECK(cat_begin_library_filter(&c,path,INST,30,"albums","x",1000)<0,"filter stale generation refused");
+    parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;c.state.generation=31;c.state.grant_present=true;
+    CHECK(cat_begin_library_filter(&c,path,INST,31,"recent","x",1000)<0,"filter root must be liked/albums/playlists");
+    parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;c.state.generation=31;c.state.grant_present=true;
+    CHECK(cat_begin_library_filter(&c,path,INST,31,"playlists","   ",1000)<0,"blank filter query refused");
+    parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;c.state.generation=31;c.state.grant_present=true;
+    CHECK(cat_begin_library_filter(&c,path,INST,31,"playlists","Mix",1000)==0&&strstr(c.request,"\"root\":\"playlists\""),"playlists filter request");cat_cancel(&c);
+    cat_init(&c);parse_raw(&c,CAT_INFO,INFO_LEGACY);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;c.state.generation=31;c.state.grant_present=true;
+    CHECK(cat_begin_library_filter(&c,path,INST,31,"liked","x",1000)<0&&!cat_busy(&c),"filter needs the advertised capability");
+    close(listener);unlink(path);rmdir(dir);listener=-1;
+}
 int main(void) {
     wifi_resume_cases();
     parser_cases();
@@ -585,6 +630,7 @@ int main(void) {
     v8_cases();
     v82_cases();
     v83_cases();
+    v85_cases();
     printf("catalog library+art+queue checks %d, failures %d. %s\n", checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

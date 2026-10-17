@@ -10,9 +10,10 @@
  * Usage:
  *   diskos-artdec art   <input> <outdir>   writes <outdir>/c.bmp (148x148), t.bmp (42x42), b.bmp (360x360 blurred)
  *   diskos-artdec saver <input> <outfile>  writes 360x360 top-down BGRA (518400 bytes), for the vinyl screensaver
- *   diskos-artdec spotify64|spotify300 <input> <outdir>   Spotify artwork only: <input> must be exactly one 64x64 (<= 32 KiB)
- *       or 300x300 (<= 96 KiB) JPEG or PNG, nothing else; writes <outdir>/s.bmp at 42x42 or 148x148. No tags, sidecars,
- *       EXIF orientation, stretching or backdrop: Spotify art is shown as delivered (square to square, area averaged).
+ *   diskos-artdec spotify64|spotify300|spotify360 <input> <outdir>   Spotify artwork only: <input> must be exactly one
+ *       64x64 (<= 32 KiB) or, for spotify300 and spotify360, 300x300 (<= 96 KiB) JPEG or PNG, nothing else; writes
+ *       <outdir>/s.bmp at 42x42, 148x148 or 360x360 (the full-circle Now Playing). No tags, sidecars, EXIF orientation,
+ *       stretching or blur: Spotify art is shown as delivered (square to square; area averaged down, bilinear up).
  * <input> is an audio file with an embedded picture (MP3/ID3v2.2-2.4, FLAC, MP4/M4A, WAV with an ID3 chunk) or a
  * plain JPEG/PNG/BMP/GIF picture, recognised by content, not by name. <outdir> must be an existing directory made
  * for this request; outputs are created exclusively (never overwritten) and the caller validates them.
@@ -739,9 +740,8 @@ static int limits(void){
 
 /* ------------------------------------------------------------------ Spotify artwork modes */
 #define SPOTIFY_BUDGET (8u << 20)
-static int spotify_main(int side, const char *input, const char *outdir){
+static int spotify_main(int side, int out, const char *input, const char *outdir){
     size_t cap = side == 64 ? 32768u : 98304u;
-    int out = side == 64 ? 42 : 148;
     g_budget = SPOTIFY_BUDGET;
     if(limits()) return ST_LIMIT;
     g_fd = open(input, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -782,7 +782,7 @@ static int spotify_main(int side, const char *input, const char *outdir){
     }
     pic_t pic = { px, w, h, 1 };                              /* orientation 1: shown as delivered */
     uint16_t *img = NULL;
-    int rc = make(&pic, out, 1, 0, &img);
+    int rc = make(&pic, out, out < side, 0, &img);           /* down: exact area average; up (360): triangle */
     stbi_image_free(px);
     if(rc != ST_OK) return rc;
     char path[4096]; int made = 0;
@@ -795,8 +795,9 @@ static int spotify_main(int side, const char *input, const char *outdir){
 
 int main(int argc, char **argv){
     if(argc != 4) return ST_USAGE;
-    if(!strcmp(argv[1], "spotify64")) return spotify_main(64, argv[2], argv[3]);
-    if(!strcmp(argv[1], "spotify300")) return spotify_main(300, argv[2], argv[3]);
+    if(!strcmp(argv[1], "spotify64")) return spotify_main(64, 42, argv[2], argv[3]);
+    if(!strcmp(argv[1], "spotify300")) return spotify_main(300, 148, argv[2], argv[3]);
+    if(!strcmp(argv[1], "spotify360")) return spotify_main(300, 360, argv[2], argv[3]);
     int saver = !strcmp(argv[1], "saver");
     if(!saver && strcmp(argv[1], "art")) return ST_USAGE;
     if(limits()) return ST_LIMIT;

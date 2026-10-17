@@ -76,20 +76,43 @@ lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *acti
     keep_spotify_styles(tile);   /* the theme pass restyled it on the device (grey, round): it keeps its brand styling */
     return tile;
 }
-/* a search glass from primitives (the built-in symbol font has none): a ring and a short handle */
-static void magnifier(lv_obj_t *parent) {
-    lv_obj_t *ring=box(parent,18,15,13,13,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(ring,LV_OPA_TRANSP,0);
-    lv_obj_set_style_border_width(ring,2,0);lv_obj_set_style_border_color(ring,sp(SP_BG),0);
+/* a search glass from primitives (the built-in symbol font has none): a ring and a short handle; (x,y) is the ring's
+ * top-left (18,15 centres it in a 48 px pill) */
+static void magnifier_at(lv_obj_t *parent,int x,int y,uint32_t color) {
+    lv_obj_t *ring=box(parent,x,y,13,13,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(ring,LV_OPA_TRANSP,0);
+    lv_obj_set_style_border_width(ring,2,0);lv_obj_set_style_border_color(ring,sp(color),0);
     static const lv_point_precise_t handle[2]={{0,0},{5,5}};
-    lv_obj_t *line=lv_line_create(parent);lv_line_set_points(line,handle,2);lv_obj_set_pos(line,29,26);
-    lv_obj_set_style_line_width(line,2,0);lv_obj_set_style_line_color(line,sp(SP_BG),0);lv_obj_set_style_line_rounded(line,true,0);
-    lv_obj_clear_flag(line,LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *line=lv_line_create(parent);lv_line_set_points(line,handle,2);lv_obj_set_pos(line,x+11,y+11);
+    lv_obj_set_style_line_width(line,2,0);lv_obj_set_style_line_color(line,sp(color),0);lv_obj_set_style_line_rounded(line,true,0);
+    lv_obj_clear_flag(line,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(line,LV_OBJ_FLAG_EVENT_BUBBLE);
+}
+static void magnifier(lv_obj_t *parent) { magnifier_at(parent,18,15,SP_BG); }
+/* a 40 px diagonal gradient (LVGL draws only horizontal/vertical ones here), made once into a static RGB888 image */
+#define TILE_ART 40
+static uint8_t tile_pixels[3][TILE_ART*TILE_ART*3];
+static lv_image_dsc_t tile_images[3];
+static const lv_image_dsc_t *diagonal(unsigned slot,uint32_t from,uint32_t to) {
+    uint8_t *p=tile_pixels[slot];
+    for(unsigned y=0;y<TILE_ART;y++) for(unsigned x=0;x<TILE_ART;x++) {
+        unsigned t=(x+y)*255/(2*(TILE_ART-1));
+        for(unsigned c=0;c<3;c++) {   /* B, G, R */
+            unsigned a=(from>>(8*c))&0xFF,b=(to>>(8*c))&0xFF;
+            p[(y*TILE_ART+x)*3+c]=(uint8_t)((a*(255-t)+b*t+127)/255);
+        }
+    }
+    lv_image_dsc_t *d=&tile_images[slot];memset(d,0,sizeof *d);
+    d->header.magic=LV_IMAGE_HEADER_MAGIC;d->header.cf=LV_COLOR_FORMAT_RGB888;d->header.w=d->header.h=TILE_ART;d->header.stride=TILE_ART*3;
+    d->data_size=sizeof tile_pixels[slot];d->data=p;
+    return d;
 }
 static lv_obj_t *tile(lv_obj_t *parent,int x,const char *name,const char *symbol,list_root kind,const char *action) {
     lv_obj_t *object=button(parent,x,142,100,94,NULL,browse,(void*)(uintptr_t)kind,action);
-    lv_obj_set_style_bg_color(object,sp(SP_SURFACE),0);
-    lv_obj_t *art=box(object,30,14,40,40,6,kind==ROOT_LIKED?SP_LIKED_A:SP_RAISED);
-    if(kind==ROOT_LIKED) { lv_obj_set_style_bg_grad_color(art,sp(SP_LIKED_B),0);lv_obj_set_style_bg_grad_dir(art,LV_GRAD_DIR_VER,0); }
+    lv_obj_set_style_bg_color(object,sp(SP_SURFACE),0);lv_obj_set_style_radius(object,R_CARD,0);
+    lv_obj_t *art=box(object,30,14,TILE_ART,TILE_ART,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(art,true,0);
+    unsigned slot=kind==ROOT_LIKED?0:kind==ROOT_ALBUMS?1:2;
+    lv_obj_t *wash=lv_image_create(art);lv_obj_set_pos(wash,0,0);lv_obj_set_size(wash,TILE_ART,TILE_ART);
+    lv_image_set_src(wash,diagonal(slot,slot==0?SP_LIKED_A:slot==1?SP_ALBUMS_A:SP_PLAYLISTS_A,slot==0?SP_LIKED_B:slot==1?SP_ALBUMS_B:SP_PLAYLISTS_B));
+    lv_obj_remove_flag(wash,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(wash,LV_OBJ_FLAG_EVENT_BUBBLE);
     glyph(art,symbol,ui_face(20),SP_TEXT);
     lv_obj_t *label=caption(object,4,62,92,user_face(14)->line_height+2,user_face(14),SP_TEXT,name);
     lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
@@ -103,6 +126,14 @@ static void build_header(lv_obj_t *root) {
     ui_on(back_button,header_back,LV_EVENT_CLICKED,NULL,"nav.back",UI_CORE);
     glyph(back_button,LV_SYMBOL_LEFT,ui_face(20),SP_TEXT);
     header_logo=spotify_icon(root,168,44,24);
+    /* every list's header: "< Title" as one back button, centred at the top of the glass (render sizes it) */
+    title_back=button(root,78,TITLE_Y,TITLE_MAX_W,TITLE_H,NULL,header_back,NULL,"spotify.list.back");
+    lv_obj_set_style_radius(title_back,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(title_back,LV_OPA_TRANSP,0);
+    lv_obj_set_style_bg_opa(title_back,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(title_back,4);
+    title_chevron=glyph(title_back,LV_SYMBOL_LEFT,theme_font_base(18),SP_TEXT);
+    title_label=lv_label_create(title_back);lv_label_set_long_mode(title_label,LV_LABEL_LONG_DOT);lv_label_set_text(title_label,"");
+    lv_obj_set_style_text_font(title_label,ui_face(20),0);lv_obj_set_style_text_color(title_label,sp(SP_TEXT),0);
+    hidden(title_back,true);
 }
 static void build_home(lv_obj_t *root) {
     home=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(home,LV_OPA_TRANSP,0);lv_obj_remove_flag(home,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -117,16 +148,16 @@ static void build_home(lv_obj_t *root) {
     home_albums=tile(home,130,"Albums",LV_SYMBOL_IMAGE,ROOT_ALBUMS,"spotify.catalog.albums");
     home_playlists=tile(home,236,"Playlists",LV_SYMBOL_LIST,ROOT_PLAYLISTS,"spotify.catalog.playlists");
     /* the now-playing slot is always there, so nothing moves when playback starts */
-    home_idle=box(home,56,242,248,52,12,SP_SURFACE);   /* the same slot as the mini-player */
-    lv_obj_t *idle_art=box(home_idle,8,6,40,40,4,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
+    home_idle=box(home,56,242,248,52,R_CARD,SP_SURFACE);   /* the same slot as the mini-player */
+    lv_obj_t *idle_art=box(home_idle,8,6,40,40,R_ART,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
     idle_title=caption(home_idle,56,6,180,user_face(16)->line_height,user_face(16),SP_TEXT,"Nothing playing");
     lv_obj_set_style_text_align(idle_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_title,LV_LABEL_LONG_DOT);
     idle_note=caption(home_idle,56,28,180,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
     lv_obj_set_style_text_align(idle_note,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_note,LV_LABEL_LONG_DOT);
     /* the card spans the toggle too (a mini-player), so the toggle no longer floats beside it */
     home_card=button(home,56,242,248,52,NULL,open_playing,NULL,"spotify.nowplaying.open");
-    lv_obj_set_style_bg_color(home_card,sp(SP_SURFACE),0);
-    lv_obj_t *card_art=box(home_card,8,6,40,40,4,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
+    lv_obj_set_style_bg_color(home_card,sp(SP_SURFACE),0);lv_obj_set_style_radius(home_card,R_CARD,0);
+    lv_obj_t *card_art=box(home_card,8,6,40,40,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
     card_note=glyph(card_art,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);
     /* the Now Playing cover (148 px) shown at 40 px: one fetch serves both, so opening Now Playing shows it at once */
     card_image=lv_image_create(card_art);lv_obj_set_size(card_image,40,40);lv_obj_center(card_image);
@@ -140,11 +171,12 @@ static void build_home(lv_obj_t *root) {
     lv_obj_set_style_radius(card_toggle,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(card_toggle,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(card_toggle,LV_OPA_COVER,LV_STATE_PRESSED);
     card_glyph=glyph(card_toggle,LV_SYMBOL_PAUSE,ui_face(20),SP_TEXT);
-    /* the bottom of the circle is narrow: two small labelled pills, Recent and Account (icons alone were ambiguous, #45);
-     * 6 px under the card and 8 px apart, their 2 px touch margins never reach the card or each other */
+    /* the bottom of the circle is narrow: two small labelled pills, Recent and Settings (icons alone were ambiguous, #45);
+     * 6 px under the card and 8 px apart, their 2 px touch margins never reach the card or each other. Settings holds the
+     * album-art look, the account (sign out) and the build. */
     home_recent=outline(home,102,302,74,36,"Recent",browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");
-    home_account=outline(home,184,302,74,36,"Account",open_account,NULL,"spotify.account.open");
-    for(lv_obj_t *b=home_recent;b;b=b==home_recent?home_account:NULL) {
+    home_settings=outline(home,184,302,74,36,"Settings",open_settings,NULL,"spotify.settings.open");
+    for(lv_obj_t *b=home_recent;b;b=b==home_recent?home_settings:NULL) {
         lv_obj_t *t=lv_obj_get_child(b,0);lv_obj_set_style_text_font(t,user_face(14),0);lv_obj_set_style_text_color(t,sp(SP_TEXT2),0);
         lv_obj_set_ext_click_area(b,2);
     }
@@ -175,10 +207,10 @@ static void build_list(lv_obj_t *root) {
     lv_obj_add_event_cb(list,list_scroll_begin,LV_EVENT_SCROLL_BEGIN,NULL);
     lv_obj_add_event_cb(list,list_scroll_end,LV_EVENT_SCROLL_END,NULL);   /* the end of a window loads the next */
     list_head=box(list,0,0,COL_W,HEAD_H,0,SP_BG);lv_obj_set_style_bg_opa(list_head,LV_OPA_TRANSP,0);
-    head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"Liked Songs");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
-    head_sub=caption(list_head,8,23,COL_W-16,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
+    head_title=caption(list_head,8,4,COL_W-16,ui_face(16)->line_height+2,ui_face(16),SP_TEXT,"");lv_label_set_long_mode(head_title,LV_LABEL_LONG_DOT);
+    head_sub=caption(list_head,82,23,COL_W-90,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");lv_label_set_long_mode(head_sub,LV_LABEL_LONG_DOT);
     /* an album or playlist opens on its cover, name, Play and Shuffle (first window only; render places them) */
-    head_cover=box(list_head,8,4,64,64,6,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
+    head_cover=box(list_head,8,4,64,64,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(head_cover,true,0);
     head_glyph=glyph(head_cover,LV_SYMBOL_AUDIO,ui_face(20),SP_TEXT2);
     head_image=lv_image_create(head_cover);lv_obj_set_size(head_image,64,64);lv_obj_center(head_image);
     lv_image_set_inner_align(head_image,LV_IMAGE_ALIGN_STRETCH);lv_obj_clear_flag(head_image,LV_OBJ_FLAG_CLICKABLE);
@@ -192,9 +224,21 @@ static void build_list(lv_obj_t *root) {
     magnifier(query_row);
     query_label=lv_label_create(query_row); lv_label_set_text(query_label,"");
     lv_obj_set_style_text_font(query_label,user_face(16),0); lv_obj_set_style_text_color(query_label,sp(SP_BG),0);
-    lv_obj_set_width(query_label,COL_W-48-60); lv_label_set_long_mode(query_label,LV_LABEL_LONG_DOT); lv_obj_align(query_label,LV_ALIGN_LEFT_MID,44,0);
-    range_label=lv_label_create(query_row); lv_label_set_text(range_label,"");
-    lv_obj_set_style_text_font(range_label,user_face(14),0); lv_obj_set_style_text_color(range_label,sp(SP_RAISED),0); lv_obj_align(range_label,LV_ALIGN_RIGHT_MID,-18,0);
+    lv_obj_set_width(query_label,COL_W-48-24); lv_label_set_long_mode(query_label,LV_LABEL_LONG_DOT); lv_obj_align(query_label,LV_ALIGN_LEFT_MID,44,0);
+    /* v8.5: "Search playlists" under the title; once searched, the query and a clear (x) that returns to the full list.
+     * A quiet raised pill (the white one is Home's song Search); its x is a 36 px target inside the 44 px pill. */
+    filter_row=button(list,0,0,FILTER_W,FILTER_H,NULL,filter_edit,NULL,"spotify.library.filter");
+    lv_obj_set_style_radius(filter_row,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(filter_row,sp(SP_RAISED),0);
+    lv_obj_set_style_bg_color(filter_row,sp(SP_PRESSED),LV_STATE_PRESSED);
+    magnifier_at(filter_row,16,(FILTER_H-16)/2,SP_TEXT);
+    filter_text=lv_label_create(filter_row);lv_label_set_text(filter_text,"");lv_label_set_long_mode(filter_text,LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_font(filter_text,user_face(16),0);lv_obj_set_style_text_color(filter_text,sp(SP_TEXT2),0);
+    lv_obj_set_size(filter_text,FILTER_W-48-18,user_face(16)->line_height);lv_obj_align(filter_text,LV_ALIGN_LEFT_MID,42,0);
+    filter_clear_button=button(filter_row,FILTER_W-40,(FILTER_H-36)/2,36,36,NULL,filter_clear_cb,NULL,"spotify.library.filter.clear");
+    lv_obj_set_style_radius(filter_clear_button,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(filter_clear_button,sp(SP_PRESSED),0);
+    lv_obj_set_style_bg_color(filter_clear_button,sp(SP_TEXT2),LV_STATE_PRESSED);
+    glyph(filter_clear_button,LV_SYMBOL_CLOSE,theme_font_base(14),SP_TEXT);
+    hidden(filter_row,true);
     note_label=lv_label_create(list); lv_obj_set_width(note_label,COL_W-16); lv_label_set_long_mode(note_label,LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(note_label,user_face(14),0); lv_obj_set_style_text_color(note_label,sp(SP_TEXT2),0);
     lv_obj_set_style_text_align(note_label,LV_TEXT_ALIGN_CENTER,0); lv_label_set_text(note_label,"");
@@ -213,12 +257,12 @@ static void build_list(lv_obj_t *root) {
     int top=(ROW_H-title_height-sub_height-2)/2;
     for(unsigned i=0;i<CAT_PAGE_MAX;i++) {
         rows[i]=button(list,0,0,COL_W,ROW_H,NULL,NULL,NULL,NULL);
-        lv_obj_set_style_bg_opa(rows[i],LV_OPA_TRANSP,0);lv_obj_set_style_bg_opa(rows[i],LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_style_radius(rows[i],8,0);
+        lv_obj_set_style_bg_opa(rows[i],LV_OPA_TRANSP,0);lv_obj_set_style_bg_opa(rows[i],LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_style_radius(rows[i],R_CARD,0);
         ui_on(rows[i],row_tap,LV_EVENT_SHORT_CLICKED,(void*)(uintptr_t)i,"spotify.catalog.result",UI_CORE);
         lv_obj_add_event_cb(rows[i],row_peek,LV_EVENT_LONG_PRESSED,(void*)(uintptr_t)i);
         lv_obj_add_event_cb(rows[i],catalog_press,LV_EVENT_PRESSED,&row_gestures[i]);
         /* neutral art placeholder; artwork transport comes separately (DESIGN.md section 6) */
-        lv_obj_t *art=box(rows[i],6,8,42,42,4,SP_RAISED);lv_obj_set_style_clip_corner(art,true,0);
+        lv_obj_t *art=box(rows[i],6,8,42,42,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(art,true,0);
         row_glyphs[i]=glyph(art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
         row_images[i]=art_image(art,42);
         titles[i]=lv_label_create(rows[i]); lv_obj_set_pos(titles[i],60,top); lv_obj_set_size(titles[i],COL_W-72,title_height);
@@ -252,11 +296,25 @@ static lv_obj_t *transport(lv_obj_t *parent,int x,int y,int size,const char *sym
     glyph(object,symbol,font,SP_TEXT);
     return object;
 }
+/* Lyrics, drawn (the subsetted icon fonts hold no text or quote glyph, and a microphone reads as "sing", not "words"):
+ * a speech bubble with two lines of text in it, the secondary 22 px size, white like the other secondary icons */
+static void lyrics_icon(lv_obj_t *button) {
+    lv_obj_t *icon=box(button,0,0,22,21,0,SP_BG);lv_obj_set_style_bg_opa(icon,LV_OPA_TRANSP,0);lv_obj_center(icon);
+    lv_obj_t *bubble=box(icon,0,0,22,16,4,SP_BG);lv_obj_set_style_bg_opa(bubble,LV_OPA_TRANSP,0);
+    lv_obj_set_style_border_width(bubble,2,0);lv_obj_set_style_border_color(bubble,sp(SP_TEXT),0);
+    box(icon,5,5,12,2,1,SP_TEXT);box(icon,5,9,8,2,1,SP_TEXT);
+    static const lv_point_precise_t tail[3]={{5,14},{4,20},{10,15}};
+    lv_obj_t *line=lv_line_create(icon);lv_line_set_points(line,tail,3);lv_obj_set_pos(line,0,0);
+    lv_obj_set_style_line_width(line,2,0);lv_obj_set_style_line_color(line,sp(SP_TEXT),0);lv_obj_set_style_line_rounded(line,true,0);
+    lv_obj_clear_flag(line,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(line,LV_OBJ_FLAG_EVENT_BUBBLE);
+}
 static void build_playing(lv_obj_t *root) {
     now_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(now_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(now_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
-    now_collapse=button(now_panel,110,18,140,36,NULL,leave_playing,NULL,"spotify.nowplaying.collapse");
+    /* the way back down to the list: a small chevron, no text or logo (Back swipe and the List button also return) */
+    now_collapse=button(now_panel,158,16,TARGET_S,36,NULL,leave_playing,NULL,"spotify.nowplaying.collapse");
     lv_obj_set_style_radius(now_collapse,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(now_collapse,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(now_collapse,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(now_collapse,6);
+    glyph(now_collapse,LV_SYMBOL_DOWN,theme_font_base(18),SP_TEXT2);
     /* the progress ring hugs the glass (radius 166..170), drawn first so everything else sits on top of it */
     now_ring=lv_arc_create(now_panel);lv_obj_remove_style_all(now_ring);
     lv_obj_set_pos(now_ring,10,10);lv_obj_set_size(now_ring,340,340);lv_obj_clear_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);
@@ -272,20 +330,15 @@ static void build_playing(lv_obj_t *root) {
     lv_obj_add_flag(now_ring,LV_OBJ_FLAG_ADV_HITTEST);   /* only the ring band, never the cover/title inside it (#43) */
     lv_obj_add_event_cb(now_ring,ring_scrub,LV_EVENT_ALL,NULL);
     lv_obj_add_flag(now_ring,LV_OBJ_FLAG_HIDDEN);lv_obj_move_to_index(now_ring,0);
-    /* the source line carries the Spotify attribution inline instead of a badge floating beside the cover */
-    lv_obj_t *mark=spotify_icon(now_collapse,6,6,24);(void)mark;
-    now_collapse_label=lv_label_create(now_collapse);lv_obj_set_width(now_collapse_label,100);lv_label_set_long_mode(now_collapse_label,LV_LABEL_LONG_DOT);
-    lv_obj_set_style_text_font(now_collapse_label,user_face(14),0);lv_obj_set_style_text_color(now_collapse_label,sp(SP_TEXT2),0);
-    lv_obj_set_style_text_align(now_collapse_label,LV_TEXT_ALIGN_LEFT,0);lv_obj_align(now_collapse_label,LV_ALIGN_LEFT_MID,34,0);lv_label_set_text(now_collapse_label,"");
     /* the 148 px cover (layout N1): the real Spotify art when its exact binding holds, else a neutral placeholder;
-     * art is never invented, cropped, scaled or overlaid. The icon in the source line attributes it to Spotify. */
-    lv_obj_t *cover=box(now_panel,106,54,148,148,8,SP_RAISED);lv_obj_set_style_clip_corner(cover,true,0);
-    now_glyph=glyph(cover,LV_SYMBOL_AUDIO,theme_font_base(20),SP_TEXT2);
-    now_image=art_image(cover,148);
+     * art is never invented, cropped, scaled or overlaid */
+    now_cover=box(now_panel,106,NP_COVER_Y,148,148,6,SP_RAISED);lv_obj_set_style_clip_corner(now_cover,true,0);
+    now_glyph=glyph(now_cover,LV_SYMBOL_AUDIO,theme_font_base(20),SP_TEXT2);
+    now_image=art_image(now_cover,148);
     int title_h=user_face(20)->line_height+2, artist_h=user_face(16)->line_height+2;
     /* title + one second line fit between the cover and the controls at 258: the artist, or the playback state
      * when it says more than the Pause/Resume button already does */
-    int title_y=202, artist_y=title_y+title_h, state_y=artist_y;
+    int title_y=NP_TITLE_Y, artist_y=title_y+title_h, state_y=artist_y;
     /* the title keeps symmetric margins so the heart can sit at its right, as in Spotify */
     now_title=caption(now_panel,70,title_y,220,title_h,user_face(20),SP_TEXT,"");lv_label_set_long_mode(now_title,LV_LABEL_LONG_SCROLL_CIRCULAR);
     /* a scrolling title fades in and out at its ends instead of cutting letters in half (#39) */
@@ -295,34 +348,55 @@ static void build_playing(lv_obj_t *root) {
     lv_obj_set_style_bg_grad_color(title_fade_r,sp(SP_BG),0);lv_obj_set_style_bg_main_opa(title_fade_r,LV_OPA_TRANSP,0);lv_obj_set_style_bg_grad_opa(title_fade_r,LV_OPA_COVER,0);
     now_artist=caption(now_panel,60,artist_y,240,artist_h,user_face(16),SP_TEXT2,"");lv_label_set_long_mode(now_artist,LV_LABEL_LONG_DOT);
     now_state=caption(now_panel,60,state_y,240,artist_h,user_face(16),SP_GREEN,"");lv_label_set_long_mode(now_state,LV_LABEL_LONG_DOT);
-    stop_button=transport(now_panel,88,264,48,LV_SYMBOL_STOP,ui_face(20),playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.playback.stop");
-    pause_button=primary(now_panel,150,258,60,60,NULL,playback_control,(void*)(uintptr_t)CAT_PAUSE,"spotify.playback.pause");
-    glyph(pause_button,LV_SYMBOL_PAUSE,theme_font_base(20),SP_INK);
-    resume_button=primary(now_panel,150,258,60,60,NULL,playback_control,(void*)(uintptr_t)CAT_RESUME,"spotify.playback.resume");
-    glyph(resume_button,LV_SYMBOL_PLAY,theme_font_base(20),SP_INK);
-    now_list=transport(now_panel,224,264,48,LV_SYMBOL_LIST,ui_face(20),leave_playing,NULL,"spotify.nowplaying.list");
-    prev_button=transport(now_panel,88,264,48,LV_SYMBOL_PREV,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_PREVIOUS,"spotify.queue.previous");
-    next_button=transport(now_panel,224,264,48,LV_SYMBOL_NEXT,ui_face(20),queue_control,(void*)(uintptr_t)CAT_QUEUE_NEXT,"spotify.queue.next");
+    /* the transport row: secondary Stop/List or transport Previous/Next centred at x 110 and 250 around the primary */
+    int row_s=NP_ROW_Y+(TARGET_P-TARGET_S)/2, row_t=NP_ROW_Y+(TARGET_P-TARGET_T)/2;
+    stop_button=transport(now_panel,NP_LEFT_X-TARGET_S/2,row_s,TARGET_S,LV_SYMBOL_STOP,ICON_S,playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.playback.stop");
+    pause_button=primary(now_panel,NP_PRIMARY_X,NP_ROW_Y,TARGET_P,TARGET_P,NULL,playback_control,(void*)(uintptr_t)CAT_PAUSE,"spotify.playback.pause");
+    glyph(pause_button,LV_SYMBOL_PAUSE,ICON_P,SP_INK);
+    resume_button=primary(now_panel,NP_PRIMARY_X,NP_ROW_Y,TARGET_P,TARGET_P,NULL,playback_control,(void*)(uintptr_t)CAT_RESUME,"spotify.playback.resume");
+    glyph(resume_button,LV_SYMBOL_PLAY,ICON_P,SP_INK);
+    now_list=transport(now_panel,NP_RIGHT_X-TARGET_S/2,row_s,TARGET_S,LV_SYMBOL_LIST,ICON_S,leave_playing,NULL,"spotify.nowplaying.list");
+    prev_button=transport(now_panel,NP_LEFT_X-TARGET_T/2,row_t,TARGET_T,LV_SYMBOL_PREV,ICON_T,queue_control,(void*)(uintptr_t)CAT_QUEUE_PREVIOUS,"spotify.queue.previous");
+    next_button=transport(now_panel,NP_RIGHT_X-TARGET_T/2,row_t,TARGET_T,LV_SYMBOL_NEXT,ICON_T,queue_control,(void*)(uintptr_t)CAT_QUEUE_NEXT,"spotify.queue.next");
     hidden(prev_button,true);hidden(next_button,true);
     /* shuffle and repeat flank the cover, where the circle is widest; native's state, with a dot when on */
-    shuffle_button=transport(now_panel,46,108,44,LV_SYMBOL_SHUFFLE,ui_face(20),setting_control,(void*)(uintptr_t)CAT_SHUFFLE,"spotify.queue.shuffle");
+    shuffle_button=transport(now_panel,46,NP_COVER_Y+54,TARGET_S,LV_SYMBOL_SHUFFLE,ICON_S,setting_control,(void*)(uintptr_t)CAT_SHUFFLE,"spotify.queue.shuffle");
     shuffle_dot=box(shuffle_button,20,38,4,4,LV_RADIUS_CIRCLE,SP_GREEN);
-    repeat_button=transport(now_panel,270,108,44,LV_SYMBOL_LOOP,ui_face(20),setting_control,(void*)(uintptr_t)CAT_REPEAT,"spotify.queue.repeat");
+    repeat_button=transport(now_panel,270,NP_COVER_Y+54,TARGET_S,LV_SYMBOL_LOOP,ICON_S,setting_control,(void*)(uintptr_t)CAT_REPEAT,"spotify.queue.repeat");
     repeat_dot=box(repeat_button,20,38,4,4,LV_RADIUS_CIRCLE,SP_GREEN);
     repeat_one=lv_label_create(repeat_button);lv_label_set_text(repeat_one,"1");
     lv_obj_set_style_text_font(repeat_one,ui_face(14),0);lv_obj_set_style_text_color(repeat_one,sp(SP_GREEN),0);lv_obj_align(repeat_one,LV_ALIGN_TOP_RIGHT,-2,0);
     hidden(shuffle_button,true);hidden(repeat_button,true);
     /* Like: add/remove the playing track in Liked Songs (v8 save), right of the title */
-    like_button=transport(now_panel,292,title_y-8,40,"\xEF\x82\x8A",TF(ICON_28),setting_control,(void*)(uintptr_t)CAT_SAVE,"spotify.queue.like");
+    like_button=transport(now_panel,290,title_y-10,TARGET_S,"\xEF\x82\x8A",TF(ICON_28),setting_control,(void*)(uintptr_t)CAT_SAVE,"spotify.queue.like");
     like_glyph=lv_obj_get_child(like_button,0);   /* FA f08a outline heart; f004 solid when liked */
+    lv_obj_set_style_transform_scale(like_glyph,HEART_SCALE,0);
+    lv_obj_set_style_transform_pivot_x(like_glyph,lv_pct(50),0);lv_obj_set_style_transform_pivot_y(like_glyph,lv_pct(50),0);
     hidden(like_button,true);
-    /* Lyrics: the microphone left of the title, mirroring the heart */
-    lyrics_button=transport(now_panel,28,title_y-8,40,"\xEF\x84\xB0",TF(ICON_20),open_lyrics,NULL,"spotify.lyrics.open");   /* FA f130 microphone */
+    /* Lyrics: left of the title, mirroring the heart */
+    lyrics_button=transport(now_panel,26,title_y-10,TARGET_S,"",ICON_S,open_lyrics,NULL,"spotify.lyrics.open");
+    lv_obj_delete(lv_obj_get_child(lyrics_button,0));   /* no glyph: the icon is drawn */
+    lyrics_icon(lyrics_button);
     hidden(lyrics_button,true);
     /* elapsed / length under the transport row, only while both are known */
     now_time=caption(now_panel,130,322,100,ui_face(14)->line_height+2,ui_face(14),SP_TEXT2,"");hidden(now_time,true);
     now_back=outline(now_panel,116,266,128,44,"Back to list",leave_playing,NULL,"spotify.nowplaying.back");
     now_retry=primary(now_panel,116,266,128,44,"Try again",retry_playing,NULL,"spotify.nowplaying.retry");hidden(now_retry,true);
+    /* Settings > Album art > Full circle: the cover decoded at 360 px fills the glass behind everything, darkened the way
+     * Spotify darkens art under text: an even scrim, deeper towards the top edge (the chevron) and much deeper under the
+     * title and the transport row, so white text and controls stay legible on any cover */
+    now_backdrop=lv_image_create(now_panel);lv_obj_set_pos(now_backdrop,0,0);lv_obj_set_size(now_backdrop,360,360);
+    lv_image_set_inner_align(now_backdrop,LV_IMAGE_ALIGN_STRETCH);   /* 360 shown 1:1; the square fallback stretched */
+    lv_obj_remove_flag(now_backdrop,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(now_backdrop,LV_OBJ_FLAG_EVENT_BUBBLE);
+    now_scrim=box(now_panel,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(now_scrim,LV_OPA_40,0);
+    now_scrim_top=box(now_panel,0,0,360,72,0,SP_INK);lv_obj_set_style_bg_grad_dir(now_scrim_top,LV_GRAD_DIR_VER,0);
+    lv_obj_set_style_bg_grad_color(now_scrim_top,sp(SP_INK),0);lv_obj_set_style_bg_main_opa(now_scrim_top,LV_OPA_50,0);lv_obj_set_style_bg_grad_opa(now_scrim_top,LV_OPA_TRANSP,0);
+    now_scrim_bottom=box(now_panel,0,150,360,210,0,SP_INK);lv_obj_set_style_bg_grad_dir(now_scrim_bottom,LV_GRAD_DIR_VER,0);
+    lv_obj_set_style_bg_grad_color(now_scrim_bottom,sp(SP_INK),0);lv_obj_set_style_bg_main_opa(now_scrim_bottom,LV_OPA_TRANSP,0);
+    lv_obj_set_style_bg_grad_opa(now_scrim_bottom,LV_OPA_80,0);lv_obj_set_style_bg_main_stop(now_scrim_bottom,0,0);lv_obj_set_style_bg_grad_stop(now_scrim_bottom,120,0);
+    /* under the ring and every control */
+    lv_obj_move_to_index(now_scrim_bottom,0);lv_obj_move_to_index(now_scrim_top,0);lv_obj_move_to_index(now_scrim,0);lv_obj_move_to_index(now_backdrop,0);
+    hidden(now_backdrop,true);hidden(now_scrim,true);hidden(now_scrim_top,true);hidden(now_scrim_bottom,true);
 }
 static void build_auth(lv_obj_t *root) {
     auth_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(auth_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(auth_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
@@ -342,34 +416,34 @@ static void build_auth(lv_obj_t *root) {
     recovery_stop=button(auth_panel,72,248,104,48,"Stop",playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.recovery.stop");
     recovery_signout=outline(auth_panel,184,248,104,48,"Sign out",ask_logout,NULL,"spotify.recovery.signout");
 }
-static lv_obj_t *sheet_card(lv_obj_t *parent) {
-    lv_obj_t *card=box(parent,50,100,260,190,32,SP_SURFACE);lv_obj_remove_flag(card,LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);
-    return card;
+/* a sheet is the whole glass: no card (a rounded rectangle reads wrong on round glass), its content centred on it */
+static lv_obj_t *sheet_page(lv_obj_t *parent) {
+    lv_obj_t *page=box(parent,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(page,LV_OPA_TRANSP,0);
+    lv_obj_remove_flag(page,LV_OBJ_FLAG_EVENT_BUBBLE);lv_obj_add_flag(page,LV_OBJ_FLAG_CLICKABLE);
+    return page;
 }
+/* the sheet's two answers side by side on the glass's wide band: 112 px pills 12 px apart, centred */
+#define SHEET_BUTTONS_Y 214
 static void build_sheets(lv_obj_t *root) {
-    /* a scrim that takes every tap, and a card in the middle of the glass */
-    sheet_panel=box(root,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(sheet_panel,LV_OPA_COVER,0);   /* Home must not read as a second card */
+    /* an opaque layer that takes every tap: the page under it must not show through */
+    sheet_panel=box(root,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(sheet_panel,LV_OPA_COVER,0);
     lv_obj_add_flag(sheet_panel,LV_OBJ_FLAG_CLICKABLE);lv_obj_remove_flag(sheet_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
-    sheet_account=sheet_card(sheet_panel);
-    spotify_icon(sheet_account,118,12,24);
-    caption(sheet_account,10,42,240,ui_face(16)->line_height+4,ui_face(16),SP_TEXT,"Spotify");
-    lv_obj_t *detail=caption(sheet_account,16,68,228,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"Signed in. DISC remembers\nyou after restart.");
+    sheet_account=sheet_page(sheet_panel);
+    spotify_icon(sheet_account,160,70,40);
+    caption(sheet_account,60,122,240,ui_face(20)->line_height+4,ui_face(20),SP_TEXT,"Spotify");
+    lv_obj_t *detail=caption(sheet_account,50,152,260,2*user_face(14)->line_height+6,user_face(14),SP_TEXT2,"Signed in. DISC remembers\nyou after restart.");
     lv_label_set_long_mode(detail,LV_LABEL_LONG_WRAP);
-    account_signout=outline(sheet_account,22,128,104,48,"Sign out",ask_logout,NULL,"spotify.signout.begin");
+    account_signout=outline(sheet_account,62,SHEET_BUTTONS_Y,112,48,"Sign out",ask_logout,NULL,"spotify.signout.begin");
     lv_obj_set_style_border_color(account_signout,sp(SP_DANGER),0);lv_obj_set_style_text_color(lv_obj_get_child(account_signout,0),sp(SP_DANGER),0);
-    lv_obj_t *close=button(sheet_account,134,128,104,48,"Close",close_sheet,NULL,"spotify.sheet.close");
-    lv_obj_set_style_radius(close,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(close,sp(SP_TEXT),0);
-    lv_obj_set_style_text_color(lv_obj_get_child(close,0),sp(SP_INK),0);
-    /* which build this is, for bug reports (scripts/build-ui.sh writes disc_version.h from firmware/VERSION) */
-    lv_obj_set_height(sheet_account,212);
-    caption(sheet_account,10,184,240,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"DISC Spotify " DISC_SPOTIFY_VERSION);
-    sheet_confirm=sheet_card(sheet_panel);
-    caption(sheet_confirm,10,30,240,ui_face(16)->line_height+4,ui_face(16),SP_TEXT,"Sign out of Spotify?");
-    detail=caption(sheet_confirm,16,60,228,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"To sign in again, you'll need\na phone or computer.");
+    account_close=button(sheet_account,186,SHEET_BUTTONS_Y,112,48,"Close",close_sheet,NULL,"spotify.sheet.close");
+    lv_obj_set_style_radius(account_close,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(account_close,sp(SP_TEXT),0);
+    lv_obj_set_style_text_color(lv_obj_get_child(account_close,0),sp(SP_INK),0);
+    sheet_confirm=sheet_page(sheet_panel);
+    caption(sheet_confirm,50,112,260,ui_face(20)->line_height+4,ui_face(20),SP_TEXT,"Sign out of Spotify?");
+    detail=caption(sheet_confirm,50,148,260,2*user_face(14)->line_height+6,user_face(14),SP_TEXT2,"To sign in again, you'll need\na phone or computer.");
     lv_label_set_long_mode(detail,LV_LABEL_LONG_WRAP);
-    outline(sheet_confirm,22,128,104,48,"Cancel",close_sheet,NULL,"spotify.signout.cancel");
-    confirm_signout=button(sheet_confirm,134,128,104,48,"Sign out",logout,NULL,"spotify.signout.confirm");
+    confirm_cancel=outline(sheet_confirm,62,SHEET_BUTTONS_Y,112,48,"Cancel",close_sheet,NULL,"spotify.signout.cancel");
+    confirm_signout=button(sheet_confirm,186,SHEET_BUTTONS_Y,112,48,"Sign out",logout,NULL,"spotify.signout.confirm");
     lv_obj_set_style_radius(confirm_signout,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(confirm_signout,sp(SP_DANGER),0);
     lv_obj_set_style_text_color(lv_obj_get_child(confirm_signout,0),sp(SP_INK),0);
     hidden(sheet_panel,true);

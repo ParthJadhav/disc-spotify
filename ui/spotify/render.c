@@ -2,13 +2,10 @@
 /* Spotify screen part: rendering: every view from the current client state.
  * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
 /* ---------------- rendering ---------------- */
-static void set_range(char *out,size_t cap,const char *prefix,unsigned count) {
-    const cat_state *s=&client.state;
-    if(count) snprintf(out,cap,"%s%" PRIu64 "-%" PRIu64,prefix,(uint64_t)s->offset+1,(uint64_t)s->offset+count);
-    else if(cap) out[0]=0;
-}
 static const char *loading_text(void) {
     cat_command c=catalog_request()?client.command:CAT_STATUS;
+    if(filtering&&(c==CAT_LIBRARY_FILTER||last_library==CAT_LIBRARY_FILTER))
+        return root_kind==ROOT_LIKED?"Searching liked songs...":root_kind==ROOT_ALBUMS?"Searching albums...":"Searching playlists...";
     if(c==CAT_SEARCH||(c==CAT_STATUS&&root_kind==ROOT_SEARCH)) return "Searching...";
     if(c==CAT_SAVED_TRACKS||(c==CAT_STATUS&&root_kind==ROOT_LIKED)) return "Loading liked songs...";
     if(c==CAT_LIBRARY_OPEN||last_library==CAT_LIBRARY_OPEN) return root_kind==ROOT_ALBUMS?"Opening album...":"Opening playlist...";
@@ -48,6 +45,10 @@ static bool list_card(const char **text,card_action *action) {
     unsigned rows_here=containers()?l->entry_count:s->count;
     if(rows_here) return false;
     if(l->present&&l->scanning) { *text="Still scanning your library";*action=CARD_CONTINUE;return true; }
+    if(filter_window()&&!s->offset) {   /* a search inside the list that matched nothing (a successful empty window) */
+        *text=root_kind==ROOT_LIKED?"No liked songs match\nthis search":root_kind==ROOT_ALBUMS?"No saved albums match\nthis search":"No playlists match\nthis search";
+        return true;
+    }
     if(l->present&&s->offset) { *text="End of list";return true; }   /* the end of this scan, not an empty library */
     if(l->present&&root_kind==ROOT_SEARCH) {   /* a search category, artist page or result, never "saved" wording */
         const char *v=l->view;
@@ -100,7 +101,7 @@ static void render_rows(bool listing) {
         int th=lv_font_get_line_height(lv_obj_get_style_text_font(titles[i],0)),sh=lv_font_get_line_height(lv_obj_get_style_text_font(subtitles[i],0));
         lv_obj_set_y(titles[i],sub[0]?(ROW_H-th-sh-2)/2:(ROW_H-th)/2);hidden(subtitles[i],!sub[0]);
         label_text(row_glyphs[i],glyph_text);
-        lv_obj_set_style_radius(lv_obj_get_parent(row_glyphs[i]),round?LV_RADIUS_CIRCLE:4,0);   /* artists are round, as in Spotify */
+        lv_obj_set_style_radius(lv_obj_get_parent(row_glyphs[i]),round?LV_RADIUS_CIRCLE:R_ART,0);   /* artists are round, as in Spotify */
         hidden(chevrons[i],!box);
         lv_obj_set_width(titles[i],box?COL_W-60-34:COL_W-60-12);lv_obj_set_width(subtitles[i],box?COL_W-60-34:COL_W-60-12);
         long_mode(titles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
@@ -128,19 +129,62 @@ static bool head_cover_wanted(void) {
 static void render_context_head(bool listing) {
     bool on=listing&&context_header();
     int line=ui_face(16)->line_height;
-    hidden(head_cover,!on);hidden(head_play,!on);
+    hidden(head_cover,!on);hidden(head_play,!on);hidden(head_sub,!on);
     hidden(head_shuffle,!on||!client.shuffle_capable);
-    /* compact: cover left, name beside it, Play/Shuffle below, so the first tracks still show under the header */
+    /* compact: cover left, name beside it, Play/Shuffle below, so the first tracks still show under the header; a later
+     * window (or an empty album) keeps just the name, centred */
     lv_obj_set_pos(head_title,on?82:8,on?12:4);lv_obj_set_width(head_title,on?COL_W-90:COL_W-16);
-    lv_obj_set_pos(head_sub,on?82:8,on?16+line:23);lv_obj_set_width(head_sub,on?COL_W-90:COL_W-16);
+    lv_obj_set_pos(head_sub,82,16+line);lv_obj_set_width(head_sub,COL_W-90);
     lv_obj_set_style_text_align(head_title,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER,0);
-    lv_obj_set_style_text_align(head_sub,on?LV_TEXT_ALIGN_LEFT:LV_TEXT_ALIGN_CENTER,0);
-    lv_obj_set_height(list_head,on?120:HEAD_H);
+    lv_obj_set_style_text_align(head_sub,LV_TEXT_ALIGN_LEFT,0);
+    lv_obj_set_height(list_head,on?120:line+12);
     lv_obj_set_x(head_play,client.shuffle_capable?8:(COL_W-116)/2);   /* alone, Play is centred */
     art_show(head_image,head_glyph,on?art_find_context():NULL);
     if(!on) return;
     bool can=client.state.count&&(can_select()||can_switch());
     enabled(head_play,can);enabled(head_shuffle,can);
+}
+/* the list header: "< Title", centred as a group on the glass, the title truncated to the band's width */
+static void header_title(bool on,const char *title) {
+    hidden(title_back,!on);
+    if(!on) return;
+    label_text(title_label,title);
+    const lv_font_t *font=lv_obj_get_style_text_font(title_label,0),*chevron=lv_obj_get_style_text_font(title_chevron,0);
+    int32_t cw=lv_text_get_width(LV_SYMBOL_LEFT,strlen(LV_SYMBOL_LEFT),chevron,0);
+    int32_t tw=lv_text_get_width(title,(uint32_t)strlen(title),font,0),room=TITLE_MAX_W-2*TITLE_PAD-cw-TITLE_GAP;
+    if(tw>room) tw=room;
+    int32_t width=2*TITLE_PAD+cw+TITLE_GAP+tw;
+    lv_obj_set_size(title_label,tw,font->line_height);
+    lv_obj_set_pos(title_back,180-width/2,TITLE_Y);lv_obj_set_width(title_back,width);
+    lv_obj_align(title_chevron,LV_ALIGN_LEFT_MID,TITLE_PAD,0);lv_obj_align(title_label,LV_ALIGN_LEFT_MID,TITLE_PAD+cw+TITLE_GAP,0);
+}
+/* the section this list belongs to; an open album/playlist names itself in its own compact header below */
+static const char *list_title(void) {
+    const cat_library *l=library();
+    if(root_kind==ROOT_ALBUMS) return "Albums";
+    if(root_kind==ROOT_PLAYLISTS) return "Playlists";
+    if(root_kind==ROOT_RECENT) return "Recently played";
+    if(root_kind==ROOT_LIKED) return "Liked Songs";
+    /* categorized search: name the category or artist */
+    if(search_lib&&l->present&&family_ok()&&strcmp(l->view,"search")&&strcmp(l->view,"album")&&strcmp(l->view,"playlist")) {
+        const char *v=l->view;
+        return l->title[0]?l->title:!strcmp(v,"tracks")?"Songs":!strcmp(v,"artists")?"Artists":!strcmp(v,"albums")?"Albums":!strcmp(v,"playlists")?"Playlists":"Search";
+    }
+    return "Search";
+}
+/* v8.5: the search pill of Liked Songs, Albums and Playlists (only from a native that advertised filter), on the root
+ * and on its matches, never inside an opened album or playlist */
+static void render_filter(bool in_list) {
+    const cat_library *l=library();
+    bool inside=l->present&&family_ok()&&(!strcmp(l->view,"album")||!strcmp(l->view,"playlist"));
+    bool on=in_list&&client.filter_capable&&filter_root_name()&&!inside;
+    hidden(filter_row,!on);
+    if(!on) return;
+    enabled(filter_row,can_act());
+    label_text(filter_text,filtering?filter_query:filter_hint());
+    lv_obj_set_style_text_color(filter_text,sp(filtering?SP_TEXT:SP_TEXT2),0);
+    lv_obj_set_width(filter_text,FILTER_W-48-(filtering?44:18));
+    hidden(filter_clear_button,!filtering);enabled(filter_clear_button,can_act());
 }
 static void render_list(bool in_list) {
     const cat_state *s=&client.state;const cat_library *l=library();
@@ -152,7 +196,11 @@ static void render_list(bool in_list) {
     /* the white query pill heads the search root; inside a category/artist/album the list title names it instead */
     bool search=in_list&&root_kind==ROOT_SEARCH&&(!search_lib||!l->present||!family_ok()||!strcmp(l->view,"search"));
     hidden(query_row,!search);enabled(query_row,can_act());
-    hidden(list_head,!in_list||search);
+    /* an open album/playlist (a track context with a library title) heads its own rows; nothing else does */
+    bool context=in_list&&l->present&&family_ok()&&!containers()&&(!strcmp(l->view,"album")||!strcmp(l->view,"playlist"));
+    hidden(list_head,!context);
+    header_title(in_list,list_title());
+    render_filter(in_list);
     const char *card_text=NULL;card_action action=CARD_NONE;
     bool card=in_list&&list_card(&card_text,&action);
     hidden(state_card,!card);
@@ -190,27 +238,11 @@ static void render_list(bool in_list) {
     bool menu=root_kind==ROOT_SEARCH&&search_lib&&l->present&&(!strcmp(l->view,"search")||!strcmp(l->view,"artist"));
     hidden(footer_label,!(listing&&count&&!s->has_more&&!menu));
     if(listing&&count) { char first[32];snprintf(first,sizeof first,"Showing the first %u",page_rows());label_text(footer_label,lib||s->paging_qualified?"End of list":first); }
-    char range[64]="";
-    if(search) { if(!search_lib) set_range(range,sizeof range,"",listing?count:0);label_text(range_label,range); }
-    else if(in_list) {
-        const char *title="Liked Songs",*prefix="Songs ";
-        bool context=l->present&&family_ok()&&!box;
-        if(root_kind==ROOT_ALBUMS) { title="Albums";prefix="Saved albums "; }
-        if(root_kind==ROOT_PLAYLISTS) { title="Playlists";prefix="Your playlists "; }
-        if(root_kind==ROOT_RECENT) { title="Recently played";prefix="Songs "; }
-        if(context) { title=l->title[0]?l->title:(!strcmp(l->view,"album")?"Album":"Playlist");prefix=!strcmp(l->view,"album")?"Album songs ":"Playlist songs "; }
-        if(root_kind==ROOT_SEARCH&&search_lib&&l->present) {   /* categorized search: name the category or artist */
-            const char *v=l->view;
-            title=l->title[0]?l->title:!strcmp(v,"tracks")?"Songs":!strcmp(v,"artists")?"Artists":!strcmp(v,"albums")?"Albums":!strcmp(v,"playlists")?"Playlists":"Search";
-            prefix=!strcmp(v,"tracks")?"Songs ":!strcmp(v,"artists")?"Artists ":!strcmp(v,"albums")?"Albums ":!strcmp(v,"playlists")?"Playlists ":!strcmp(v,"artist")?"":prefix;
-        }
-        if(lib&&list_loading()&&pending_title[0]) title=pending_title;   /* the album being opened, not the root still on file */
-        label_text(head_title,title);
+    if(context) {
+        bool album=!strcmp(l->view,"album");
+        label_text(head_title,l->title[0]?l->title:album?"Album":"Playlist");
         long_mode(head_title,LV_LABEL_LONG_DOT);   /* the compact header has no room for a marquee (#39) */
-        set_range(range,sizeof range,prefix,listing?count:0);
-        if(!range[0]) snprintf(range,sizeof range,"%s",context?(!strcmp(l->view,"album")?"Album":"Playlist"):"");
-        if(root_kind==ROOT_SEARCH&&search_lib&&l->present&&!strcmp(l->view,"artist")) snprintf(range,sizeof range,"Artist");
-        label_text(head_sub,range);
+        label_text(head_sub,album?"Album":"Playlist");
     }
 }
 static void render_home(bool home_view,bool showable) {
@@ -220,10 +252,10 @@ static void render_home(bool home_view,bool showable) {
     if(!home_view) return;
     bool action=can_act();
     enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
-    enabled(home_account,can_logout());
-    /* Recently played only from a native that keeps it; alone, the Account gear is centred */
+    enabled(home_settings,!logout_pending);   /* the page is the UI's own; its account entry checks sign-out itself */
+    /* Recently played only from a native that keeps it; alone, Settings is centred */
     hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
-    lv_obj_set_x(home_account,client.recent_capable?184:143);
+    lv_obj_set_x(home_settings,client.recent_capable?184:143);
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");
     bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);
@@ -298,7 +330,15 @@ static void render_settings(bool failed) {
 static void render_playing(bool np) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     hidden(now_panel,!np);
-    art_show(now_image,now_glyph,np?art_find_now():NULL);
+    /* Settings' full-circle look: the 360 px decode behind everything (or, if only the square decode exists, that one
+     * stretched); without any art yet it keeps the square placeholder */
+    art_entry *backdrop=np&&album_art==ART_CIRCLE?(art_find_now_side(360)?art_find_now_side(360):art_find_now_side(148)):NULL;
+    bool full=backdrop!=NULL;
+    art_show(now_backdrop,NULL,backdrop);
+    hidden(now_scrim,!full);hidden(now_scrim_top,!full);hidden(now_scrim_bottom,!full);hidden(now_cover,full);
+    art_show(now_image,now_glyph,np&&!full?art_find_now_side(148):NULL);
+    /* the ring's track: dark grey on black, a translucent white over art */
+    lv_obj_set_style_arc_color(now_ring,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);lv_obj_set_style_arc_opa(now_ring,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);
     if(!np) return;
     bool failed=playback_failed()&&!s->reconnecting, active=playback_active(p)&&!failed;
     /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
@@ -307,10 +347,8 @@ static void render_playing(bool np) {
     bool moving=s->reconnecting||(!failed&&(queue_wait!=CAT_STATUS||(qv&&qv->pending)||p->load_pending||!strcmp(p->phase,"loading")));
     if(named()&&!failed) {
         snprintf(held_title,sizeof held_title,"%s",named_title());snprintf(held_artist,sizeof held_artist,"%s",named_artist());
-        snprintf(held_source,sizeof held_source,"%s",source_label());
-    } else if(!moving) held_title[0]=held_artist[0]=held_source[0]=0;
+    } else if(!moving) held_title[0]=held_artist[0]=0;
     bool hold=!named()&&moving&&held_title[0];
-    label_text(now_collapse_label,hold?held_source:source_label());
     label_text(now_title,named()?named_title():hold?held_title:s->reconnecting?"":failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
     label_text(now_artist,named()?named_artist():hold?held_artist:active?"Track details unavailable":"");
     const char *state=s->reconnecting||named()||active?playback_text():"";
@@ -327,15 +365,16 @@ static void render_playing(bool np) {
     hidden(now_state,plain);hidden(now_artist,!plain);
     bool paused=!strcmp(p->phase,"paused");
     /* queue layout (N2): previous/next flank play/pause. Like Spotify there is no Stop on this surface: a local play
-     * already ends Spotify with one fenced Stop (local hand-off), and the collapse header returns to the list. A native
+     * already ends Spotify with one fenced Stop (local hand-off), and the collapse chevron returns to the list. A native
      * without the queue keeps the legacy Stop / Play / List row. */
     bool queue=client.queue_capable&&!failed;
     /* between tracks with progression armed nothing can be paused, yet native may start audio by itself: the centre
      * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
     /* not while a step is already under way (the user's next/previous, or native's own skip): that is not a pause */
     bool gap=!s->reconnecting&&(queue&&queue_holds()&&!playback_active(p)&&!paused&&queue_wait==CAT_STATUS&&!(qv&&qv->pending));
-    if(gap) { lv_obj_set_pos(stop_button,150,258);lv_obj_set_size(stop_button,60,60);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
-    else { lv_obj_set_pos(stop_button,88,264);lv_obj_set_size(stop_button,48,48);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
+    if(gap) { lv_obj_set_pos(stop_button,NP_PRIMARY_X,NP_ROW_Y);lv_obj_set_size(stop_button,TARGET_P,TARGET_P);lv_obj_set_style_bg_opa(stop_button,LV_OPA_COVER,0); }
+    else { lv_obj_set_pos(stop_button,NP_LEFT_X-TARGET_S/2,NP_ROW_Y+(TARGET_P-TARGET_S)/2);lv_obj_set_size(stop_button,TARGET_S,TARGET_S);lv_obj_set_style_bg_opa(stop_button,LV_OPA_TRANSP,0); }
+    lv_obj_set_style_text_font(lv_obj_get_child(stop_button,0),gap?ICON_P:ICON_S,0);
     hidden(prev_button,!queue||s->reconnecting);hidden(next_button,!queue||s->reconnecting);
     enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
     hidden(stop_button,failed||(queue&&!gap&&!s->reconnecting));hidden(now_list,failed||(queue&&!s->reconnecting));
@@ -346,7 +385,7 @@ static void render_playing(bool np) {
     /* the end fades only while the title is too long and scrolls */
     const char *tt=lv_label_get_text(now_title);
     bool scrolls=lv_text_get_width(tt,(uint32_t)strlen(tt),lv_obj_get_style_text_font(now_title,0),0)>lv_obj_get_width(now_title);
-    hidden(title_fade_l,!scrolls);hidden(title_fade_r,!scrolls);
+    hidden(title_fade_l,!scrolls||full);hidden(title_fade_r,!scrolls||full);   /* black fades would read as bars over art */
     hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
     /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
     bool retry=failed&&retry_index()>=0;
@@ -411,13 +450,17 @@ static void render(void) {
     label_text(playback_label,playback_text());
 
     bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, np=body&&view==VIEW_PLAYING, lyr_view=body&&view==VIEW_LYRICS;
+    bool settings_view=body&&view==VIEW_SETTINGS;
     bool showable=now_showable();
-    hidden(back_button,np||lyr_view);hidden(header_logo,np||lyr_view||auth||offline);   /* sign-in/offline screens carry their own large logo */
+    /* Home and the sign-in screens keep the corner Back; a list has its own "< Title" header and no logo; sign-in/offline
+     * screens carry their own large logo */
+    hidden(back_button,np||lyr_view||in_list||settings_view);hidden(header_logo,np||lyr_view||in_list||settings_view||auth||offline);
     hidden(list,!in_list);fades_update();
     render_home(home_view,showable);
     render_list(in_list);
     render_playing(np);
     render_lyrics(lyr_view);
+    render_settings_page(settings_view);
     hidden(pill,!in_list||!showable||sheet!=SHEET_NONE);
     hidden(pill_note,s->reconnecting);
     lv_obj_set_width(pill_text,s->reconnecting?126:102);

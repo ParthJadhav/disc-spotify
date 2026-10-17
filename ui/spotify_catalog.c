@@ -20,6 +20,8 @@
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 #ifndef DISKOS_HOST
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -39,13 +41,55 @@
 #define ROW_H 52        /* 3 whole rows under the title; the swipe guard drops a tap after 16 px */
 #define PAGE_H 44
 #define HEAD_H 44
+/* List header (every list view): "< Title" as one centred back button at the top of the glass. 38..78 tall, at most
+ * 204 wide (x >= 78 keeps its top corners 8 px inside the circle); the chevron and the title are centred as a group. */
+#define TITLE_Y 38
+#define TITLE_H 40
+#define TITLE_MAX_W 204
+#define TITLE_PAD 12
+#define TITLE_GAP 6
+#define FILTER_W (COL_W-24)   /* the search pill under the title (v8.5 library_filter), first in the column */
+#define FILTER_H 44
+/* Icon scale (docs/SPOTIFY-UI.md). One glyph size and one round touch target per role, the same on every screen and
+ * at every font-size setting (glyph-only labels never follow the text size):
+ *   secondary  heart, lyrics, shuffle, repeat, list, stop   22 px glyph, 44 px target
+ *   transport  previous, next                               26 px glyph, 52 px target
+ *   primary    play / pause (and the armed-gap Stop)        24 px glyph on a 60 px green disc */
+#define ICON_S theme_font_base(22)
+#define ICON_T theme_font_base(26)
+#define ICON_P theme_font_base(24)
+#define TARGET_S 44
+#define TARGET_T 52
+#define TARGET_P 60
+/* the heart only exists in the 28 px icon font: shown scaled to the 22 px secondary size */
+#define HEART_SCALE (256*22/28)
+/* Now Playing rhythm (square cover): chevron 16..52, cover 54..202, title 202, the transport row's centre at 288,
+ * its outer controls centred at x 110 and 250, the elapsed time under it at 322 */
+#define NP_COVER_Y 54
+#define NP_TITLE_Y 202
+#define NP_ROW_Y 258
+#define NP_PRIMARY_X 150
+#define NP_LEFT_X 110
+#define NP_RIGHT_X 250
 
 /* Spotify's own palette. Like the real app this screen does not follow the system theme, so these are
  * brand constants, not theme roles: green #1ED760 from the official logo asset; the canvas is pure black because the
  * guidelines allow the green icon only on black or white; the greys and the error pink are design choices
  * (circular-experience/DESIGN.md section 1). */
 enum { SP_BG=0x000000, SP_SURFACE=0x1F1F1F, SP_RAISED=0x2A2A2A, SP_PRESSED=0x3E3E3E, SP_TEXT=0xFFFFFF,
-       SP_TEXT2=0xB3B3B3, SP_GREEN=0x1ED760, SP_INK=0x000000, SP_DANGER=0xF3727F, SP_LIKED_A=0x450AF5, SP_LIKED_B=0x8E8CE8 };
+       SP_TEXT2=0xB3B3B3, SP_GREEN=0x1ED760, SP_INK=0x000000, SP_DANGER=0xF3727F };
+/* Home's collection tiles, diagonal (top-left to bottom-right) gradients in Spotify's manner: Liked Songs is Spotify's own
+ * purple-blue to pale mint; Albums a deep raspberry to apricot; Playlists a deep navy to soft sky */
+#define SP_LIKED_A 0x450AF5
+#define SP_LIKED_B 0xC4EFD9
+#define SP_ALBUMS_A 0x8E1840
+#define SP_ALBUMS_B 0xF2AE7E
+#define SP_PLAYLISTS_A 0x0E2A66
+#define SP_PLAYLISTS_B 0x7CC8E4
+/* Corner radii (Spotify Encore): artwork 4 px (the 148 px Now Playing cover 6), cards and tiles 8, buttons and search
+ * fields a full pill */
+#define R_ART 4
+#define R_CARD 8
 static lv_color_t sp(uint32_t rgb) { return theme_color_from_rgb(rgb); }
 /* Spotify's typeface, not the active theme's pixel face: chrome is Montserrat (theme_font_base) and every label
  * that can carry catalog text uses the same faces with the international/CJK fallback chain (ui_text_font). Both
@@ -61,7 +105,10 @@ static const lv_font_t *ui_face(int px) { return theme_font_base(sp_px(px,false)
 static const lv_font_t *user_face(int px) { return ui_text_font(sp_px(px,true)); }
 
 /* Views the header Back walks through: Home -> list (and library context) -> Now Playing. */
-typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING, VIEW_LYRICS } spotify_view;
+typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING, VIEW_LYRICS, VIEW_SETTINGS } spotify_view;
+/* Settings (settings.c): how Now Playing shows the cover: the square 148 px cover, or the art filling the glass */
+typedef enum { ART_SQUARE, ART_CIRCLE } art_style;
+static art_style album_art=ART_SQUARE;
 typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS, ROOT_RECENT } list_root;
 typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM } sheet_state;
 
@@ -73,12 +120,13 @@ static cat_command control_wait=CAT_STATUS;
 static bool poll_command(cat_command command) { return command==CAT_STATUS||command==CAT_QUEUE_STATUS; }
 static uint64_t control_generation, control_deadline;
 static lv_timer_t *timer;
-static lv_obj_t *panel, *back_button, *header_logo;
+static lv_obj_t *panel, *back_button, *header_logo, *title_back, *title_chevron, *title_label;
 /* Home */
-static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_account, *home_recent;
+static lv_obj_t *home, *home_search, *home_liked, *home_albums, *home_playlists, *home_settings, *home_recent;
 static lv_obj_t *home_card, *card_title, *card_artist, *card_toggle, *card_glyph, *card_note, *card_image, *home_idle, *idle_title, *idle_note;
 /* list column */
-static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *range_label, *note_label;
+static lv_obj_t *list, *list_head, *head_title, *head_sub, *query_row, *query_label, *note_label;
+static lv_obj_t *filter_row, *filter_text, *filter_clear_button;   /* v8.5: the search pill of Liked Songs, Albums, Playlists */
 static lv_obj_t *head_cover, *head_image, *head_glyph, *head_play, *head_shuffle;   /* album/playlist header */
 static bool head_cover_wanted(void);
 static void shuffle_after_step(uint64_t now);
@@ -86,7 +134,8 @@ static lv_obj_t *retry_row, *previous, *state_card, *state_label, *state_button,
 static lv_obj_t *rows[CAT_PAGE_MAX], *row_glyphs[CAT_PAGE_MAX], *titles[CAT_PAGE_MAX], *subtitles[CAT_PAGE_MAX], *chevrons[CAT_PAGE_MAX], *row_images[CAT_PAGE_MAX];
 static lv_obj_t *pill, *pill_text, *pill_note, *fade_top, *fade_bottom;
 /* Now Playing */
-static lv_obj_t *now_panel, *now_collapse, *now_collapse_label, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
+static lv_obj_t *now_panel, *now_collapse, *now_title, *now_artist, *now_state, *now_list, *now_back, *now_retry;
+static lv_obj_t *now_cover, *now_backdrop, *now_scrim, *now_scrim_top, *now_scrim_bottom;   /* square cover / full circle */
 static lv_obj_t *now_glyph, *now_image, *now_ring, *now_time, *shuffle_button, *shuffle_dot, *repeat_button, *repeat_dot, *repeat_one, *like_button, *like_glyph, *lyrics_button, *title_fade_l, *title_fade_r;
 /* lyrics.c (included last): the view, its fetches and its construction */
 static void render_lyrics(bool on);
@@ -95,7 +144,12 @@ static void lyrics_request(uint64_t now);
 static void open_lyrics(lv_event_t *event);
 static void build_lyrics(lv_obj_t *root);
 /* sheets, sign-in */
-static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *confirm_signout;
+static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *account_close, *confirm_signout, *confirm_cancel;
+/* settings.c (included after the construction): the page, its file */
+static void render_settings_page(bool on);
+static void build_settings(lv_obj_t *root);
+static void open_settings(lv_event_t *event);
+static void settings_load(void);
 static lv_obj_t *recovery_stop, *recovery_signout;
 static lv_obj_t *wifi_button;
 static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *cancel_auth;
@@ -111,6 +165,7 @@ static void render(void);
 /* the round search keyboard (spotify_keyboard.c, #included below the construction helpers) */
 static void keyboard_build(lv_obj_t *root);
 static void keyboard_open(const char *initial,void (*done)(const char *value));
+static void keyboard_open_with(const char *initial,const char *hint,bool recents,void (*done)(const char *value));
 static bool keyboard_close(void);
 static void keyboard_sync(void);
 static void keyboard_remember(const char *value);
@@ -127,11 +182,10 @@ static int peek=-1;               /* the row whose title scrolls after a long pr
 /* library navigation the user last asked for, so Retry repeats it with the current generation */
 static cat_command last_library=CAT_STATUS;
 static unsigned last_library_index;
-static char pending_title[129], list_refusal[48];
+static char list_refusal[48];
 /* Now Playing identity: only the row this UI selected, kept while the playback that Select
  * started is the one native reports. The wire has no track identity or position. */
 static char now_track[129], now_by[97], now_instance[33];
-static const char *now_from;
 static bool now_known, now_accepted, now_bound;
 static uint64_t now_before, now_generation;
 /* Stop -> Select switching. One explicit tap on another row stops the current track; the Select for
@@ -150,7 +204,7 @@ static catalog_gesture row_gestures[CAT_PAGE_MAX], page_gestures[2];
 /* rows per window: what INFO advertised (v8 page), or the legacy 5 */
 static unsigned page_rows(void) { return client.page_size&&client.page_size<=CAT_PAGE_MAX?client.page_size:5; }
 static uint64_t auto_paged_generation;   /* the window whose end already asked for the next one (commands.c) */
-static char held_title[129], held_artist[97], held_source[32];
+static char held_title[129], held_artist[97];
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
@@ -179,7 +233,7 @@ static void clear_page(void) {
     page_visible=false;rendered=false;rendered_generation=0;peek=-1;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
 }
-static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT; }
+static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT||command==CAT_LIBRARY_FILTER; }
 static bool catalog_request(void) {
     return cat_busy(&client)&&(client.command==CAT_SEARCH||client.command==CAT_SAVED_TRACKS||library_command(client.command));
 }
@@ -251,7 +305,18 @@ static const cat_library *library(void) { return &client.state.library; }
 /* search_lib: this Search runs on native's categorized search (v8.2 search_categories), so it browses like the
  * library (categories, artists, albums, playlists, Back), not the legacy track-only window */
 static bool search_lib;
-static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS||root_kind==ROOT_RECENT||(root_kind==ROOT_SEARCH&&search_lib); }
+/* filtering: this list shows (or is loading) the matches of a v8.5 library_filter for filter_query. Liked matches come
+ * as a library window, so a filtered Liked Songs browses like the library (Next/Previous/Back through native). */
+static bool filtering;
+static char filter_query[97];
+static const char *filter_root_name(void) { return root_kind==ROOT_LIKED?"liked":root_kind==ROOT_ALBUMS?"albums":root_kind==ROOT_PLAYLISTS?"playlists":NULL; }
+static const char *filter_hint(void) { return root_kind==ROOT_LIKED?"Search liked songs":root_kind==ROOT_ALBUMS?"Search albums":"Search playlists"; }
+static bool library_root(void) { return root_kind==ROOT_ALBUMS||root_kind==ROOT_PLAYLISTS||root_kind==ROOT_RECENT||(root_kind==ROOT_SEARCH&&search_lib)||(root_kind==ROOT_LIKED&&filtering); }
+/* the current window is this list's filter matches (not yet an album/playlist opened from them) */
+static bool filter_window(void) {
+    const cat_library *l=&client.state.library;const char *r=filter_root_name();
+    return r&&l->present&&!strcmp(l->view,"filter")&&!strcmp(l->filter_root,r);
+}
 /* list_serial counts opened lists. A library window is this list's own only after one of its requests was accepted
  * (loading_serial) and native then settled on a window with no error (owned_serial): native keeps the last good
  * window through loading and errors, and Search's "albums" category looks like saved Albums (#46) */
@@ -260,8 +325,9 @@ static bool containers(void) { return cat_library_is_container(library()); }
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
-    if(root_kind==ROOT_LIKED) return !l->present&&!s->query[0];
+    if(root_kind==ROOT_LIKED&&!filtering) return !l->present&&!s->query[0];
     if(library_root()&&owned_serial!=list_serial) return false;
+    if(filtering) return filter_window()||(l->present&&((root_kind==ROOT_ALBUMS&&!strcmp(l->view,"album"))||(root_kind==ROOT_PLAYLISTS&&!strcmp(l->view,"playlist"))));
     if(root_kind==ROOT_SEARCH&&search_lib) {
         static const char *const views[]={"search","tracks","artists","albums","playlists","artist","album","playlist","track"};
         for(unsigned i=0;l->present&&i<sizeof views/sizeof *views;i++) if(!strcmp(l->view,views[i])) return true;
@@ -395,7 +461,7 @@ static void update_deadline(uint64_t now) {
 }
 static void forget_now(void) {
     now_known=now_accepted=now_bound=false;now_before=now_generation=0;
-    now_track[0]=now_by[0]=now_instance[0]=0;now_from=NULL;
+    now_track[0]=now_by[0]=now_instance[0]=0;
 }
 static bool playback_active(const cat_playback *p) {
     return p->load_pending||!strcmp(p->phase,"loading")||!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused")||!strcmp(p->phase,"ended");
@@ -410,13 +476,16 @@ static bool playback_failed(void) {
  *   artwork.c    exact-binding artwork cache and the worker schedule
  *   render.c     every view drawn from the current client state
  *   commands.c   requests, replies, taps and navigation
- *   build.c      the LVGL tree */
+ *   build.c      the LVGL tree
+ *   settings.c   the Settings page and its small file
+ *   lyrics.c     the lyrics view */
 #include "spotify/queue.c"
 #include "spotify/ownership.c"
 #include "spotify/artwork.c"
 #include "spotify/render.c"
 #include "spotify/commands.c"
 #include "spotify/build.c"
+#include "spotify/settings.c"
 #include "spotify/lyrics.c"
 #include "spotify_keyboard.c"
 /* A theme's styling pass (kit_pass, before every redraw) restyles what it classifies: the white Search field is a
@@ -430,12 +499,12 @@ static void keep_spotify_styles(lv_obj_t *object) {
 }
 void spotify_catalog_create(lv_obj_t *root) {
     if(timer) { lv_timer_delete(timer); cat_cancel(&client); }
-    memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=NULL;art_forget();art_in_list=art_np=art_home=false;
-    cat_init(&client);auth_code=NULL;
+    memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=now_backdrop=NULL;art_forget();art_in_list=art_np=art_home=false;
+    cat_init(&client);auth_code=NULL;settings_load();
     memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
     visible=valid=rendered=ever_valid=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
-    view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);
-    last_library=CAT_STATUS;pending_title[0]=list_refusal[0]=0;
+    view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);filtering=false;filter_query[0]=0;
+    last_library=CAT_STATUS;list_refusal[0]=0;
     clear_page();
     /* screenmgr gave the root the theme canvas and maybe a dot-grid texture: Spotify is plain black */
     lv_obj_set_style_bg_color(root,sp(SP_BG),0);lv_obj_set_style_bg_opa(root,LV_OPA_COVER,0);theme_screen_solid(root);
@@ -445,6 +514,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     build_list(panel);
     build_playing(panel);
     build_lyrics(panel);
+    build_settings(panel);
     build_auth(panel);
     build_header(panel);
     build_sheets(panel);

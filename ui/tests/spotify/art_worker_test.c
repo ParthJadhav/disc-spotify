@@ -27,7 +27,7 @@ void ui_decode_unlock(void) { pthread_mutex_unlock(&decode_mu); }
 
 #define INSTANCE "0123456789abcdef0123456789abcdef"
 #define IMAGE "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-static char dir[64], sock[128], decoder[160], bmp42[160], bmp148[160], expect_in[160];
+static char dir[64], sock[128], decoder[160], bmp42[160], bmp148[160], bmp360[160], expect_in[160];
 
 /* ---------------- scripted native ---------------- */
 enum { N_SERVE, N_PENDING_FOREVER, N_ERROR, N_BAD_OFFSET };
@@ -138,7 +138,8 @@ int main(void) {
     chmod(dir, 0700);
     snprintf(sock, sizeof sock, "%s/catalog.sock", dir); snprintf(decoder, sizeof decoder, "%s/artdec", dir);
     snprintf(bmp42, sizeof bmp42, "%s/42.bmp", dir); snprintf(bmp148, sizeof bmp148, "%s/148.bmp", dir); snprintf(expect_in, sizeof expect_in, "%s/expect", dir);
-    write_bmp(bmp42, 42); write_bmp(bmp148, 148);
+    snprintf(bmp360, sizeof bmp360, "%s/360.bmp", dir);
+    write_bmp(bmp42, 42); write_bmp(bmp148, 148); write_bmp(bmp360, 360);
     FILE *f = fopen(decoder, "w");
     fprintf(f, "#!/bin/sh\n[ \"$#\" = 3 ] && [ \"$1\" = \"$EXPECT_MODE\" ] || exit 2\n"
                "case \"$DECODER_ACTION\" in sleep) sleep 10; exit 0;; fail) exit 4;; esac\n"
@@ -168,6 +169,12 @@ int main(void) {
     spotify_art_job j2 = job(2, 300); spotify_art_submit(&j2);
     CHECK(wait_result(&r, 5000) && r.status == SPOTIFY_ART_DONE && r.side == 148, "300 px at the 96 KiB cap decoded");
     CHECK(native.gets == 32, "32 sequential chunks (%d)", native.gets);
+    spotify_art_free(r.pixels);
+    /* 2b. the full-circle cover: the same 300 px image from native, decoded by spotify360 to 360 px */
+    native_reset(N_SERVE, 0, 7000); decoder_action("spotify360", "copy", bmp360);
+    spotify_art_job j2b = job(22, 360); spotify_art_submit(&j2b);
+    CHECK(wait_result(&r, 5000) && r.status == SPOTIFY_ART_DONE && r.side == 360 && r.pixels, "360: the 300 px image decoded to 360 px (status %d)", r.status);
+    CHECK(native.gets == 3, "360: fetched as the 300 px image (%d chunks)", native.gets);
     spotify_art_free(r.pixels);
 
     /* 3. superseded while pending: one art_cancel with the returned ID, then the new job runs */
