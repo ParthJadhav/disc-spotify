@@ -40,11 +40,11 @@ fn spotify_queue_outage_boundary_makes_the_reserved_next_current_without_a_start
     // repeat-one replays the same occurrence
     let mut q=queue(false);q.settings(live(),None,Some(Repeat::Track)).unwrap();let t=q.natural(stopped(),completed()).unwrap();
     assert_eq!(t.target,Target::Replay);assert_eq!(q.boundary(t).unwrap().current(),uri(1));
-    // a page fetch needs the provider; a manual Previous is never an outage boundary
+    // a page fetch needs the provider; a manual Previous targets the previous occurrence
     let mut q=Queue::new(1,Kind::Liked,vec![uri(1)],0,true,10).unwrap();let t=q.natural(stopped(),completed()).unwrap();
     assert_eq!(t.target,Target::FetchNext);assert_eq!(q.boundary(t).err(),Some(Error::Unavailable));
     let mut q=queue(false);let t=q.manual(Direction::Next,live()).unwrap();q.started(t,11).unwrap();
-    let t=q.manual(Direction::Previous,Playback{generation:11,..live()}).unwrap();assert!(q.boundary(t).is_err());
+    let t=q.manual(Direction::Previous,Playback{generation:11,..live()}).unwrap();assert_eq!(q.boundary(t).unwrap().current(),uri(1));
     // a consumed ticket is stale
     let mut q=queue(false);let t=q.natural(stopped(),completed()).unwrap();q.started(t,11).unwrap();assert_eq!(q.boundary(t).err(),Some(Error::Stale));
 }

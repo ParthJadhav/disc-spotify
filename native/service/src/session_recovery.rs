@@ -301,7 +301,10 @@ impl Context {
                 let now=tokio::time::Instant::now();
                 // A track that ended inside the outage continues with the queue's next track from 0; its
                 // two-minute Play window and ten-minute bound run from the track end, not the detection.
-                let candidate=if super::queue_actor::resumable(&s,view).is_some() {Some(Ok((view,s.queue.clone(),now)))}
+                // An accepted Select that has not started its track cannot be continued in another session, and
+                // nothing older may replace it: it surfaces as failed playback.
+                let candidate=if s.queue.selected() {Some(Err(super::PlaybackView{phase:"failed",failed:true,generation:view.generation,..Default::default()}))}
+                    else if super::queue_actor::resumable(&s,view).is_some() {Some(Ok((view,s.queue.clone(),now)))}
                     else if let Some(boundary)=super::queue_actor::boundary_resume(&s,view) {Some(boundary)}
                     else if view.failed {s.last_active.as_ref().filter(|(v,_)|v.generation==view.generation && !s.control_queued && !s.load_queued && s.work!=WorkKind::Select
                         && s.first_failed.is_some_and(|first|first.elapsed()<=Duration::from_secs(5))).cloned().map(|(v,q)|Ok((v,q,now)))}
@@ -669,6 +672,50 @@ mod wifi_resume_tests {
             assert!(queue_actor::restored(&mut saved.queue,8).is_ok());
         }
     }
+    // Review round 2: A fails with a recent last_active snapshot; X is selected, and the Select job's
+    // preparation fails before a replacement Player generation exists (failed Player retired, helper refused).
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_accepted_select_is_never_replaced_by_the_previous_failed_track() {
+        for select in [false,true] {
+            let(s,c,_global)=fixture(true);
+            let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
+            let mut player=super::super::ResidentPlayer::new_after(session.clone(),5).ok().unwrap();
+            player.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,1200,true).ok().unwrap().await.unwrap().unwrap();
+            let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
+            player.wait_restore(true,&mut cancel).await.ok().unwrap();
+            {
+                let mut state=s.lock().unwrap();state.busy=false;state.work=WorkKind::None;
+                state.active_session=Some(session.clone());state.playback_handle=Some(player.handle());
+                state.playback=player.handle().snapshot().ok().unwrap();
+                state.tracks[0].uri=crate::playback::TRACK.into();
+                state.tracks.push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000009".into(),title:"X".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
+                queue_actor::seed(&mut state,0,None,None).ok().unwrap();
+                state.refresh();assert!(state.last_active.is_some());
+                player.handle().latch_failure();state.refresh();
+                assert!(state.playback.failed&&state.last_active.is_some(),"the failed track keeps its five-second snapshot");
+            }
+            if select {
+                let(jobs,mut queued)=tokio::sync::mpsc::channel(1);let(controls,_)=tokio::sync::mpsc::channel(1);let(cancel_tx,_)=watch::channel(None);
+                let generation=s.lock().unwrap().generation;
+                let req:Request=serde_json::from_value(serde_json::json!({"v":7,"command":"select","generation":generation,"index":1})).unwrap();
+                let reply=dispatch(req,&s,&jobs,&controls,&cancel_tx,&Arc::new(Mutex::new(Stats::default())));
+                assert_eq!(reply["accepted"],true,"{reply}");assert!(queued.try_recv().is_ok());
+                // the Select job: retire the failed Player (no replacement generation yet) ...
+                player.retire_playback().await.ok().unwrap();
+                let mut state=s.lock().unwrap();state.playback=player.handle().snapshot().ok().unwrap();state.playback_handle=None;
+                // ... then managed_audio::ensure_available() refuses; the job settles with its error (worker_cycle)
+                state.busy=false;state.load_queued=false;state.work=WorkKind::None;state.playback_failed();state.refresh();
+            }
+            session.shutdown();assert!(c.observe_invalid(&s));
+            if select {
+                assert!(!c.resume_pending(),"the previous track never replaces the accepted Select");
+                assert!(c.resume.lock().unwrap().failed.is_some_and(|v|v.failed),"surfaced as failed, not idle");
+            } else {
+                assert_eq!(queue_actor::resume_uri(&c.resume.lock().unwrap().saved.as_ref().unwrap().queue),Some(crate::playback::TRACK));
+            }
+            let _=player.close_invalidated().await;
+        }
+    }
     #[tokio::test(flavor="current_thread")]
     async fn wifi_refresh_expires_failed_snapshot_and_rejects_select() {
         for (age,selected,resumes) in [(0,false,true),(6,false,false),(0,true,false)] {
@@ -1004,7 +1051,8 @@ mod wifi_resume_tests {
                 _=>s.lock().unwrap().queue.select_admitted(),
             }
             assert!(c.observe_invalid(&s),"{drop}");assert!(!c.resume_pending(),"{drop}: no restore");
-            assert!(c.resume.lock().unwrap().failed.is_none(),"{drop}: nothing to surface");
+            // an accepted Select surfaces as failed playback; the others leave nothing to surface
+            assert_eq!(c.resume.lock().unwrap().failed.is_some(),drop=="select","{drop}");
         }
         // a completed step (or the end of the context) leaves nothing behind
         let(s,c,_g)=ended_in_outage(3,"");

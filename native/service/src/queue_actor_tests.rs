@@ -290,7 +290,8 @@ async fn outage_recovery_never_overrides_an_accepted_select() {
         }
         let recovery=lose_session(&shared);
         assert!(!recovery.resume_pending(),"{drop_after}: recovery must not play B over the selected X");
-        assert!(recovery.resume.lock().unwrap().failed.is_none());
+        // the selection could not continue in another session: failed playback, never A's queue
+        assert!(recovery.resume.lock().unwrap().failed.is_some_and(|v|v.failed),"{drop_after}");
         // nor does the live actor record a boundary for the old queue afterwards
         let mut s=shared.lock().unwrap();s.load_queued=false;s.work=WorkKind::None;s.busy=false;s.mutations_closed=false;
         let completion=completion(&player.handle().completion_snapshot().ok().unwrap());
@@ -301,3 +302,49 @@ async fn outage_recovery_never_overrides_an_accepted_select() {
     std::fs::remove_file(path).unwrap();std::fs::remove_dir(dir).unwrap();
 }
 
+// Review round 2: Select X, Stop before it loads, Next starts B on the old queue; B then ends inside an outage.
+#[tokio::test(flavor="current_thread")]
+async fn outage_after_select_stop_next_continues_the_queue() {
+    let (a,b,c,x)=(uri(1),uri(2),uri(3),uri(9));
+    let mut s=liked(&[a.clone(),b.clone(),c.clone()]);
+    s.playback.phase="playing";s.playback.sink_running=true;
+    s.tracks.push(Row{art:Default::default(),uri:x.clone(),title:"X".into(),artist:"Synthetic".into(),duration_ms:Some(1009)});
+    let shared=Arc::new(Mutex::new(s));
+    let(jobs,mut queued)=mpsc::channel(1);let(controls,mut stops)=mpsc::channel(1);let(cancel_tx,_)=watch::channel(None);
+    let stats=Arc::new(Mutex::new(Stats::default()));
+    let send=|shared:&Shared,value:Value|dispatch(serde_json::from_value(value).unwrap(),shared,&jobs,&controls,&cancel_tx,&stats);
+    let generation=shared.lock().unwrap().generation;
+    assert_eq!(send(&shared,json!({"v":7,"command":"select","generation":generation,"index":3}))["accepted"],true);
+    assert!(matches!(queued.try_recv(),Ok(Job::Select(uri,3)) if uri==x));assert!(shared.lock().unwrap().queue.selected());
+    // Stop before X loads: the fenced Stop control, applied by apply_control (disarm) as the Select job ends Stopped
+    assert_eq!(send(&shared,json!({"v":7,"command":"stop","instance_id":"a".repeat(32),"generation":10}))["accepted"],true);
+    assert!(matches!(stops.try_recv(),Ok(Control{kind:ControlKind::Stop,..})));
+    {let mut s=shared.lock().unwrap();s.queue.disarm();s.control_queued=false;s.busy=false;s.load_queued=false;s.work=WorkKind::None;
+        s.playback.phase="stopped";s.playback.sink_running=false;}
+    // Next on the old queue: actual admission, then run()'s commit of the started B
+    assert_eq!(send(&shared,json!({"v":7,"command":"next","instance_id":"a".repeat(32),"generation":10}))["accepted"],true);
+    let Ok(Job::QueueStep(ticket))=queued.try_recv() else {panic!("no queue step")};
+    {let mut s=shared.lock().unwrap();
+        let (mut next,context)={let o=s.queue.owner.as_ref().unwrap();(o.model.clone(),o.context.clone())};
+        next.started(ticket,11).unwrap();let row=context.row(&b).unwrap();
+        let observed=PlaybackView{phase:"playing",generation:11,sink_running:true,pcm_samples:48_000,..Default::default()};
+        committed(&mut s,ticket,next,context,row,None,observed,10).ok().unwrap();
+        assert!(!s.queue.selected()&&!s.queue.has_boundary());
+        s.busy=false;s.load_queued=false;s.work=WorkKind::None;
+        // B ends from the spool inside the outage; its natural step is reserved and fails on the network
+        s.playback=PlaybackView{phase:"stopped",generation:11,..Default::default()};
+        assert!(reserve_natural(&mut s,model::Completion{generation:11,exhausted:true,terminal:true,failed:false,sink_ack:true,helper_ack:true,samples:100}).is_some());
+        assert!(s.queue.has_boundary());}
+    finish(&shared,&Err(Failure::new("audio_key",14)));
+    let recovery=lose_session(&shared);
+    assert_eq!(resume_uri(&recovery.resume.lock().unwrap().saved.as_ref().unwrap().queue),Some(c.as_str()),"C follows B after the outage");
+    // a manual step's own target is what an outage during its load restores (not the track it left)
+    let shared=Arc::new(Mutex::new({let mut s=liked(&[a.clone(),b.clone(),c.clone()]);s.playback.phase="playing";s.playback.sink_running=true;s}));
+    shared.lock().unwrap().refresh();assert!(shared.lock().unwrap().last_active.is_some());
+    assert_eq!(send(&shared,json!({"v":7,"command":"next","instance_id":"a".repeat(32),"generation":10}))["accepted"],true);
+    let _=queued.try_recv();assert!(shared.lock().unwrap().last_active.is_none());
+    finish(&shared,&Err(Failure::new("metadata",14)));
+    let recovery=lose_session(&shared);
+    let resume=recovery.resume.lock().unwrap();let saved=resume.saved.as_ref().unwrap();
+    assert_eq!((resume_uri(&saved.queue),saved.view.position_ms),(Some(b.as_str()),0));
+}

@@ -872,6 +872,9 @@ otherwise paused at the start of the track; the ten-minute bound also runs from 
 `playback_failed`. The boundary is dropped by a started load, Select, manual step, Stop/Logout, a completed or terminal
 step and any non-network step failure (network-class: restore-retryable phases or kinds 4/14 other than
 `track_unavailable`). A preflight-unavailable next track that the step skips moves the boundary to the following
-occurrence (same track-end time). An accepted Select of another row fences the boundary, including the rebuild from an
-unconsumed completion, until that Select seeds a new queue. A next track that needs a provider page (end of the cached window, radio) cannot continue offline:
+occurrence (same track-end time). A manual Next/Previous records its own target the same way (an outage during its load restores that track from 0,
+not the one it left) and drops the last active snapshot. An accepted Select of another row is the newest intent: it
+drops the boundary and the last active snapshot, stops the old queue's natural progression, and until it starts its
+track (or a Stop or queue step supersedes it) every recovery candidate is fenced; a session lost meanwhile surfaces as
+failed playback, never the previous track or its queue. A next track that needs a provider page (end of the cached window, radio) cannot continue offline:
 the next epoch shows failed playback instead of a silent idle. No protocol fields change.
