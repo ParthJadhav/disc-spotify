@@ -1,6 +1,6 @@
 //! Private native epoch handoff. No credentials are serialized by this module.
 use super::{Authenticated, Failure, Payload, Result, Shared, State, Vault, WorkKind, config, fixture_payload, memory_session};
-use std::{sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, AtomicI64, Ordering}}, time::Duration};
+use std::{sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::sync::{Notify, watch};
 
 pub(super) struct Held {
@@ -117,7 +117,8 @@ pub(super) struct Context {
     backoff_until: Mutex<Option<tokio::time::Instant>>,
     // Carried across epochs (inherit): a route or clock change during an attempt wakes the next backoff.
     offline: AtomicBool,
-    skew: AtomicI64,
+    // no 64-bit atomics on MIPS32: a Mutex, read only while a backoff sleeps
+    skew: Mutex<i64>,
 }
 // Optional STATUS state.recovery while signing in from the saved grant (INFO recovery_retry:1).
 // retry_in_ms is the remaining backoff; 0 while an attempt runs.
@@ -130,12 +131,13 @@ impl Context {
         let continuation = held.is_some();
         let (wake, _) = watch::channel(0);
         Self { resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, fixture, continuation,
-            expedite:Notify::new(), backoff_until:Mutex::new(None), offline:AtomicBool::new(false), skew:AtomicI64::new(0) }
+            expedite:Notify::new(), backoff_until:Mutex::new(None), offline:AtomicBool::new(false), skew:Mutex::new(0) }
             .sampled()
     }
-    fn sampled(self)->Self {self.skew.store(self.skew_ms(),Ordering::Relaxed);self}
-    pub fn observed(&self)->(bool,i64) {(self.offline.load(Ordering::Relaxed),self.skew.load(Ordering::Relaxed))}
-    pub fn inherit(&self,(offline,skew):(bool,i64)) {self.offline.store(offline,Ordering::Relaxed);self.skew.store(skew,Ordering::Relaxed);}
+    fn sampled(self)->Self {*self.skew_lock()=self.skew_ms();self}
+    pub fn observed(&self)->(bool,i64) {(self.offline.load(Ordering::Relaxed),*self.skew_lock())}
+    pub fn inherit(&self,(offline,skew):(bool,i64)) {self.offline.store(offline,Ordering::Relaxed);*self.skew_lock()=skew;}
+    fn skew_lock(&self)->std::sync::MutexGuard<'_,i64> {self.skew.lock().unwrap_or_else(|e|e.into_inner())}
     pub fn invalidating(&self) -> bool { self.intent.lock().unwrap_or_else(|e|e.into_inner()).positive_invalid }
     pub fn logout(&self) -> bool { self.intent.lock().unwrap_or_else(|e|e.into_inner()).logout }
     pub fn request_logout(&self) -> bool {
@@ -341,7 +343,7 @@ impl Context {
             let up=self.network_up();
             let was_offline=self.offline.swap(!up,Ordering::Relaxed);
             let skew=self.skew_ms();
-            if (skew-self.skew.load(Ordering::Relaxed)).abs()>CLOCK_STEP_MS {self.skew.store(skew,Ordering::Relaxed);return;}
+            {let mut last=self.skew_lock();if (skew-*last).abs()>CLOCK_STEP_MS {*last=skew;return;}}
             if up&&was_offline {return;}
         }
     }
