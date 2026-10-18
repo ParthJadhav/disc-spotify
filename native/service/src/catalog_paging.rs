@@ -125,6 +125,12 @@ impl Pager {
     pub fn rebind(&mut self, instance:&str, generation:u64) {self.binding.instance=instance.to_owned();self.binding.generation=generation;}
     pub fn queue_snapshot(&self)->Self {let mut copy=self.clone();copy.history.clear();copy}
     pub fn queue_has_more(&self)->bool {self.has_more}
+    #[cfg(test)]
+    /// Host tests: a finished Liked tail (no further provider page).
+    pub fn terminal_fixture()->Self {
+        Pager{geometry:None,root:Root::Collection,binding:Binding{instance:String::new(),generation:0,account:Zeroizing::new(String::new())},
+            offset:0,next:Cursor::new(VecDeque::new()),has_more:false,history:VecDeque::new()}
+    }
     pub async fn queue_restart(&self,session:&Session,cancel:&mut Cancellation)->Result<Window> {
         if self.root!=Root::Collection{return Err(fail(PHASE,9));}
         native(session,self.root.clone(),self.binding.instance.clone(),

@@ -7,11 +7,20 @@ use catalog::queue_provider::QueueContext;
 #[derive(Clone)]
 pub struct QueueState {
     pub enabled:bool,pub save_forbidden:bool,pub skipped:u32,epoch:u64,owner:Option<Owner>,pub error:Option<&'static str>,
+    boundary:Option<Box<Boundary>>,   // boxed: QueueState is copied through large recovery futures
+    // An accepted Select of another row: until it seeds a new queue (or a later queue step or Stop
+    // supersedes it), this queue neither progresses nor is restored by session recovery.
+    selected:bool,
 }
 #[derive(Clone)]
 struct Owner {model:model::Queue,context:QueueContext,current:Row,saved:Option<bool>}
+// A natural track end whose next load has not started (yet): the next occurrence made current for a
+// session recovery to load from 0, or None when it needs a provider page. Cleared by a started load,
+// Select, manual step, Stop/Logout or a non-network failure.
+#[derive(Clone)]
+struct Boundary {next:Option<Owner>,generation:u64,at:Instant}
 impl QueueState {
-    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_forbidden:false,skipped:0,epoch:0,owner:None,error:None}}
+    pub fn new()->Self {Self{enabled:std::env::var("DISC_SPOTIFY_QUEUE").as_deref()==Ok("1"),save_forbidden:false,skipped:0,epoch:0,owner:None,error:None,boundary:None,selected:false}}
     pub fn same_resume_state(&self,other:&Self)->bool {
         self.enabled==other.enabled && self.save_forbidden==other.save_forbidden && self.skipped==other.skipped && self.error==other.error
             && match (&self.owner,&other.owner) {
@@ -19,20 +28,59 @@ impl QueueState {
                 (None,None)=>true,_=>false,
             }
     }
-    pub fn reset(&mut self) {self.owner=None;self.error=None;self.skipped=0;}
+    pub fn reset(&mut self) {self.owner=None;self.error=None;self.skipped=0;self.boundary=None;self.selected=false;}
     pub fn session_reset(&mut self) {self.reset();self.save_forbidden=false;}
     pub fn user_action(&mut self) {self.skipped=0;if self.error==Some("track_unavailable"){self.error=None;}}
-    pub fn disarm(&mut self) {if let Some(owner)=&mut self.owner{owner.model.disarm();}}
+    pub fn disarm(&mut self) {self.boundary=None;self.selected=false;if let Some(owner)=&mut self.owner{owner.model.disarm();}}
+    pub fn select_admitted(&mut self) {self.boundary=None;self.selected=true;}
+    pub fn selected(&self)->bool {self.selected}
+    #[cfg(test)]
+    pub fn age_boundary(&mut self,by:std::time::Duration) {if let Some(b)=&mut self.boundary {b.at-=by;}}
+    #[cfg(test)]
+    pub fn has_boundary(&self)->bool {self.boundary.is_some()}
     pub fn failed(&mut self,error:&'static str) {if let Some(owner)=&mut self.owner{owner.model.failed();self.error=Some(error);}}
 }
 pub fn resumable(state:&State,view:PlaybackView)->Option<()> {
     let owner=state.queue.owner.as_ref()?;
-    if !state.queue.enabled || !matches!(view.phase,"playing"|"paused") || view.failed
+    if !state.queue.enabled || state.queue.selected || !matches!(view.phase,"playing"|"paused") || view.failed
         || view.load_pending || view.control_pending || state.control_queued || state.load_queued || state.work==WorkKind::Select
         || owner.model.healthy(playback(view)).is_err() {return None;}
     Some(())
 }
 pub fn resume_uri(queue:&QueueState)->Option<&str> {Some(queue.owner.as_ref()?.model.current())}
+fn advanced(model:&model::Queue,context:&QueueContext,ticket:model::Ticket)->Option<Owner> {
+    let model=model.boundary(ticket).ok()?;
+    let current=context.row(model.current())?.into();
+    Some(Owner{model,context:context.clone(),current,saved:None})
+}
+/// A track boundary inside an outage, for session recovery: Ok((view, queue, track end)) restores the
+/// queue's next occurrence from 0; Err(view) when it cannot continue offline (needs a page fetch) and must
+/// surface as failed rather than idle. The stored boundary of an admitted natural step is used first, else
+/// an unconsumed natural completion of the current Player (the session failed before the step ran).
+pub fn boundary_resume(state:&State,view:PlaybackView)->Option<std::result::Result<(PlaybackView,QueueState,Instant),PlaybackView>> {
+    if !state.queue.enabled || state.control_queued {return None;}
+    let fresh;
+    let boundary=match &state.queue.boundary {
+        Some(boundary)=>boundary.as_ref(),
+        None=>{
+            // Never against a newer explicit intent: an accepted Select (or a queued load) owns what plays next.
+            if state.queue.selected || state.load_queued || state.work==WorkKind::Select {return None;}
+            let owner=state.queue.owner.as_ref()?;
+            let completion=completion(&state.playback_handle.as_ref()?.completion_snapshot().ok()?);
+            let mut model=owner.model.clone();
+            let ticket=model.natural(playback(view),completion).ok()?;
+            fresh=Boundary{next:advanced(&model,&owner.context,ticket),generation:view.generation,at:Instant::now()};
+            &fresh
+        }
+    };
+    let generation=boundary.generation.max(view.generation);
+    let Some(next)=&boundary.next else {
+        return Some(Err(PlaybackView{phase:"failed",failed:true,generation,..Default::default()}));
+    };
+    let restored=PlaybackView{phase:"playing",generation,duration_ms:next.current.duration_ms,..Default::default()};
+    let mut queue=state.queue.clone();queue.owner=Some(next.clone());queue.boundary=None;queue.error=None;
+    Some(Ok((restored,queue,boundary.at)))
+}
 pub fn restored(queue:&mut QueueState,generation:u64)->Result<()> {
     queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?.model.restored(generation)
         .map_err(|_|Failure::new("queue_stale",9))
@@ -78,7 +126,11 @@ pub fn admit(request:&Request,state:&mut State,jobs:&mpsc::Sender<Job>)->std::re
     let direction=if request.command==Command::Next{model::Direction::Next}else{model::Direction::Previous};
     let ticket=next.manual(direction,playback(state.playback)).map_err(error)?;
     jobs.try_send(Job::QueueStep(ticket)).map_err(|_|"busy")?;
-    owner.model=next;state.queue.user_action();state.busy=true;state.load_queued=true;state.work=WorkKind::Select;
+    // The step's target is the new intent: an outage during its load restores it (not the track left).
+    let target=advanced(&next,&owner.context,ticket);
+    owner.model=next;state.queue.selected=false;state.last_active=None;
+    state.queue.boundary=Some(Box::new(Boundary{next:target,generation:state.playback.generation,at:Instant::now()}));
+    state.queue.user_action();state.busy=true;state.load_queued=true;state.work=WorkKind::Select;
     state.jobs=state.jobs.saturating_add(1);Ok(true)
 }
 // Settings and collection writes are fenced by PLAYBACK identity, never browser identity.
@@ -112,19 +164,30 @@ pub fn save_finished(state:&Shared,generation:u64,uri:&str,saved:bool,result:&Re
         _=>{},
     }
 }
+fn completion(completion:&CompletionView)->model::Completion {
+    model::Completion{generation:completion.generation,exhausted:completion.reason=="decoder_exhausted",
+        terminal:completion.terminal_observed,failed:completion.failed,sink_ack:completion.sink_stop_ack,
+        helper_ack:completion.helper_stop_ack,samples:completion.pcm_samples}
+}
 pub fn natural(state:&Shared,inside_catalog:bool)->Option<model::Ticket> {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
     if !state.queue.enabled||state.control_queued||state.mutations_closed||!state.grant_present
         ||(if inside_catalog {state.work!=WorkKind::Catalog}else{state.busy||state.work!=WorkKind::None}) {return None;}
-    let completion=state.playback_handle.as_ref()?.completion_snapshot().ok()?;
-    let observed=playback(state.playback);
-    let owner=state.queue.owner.as_mut()?;
-    let ticket=owner.model.natural(observed,model::Completion{generation:completion.generation,
-        exhausted:completion.reason=="decoder_exhausted",terminal:completion.terminal_observed,
-        failed:completion.failed,sink_ack:completion.sink_stop_ack,helper_ack:completion.helper_stop_ack,
-        samples:completion.pcm_samples}).ok()?;
+    let completion=completion(&state.playback_handle.as_ref()?.completion_snapshot().ok()?);
+    let ticket=reserve_natural(&mut state,completion)?;
     state.load_queued=true;
     if !inside_catalog {state.busy=true;state.work=WorkKind::Select;}
+    Some(ticket)
+}
+/// Reserve the natural step once and remember its boundary (the step's load may fail inside an outage).
+pub fn reserve_natural(state:&mut State,completion:model::Completion)->Option<model::Ticket> {
+    // An accepted Select owns what plays next: the old queue does not progress under it.
+    if state.queue.selected {return None;}
+    let observed=playback(state.playback);
+    let owner=state.queue.owner.as_mut()?;
+    let ticket=owner.model.natural(observed,completion).ok()?;
+    let next=advanced(&owner.model,&owner.context,ticket);
+    state.queue.boundary=Some(Box::new(Boundary{next,generation:observed.generation,at:Instant::now()}));
     Some(ticket)
 }
 pub fn rearm_restored_art(state:&mut State,before:u64) {
@@ -153,7 +216,7 @@ pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::
     };
     let epoch=state.queue.epoch.checked_add(1).ok_or_else(||Failure::new("queue_limit",8))?;
     let model=model::Queue::new(epoch,kind,items,chosen,context.more(),state.playback.generation).map_err(|_|Failure::new("queue_context",9))?;
-    state.queue.epoch=epoch;state.queue.error=None;state.queue.owner=Some(Owner{model,context,current:selected,saved:None});
+    state.queue.epoch=epoch;state.queue.error=None;state.queue.boundary=None;state.queue.selected=false;state.queue.owner=Some(Owner{model,context,current:selected,saved:None});
     if let Some(c)=&state.recovery_context {c.playback_started();}
     Ok(())
 }
@@ -161,14 +224,30 @@ pub fn membership(state:&mut State,generation:u64,saved:Option<bool>) {
     if let Some(owner)=state.queue.owner.as_mut().filter(|o|o.model.view().playback_generation==generation){owner.saved=saved;}
 }
 // Called only for preflight track_unavailable, before any new Player generation.
-fn skip_unavailable(state:&Shared,fence:model::Ticket,next:&mut model::Queue,pending:model::Ticket,consecutive:&mut u8)->Result<model::Ticket> {
+fn skip_unavailable(state:&Shared,fence:model::Ticket,next:&mut model::Queue,pending:model::Ticket,consecutive:&mut u8,context:&QueueContext)->Result<model::Ticket> {
     *consecutive+=1;
     {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
         if status.mutations_closed||!status.queue.owner.as_ref().is_some_and(|o|o.model.target(fence).is_ok()){return Err(Failure::new("queue_stale",9));}
         status.queue.skipped=status.queue.skipped.saturating_add(1);
     }
     if *consecutive>=5 {return Err(Failure::new("track_unavailable",14));}
-    next.skip_unavailable(pending).map_err(|_|Failure::new("track_unavailable",14))
+    let skipped=next.skip_unavailable(pending).map_err(|_|Failure::new("track_unavailable",14))?;
+    retarget(state,next,context,skipped);
+    Ok(skipped)
+}
+// The step's target changed (skip, supplied page): so does a recorded outage boundary, same track end.
+fn retarget(state:&Shared,next:&model::Queue,context:&QueueContext,pending:model::Ticket) {
+    let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+    if let Some(boundary)=status.queue.boundary.as_mut() {boundary.next=advanced(next,context,pending);}
+}
+// A FetchNext step's page (provider, or the filtered Liked memory block) committed to the private model copy,
+// before the target track is prepared: an outage during that preparation restores the resolved track.
+async fn supply(state:&Shared,next:&mut model::Queue,context:&mut QueueContext,pending:model::Ticket,session:&librespot_core::Session,cancel:&mut Cancellation)->Result<()> {
+    let batch=context.next_mode(session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
+    next.provide(pending,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
+    if batch.radio && !batch.rows.is_empty() {next.radio();}
+    retarget(state,next,context,pending);
+    Ok(())
 }
 pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shared,cancel:&mut Cancellation)->Result<()> {
     let (mut next,mut context,session)={
@@ -188,11 +267,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
     let mut pending=ticket;
     let mut consecutive=0;
     loop {
-        if pending.target==model::Target::FetchNext {
-            let batch=context.next_mode(&session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
-            next.provide(pending,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
-            if batch.radio && !batch.rows.is_empty() {next.radio();}
-        }
+        if pending.target==model::Target::FetchNext {supply(state,&mut next,&mut context,pending,&session,cancel).await?;}
         let Some(uri)=next.target(pending).map_err(|_|Failure::new("queue_stale",9))?.map(str::to_owned) else {
             if consecutive>0 {return Err(Failure::new("track_unavailable",14));}
             next.terminal(pending).map_err(|_|Failure::new("queue_context",9))?;
@@ -215,7 +290,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
             Err(failure) if failure.phase=="track_unavailable" => {
                 // select returns this only before enqueue_load: no Player state to recover,
                 // no failure latch to clear, and no synthetic terminal evidence.
-                pending=skip_unavailable(state,ticket,&mut next,pending,&mut consecutive)?;
+                pending=skip_unavailable(state,ticket,&mut next,pending,&mut consecutive,&context)?;
                 context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
                 continue;
             },
@@ -228,20 +303,26 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
         }
         next.started(pending,observed.generation).map_err(|_|Failure::new("queue_stale",9))?;
         context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
-        let mut state=state.lock().unwrap_or_else(|e|e.into_inner());
-        let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
-        owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
-        owner.model=next;owner.context=context;owner.current=row.clone().into();owner.saved=saved;
-        state.artwork.selected(row.art,stopped.generation);
-        state.queue.error=None;state.playback=observed;
-        if let Some(c)=&state.recovery_context {c.playback_started();}
-        remember(&mut state,row);
-        return Ok(());
+        return committed(&mut state.lock().unwrap_or_else(|e|e.into_inner()),ticket,next,context,row,saved,observed,stopped.generation);
     }
+}
+// A started queue step becomes the current track: it supersedes any earlier Select intent and boundary.
+fn committed(state:&mut State,ticket:model::Ticket,next:model::Queue,context:QueueContext,row:catalog::CatalogRow,saved:Option<bool>,observed:PlaybackView,before:u64)->Result<()> {
+    let owner=state.queue.owner.as_mut().ok_or_else(||Failure::new("queue_stale",9))?;
+    owner.model.target(ticket).map_err(|_|Failure::new("queue_stale",9))?;
+    owner.model=next;owner.context=context;owner.current=row.clone().into();owner.saved=saved;
+    state.artwork.selected(row.art,before);
+    state.queue.error=None;state.queue.boundary=None;state.queue.selected=false;state.playback=observed;
+    if let Some(c)=&state.recovery_context {c.playback_started();}
+    remember(state,row);
+    Ok(())
 }
 
 pub fn finish(state:&Shared,result:&Result<Operation<()>>) {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.load_queued=false;
+    // Only a network-class failure (the outage itself) keeps the boundary for session recovery.
+    let outage=matches!(result,Err(f) if super::epoch_recovery::restore_retryable(f)||(matches!(f.kind,4|14)&&f.phase!="track_unavailable"));
+    if !outage {state.queue.boundary=None;}
     match result {
         Err(failure) if failure.phase=="track_unavailable"=>{state.queue.failed("track_unavailable");},
         Err(failure) if failure.phase.starts_with("queue_")||failure.phase.starts_with("library_")||failure.phase.starts_with("catalog_")=>{

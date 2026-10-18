@@ -124,6 +124,8 @@ struct State {
     first_failed: Option<Instant>,
     #[serde(skip_serializing_if="std::ops::Not::not")]
     reconnecting: bool,
+    #[serde(skip_serializing_if="Option::is_none")]
+    recovery: Option<epoch_recovery::Hint>,
     #[serde(skip)]
     playback_handle: Option<PlaybackHandle>,
     #[serde(skip)]
@@ -183,7 +185,7 @@ impl State {
             paging_root: None,
             catalog_geometry: None,
             paging_enabled: false,
-            playback: PlaybackView::default(),last_active:None,first_failed:None,reconnecting:false,
+            playback: PlaybackView::default(),last_active:None,first_failed:None,reconnecting:false,recovery:None,
             playback_handle: None,
             playback_enabled: false,
             work: WorkKind::Restore,
@@ -272,6 +274,7 @@ impl State {
     }
     fn refresh(&mut self) {
         self.reconnecting=self.recovery_context.as_ref().is_some_and(|c|c.resume_pending());
+        self.recovery=self.recovery_context.as_ref().filter(|_|self.phase=="recovering"&&!self.grant_present&&!self.mutations_closed).map(|c|c.hint());
         let uri=self.playback_handle.as_ref().and_then(|h|h.current_track().ok());
         if self.active_session.as_ref().is_none_or(|s|s.is_invalid()) || self.mutations_closed {self.lyrics.reset();}
         else {self.lyrics.retain(uri.as_deref());}
@@ -367,6 +370,7 @@ enum Command {
     Authorize,
     Pairing,
     CancelAuthorization,
+    RecoveryRetry,
 }
 fn non_null<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
@@ -438,6 +442,7 @@ impl Request {
                         _ => self.mode.is_some() && self.saved.is_none() && self.on.is_none(),
                     } => Ok(()),
             Command::Status | Command::Info | Command::Completion | Command::QueueStatus if no_catalog && no_auth => Ok(()),
+            Command::RecoveryRetry if self.v==8 && no_catalog && instance && self.authorization_id.is_none() => Ok(()),
             Command::LibraryFilter
                 if self.v == 8 && self.root.is_some() && instance && self.authorization_id.is_none()
                     && self.offset.is_none() && self.index.is_none() && self.generation.is_some()
@@ -664,6 +669,8 @@ struct StatusSnapshot {
     #[serde(skip_serializing_if="std::ops::Not::not")]
     reconnecting: bool,
     #[serde(skip_serializing_if="Option::is_none")]
+    recovery: Option<epoch_recovery::Hint>,
+    #[serde(skip_serializing_if="Option::is_none")]
     art: Option<catalog::artwork::Manifest>,
 }
 #[derive(Serialize)]
@@ -694,6 +701,7 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusR
             library: state.library.clone(),
             playback: state.playback,
             reconnecting: state.reconnecting,
+            recovery: state.recovery,
             art,
         }
     };
@@ -844,6 +852,7 @@ fn dispatch(
             info["capabilities"]["search_categories"]=1.into();
             info["capabilities"]["recent"]=1.into();
             info["capabilities"]["filter"]=1.into();
+            if state.recovery_context.is_some() {info["capabilities"]["recovery_retry"]=1.into();}
             if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
             if state.artwork.enabled {info["capabilities"]["art"]=1.into();}
             if state.queue.enabled {
@@ -901,6 +910,15 @@ fn dispatch(
             state.authorization.remaining_ms = 0;
             state.authorization.cancelable = false;
             return Ok(true);
+        }
+        if request.command == Command::RecoveryRetry {
+            if request.instance_id.as_deref() != Some(state.instance.as_str()) {
+                return Err("stale_instance");
+            }
+            // Only while signing in from the saved grant; restore/logout/catalog work is never cut short.
+            let context = state.recovery_context.as_ref()
+                .filter(|c| state.phase == "recovering" && !state.grant_present && !c.logout()).ok_or("not_recovering")?;
+            return Ok(context.retry_now());
         }
         if state.work == WorkKind::Recovery {
             if request.instance_id.as_deref() != Some(state.instance.as_str()) {
@@ -1148,8 +1166,10 @@ fn dispatch(
                     }
                     let index = request.index.unwrap();
                     if state.library.as_ref().is_some_and(|v|v.is_container()) {return Err("stale_selection");}
-                    let row = state.tracks.get(index as usize).ok_or("stale_selection")?;
-                    Job::Select(row.uri.clone(), index)
+                    let uri = state.tracks.get(index as usize).ok_or("stale_selection")?.uri.clone();
+                    // The new intent: neither the old queue's boundary nor its last active track may be restored.
+                    state.queue.select_admitted();state.last_active=None;
+                    Job::Select(uri, index)
                 }
                 Command::Pause | Command::Resume | Command::Stop => {
                     if request.instance_id.as_deref() != Some(state.instance.as_str()) {
@@ -3912,13 +3932,14 @@ async fn run_persistent(counts: Counters, fixture: Option<Arc<Mutex<epoch_recove
     audio_result
 }
 async fn supervise_epochs(counts: Counters, fixture: Option<Arc<Mutex<epoch_recovery::Fixture>>>, stopped: watch::Receiver<bool>) -> Result<()> {
-    let mut held=None;let mut delay=Duration::ZERO;let mut carried_logout=false;
+    let mut held=None;let mut delay=Duration::ZERO;let mut carried_logout=false;let mut observed=None;
     let resume=Arc::new(Mutex::new(epoch_recovery::ResumeState::default()));
     loop {
         if *stopped.borrow(){return Ok(());}
         let (local_stop,local_stopped)=watch::channel(false);
         let mut context=epoch_recovery::Context::new(held.take(),delay,fixture.clone(),stopped.clone(),local_stop);
         context.resume=resume.clone();
+        if let Some(observed)=observed {context.inherit(observed);}
         let context=Arc::new(context);
         if carried_logout {context.request_logout();}
         let outcome=run_epoch(counts.clone(),context.clone(),local_stopped).await?;
@@ -3941,8 +3962,9 @@ async fn supervise_epochs(counts: Counters, fixture: Option<Arc<Mutex<epoch_reco
         held=Some(context.take_held().ok_or_else(||Failure::new("session_recovery_handoff",13))?);
         carried_logout=context.logout();
         let resuming=context.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref().is_some_and(|s|s.attempts>0);
-        delay=if context.authenticated() {Duration::from_secs(1)}
+        delay=if context.authenticated() || context.expedited() {Duration::from_secs(1)}
             else if context.retry()||resuming {epoch_recovery::next_delay(delay)}else{Duration::from_secs(1)};
+        observed=Some(context.observed());
     }
 }
 enum EpochOutcome {Shutdown,InvalidatedClean,SavedAuthTransient}
@@ -3974,9 +3996,11 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
     monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut global=context.global_stop.clone();let mut stop_seen=false;
     let mut handlers=tokio::task::JoinSet::new();
-    if context.fixture.is_none() {
+    // Every recovery epoch rebinds the socket; the process-level ready line is printed once.
+    static READY: std::sync::Once = std::sync::Once::new();
+    if context.fixture.is_none() { READY.call_once(|| {
         println!("{}",json!({"event":"resident_service_ready","persistent":true,"simulation_discard":crate::service_config::settings().is_some_and(|s|s.discard_audio),"socket_ready":true,"lifetime_bounded":false}));
-    }
+    }); }
     let mut transport_failure=None;let mut accepting=true;
     let result=loop {
         tokio::select! {biased;

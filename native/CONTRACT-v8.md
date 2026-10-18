@@ -825,3 +825,58 @@ soft-float artifacts and measurements above remain historical evidence.
 PR_GET_FP_MODE FR=1 and FCSR NAN2008 at startup, failing closed otherwise.
 Build, image and OTA gates validate the selected ABI; see docs/BUILDING.md.
 The non-FP-heavy updater remains explicitly soft-float with its own SDK volume.
+
+## v8.6 boot recovery wake and retry (2026-10-18)
+
+A cold boot starts the service ~10 s after power-on with no Wi-Fi and a 2020 wall clock (no RTC; ntpd steps it after
+Wi-Fi). Saved-session recovery keeps its unlimited policy (1 s doubling to 30 s), but a backoff now ends early when:
+the network becomes usable: an IPv4 default route (`/proc/net/route`, destination and mask zero, RTF_UP) whose
+interface's `/sys/class/net/<iface>/operstate` is `up` (or `unknown`). A wpa_supplicant disconnect keeps the route
+and carrier and only turns operstate `dormant`, so the route alone misses Wi-Fi outages. Or the wall clock moves against the
+monotonic clock by more than 30 s (NTP makes TLS validation succeed); or the UI sends `recovery_retry`. The next
+backoff then restarts at 1 s. Both observations carry across recovery epochs, so a route or a clock step that arrives
+during an attempt wakes the following backoff at its first sample. Sampling is one `/proc/net/route` read, one operstate read and
+two clock reads per second, only while a backoff sleeps; there is no polling otherwise.
+
+INFO adds `capabilities.recovery_retry:1` on the resident service. STATUS may then include, only while
+`phase:"recovering"` without a grant:
+
+```json
+"recovery":{"waiting_for_network":true,"retry_in_ms":16000}
+```
+
+`waiting_for_network` is the last backoff observation (no usable default route); `retry_in_ms` is the remaining backoff, 0
+while an attempt runs. The command is `{"v":8,"command":"recovery_retry","instance_id":"<current>"}` and returns the
+ordinary state envelope: `accepted:true` when a sleeping backoff was ended, `accepted:false` when an attempt already
+runs (it is neither repeated nor cancelled), `stale_instance`, `busy` after shutdown fencing, or `not_recovering`
+(signed in, signed out, restoring a track after authentication, or Logout pending). Stop/Logout/credential handling
+are unchanged. Older UI builds reject the unknown capability: native and UI ship together. `resident_service_ready`
+is printed once per process; recovery epochs rebind the socket without repeating it.
+
+UI: the recovery screen's left pill is Try again (Wi-Fi while DISC has no Wi-Fi link; Stop only while a track is being
+restored), Sign out on the right, centred alone for a native without the capability. The hint says "Waiting for
+Wi-Fi..." (no link), "Waiting for the internet..." (linked, no route yet), "Trying again in N s" or
+"Connecting with your saved sign-in...". A brief poll miss (each failed attempt
+rebinds the socket) keeps the recovery screen instead of flashing the library, and a refused tap while connecting says
+"Still connecting to Spotify..." rather than "Spotify unavailable".
+
+## v8.4.1 track boundary inside an outage (2026-10-18)
+
+A track can end from the RAM spool after Wi-Fi drops but before the AP session is seen invalid; its natural queue step
+then fails (or never runs) and v8.4 found nothing resumable ("stopped"/"failed"), leaving playback idle and the queue
+lost. Now the admitted natural step records a boundary: the queue's next occurrence made current without a Player start
+(cached next or repeat-one replay). If the session is then lost (or is lost before the step runs, from the Player's
+unconsumed natural completion), session recovery restores that next track from 0 through the normal restore path:
+`reconnecting:true` with the queue retained, playing again if the outage since the track end is at most two minutes,
+otherwise paused at the start of the track; the ten-minute bound also runs from the track end and its expiry surfaces
+`playback_failed`. The boundary is dropped by a started load, Select, manual step, Stop/Logout, a completed or terminal
+step and any non-network step failure (network-class: restore-retryable phases or kinds 4/14 other than
+`track_unavailable`). A preflight-unavailable next track that the step skips moves the boundary to the following
+occurrence (same track-end time). A manual Next/Previous records its own target the same way (an outage during its load restores that track from 0,
+not the one it left) and drops the last active snapshot. An accepted Select of another row is the newest intent: it
+drops the boundary and the last active snapshot, stops the old queue's natural progression, and until it starts its
+track (or a Stop or queue step supersedes it) every recovery candidate is fenced; a session lost meanwhile surfaces as
+failed playback, never the previous track or its queue. A next track that needs a page is resolved by the step first: once the page is supplied (provider, or a filtered
+Liked block from the in-memory scan) the boundary moves to that track before it is prepared. Only a page that was never
+supplied (end of the cached window, radio, during the outage) cannot continue offline:
+the next epoch shows failed playback instead of a silent idle. No protocol fields change.

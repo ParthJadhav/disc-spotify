@@ -41,7 +41,7 @@ bool cat_library_is_container(const cat_library *l) {
 }
 bool cat_busy(const cat_client *c) { return c->fd>=0; }
 static int fail(cat_client *c,const char *error) {
-    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
     snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
 }
 static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
@@ -269,8 +269,8 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         static const char *const roots[]={"v","ok","accepted","error","info"};
         /* legacy native: exactly four fields; a capable native adds "capabilities" with "art":1 and/or "queue":1 */
         static const char *const names[]={"client_id","pairing_url","backend","instance_id","capabilities"};
-        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent","lyrics","wifi_resume","filter"};
-        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[13]; uint32_t levels[13]={0};
+        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent","lyrics","wifi_resume","filter","recovery_retry"};
+        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[14]; uint32_t levels[14]={0};
         if(!length||length>=sizeof c->response) return -1;
         jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,64);
         if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
@@ -278,8 +278,8 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         if(fields(js,tk,nt,root[4],names,info_fields,values)) return -1;
         if(info_fields==5) {
             int object=values[4],count=object<nt&&tk[object].type==JSMN_OBJECT?tk[object].size:0;
-            const char *wanted[13];int which[13],n=0;
-            for(int i=0;i<13;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
+            const char *wanted[14];int which[14],n=0;
+            for(int i=0;i<14;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
             if(count<1||count!=n||fields(js,tk,nt,object,wanted,n,cap)) return -1;
             for(int i=0;i<n;i++) {
                 uint32_t level;
@@ -299,7 +299,7 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         c->native_inode=c->observed_inode;c->native_device=c->observed_device;
         c->native_pinned=true;c->art_capable=levels[0];c->queue_capable=levels[1];
         c->page_size=levels[2]?levels[2]:CAT_LEGACY_PAGE;c->position_capable=levels[3];
-        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];c->lyrics_capable=levels[10];c->wifi_resume_capable=levels[11];c->filter_capable=levels[12];memset(&c->lyrics,0,sizeof c->lyrics);memset(&c->queue,0,sizeof c->queue);
+        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];c->lyrics_capable=levels[10];c->wifi_resume_capable=levels[11];c->filter_capable=levels[12];c->recovery_retry_capable=levels[13];memset(&c->lyrics,0,sizeof c->lyrics);memset(&c->queue,0,sizeof c->queue);
         c->ok=true;c->accepted=false;c->error[0]=0;return 0;
     }
     if(c->command==CAT_PAIRING) {
@@ -334,15 +334,16 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     static const char *const base[14]={"phase","busy","generation","query","offset","tracks","has_more","error","load_queued","grant_present","authorization","paging_qualified","playback","native_next_link_body_validated"};
     static const char *const auth_fields[]={"id","phase","phone_url","remaining_ms","cancelable","step"};
     static const char *const tracks[]={"uri","title","artist"};
-    jsmn_parser parser; jsmntok_t tk[640]; int root[5], v[17], a[6];
+    jsmn_parser parser; jsmntok_t tk[640]; int root[5], v[18], a[6];
     if(!length||length>=sizeof c->response) return -1;
     jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,640);
     if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
-    const char *states[17]; int state_fields=14, library_at=-1, art_at=-1, reconnect_at=-1;
+    const char *states[18]; int state_fields=14, library_at=-1, art_at=-1, reconnect_at=-1, recovery_at=-1;
     memcpy(states,base,sizeof base);
     if(has_key(js,tk,nt,root[4],"library")) { library_at=state_fields;states[state_fields++]="library"; }
     if(has_key(js,tk,nt,root[4],"art")) { art_at=state_fields;states[state_fields++]="art"; }
     if(has_key(js,tk,nt,root[4],"reconnecting")) { reconnect_at=state_fields;states[state_fields++]="reconnecting"; }
+    if(has_key(js,tk,nt,root[4],"recovery")) { recovery_at=state_fields;states[state_fields++]="recovery"; }
     if(fields(js,tk,nt,root[4],states,state_fields,v)||fields(js,tk,nt,v[10],auth_fields,6,a)) return -1;
     uint32_t version; bool ok,accepted; char error[48]; cat_state s={0};
     if(number(js,&tk[root[0]],&version)||(version!=7&&version!=8)||boolean(js,&tk[root[1]],&ok)||boolean(js,&tk[root[2]],&accepted)
@@ -359,6 +360,12 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
        ||boolean(js,&tk[v[11]],&s.paging_qualified)
        ||boolean(js,&tk[v[13]],&s.native_next_link_body_validated)||!c->page_size||c->page_size>CAT_PAGE_MAX||s.offset%c->page_size) return -1;
     if(reconnect_at>=0&&(!c->wifi_resume_capable||boolean(js,&tk[v[reconnect_at]],&s.reconnecting))) return -1;
+    if(recovery_at>=0) {
+        static const char *const recovery_fields[]={"waiting_for_network","retry_in_ms"}; int r[2];
+        if(!c->recovery_retry_capable||fields(js,tk,nt,v[recovery_at],recovery_fields,2,r)
+           ||boolean(js,&tk[r[0]],&s.recovery.waiting_for_network)||number(js,&tk[r[1]],&s.recovery.retry_in_ms)||s.recovery.retry_in_ms>60000) return -1;
+        s.recovery.present=true;
+    }
     static const char *const playback_fields[]={"phase","generation","pcm_samples","pcm_nonzero","sink_running","failed","control_pending","join_complete","load_pending","position_ms","duration_ms"};
     static const char *const playback_phases[]={"idle","loading","playing","paused","stopped","ended","failed","closed"};
     int p[11];cat_playback *play=&s.playback;
@@ -467,6 +474,7 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     if(s.load_queued&&(s.error[0]||!s.grant_present)) return -1;
     if(s.error[0]&&(s.busy||(!library_error&&(s.count||s.has_more))||(strcmp(s.phase,"error")&&strcmp(s.phase,"save_unconfirmed")))) return -1;
     if(!s.grant_present&&s.count) return -1;
+    if(s.recovery.present&&(strcmp(s.phase,"recovering")||s.grant_present)) return -1;
     if(!strcmp(s.phase,"recovering")&&(s.grant_present||s.error[0]||s.count||s.has_more||s.load_queued||lib->present||strcmp(s.authorization.phase,"idle"))) return -1;
     if(art_at>=0&&(!c->art_capable||art_manifest(js,tk,nt,v[art_at],&s))) return -1;
     if(!awaiting) cat_clear_pairing(c);
@@ -551,6 +559,15 @@ int cat_begin_playback(cat_client *c,const char *path,cat_command command,const 
         command==CAT_PAUSE?"pause":command==CAT_RESUME?"resume":command==CAT_STOP?"stop":"logout",instance,generation);
     if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
     return connect_request(c,path,command,n,now);
+}
+int cat_begin_recovery_retry(cat_client *c,const char *path,const char *instance,uint64_t now) {
+    if(cat_busy(c)) return -1;
+    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->recovery_retry_capable
+        ||strcmp(instance,c->native_instance)) return fail(c,"recovery_identity_required");
+    if(c->state.grant_present||strcmp(c->state.phase,"recovering")) return fail(c,"not_recovering");
+    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"recovery_retry\",\"instance_id\":\"%s\"}\n",instance);
+    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,CAT_RECOVERY_RETRY,n,now);
 }
 int cat_begin_library(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,unsigned index,uint64_t now) {
     if(cat_busy(c)) return -1;

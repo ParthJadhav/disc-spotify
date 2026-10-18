@@ -48,6 +48,11 @@
 #define TITLE_MAX_W 204
 #define TITLE_PAD 12
 #define TITLE_GAP 6
+/* the recovery screen's two 104 px pills (build_auth), or Sign out alone at RECOVERY_ALONE_X */
+#define RECOVERY_Y 248
+#define RECOVERY_LEFT_X 72
+#define RECOVERY_RIGHT_X 184
+#define RECOVERY_ALONE_X 128
 #define FILTER_W (COL_W-24)   /* the search pill under the title (v8.5 library_filter), first in the column */
 #define FILTER_H 44
 /* Icon scale (docs/SPOTIFY-UI.md). One glyph size and one round touch target per role, the same on every screen and
@@ -150,7 +155,7 @@ static void render_settings_page(bool on);
 static void build_settings(lv_obj_t *root);
 static void open_settings(lv_event_t *event);
 static void settings_load(void);
-static lv_obj_t *recovery_stop, *recovery_signout;
+static lv_obj_t *recovery_stop, *recovery_signout, *recovery_retry, *recovery_wifi;
 static lv_obj_t *wifi_button;
 static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *cancel_auth;
 static char shown_code[35], code_instance[33];
@@ -311,14 +316,30 @@ static bool can_interrupt(void) {
         &&(!strcmp(client.state.authorization.phase,"complete"))
         &&(!cat_busy(&client)||poll_command(client.command)||catalog_request());
 }
-static bool recovering(void) {
+/* native signs in again from the saved grant, or restores a track across a lost session. The shape alone also reads the
+ * last STATUS through a brief poll miss (each failed recovery attempt rebinds native's socket). */
+static bool recovery_shape(void) {
     const cat_state *s=&client.state;
-    return valid&&(s->reconnecting||(!strcmp(s->phase,"recovering")&&!s->grant_present&&!s->error[0]
-        &&!strcmp(s->authorization.phase,"idle")&&!s->authorization.phone_url[0]));
+    return s->reconnecting||(!strcmp(s->phase,"recovering")&&!s->grant_present&&!s->error[0]
+        &&!strcmp(s->authorization.phase,"idle")&&!s->authorization.phone_url[0]);
+}
+static bool recovering(void) { return valid&&recovery_shape(); }
+/* still bringing up the saved sign-in (no STATUS yet since this UI started, a recovery, native's first restore):
+ * a refused tap says so rather than "unavailable" */
+static bool connecting(void) {
+    return !ever_valid||recovery_shape()||(!client.state.grant_present&&!strcmp(client.state.phase,"restoring"));
 }
 static bool can_recovery_interrupt(void) {
     return recovering()&&client.native_pinned&&!logout_pending
         &&(!cat_busy(&client)||poll_command(client.command));
+}
+/* Try again cuts native's backoff short (recovery_retry). Not while an attempt runs (retry_in_ms 0), nor for 1.5 s after
+ * a tap, until STATUS has had the chance to show the attempt. */
+static uint64_t retry_hold;
+static bool can_recovery_retry(void) {
+    const cat_recovery *r=&client.state.recovery;
+    return client.recovery_retry_capable&&can_recovery_interrupt()&&!client.state.reconnecting
+        &&(!r->present||r->retry_in_ms>0)&&sp_now_ms()>=retry_hold;
 }
 static bool can_logout(void) {
     return can_interrupt()||can_recovery_interrupt();
@@ -452,7 +473,7 @@ static const char *socket_path(void) {
 static const char *message(const char *error) {
     if(!strcmp(error,"stale_selection")||!strcmp(error,"stale_catalog")||!strcmp(error,"invalid_page")) return "This list changed. Try again";
     if(!strcmp(error,"stale_playback")) return "Playback changed. Tap again";
-    if(!strcmp(error,"busy")) return "Please wait";
+    if(!strcmp(error,"busy")||!strcmp(error,"not_recovering")) return "Please wait";
     if(!strcmp(error,"playback_busy")) return "Stop the current track first";
     if(!strcmp(error,"pagination_unqualified")) return "More results unavailable";
     if(!strcmp(error,"playback_failed")) return "Couldn't play this track";

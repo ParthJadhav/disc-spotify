@@ -104,7 +104,7 @@ int spotify_transport(int which) {
         }
         return queue_send(command)?1:-1;
     }
-    if(!valid) { ui_toast(spotify_owns_audio()?"Spotify isn't responding":"Spotify unavailable");return -1; }
+    if(!valid) { ui_toast(spotify_owns_audio()?"Spotify isn't responding":connecting()?"Still connecting to Spotify...":"Spotify unavailable");return -1; }
     if(rel.active) { ui_toast("Stopping Spotify...");return -1; }
     const cat_playback *p=&client.state.playback;
     cat_command command=!strcmp(p->phase,"paused")?CAT_RESUME:CAT_PAUSE;

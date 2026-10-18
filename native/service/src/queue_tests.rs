@@ -28,6 +28,28 @@ fn spotify_queue_previous_history_stays_at_most_thirty_two(){let mut q=Queue::ne
 fn spotify_queue_browsing_does_not_exist_in_playback_identity(){let mut q=queue(false);let before=q.current().to_owned();let unrelated_catalog=vec![uri(7),uri(8)];assert_ne!(unrelated_catalog[0],before);let t=q.manual(Direction::Next,live()).unwrap();assert_eq!(q.target(t).unwrap(),Some(uri(2).as_str()));assert_eq!(q.view().epoch,1);}
 #[test]
 fn spotify_queue_explicit_failed_flag_preserves_position_and_fences_ticket(){let mut q=queue(false);let t=q.manual(Direction::Next,live()).unwrap();q.failed();assert_eq!(q.current(),uri(1));assert!(q.started(t,11).is_err());assert!(q.view().failed);}
+#[test]
+fn spotify_queue_outage_boundary_makes_the_reserved_next_current_without_a_start(){
+    let mut q=queue(false);let t=q.natural(stopped(),completed()).unwrap();
+    let b=q.boundary(t).unwrap();assert_eq!(b.current(),uri(2));assert!(!b.view().pending&&b.view().auto_enabled&&!b.view().failed);
+    assert_eq!(b.view().playback_generation,10);assert_eq!(q.current(),uri(1),"the live queue is untouched");
+    // a replacement session's load rebinds it (restored), and progression continues from there
+    let mut r=b.clone();assert!(r.restored(10).is_err());r.restored(12).unwrap();assert!(r.view().can_previous);
+    // a failed live step leaves the snapshot intact
+    q.fail(t).unwrap();assert!(q.boundary(t).is_err());assert_eq!(b.current(),uri(2));
+    // repeat-one replays the same occurrence
+    let mut q=queue(false);q.settings(live(),None,Some(Repeat::Track)).unwrap();let t=q.natural(stopped(),completed()).unwrap();
+    assert_eq!(t.target,Target::Replay);assert_eq!(q.boundary(t).unwrap().current(),uri(1));
+    // a page fetch needs the provider; a manual Previous targets the previous occurrence
+    let mut q=Queue::new(1,Kind::Liked,vec![uri(1)],0,true,10).unwrap();let t=q.natural(stopped(),completed()).unwrap();
+    assert_eq!(t.target,Target::FetchNext);assert_eq!(q.boundary(t).err(),Some(Error::Unavailable));
+    // ... once the page is provided, its first occurrence is the target
+    q.provide(t,vec![uri(2),uri(3)],false).unwrap();assert_eq!(q.boundary(t).unwrap().current(),uri(2));
+    let mut q=queue(false);let t=q.manual(Direction::Next,live()).unwrap();q.started(t,11).unwrap();
+    let t=q.manual(Direction::Previous,Playback{generation:11,..live()}).unwrap();assert_eq!(q.boundary(t).unwrap().current(),uri(1));
+    // a consumed ticket is stale
+    let mut q=queue(false);let t=q.natural(stopped(),completed()).unwrap();q.started(t,11).unwrap();assert_eq!(q.boundary(t).err(),Some(Error::Stale));
+}
 
 #[test]
 fn v8_shuffle_is_deterministic_reversible_and_does_not_move_current_or_history() {

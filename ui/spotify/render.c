@@ -402,8 +402,12 @@ static void render(void) {
     if(valid) { ever_valid=true;invalid_since=0; } else if(!invalid_since) invalid_since=now?now:1;
     /* a brief poll miss keeps the last screen (actions disabled); a lasting one says so */
     bool offline=!valid&&(!ever_valid||now-invalid_since>=2000);
-    bool auth=valid&&!s->grant_present&&!s->reconnecting;
-    bool recovery=recovering();
+    /* that brief miss keeps a sign-in or recovery screen too, never a flash of the library behind it */
+    bool held=!valid&&!offline;
+    bool auth=(valid||held)&&!s->grant_present&&!s->reconnecting;
+    bool recovery=recovering()||(held&&recovery_shape());
+    static bool retry_seen;   /* recovery_retry as last pinned: a miss drops the capability until INFO */
+    if(valid) retry_seen=client.recovery_retry_capable;
     bool body=!auth&&!offline;
     if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery) sheet=SHEET_NONE;   /* already signed out */
     /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
@@ -412,12 +416,28 @@ static void render(void) {
     if(view==VIEW_LYRICS&&!now_showable()) view=VIEW_PLAYING;   /* nothing to sing along to: fall back the same way */
     if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
     hidden(auth_panel,!(auth||offline));
-    hidden(playback_label,!recovery);hidden(recovery_stop,!recovery);hidden(recovery_signout,!recovery);
-    enabled(recovery_stop,can_control(CAT_STOP));enabled(recovery_signout,can_logout());
+    /* Stop only while there is a track being restored (native Stop then cancels that restore); otherwise Try again, or
+     * Wi-Fi while the link is down. A native without recovery_retry keeps Sign out alone. */
+    const cat_playback *rp=&s->playback;
+    bool restoring=recovery&&(s->reconnecting||rp->sink_running||rp->load_pending||!strcmp(rp->phase,"loading")||!strcmp(rp->phase,"playing")||!strcmp(rp->phase,"paused"));
+    bool no_link=!wifi_link(), left=restoring||(recovery&&(no_link||retry_seen));
+    hidden(playback_label,!restoring);hidden(recovery_stop,!restoring);hidden(recovery_signout,!recovery);
+    hidden(recovery_wifi,!recovery||restoring||!no_link);hidden(recovery_retry,!recovery||restoring||no_link||!retry_seen);
+    style_num(recovery_signout,LV_STYLE_X,left?RECOVERY_RIGHT_X:RECOVERY_ALONE_X,0);
+    enabled(recovery_stop,can_control(CAT_STOP));enabled(recovery_signout,can_logout());enabled(recovery_retry,can_recovery_retry());
     if(auth||offline) {
         const char *title="Restoring Spotify", *hint="Opening the sign-in saved\non this DISC";
         if(offline) { title=cat_busy(&client)?"Connecting to Spotify":"Spotify isn't responding";hint=cat_busy(&client)?"Using the sign-in saved\non this DISC":"Retrying automatically"; }
-        else if(recovery) { title="Reconnecting Spotify";hint="Saved sign-in will retry\nautomatically"; }
+        else if(recovery) {
+            /* what native is doing: no Wi-Fi (the link, or native has no route yet), a backoff counting down, an attempt */
+            const cat_recovery *r=&s->recovery;static char retry_text[64];
+            title="Reconnecting Spotify";
+            if(no_link) hint="Waiting for Wi-Fi...\nYour sign-in is saved";
+            else if(r->present&&r->waiting_for_network) hint="Waiting for the internet...\nYour sign-in is saved";   /* linked, no route yet */
+            else if(r->present&&r->retry_in_ms) {
+                snprintf(retry_text,sizeof retry_text,"Couldn't reach Spotify.\nTrying again in %u s",(unsigned)((r->retry_in_ms+999)/1000));hint=retry_text;
+            } else hint=r->present||retry_seen?"Connecting with your\nsaved sign-in...":"Saved sign-in will retry\nautomatically";
+        }
         else if(!strcmp(s->phase,"signed_out")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
         else if(!strcmp(s->phase,"requesting_code")) { title="Getting a sign-in code...";hint="Please wait"; }
         else if(!strcmp(s->phase,"awaiting_user")) {
@@ -446,7 +466,7 @@ static void render(void) {
         if(!strncmp(url,"www.",4)) url+=4;
         label_text(auth_hint,url);
     }
-    bool no_wifi=(auth||offline)&&!wifi_link()&&!awaiting_code();
+    bool no_wifi=(auth||offline)&&!recovery&&!wifi_link()&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
     hidden(wifi_button,!no_wifi);
     hidden(sign_in,!auth||!can_enroll()||no_wifi);enabled(sign_in,can_enroll());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
