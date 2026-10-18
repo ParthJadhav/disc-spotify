@@ -93,7 +93,12 @@ temporary_ready() {
     [ -f "$binding_path" ] && [ ! -L "$binding_path" ] && [ -x "$binding_path" ] || return 1
     binding_parent=${binding_path%/*}
     while [ -n "$binding_parent" ]; do
-        [ -d "$binding_parent" ] && [ ! -L "$binding_parent" ] || return 1
+        # the installed firmware binds its UI through exactly this link onto the read-only squashfs
+        if [ "$binding_parent" = /tmp/disc-spotify-app ] && [ -L "$binding_parent" ]; then
+            [ "$(readlink "$binding_parent")" = /opt/diskos/bin ] || return 1
+        else
+            [ -d "$binding_parent" ] && [ ! -L "$binding_parent" ] || return 1
+        fi
         binding_parent=${binding_parent%/*}
     done
     binding_identity=$(ls -lidn "$binding_path") || return 1
