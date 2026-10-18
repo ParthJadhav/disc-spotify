@@ -1,7 +1,7 @@
 //! Private native epoch handoff. No credentials are serialized by this module.
 use super::{Authenticated, Failure, Payload, Result, Shared, State, Vault, WorkKind, config, fixture_payload, memory_session};
-use std::{sync::{Arc, Mutex}, time::Duration};
-use tokio::sync::watch;
+use std::{sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, AtomicI64, Ordering}}, time::Duration};
+use tokio::sync::{Notify, watch};
 
 pub(super) struct Held {
     pub vault: Vault,
@@ -13,6 +13,8 @@ struct Intent {
     logout: bool,
     stop: bool,
     retry: bool,
+    // This epoch's backoff ended early (network, clock or recovery_retry): the next delay restarts at 1 s.
+    expedited: bool,
     authenticated: bool,
     held: Option<Held>,
 }
@@ -41,6 +43,11 @@ pub(super) struct Fixture {
     #[cfg(test)]
     // Synthetic resident_playback/kind-4 confirmation timeout, after real Play.
     pub control_timeout:bool,
+    #[cfg(test)]
+    // Synthetic backoff wake inputs: default route present (None = present) and a wall-clock step.
+    pub network:Option<bool>,
+    #[cfg(test)]
+    pub clock_step_ms:i64,
     pub skip_player: bool,
     pub auto_players_constructed: u32,
     pub paging: bool,
@@ -106,13 +113,29 @@ pub(super) struct Context {
     pub delay: Duration,
     pub fixture: Option<Arc<Mutex<Fixture>>>,
     pub continuation: bool,
+    expedite: Notify,
+    backoff_until: Mutex<Option<tokio::time::Instant>>,
+    // Carried across epochs (inherit): a route or clock change during an attempt wakes the next backoff.
+    offline: AtomicBool,
+    skew: AtomicI64,
 }
+// Optional STATUS state.recovery while signing in from the saved grant (INFO recovery_retry:1).
+// retry_in_ms is the remaining backoff; 0 while an attempt runs.
+#[derive(Clone,Copy,Debug,PartialEq,serde::Serialize)]
+pub(super) struct Hint {pub waiting_for_network:bool,pub retry_in_ms:u64}
+// NTP stepping the clock after a boot without RTC makes TLS validation start to succeed.
+const CLOCK_STEP_MS: i64 = 30_000;
 impl Context {
     pub fn new(held: Option<Held>, delay: Duration, fixture: Option<Arc<Mutex<Fixture>>>, global_stop: watch::Receiver<bool>, local_stop: watch::Sender<bool>) -> Self {
         let continuation = held.is_some();
         let (wake, _) = watch::channel(0);
-        Self { resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, fixture, continuation }
+        Self { resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, fixture, continuation,
+            expedite:Notify::new(), backoff_until:Mutex::new(None), offline:AtomicBool::new(false), skew:AtomicI64::new(0) }
+            .sampled()
     }
+    fn sampled(self)->Self {self.skew.store(self.skew_ms(),Ordering::Relaxed);self}
+    pub fn observed(&self)->(bool,i64) {(self.offline.load(Ordering::Relaxed),self.skew.load(Ordering::Relaxed))}
+    pub fn inherit(&self,(offline,skew):(bool,i64)) {self.offline.store(offline,Ordering::Relaxed);self.skew.store(skew,Ordering::Relaxed);}
     pub fn invalidating(&self) -> bool { self.intent.lock().unwrap_or_else(|e|e.into_inner()).positive_invalid }
     pub fn logout(&self) -> bool { self.intent.lock().unwrap_or_else(|e|e.into_inner()).logout }
     pub fn request_logout(&self) -> bool {
@@ -293,10 +316,55 @@ impl Context {
             #[cfg(test)]
             f.backoff_delays.push(self.delay);
         }
-        tokio::select! { biased;
+        *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner())=Some(tokio::time::Instant::now()+self.delay);
+        let result=tokio::select! { biased;
             _=self.interrupted()=>Err(Failure::new("session_recovery",1)),
             _=tokio::time::sleep(self.delay)=>Ok(()),
+            _=self.woken()=>{self.intent.lock().unwrap_or_else(|e|e.into_inner()).expedited=true;Ok(())},
+        };
+        *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner())=None;
+        result
+    }
+    // Ends a backoff early: an IPv4 default route appearing, a wall-clock step, or recovery_retry.
+    // One /proc/net/route read and two clock reads per second, only while a backoff sleeps.
+    async fn woken(&self) {
+        let mut tick=tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {biased; _=self.expedite.notified()=>return, _=tick.tick()=>{}}
+            let up=self.network_up();
+            let was_offline=self.offline.swap(!up,Ordering::Relaxed);
+            let skew=self.skew_ms();
+            if (skew-self.skew.load(Ordering::Relaxed)).abs()>CLOCK_STEP_MS {self.skew.store(skew,Ordering::Relaxed);return;}
+            if up&&was_offline {return;}
         }
+    }
+    /// recovery_retry: true when a backoff was waiting and now attempts at once. An attempt already
+    /// running is left alone (false); it is not repeated or cancelled.
+    pub fn retry_now(&self)->bool {
+        let waiting=self.backoff_until.lock().unwrap_or_else(|e|e.into_inner()).is_some();
+        if waiting {self.expedite.notify_one();}
+        waiting
+    }
+    pub fn expedited(&self)->bool {self.intent.lock().unwrap_or_else(|e|e.into_inner()).expedited}
+    pub fn hint(&self)->Hint {
+        let until=*self.backoff_until.lock().unwrap_or_else(|e|e.into_inner());
+        Hint{waiting_for_network:self.offline.load(Ordering::Relaxed),
+            retry_in_ms:until.map_or(0,|d|d.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64)}
+    }
+    fn network_up(&self)->bool {
+        #[cfg(test)]
+        if let Some(f)=&self.fixture {return f.lock().unwrap_or_else(|e|e.into_inner()).network.unwrap_or(true);}
+        default_route(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
+    }
+    // Wall minus monotonic time. Only its change matters: a step means the wall clock was set.
+    fn skew_ms(&self)->i64 {
+        #[cfg(test)]
+        if let Some(f)=&self.fixture {return f.lock().unwrap_or_else(|e|e.into_inner()).clock_step_ms;}
+        static ANCHOR: OnceLock<std::time::Instant> = OnceLock::new();
+        let mono=ANCHOR.get_or_init(std::time::Instant::now).elapsed().as_millis() as i64;
+        let wall=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis() as i64);
+        wall-mono
     }
     pub async fn authenticate(&self, original: &Payload, cancel: &mut crate::Cancellation) -> Result<Authenticated> {
         // Session recovery is unlimited. Only playback restoration is bounded.
@@ -340,6 +408,14 @@ pub(super) fn restore_retryable(error:&Failure)->bool {
     matches!(error.phase,"scratch_memory"|"metadata"|"audio_key"|"audio_file"|"playback"|"track_prepare"|"resident_playback"|"session_recovery")
         && matches!(error.kind,4|14)
         || error.kind==10 && matches!(error.phase,"metadata"|"audio_key"|"audio_file")
+}
+// /proc/net/route (hex fields): Iface Destination Gateway Flags RefCnt Use Metric Mask ...
+// A usable network has an up (RTF_UP) default route: destination and mask zero.
+pub(super) fn default_route(table:&str)->bool {
+    table.lines().skip(1).any(|line|{
+        let f:Vec<&str>=line.split_whitespace().collect();
+        f.len()>7 && f[1]=="00000000" && f[7]=="00000000" && u32::from_str_radix(f[3],16).is_ok_and(|flags|flags&1!=0)
+    })
 }
 pub(super) fn next_delay(previous: Duration) -> Duration {
     if previous.is_zero() {Duration::from_secs(1)}else{previous.saturating_mul(2).min(Duration::from_secs(30))}
@@ -646,7 +722,7 @@ mod wifi_resume_tests {
             catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),
             manage_audio_helper:false,discard_audio:true,persistent:true};
         assert!(crate::service_config::install(config).is_ok());
-        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","metadata_aborted","audio_key_aborted","audio_file_aborted","aborted_exhausted","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","expiry_preflight","expiry_publish","long_restore","unpause_expiry","unpause_timeout_late","unpause_timeout_expired","invalid_many","auth_refusal"] {
+        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","metadata_aborted","audio_key_aborted","audio_file_aborted","aborted_exhausted","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","expiry_preflight","expiry_publish","long_restore","unpause_expiry","unpause_timeout_late","unpause_timeout_expired","invalid_many","auth_refusal","wake","retry_now"] {
             eprintln!("Wi-Fi regression case: {case}");
             let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();
             assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
@@ -682,6 +758,8 @@ mod wifi_resume_tests {
                         "offline"=>{fixture.transient_failures=3;fixture.restore_faults.push_back("audio_key");},
                         "pause_offline"|"stop_offline"=>fixture.transient_failures=3,
                         "expiry_auth"=>fixture.transient_failures=1000,
+                        "wake"=>{fixture.transient_failures=3;fixture.network=Some(false);},
+                        "retry_now"=>fixture.transient_failures=3,
                         "auth_refusal"=>fixture.refuse=true,
                         _=>{},
                     }
@@ -695,6 +773,26 @@ mod wifi_resume_tests {
                     assert_eq!(s.playback.position_ms,if case.starts_with("unpause_") {1200}else{12345});
                 }
                 if case=="auth_refusal" {return;}
+                if matches!(case,"wake"|"retry_now") {
+                    // attempt 1 was the initial sign-in; 2 and 3 are failed recoveries
+                    until(||f.lock().unwrap().attempts>=3).await;
+                    if case=="wake" {f.lock().unwrap().network=Some(true);}
+                    else {
+                        // The third backoff (4 s) is sleeping: STATUS shows it, recovery_retry ends it.
+                        until(||current().is_some_and(|s|{let mut s=s.lock().unwrap();s.refresh();s.recovery.is_some_and(|h|h.retry_in_ms>1000)})).await;
+                        let id=current().unwrap().lock().unwrap().instance.clone();
+                        let send=|value|super::super::recovery_fixtures::request(value);
+                        let info=send(serde_json::json!({"v":7,"command":"info"})).await.ok().unwrap();
+                        assert_eq!(info["info"]["capabilities"]["recovery_retry"],1);
+                        let status=send(serde_json::json!({"v":8,"command":"status"})).await.ok().unwrap();
+                        assert_eq!(status["state"]["phase"],"recovering");assert_eq!(status["state"]["recovery"]["waiting_for_network"],false);
+                        assert!(status["state"]["recovery"]["retry_in_ms"].as_u64().is_some_and(|ms|ms>0&&ms<=4000));
+                        let stale=send(serde_json::json!({"v":8,"command":"recovery_retry","instance_id":"b".repeat(32)})).await.ok().unwrap();
+                        assert_eq!(stale["error"],"stale_instance");
+                        let response=send(serde_json::json!({"v":8,"command":"recovery_retry","instance_id":id})).await.ok().unwrap();
+                        assert_eq!(response["accepted"],true,"{response}");
+                    }
+                }
                 if matches!(case,"pause_offline"|"stop_offline"|"expiry_auth") {
                     until(||f.lock().unwrap().attempts>=2).await;
                     if case=="expiry_auth" {
@@ -776,8 +874,17 @@ mod wifi_resume_tests {
                 if matches!(case,"metadata"|"track_unavailable") {assert_eq!(fixture.attempts,2);}
                 if matches!(case,"exhausted"|"aborted_exhausted") {assert_eq!(fixture.attempts,4);}
                 if case=="offline" {assert_eq!(fixture.backoff_delays,vec![1,2,4,8,1].into_iter().map(Duration::from_secs).collect::<Vec<_>>());}
+                // A wake ends the 4 s backoff early and restarts the next one at the minimum (not 8 s).
+                if matches!(case,"wake"|"retry_now") {assert_eq!(fixture.backoff_delays,vec![1,2,4,1].into_iter().map(Duration::from_secs).collect::<Vec<_>>(),"{case}");}
                 if case=="invalid_many" {assert!(fixture.backoff_delays.iter().all(|d|*d==Duration::from_secs(1)));}
                 drop(fixture);
+                if case=="retry_now" {
+                    let id=latest.lock().unwrap().instance.clone();
+                    let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":"recovery_retry","instance_id":id})).await.ok().unwrap();
+                    assert_eq!(response["error"],"not_recovering");assert_eq!(response["ok"],false);
+                    let status=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":"status"})).await.ok().unwrap();
+                    assert!(status["state"].get("recovery").is_none());
+                }
                 if case=="exhausted" {
                     let response=super::super::recovery_fixtures::request(serde_json::json!({"v":8,"command":"search","query":"synthetic","offset":0})).await.ok().unwrap();
                     assert_eq!(response["accepted"],true);
@@ -812,4 +919,94 @@ mod wifi_resume_tests {
         let state=state.lock().unwrap();state.recovery_context.as_ref().unwrap().resume_pending()
     }
 
+}
+#[cfg(test)]
+mod boot_recovery_tests {
+    use super::*;
+    use tokio::time::Instant;
+    fn context(f:&Arc<Mutex<Fixture>>,delay:u64)->(Arc<Context>,watch::Sender<bool>) {
+        let (global_tx,global)=watch::channel(false);let(local,_)=watch::channel(false);
+        (Arc::new(Context::new(None,Duration::from_secs(delay),Some(f.clone()),global,local)),global_tx)
+    }
+    fn fixture(network:Option<bool>)->Arc<Mutex<Fixture>> {Arc::new(Mutex::new(Fixture{network,..Default::default()}))}
+    #[test]
+    fn boot_default_route_requires_an_up_zero_destination_and_mask() {
+        let head="Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+        let subnet="wlan0\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
+        let default="wlan0\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";
+        for (rows,want) in [(String::new(),false),(subnet.into(),false),(format!("{subnet}{default}"),true),
+            (default.replace("\t0003\t","\t0002\t"),false),
+            ("wlan0\t00000000\t0100A8C0\t0003\t0\t0\t0\t000000FF\t0\t0\t0\n".into(),false),
+            (default.replace("\t0003\t","\tzz\t"),false),("wlan0\t00000000\t0100A8C0\n".into(),false)] {
+            assert_eq!(default_route(&format!("{head}{rows}")),want,"{rows}");
+        }
+        // The first line is the header, never a route.
+        assert!(!default_route(default));
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_backoff_wakes_when_a_default_route_appears() {
+        let f=fixture(Some(false));let(c,_g)=context(&f,30);let start=Instant::now();
+        let task=tokio::spawn({let c=c.clone();async move{c.backoff().await.is_ok()}});
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        assert!(!task.is_finished());
+        assert_eq!(c.hint(),Hint{waiting_for_network:true,retry_in_ms:26500});
+        f.lock().unwrap().network=Some(true);
+        assert!(task.await.unwrap());
+        // the next one-second sample, not the 30 s delay
+        assert_eq!(start.elapsed(),Duration::from_secs(4));
+        assert!(c.expedited());assert_eq!(c.hint(),Hint{waiting_for_network:false,retry_in_ms:0});
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_backoff_sleeps_the_full_delay_without_a_change() {
+        for network in [Some(false),None] {
+            let f=fixture(network);let(c,_g)=context(&f,8);let start=Instant::now();
+            assert!(c.backoff().await.is_ok());
+            assert_eq!(start.elapsed(),Duration::from_secs(8));assert!(!c.expedited());
+            assert_eq!(c.hint().waiting_for_network,network==Some(false));
+            // a change below the step threshold is ordinary drift
+            let(c,_g)=context(&f,8);f.lock().unwrap().clock_step_ms=29_000;
+            let start=Instant::now();assert!(c.backoff().await.is_ok());
+            assert_eq!(start.elapsed(),Duration::from_secs(8));assert!(!c.expedited());
+        }
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_route_or_clock_change_during_an_attempt_wakes_the_next_backoff() {
+        let f=fixture(Some(false));let(first,_g)=context(&f,2);
+        assert!(first.backoff().await.is_ok());assert!(!first.expedited());
+        // The route appears while an attempt runs (no backoff sleeping): the next epoch's first sample wakes.
+        f.lock().unwrap().network=Some(true);
+        let(next,_g)=context(&f,16);next.inherit(first.observed());let start=Instant::now();
+        assert!(next.backoff().await.is_ok());assert_eq!(start.elapsed(),Duration::ZERO);assert!(next.expedited());
+        // once seen up, it does not wake again
+        let(again,_g)=context(&f,4);again.inherit(next.observed());let start=Instant::now();
+        assert!(again.backoff().await.is_ok());assert_eq!(start.elapsed(),Duration::from_secs(4));assert!(!again.expedited());
+        // NTP steps a Mar 2020 boot clock during an attempt: one wake, then the new baseline holds
+        f.lock().unwrap().clock_step_ms=208_000_000_000;
+        let(step,_g)=context(&f,8);step.inherit(again.observed());let start=Instant::now();
+        assert!(step.backoff().await.is_ok());assert_eq!(start.elapsed(),Duration::ZERO);assert!(step.expedited());
+        let(after,_g)=context(&f,8);after.inherit(step.observed());let start=Instant::now();
+        assert!(after.backoff().await.is_ok());assert_eq!(start.elapsed(),Duration::from_secs(8));assert!(!after.expedited());
+        // a step (either direction) while the backoff sleeps
+        let(live,_g)=context(&f,30);live.inherit(after.observed());let start=Instant::now();
+        let task=tokio::spawn({let c=live.clone();async move{c.backoff().await.is_ok()}});
+        tokio::time::sleep(Duration::from_millis(2500)).await;f.lock().unwrap().clock_step_ms=0;
+        assert!(task.await.unwrap());assert_eq!(start.elapsed(),Duration::from_secs(3));assert!(live.expedited());
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_recovery_retry_only_interrupts_a_waiting_backoff() {
+        let f=fixture(None);let(c,_g)=context(&f,30);
+        assert!(!c.retry_now(),"nothing is waiting");
+        // a refused retry leaves no permit behind: a later backoff still sleeps
+        let(idle,_g)=context(&f,2);assert!(!idle.retry_now());let start=Instant::now();
+        assert!(idle.backoff().await.is_ok());assert_eq!(start.elapsed(),Duration::from_secs(2));assert!(!idle.expedited());
+        let start=Instant::now();
+        let task=tokio::spawn({let c=c.clone();async move{c.backoff().await.is_ok()}});
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(c.hint().retry_in_ms>29_000);assert!(c.retry_now());
+        assert!(task.await.unwrap());assert_eq!(start.elapsed(),Duration::from_millis(10));assert!(c.expedited());
+        assert!(!c.retry_now(),"the attempt is running");
+        // Logout and shutdown still end a backoff as interruptions, never as a retry
+        let(out,_g)=context(&f,30);out.request_logout();assert!(out.backoff().await.is_err());assert!(!out.expedited());
+        let(stopping,global)=context(&f,30);global.send_replace(true);assert!(stopping.backoff().await.is_err());
+    }
 }

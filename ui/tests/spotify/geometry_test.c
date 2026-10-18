@@ -110,7 +110,7 @@ void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) 
 }
 void screen_back(void) { screen_backs++; }
 static uint64_t fake_now = 1000000;
-static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8, fake_filter; static unsigned fake_page;
+static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8, fake_filter, fake_recovery_retry; static unsigned fake_page;
 static cat_queue fake_queue;   /* the scripted queue_status view (instance filled from the pinned native unless set) */
 uint64_t sp_now_ms(void) { return fake_now; }
 
@@ -181,6 +181,10 @@ int cat_begin_shuffle(cat_client *c, const char *path, const char *instance, uin
 int cat_begin_repeat(cat_client *c, const char *path, const char *instance, uint64_t generation, cat_repeat mode, uint64_t now) {
     (void)path; (void)instance; (void)now; return c->repeat_capable ? record(c, CAT_REPEAT, 0, generation, (unsigned)mode) : -1;
 }
+/* boot recovery: refused unless advertised, like catalog_ipc.c */
+int cat_begin_recovery_retry(cat_client *c, const char *path, const char *instance, uint64_t now) {
+    (void)path; (void)instance; (void)now; return c->recovery_retry_capable ? record(c, CAT_RECOVERY_RETRY, 0, 0, 0) : -1;
+}
 int cat_begin_service(cat_client *c, const char *path, bool logout, const cat_service_state *expected, uint64_t now) {
     (void)c; (void)path; (void)logout; (void)expected; (void)now; return -1;
 }
@@ -190,7 +194,7 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; c->filter_capable = fake_filter; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; c->filter_capable = fake_filter; c->recovery_retry_capable = fake_recovery_retry; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -199,7 +203,7 @@ int cat_step(cat_client *c, uint64_t now) {
             snprintf(c->pairing.instance, sizeof c->pairing.instance, "%s", c->native_instance);
             snprintf(c->pairing.user_code, sizeof c->pairing.user_code, "SYNTH-CODE"); c->pairing.remaining_ms = 200000;
         } else c->state = reply.state;
-    } else if(reply.result < 0) { snprintf(c->error, sizeof c->error, "%s", reply.error); c->native_pinned = c->art_capable = c->queue_capable = false; memset(&c->queue, 0, sizeof c->queue); }   /* catalog_ipc.c fail() */
+    } else if(reply.result < 0) { snprintf(c->error, sizeof c->error, "%s", reply.error); c->native_pinned = c->art_capable = c->queue_capable = c->recovery_retry_capable = false; memset(&c->queue, 0, sizeof c->queue); }   /* catalog_ipc.c fail() */
     return reply.result;
 }
 int cat_parse(cat_client *c, const char *json, size_t length) { (void)c; (void)json; (void)length; return -1; }
@@ -2120,6 +2124,81 @@ static void queue_flows(void) {
     scene("A1-apps-launcher-tile");
     lv_obj_delete(grid); hidden(panel, false);
 }
+/* re-pin a native (a failed exchange, then INFO) and answer its first STATUS */
+static void repin(const cat_state *s) {
+    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO"); respond(1, true, false, NULL, NULL);
+    CHECK(sent[sent_count - 1] == CAT_STATUS, "STATUS after INFO"); respond(1, true, false, NULL, s);
+}
+static void pill_inside(const char *name, lv_obj_t *o) {
+    lv_area_t a; lv_obj_get_coords(o, &a);
+    CHECK(shown(o) && clearance(&a) >= 8.0 && lv_area_get_width(&a) >= 44 && lv_area_get_height(&a) >= 44,
+          "%s inside the glass (%.1f px) and >= 44 px (%dx%d)", name, clearance(&a), lv_area_get_width(&a), lv_area_get_height(&a));
+}
+/* Cold boot: native signs in from the saved grant with no Wi-Fi yet and a 2020 clock; every failed attempt is a new
+ * instance on a rebound socket. The screen says what native waits for and offers Try again (recovery_retry). */
+static void boot_recovery_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_queue_cap = false; fake_v8 = false; fake_page = 0; fake_filter = false; fake_recovery_retry = true;
+    cat_state r = base_state(); r.grant_present = false; r.busy = true; snprintf(r.phase, sizeof r.phase, "recovering");
+    snprintf(r.authorization.phase, sizeof r.authorization.phase, "idle"); playback(&r, "idle", 0, false);
+    r.recovery.present = true; r.recovery.waiting_for_network = true; r.recovery.retry_in_ms = 16000;
+    sp_test_wifi = false; repin(&r);
+    CHECK(client.recovery_retry_capable, "boot: recovery_retry advertised");
+    scene("A10-boot-no-wifi");
+    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "Reconnecting Spotify") && !strcmp(text(auth_hint), "Waiting for Wi-Fi...\nYour sign-in is saved"),
+          "boot without Wi-Fi says so: %s", text(auth_hint));
+    CHECK(shown(recovery_wifi) && !shown(recovery_retry) && !shown(recovery_stop) && !shown(playback_label) && !shown(wifi_button) && shown(recovery_signout),
+          "no Wi-Fi: the Wi-Fi pill beside Sign out; no Stop, no overlapping sign-in Wi-Fi button");
+    pill_inside("recovery Wi-Fi", recovery_wifi);
+    int wo = wifi_opens; click(recovery_wifi); CHECK(wifi_opens == wo + 1, "recovery Wi-Fi pill opens Wi-Fi settings");
+    /* the link is up but native has no default route yet */
+    sp_test_wifi = true; status(&r);
+    CHECK(!strcmp(text(auth_hint), "Waiting for Wi-Fi...\nYour sign-in is saved") && shown(recovery_retry) && !lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
+          "link up, no route yet: still waiting, Try again offered");
+    /* backing off after a failed attempt */
+    r.recovery.waiting_for_network = false; r.recovery.retry_in_ms = 15200; status(&r);
+    scene("A11-boot-retry-countdown");
+    CHECK(!strcmp(text(auth_hint), "Couldn't reach Spotify.\nTrying again in 16 s"), "countdown hint: %s", text(auth_hint));
+    pill_inside("Try again", recovery_retry); pill_inside("recovery Sign out", recovery_signout);
+    lv_area_t ra, sa; lv_obj_get_coords(recovery_retry, &ra); lv_obj_get_coords(recovery_signout, &sa);
+    CHECK(ra.x2 < sa.x1 && ra.y1 == sa.y1 && 180 - ra.x1 == sa.x2 + 1 - 180, "Try again and Sign out side by side, symmetric about the centre");
+    CHECK(lv_obj_get_style_bg_color(recovery_retry, 0).green > lv_obj_get_style_bg_color(recovery_retry, 0).red, "Try again is the green primary");
+    int before = sent_count, t0 = toasts; click(recovery_retry);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_RECOVERY_RETRY, "Try again sends recovery_retry");
+    CHECK(lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "no second tap while it is in flight");
+    respond(1, true, true, NULL, &r);
+    CHECK(lv_obj_has_state(recovery_retry, LV_STATE_DISABLED) && toasts == t0, "accepted: no toast, held until STATUS can show the attempt");
+    r.recovery.retry_in_ms = 0; status(&r);
+    CHECK(!strcmp(text(auth_hint), "Connecting with your\nsaved sign-in...") && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
+          "attempt running: says so, Try again disabled");
+    fake_now += 2000; r.recovery.retry_in_ms = 1000; status(&r);
+    CHECK(!lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "the next backoff: Try again again");
+    t0 = toasts; click(recovery_retry); respond(1, false, false, "not_recovering", &r);
+    CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Still connecting to Spotify..."), "refused retry (native moved on): %s", last_toast);
+    /* the next attempt's epoch rebinds the socket: the brief miss keeps this screen, never the library behind it */
+    fake_now += 2000; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL);
+    render(); scene("A12-boot-socket-rebind");
+    CHECK(shown(auth_panel) && !shown(home) && !strcmp(text(auth_title), "Reconnecting Spotify") && shown(recovery_retry)
+          && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED) && lv_obj_has_state(recovery_signout, LV_STATE_DISABLED),
+          "socket rebind: the recovery screen is held, its actions disabled");
+    t0 = toasts; begin(CAT_RECOVERY_RETRY, NULL, 0, 0, 0);
+    CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Still connecting to Spotify..."), "a refused request while connecting: %s", last_toast);
+    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO after the rebind"); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &r);
+    CHECK(shown(recovery_retry) && !lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "new instance: Try again again");
+    /* a native without recovery_retry: no Try again, no meaningless Stop; Sign out alone, centred */
+    fake_recovery_retry = false; r.recovery.present = false; repin(&r);
+    scene("A13-recovery-legacy");
+    CHECK(!shown(recovery_retry) && !shown(recovery_stop) && !shown(recovery_wifi) && shown(recovery_signout) && lv_obj_get_style_x(recovery_signout, 0) == RECOVERY_ALONE_X
+          && !strcmp(text(auth_hint), "Saved sign-in will retry\nautomatically"), "legacy recovery: Sign out alone, centred");
+    pill_inside("lone Sign out", recovery_signout);
+    lv_obj_get_coords(recovery_signout, &sa); CHECK(180 - sa.x1 == sa.x2 + 1 - 180, "lone Sign out is centred");
+    /* a track being restored (a legacy native's recovery with playback still active) keeps Stop */
+    playback(&r, "paused", 4, false); status(&r);
+    CHECK(shown(recovery_stop) && shown(playback_label) && !shown(recovery_retry) && lv_obj_get_style_x(recovery_signout, 0) == RECOVERY_RIGHT_X, "restoring a track keeps Stop");
+    playback(&r, "idle", 0, false); status(&r);
+    sp_test_wifi = true;
+}
 static void wifi_resume_flows(void) {
     cat_state s=base_state();s.reconnecting=true;s.grant_present=false;s.busy=true;
     snprintf(s.phase,sizeof s.phase,"recovering");snprintf(s.authorization.phase,sizeof s.authorization.phase,"idle");
@@ -2366,6 +2445,7 @@ static void pass(void) {
         view = VIEW_HOME; render(); point(f, "home_card", home_card, &first); point(f, "home_toggle", card_toggle, &first);
         fprintf(f, "\n}\n"); fclose(f);
     }
+    boot_recovery_flows();
     wifi_resume_flows();
     lv_anim_delete_all(); perf_flows();
 }

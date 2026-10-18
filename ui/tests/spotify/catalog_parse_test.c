@@ -637,7 +637,63 @@ static void v85_cases(void) {
     CHECK(cat_begin_library_filter(&c,path,INST,31,"liked","x",1000)<0&&!cat_busy(&c),"filter needs the advertised capability");
     close(listener);unlink(path);rmdir(dir);listener=-1;
 }
+/* boot recovery: INFO recovery_retry:1, the optional state.recovery hint, and the recovery_retry request (native
+ * enrollment.rs State field order: reconnecting, recovery, then art) */
+#define RECOVERING(extra) "{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"state\":{\"grant_present\":false,\"authorization\":" \
+    "{\"id\":0,\"phase\":\"idle\",\"phone_url\":\"\",\"remaining_ms\":0,\"cancelable\":false,\"step\":\"playback\"},\"phase\":\"recovering\"," \
+    "\"busy\":true,\"generation\":11,\"query\":\"\",\"offset\":0,\"tracks\":[],\"has_more\":false,\"error\":null,\"load_queued\":false," \
+    "\"paging_qualified\":false,\"native_next_link_body_validated\":false,\"playback\":{\"phase\":\"idle\",\"generation\":0,\"pcm_samples\":0," \
+    "\"pcm_nonzero\":0,\"sink_running\":false,\"failed\":false,\"control_pending\":false,\"load_pending\":false,\"join_complete\":false}" extra "}}"
+static void recovery_retry_cases(void) {
+    const char *info=INFO_CAP("{\"wifi_resume\":1,\"filter\":1,\"recovery_retry\":1}");
+    cat_client c;cat_init(&c);
+    CHECK(parse_raw(&c,CAT_INFO,info)==0&&c.recovery_retry_capable&&c.wifi_resume_capable&&c.filter_capable,"recovery_retry capability");
+    CHECK(parse_raw(&c,CAT_STATUS,RECOVERING(",\"recovery\":{\"waiting_for_network\":true,\"retry_in_ms\":16000}"))==0
+          &&c.state.recovery.present&&c.state.recovery.waiting_for_network&&c.state.recovery.retry_in_ms==16000,"recovery hint parsed");
+    CHECK(parse_raw(&c,CAT_STATUS,RECOVERING(",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":0}"))==0
+          &&c.state.recovery.present&&!c.state.recovery.waiting_for_network&&!c.state.recovery.retry_in_ms,"attempt in flight: retry_in_ms 0");
+    CHECK(parse_raw(&c,CAT_STATUS,RECOVERING(""))==0&&!c.state.recovery.present,"omitted hint clears it");
+    const char *bad[]={RECOVERING(",\"recovery\":{\"waiting_for_network\":false}"),
+        RECOVERING(",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":1,\"x\":1}"),
+        RECOVERING(",\"recovery\":{\"waiting_for_network\":1,\"retry_in_ms\":1}"),
+        RECOVERING(",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":60001}"),
+        RECOVERING(",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":-1}"),
+        RECOVERING(",\"recovery\":null")};
+    for(unsigned i=0;i<sizeof bad/sizeof *bad;i++) CHECK(parse_raw(&c,CAT_STATUS,bad[i])<0,"recovery hint shape %u refused",i);
+    /* only while signing in from the saved grant */
+    fixture ready={"ready",NULL,"[]",NULL,NULL,false,false,false,false,0,10};
+    int n=build(&ready);char wire[CAT_RESPONSE_MAX+1];
+    snprintf(wire,sizeof wire,"%.*s,\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":0}}}",n-2,json);
+    CHECK(parse_raw(&c,CAT_STATUS,wire)<0,"hint outside recovering refused");
+    parse_raw(&c,CAT_INFO,INFO_CAP("{\"wifi_resume\":1}"));
+    CHECK(!c.recovery_retry_capable&&parse_raw(&c,CAT_STATUS,RECOVERING(",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":1}"))<0,"unadvertised hint refused");
+    CHECK(parse_raw(&c,CAT_INFO,INFO_CAP("{\"recovery_retry\":2}"))<0,"unknown recovery_retry version refused");
+    /* the request: pinned instance, v8, only while recovering and only from a capable native */
+    serve();struct stat st;stat(path,&st);
+    cat_init(&c);parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    CHECK(parse_raw(&c,CAT_STATUS,RECOVERING(",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":8000}"))==0,"recovering state");
+    CHECK(cat_begin_recovery_retry(&c,path,INST,1000)==0&&c.command==CAT_RECOVERY_RETRY
+          &&!strncmp(c.request,"{\"v\":8,\"command\":\"recovery_retry\",\"instance_id\":\"" INST "\"}\n",c.request_len),"retry request: %s",c.request);
+    CHECK(cat_begin_recovery_retry(&c,path,INST,1000)<0,"one exchange at a time");cat_cancel(&c);
+    /* its reply is the ordinary state envelope: accepted (a backoff was cut short) or not (an attempt already runs) */
+    c.command=CAT_RECOVERY_RETRY;
+    CHECK(parse_raw(&c,CAT_RECOVERY_RETRY,"{\"v\":8,\"ok\":true,\"accepted\":true,\"error\":null,\"state\":{\"grant_present\":false,\"authorization\":"
+        "{\"id\":0,\"phase\":\"idle\",\"phone_url\":\"\",\"remaining_ms\":0,\"cancelable\":false,\"step\":\"playback\"},\"phase\":\"recovering\","
+        "\"busy\":true,\"generation\":11,\"query\":\"\",\"offset\":0,\"tracks\":[],\"has_more\":false,\"error\":null,\"load_queued\":false,"
+        "\"paging_qualified\":false,\"native_next_link_body_validated\":false,\"playback\":{\"phase\":\"idle\",\"generation\":0,\"pcm_samples\":0,"
+        "\"pcm_nonzero\":0,\"sink_running\":false,\"failed\":false,\"control_pending\":false,\"load_pending\":false,\"join_complete\":false},"
+        "\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":7000}}}")==0&&c.accepted,"accepted retry reply");
+    CHECK(cat_begin_recovery_retry(&c,path,"fedcba9876543210fedcba9876543210",1000)<0&&!c.native_pinned,"other instance refused");
+    cat_init(&c);parse_raw(&c,CAT_INFO,info);c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    c.state.grant_present=true;snprintf(c.state.phase,sizeof c.state.phase,"ready");
+    CHECK(cat_begin_recovery_retry(&c,path,INST,1000)<0&&!strcmp(c.error,"not_recovering")&&!cat_busy(&c),"signed in: nothing to retry");
+    cat_init(&c);parse_raw(&c,CAT_INFO,INFO_CAP("{\"wifi_resume\":1}"));c.native_inode=(uint64_t)st.st_ino;c.native_device=(uint64_t)st.st_dev;
+    parse_raw(&c,CAT_STATUS,RECOVERING(""));
+    CHECK(cat_begin_recovery_retry(&c,path,INST,1000)<0&&!cat_busy(&c),"retry needs the advertised capability");
+    close(listener);unlink(path);rmdir(dir);listener=-1;
+}
 int main(void) {
+    recovery_retry_cases();
     wifi_resume_cases();
     parser_cases();
     request_cases();

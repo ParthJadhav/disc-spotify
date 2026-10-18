@@ -16,7 +16,9 @@ typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CA
     /* v7 playback queue (spotify-queue/CONTRACT.md), only after INFO advertised capabilities.queue=1 */
     CAT_QUEUE_STATUS, CAT_QUEUE_NEXT, CAT_QUEUE_PREVIOUS, CAT_SAVE, CAT_SHUFFLE, CAT_REPEAT, CAT_SEARCH_CATEGORIES, CAT_LIBRARY_RECENT, CAT_LYRICS, CAT_SEEK,
     /* v8.5 search inside a library list (native/CONTRACT-v8.md), only after INFO advertised capabilities.filter=1 */
-    CAT_LIBRARY_FILTER } cat_command;
+    CAT_LIBRARY_FILTER,
+    /* boot recovery (native/CONTRACT-v8.md), only after INFO advertised capabilities.recovery_retry=1 */
+    CAT_RECOVERY_RETRY } cat_command;
 typedef struct { char instance[33], phase[17]; uint32_t generation; } cat_service_state;
 typedef struct { char uri[37], title[129], artist[97]; } cat_track;
 /* Optional state.library: containers carry entries, track contexts carry tracks.
@@ -71,6 +73,9 @@ typedef struct {
     bool has_position, has_duration;
     bool sink_running, failed, control_pending, join_complete, load_pending;
 } cat_playback;
+/* Optional state.recovery while native signs in from the saved grant (recovery_retry:1): the network has no default
+ * route yet, and the remaining backoff (0 while an attempt runs). */
+typedef struct { bool present, waiting_for_network; uint32_t retry_in_ms; } cat_recovery;
 typedef struct {
     char phase[25], query[97], error[48];
     uint64_t generation;
@@ -83,6 +88,7 @@ typedef struct {
     cat_playback playback;
     cat_library library;
     cat_art art;
+    cat_recovery recovery;
 } cat_state;
 typedef struct {
     char instance[33], verification_uri[257], user_code[33];
@@ -117,7 +123,7 @@ typedef struct {
     uint64_t expected_authorization, request_started;
     bool native_pinned, art_capable, queue_capable;
     bool position_capable, save_capable, shuffle_capable, repeat_capable, seek_capable;
-    bool search_categories_capable, recent_capable, lyrics_capable, wifi_resume_capable, filter_capable;
+    bool search_categories_capable, recent_capable, lyrics_capable, wifi_resume_capable, filter_capable, recovery_retry_capable;
     cat_lyrics lyrics;
     uint64_t lyrics_generation; uint32_t lyrics_offset;
     unsigned page_size; /* INFO page, or 5 for a legacy native */
@@ -163,5 +169,7 @@ int cat_begin_shuffle(cat_client *,const char *path,const char *instance,uint64_
 int cat_begin_repeat(cat_client *,const char *path,const char *instance,uint64_t generation,cat_repeat mode,uint64_t now);
 int cat_begin_lyrics(cat_client *,const char *path,const char *instance,uint64_t generation,uint32_t offset,uint64_t now);
 int cat_begin_seek(cat_client *,const char *path,const char *instance,uint64_t generation,uint64_t position_ms,uint64_t now);
+/* Attempt the saved sign-in now instead of waiting out the backoff: the pinned instance only. */
+int cat_begin_recovery_retry(cat_client *,const char *path,const char *instance,uint64_t now);
 int cat_begin_service(cat_client *client,const char *path,bool logout,const cat_service_state *expected,uint64_t now);
 #endif

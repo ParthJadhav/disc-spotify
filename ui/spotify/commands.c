@@ -14,7 +14,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         settle_until=sp_now_ms()+SETTLE_WINDOW_MS;
     if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())) cat_cancel(&client); else return; }
     if(command==CAT_STATUS&&!client.native_pinned) command=CAT_INFO;
-    uint64_t now=sp_now_ms();
+    uint64_t now=sp_now_ms();bool was_connecting=connecting();
     int started=(command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP)?
         cat_begin_playback(&client,socket_path(),command,client.native_instance,generation,now):
         (command==CAT_AUTHORIZE||command==CAT_CANCEL_AUTH||command==CAT_PAIRING)?
@@ -29,6 +29,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         command==CAT_SAVE?cat_begin_save(&client,socket_path(),client.native_instance,generation,index!=0,now):
         command==CAT_SHUFFLE?cat_begin_shuffle(&client,socket_path(),client.native_instance,generation,index!=0,now):
         command==CAT_REPEAT?cat_begin_repeat(&client,socket_path(),client.native_instance,generation,(cat_repeat)index,now):
+        command==CAT_RECOVERY_RETRY?cat_begin_recovery_retry(&client,socket_path(),client.native_instance,now):
         cat_begin(&client,socket_path(),command,text,offset,generation,index,now);
     if(started) {
         ownership_step(-1,now);release_cancel("Spotify isn't responding. Try again");   /* no exchange happened: ambiguous */
@@ -36,7 +37,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         if(command==CAT_LOGOUT) logout_pending=false;
         if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
         if(command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE) setting_wait=CAT_STATUS;
-        if(!poll_command(command)) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":"Spotify unavailable. Try again");
+        if(!poll_command(command)) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify...":"Spotify unavailable. Try again");
     } else lv_timer_set_period(timer,20);
     render();
 }
@@ -235,7 +236,8 @@ static void tick(lv_timer_t *unused) {
         else update_deadline(now);
         if(valid&&!client.state.busy) logout_pending=false;
         if(result<0&&command!=CAT_STATUS) ui_toast(command==CAT_SELECT?"Selection unconfirmed":"Request did not respond");
-        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(message(client.error));
+        /* a refused Try again means native moved on (a new attempt, a new instance): nothing went wrong */
+        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":message(client.error));
         last_poll=now;lv_timer_set_period(timer,tick_period());render();
         if(fire) {
             unsigned index=sw.index;memset(&sw,0,sizeof sw);
@@ -439,6 +441,10 @@ static void list_scroll_end(lv_event_t *event) {
     auto_paged_generation=s->generation;page_go(true);
 }
 static void open_wifi(lv_event_t *event) { if(clicked(event)) wifi_open(); }
+static void retry_recovery(lv_event_t *event) {
+    if(!clicked(event)||!can_recovery_retry()) return;
+    retry_hold=sp_now_ms()+1500;begin(CAT_RECOVERY_RETRY,NULL,0,0,0);
+}
 static void authorize(lv_event_t *event) {
     if(!clicked(event)||!can_enroll()) return;
     clear_code();code_fetched=false;begin(CAT_AUTHORIZE,NULL,0,0,0);

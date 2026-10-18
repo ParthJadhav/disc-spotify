@@ -825,3 +825,34 @@ soft-float artifacts and measurements above remain historical evidence.
 PR_GET_FP_MODE FR=1 and FCSR NAN2008 at startup, failing closed otherwise.
 Build, image and OTA gates validate the selected ABI; see docs/BUILDING.md.
 The non-FP-heavy updater remains explicitly soft-float with its own SDK volume.
+
+## v8.6 boot recovery wake and retry (2026-10-18)
+
+A cold boot starts the service ~10 s after power-on with no Wi-Fi and a 2020 wall clock (no RTC; ntpd steps it after
+Wi-Fi). Saved-session recovery keeps its unlimited policy (1 s doubling to 30 s), but a backoff now ends early when:
+an IPv4 default route appears (`/proc/net/route`, destination and mask zero, RTF_UP); the wall clock moves against the
+monotonic clock by more than 30 s (NTP makes TLS validation succeed); or the UI sends `recovery_retry`. The next
+backoff then restarts at 1 s. Both observations carry across recovery epochs, so a route or a clock step that arrives
+during an attempt wakes the following backoff at its first sample. Sampling is one `/proc/net/route` read and two clock
+reads per second, only while a backoff sleeps; there is no polling otherwise.
+
+INFO adds `capabilities.recovery_retry:1` on the resident service. STATUS may then include, only while
+`phase:"recovering"` without a grant:
+
+```json
+"recovery":{"waiting_for_network":true,"retry_in_ms":16000}
+```
+
+`waiting_for_network` is the last backoff observation (no default route); `retry_in_ms` is the remaining backoff, 0
+while an attempt runs. The command is `{"v":8,"command":"recovery_retry","instance_id":"<current>"}` and returns the
+ordinary state envelope: `accepted:true` when a sleeping backoff was ended, `accepted:false` when an attempt already
+runs (it is neither repeated nor cancelled), `stale_instance`, `busy` after shutdown fencing, or `not_recovering`
+(signed in, signed out, restoring a track after authentication, or Logout pending). Stop/Logout/credential handling
+are unchanged. Older UI builds reject the unknown capability: native and UI ship together. `resident_service_ready`
+is printed once per process; recovery epochs rebind the socket without repeating it.
+
+UI: the recovery screen's left pill is Try again (Wi-Fi while DISC has no Wi-Fi link; Stop only while a track is being
+restored), Sign out on the right, centred alone for a native without the capability. The hint says "Waiting for
+Wi-Fi...", "Trying again in N s" or "Connecting with your saved sign-in...". A brief poll miss (each failed attempt
+rebinds the socket) keeps the recovery screen instead of flashing the library, and a refused tap while connecting says
+"Still connecting to Spotify..." rather than "Spotify unavailable".
