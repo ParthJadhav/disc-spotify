@@ -1166,8 +1166,9 @@ fn dispatch(
                     }
                     let index = request.index.unwrap();
                     if state.library.as_ref().is_some_and(|v|v.is_container()) {return Err("stale_selection");}
-                    let row = state.tracks.get(index as usize).ok_or("stale_selection")?;
-                    Job::Select(row.uri.clone(), index)
+                    let uri = state.tracks.get(index as usize).ok_or("stale_selection")?.uri.clone();
+                    state.queue.forget_boundary();
+                    Job::Select(uri, index)
                 }
                 Command::Pause | Command::Resume | Command::Stop => {
                     if request.instance_id.as_deref() != Some(state.instance.as_str()) {

@@ -856,3 +856,17 @@ restored), Sign out on the right, centred alone for a native without the capabil
 Wi-Fi...", "Trying again in N s" or "Connecting with your saved sign-in...". A brief poll miss (each failed attempt
 rebinds the socket) keeps the recovery screen instead of flashing the library, and a refused tap while connecting says
 "Still connecting to Spotify..." rather than "Spotify unavailable".
+
+## v8.4.1 track boundary inside an outage (2026-10-18)
+
+A track can end from the RAM spool after Wi-Fi drops but before the AP session is seen invalid; its natural queue step
+then fails (or never runs) and v8.4 found nothing resumable ("stopped"/"failed"), leaving playback idle and the queue
+lost. Now the admitted natural step records a boundary: the queue's next occurrence made current without a Player start
+(cached next or repeat-one replay). If the session is then lost (or is lost before the step runs, from the Player's
+unconsumed natural completion), session recovery restores that next track from 0 through the normal restore path:
+`reconnecting:true` with the queue retained, playing again if the outage since the track end is at most two minutes,
+otherwise paused at the start of the track; the ten-minute bound also runs from the track end and its expiry surfaces
+`playback_failed`. The boundary is dropped by a started load, Select, manual step, Stop/Logout, a completed or terminal
+step and any non-network step failure (network-class: restore-retryable phases or kinds 4/14 other than
+`track_unavailable`). A next track that needs a provider page (end of the cached window, radio) cannot continue offline:
+the next epoch shows failed playback instead of a silent idle. No protocol fields change.

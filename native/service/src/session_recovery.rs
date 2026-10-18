@@ -291,13 +291,19 @@ impl Context {
             if resume.saved.is_none() && !resume.canceled {
                 let view=s.playback_handle.as_ref().and_then(|h|h.snapshot().ok()).unwrap_or(s.playback);
                 if view.failed {s.first_failed.get_or_insert_with(tokio::time::Instant::now);}
-                let candidate=if super::queue_actor::resumable(&s,view).is_some() {Some((view,s.queue.clone()))}
+                let now=tokio::time::Instant::now();
+                // A track that ended inside the outage continues with the queue's next track from 0; its
+                // two-minute Play window and ten-minute bound run from the track end, not the detection.
+                let candidate=if super::queue_actor::resumable(&s,view).is_some() {Some(Ok((view,s.queue.clone(),now)))}
+                    else if let Some(boundary)=super::queue_actor::boundary_resume(&s,view) {Some(boundary)}
                     else if view.failed {s.last_active.as_ref().filter(|(v,_)|v.generation==view.generation && !s.control_queued && !s.load_queued && s.work!=WorkKind::Select
-                        && s.first_failed.is_some_and(|first|first.elapsed()<=Duration::from_secs(5))).cloned()}
+                        && s.first_failed.is_some_and(|first|first.elapsed()<=Duration::from_secs(5))).cloned().map(|(v,q)|Ok((v,q,now)))}
                     else {None};
-                if let Some((view,queue))=candidate {
-                    let now=tokio::time::Instant::now();
-                    resume.saved=Some(Resume{queue,view,attempts:0,play_sent:false,deadline:now+RESUME_LIMIT,auto_play_until:now+AUTO_PLAY_LIMIT});
+                match candidate {
+                    Some(Ok((view,queue,at)))=>resume.saved=Some(Resume{queue,view,attempts:0,play_sent:false,deadline:at+RESUME_LIMIT,auto_play_until:at+AUTO_PLAY_LIMIT}),
+                    // It cannot continue offline: the next epoch shows failed playback, never a silent idle.
+                    Some(Err(failed))=>{resume.canceled=true;resume.failed=Some(failed);},
+                    None=>{},
                 }
             }
         }
@@ -722,15 +728,16 @@ mod wifi_resume_tests {
             catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),
             manage_audio_helper:false,discard_audio:true,persistent:true};
         assert!(crate::service_config::install(config).is_ok());
-        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","metadata_aborted","audio_key_aborted","audio_file_aborted","aborted_exhausted","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","expiry_preflight","expiry_publish","long_restore","unpause_expiry","unpause_timeout_late","unpause_timeout_expired","invalid_many","auth_refusal","wake","retry_now"] {
+        for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","metadata_aborted","audio_key_aborted","audio_file_aborted","aborted_exhausted","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","expiry_preflight","expiry_publish","long_restore","unpause_expiry","unpause_timeout_late","unpause_timeout_expired","invalid_many","auth_refusal","wake","retry_now","ended","ended_late"] {
             eprintln!("Wi-Fi regression case: {case}");
             let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();
             assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
             let f=Arc::new(Mutex::new(Fixture{skip_player:true,paging:true,real_restore:matches!(case,"expiry_preflight"|"unpause_expiry"|"unpause_timeout_late"|"unpause_timeout_expired"),..Default::default()}));
             let (global_tx,global)=watch::channel(false);
             let counts=Arc::new(Mutex::new(Stats::default()));
-            let service=super::super::supervise_epochs(counts,Some(f.clone()),global);tokio::pin!(service);
-            let driver=async {
+            // Both futures on the heap: the debug-build epoch future is large and the case list keeps growing.
+            let mut service=Box::pin(super::super::supervise_epochs(counts,Some(f.clone()),global));
+            let mut driver=Box::pin(async {
                 async fn until(mut predicate:impl FnMut()->bool) {
                     let end=tokio::time::Instant::now()+Duration::from_secs(25);
                     while !predicate() {assert!(tokio::time::Instant::now()<end,"fixture timed out");tokio::time::sleep(Duration::from_millis(5)).await;}
@@ -742,7 +749,14 @@ mod wifi_resume_tests {
                     let mut s=initial.lock().unwrap();s.queue.enabled=true;
                     s.playback=PlaybackView{phase:if case=="paused" {"paused"}else{"playing"},generation:7,position_ms:if case.starts_with("unpause_") {1200}else{12345},..Default::default()};
                     s.tracks.push(super::super::Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
+                    if case.starts_with("ended") {s.tracks.push(super::super::Row{art:Default::default(),uri:NEXT.into(),title:"Next".into(),artist:"Synthetic".into(),duration_ms:Some(31000)});}
                     assert!(queue_actor::seed(&mut s,0,None,None).is_ok());
+                    if case.starts_with("ended") {
+                        // Track 1 ends from the RAM spool inside the outage; its natural step is admitted before the AP loss is seen.
+                        s.playback.phase="stopped";
+                        assert!(queue_actor::reserve_natural(&mut s,completed(7)).is_some());
+                        if case=="ended_late" {s.queue.age_boundary(AUTO_PLAY_LIMIT+Duration::from_secs(1));}
+                    }
                 }
                 let (gate_tx,gate_rx)=tokio::sync::oneshot::channel();
                 {
@@ -769,8 +783,9 @@ mod wifi_resume_tests {
                 let second=current().unwrap();
                 {
                     let s=second.lock().unwrap();assert!(s.reconnecting,"{case}: intent lost at epoch fence");
-                    assert_eq!(queue_actor::resume_uri(&s.queue),Some("spotify:track:0000000000000000000001"));
-                    assert_eq!(s.playback.position_ms,if case.starts_with("unpause_") {1200}else{12345});
+                    let ended=case.starts_with("ended");
+                    assert_eq!(queue_actor::resume_uri(&s.queue),Some(if ended {NEXT}else{"spotify:track:0000000000000000000001"}));
+                    assert_eq!(s.playback.position_ms,if case.starts_with("unpause_") {1200}else if ended {0}else{12345});
                 }
                 if case=="auth_refusal" {return;}
                 if matches!(case,"wake"|"retry_now") {
@@ -864,8 +879,10 @@ mod wifi_resume_tests {
                         "stop_load"|"stop_offline"=>assert_eq!(s.playback.phase,"stopped"),
                         "logout_load"=>assert_eq!(s.phase,"signed_out"),
                         "metadata"|"track_unavailable"|"exhausted"|"aborted_exhausted"|"expiry_auth"|"expiry_load"|"expiry_preflight"|"expiry_publish"|"unpause_timeout_expired"=>assert!(s.playback.failed),
-                        _=>{assert_eq!(s.playback.phase,if matches!(case,"paused"|"pause_load"|"pause_offline"|"long_restore"|"unpause_timeout_late") {"paused"}else{"playing"});
-                            if case.starts_with("unpause_") {assert!(s.playback.position_ms>=1200);}else{assert_eq!(s.playback.position_ms,12345);}
+                        _=>{assert_eq!(s.playback.phase,if matches!(case,"paused"|"pause_load"|"pause_offline"|"long_restore"|"unpause_timeout_late"|"ended_late") {"paused"}else{"playing"},"{case}");
+                            if case.starts_with("unpause_") {assert!(s.playback.position_ms>=1200);}
+                            else if case.starts_with("ended") {assert_eq!(s.playback.position_ms,0);assert_eq!(queue_actor::resume_uri(&s.queue),Some(NEXT));}
+                            else {assert_eq!(s.playback.position_ms,12345);}
                             assert!(s.playback.generation>7);assert!(queue_actor::resume_uri(&s.queue).is_some());},
                     }
                 }
@@ -900,8 +917,7 @@ mod wifi_resume_tests {
                     assert_eq!(response["accepted"],true);
                     until(||latest.lock().unwrap().phase=="signed_out").await;
                 }
-            };
-            tokio::pin!(driver);
+            });
             tokio::select! {
                 _=&mut driver=>{},
                 result=&mut service=>panic!("{case}: service exited early, phase={:?}",result.err().map(|e|e.phase)),
@@ -913,6 +929,77 @@ mod wifi_resume_tests {
             f.lock().unwrap().epoch_states.clear();
         }
         std::fs::remove_dir_all(root).unwrap();
+    }
+    const NEXT:&str="spotify:track:0000000000000000000002";
+    fn completed(generation:u64)->queue_actor::model::Completion {
+        queue_actor::model::Completion{generation,exhausted:true,terminal:true,failed:false,sink_ack:true,helper_ack:true,samples:48_000}
+    }
+    // Liked Songs (or a search radio): track 1 ended from the spool inside an outage and the queue reserved its
+    // natural step; the step's load has not started.
+    fn ended_in_outage(tracks:u32,query:&str)->(Shared,Context,watch::Sender<bool>) {
+        let(s,c,g)=fixture(false);
+        {let mut st=s.lock().unwrap();
+            st.tracks.clear();st.query=query.into();
+            for i in 1..=tracks {st.tracks.push(Row{art:Default::default(),uri:format!("spotify:track:{i:022}"),title:format!("Synthetic {i}"),artist:"Synthetic".into(),duration_ms:Some(200_000+i)});}
+            queue_actor::seed(&mut st,0,None,None).ok().unwrap();
+            st.playback=PlaybackView{phase:"stopped",generation:7,position_ms:200_000,..Default::default()};
+            assert!(queue_actor::reserve_natural(&mut st,completed(7)).is_some());assert!(st.queue.has_boundary());
+        }
+        (s,c,g)
+    }
+    fn network_failure(s:&Shared,phase:&'static str,kind:i32) {
+        let failed:Result<super::super::Operation<()>>=Err(Failure::new(phase,kind));queue_actor::finish(s,&failed);
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn wifi_track_ended_in_outage_restores_the_next_track() {
+        // short outage: playing from the start of track 2; past the Play window: paused at its start
+        for (outage,phase) in [(Duration::from_secs(100),"playing"),(AUTO_PLAY_LIMIT+Duration::from_secs(1),"paused")] {
+            let(s,mut c,_g)=ended_in_outage(3,"");c.fixture=Some(Arc::new(Mutex::new(Fixture::default())));
+            network_failure(&s,"audio_key",14);assert!(s.lock().unwrap().playback.failed,"the step's load failed on the network");
+            tokio::time::advance(outage).await;
+            assert!(c.observe_invalid(&s));
+            {let mut resume=c.resume.lock().unwrap();let saved=resume.saved.as_mut().unwrap();
+                assert_eq!(queue_actor::resume_uri(&saved.queue),Some(NEXT));
+                assert_eq!((saved.view.position_ms,saved.view.generation,saved.view.duration_ms),(0,7,Some(200_002)));
+                assert_eq!(restore_position(saved.view),0);assert_eq!(saved.ready_phase(),phase);
+                let mut queue=saved.queue.clone();queue_actor::restored(&mut queue,8).ok().unwrap();}
+            // the fixture restore publishes the paused replacement at the start of track 2
+            assert!(c.resume_attempt());
+            let view=c.fixture_restore(&s).await.ok().unwrap().unwrap();assert_eq!((view.phase,view.position_ms,view.generation),("paused",0,8));
+            // the ten-minute bound runs from the track end
+            tokio::time::advance(RESUME_LIMIT-outage).await;c.expire_resume(&mut s.lock().unwrap());
+            assert!(!c.resume_pending());assert!(s.lock().unwrap().playback.failed,"expiry surfaces failure, never idle");
+        }
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_track_end_boundary_is_dropped_by_user_intent_and_non_network_failures() {
+        for drop in ["track_unavailable","queue_context","disarm","stop","select"] {
+            let(s,c,_g)=ended_in_outage(3,"");
+            match drop {
+                "track_unavailable"=>network_failure(&s,"track_unavailable",14),
+                "queue_context"=>network_failure(&s,"queue_context",9),
+                "disarm"=>s.lock().unwrap().queue.disarm(),
+                "stop"=>c.request_stop(),
+                _=>s.lock().unwrap().queue.forget_boundary(),
+            }
+            assert!(c.observe_invalid(&s),"{drop}");assert!(!c.resume_pending(),"{drop}: no restore");
+            assert!(c.resume.lock().unwrap().failed.is_none(),"{drop}: nothing to surface");
+        }
+        // a completed step (or the end of the context) leaves nothing behind
+        let(s,c,_g)=ended_in_outage(3,"");
+        let done:Result<super::super::Operation<()>>=Ok(super::super::Operation::Complete(()));queue_actor::finish(&s,&done);
+        assert!(!s.lock().unwrap().queue.has_boundary());assert!(c.observe_invalid(&s));assert!(!c.resume_pending());
+        let(s,_c,_g)=fixture(false);
+        {let mut st=s.lock().unwrap();st.playback.phase="stopped";assert!(queue_actor::reserve_natural(&mut st,completed(7)).is_none());assert!(!st.queue.has_boundary());}
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_track_end_needing_a_provider_page_surfaces_failed_not_idle() {
+        // a search radio has no cached next track: it cannot continue offline
+        let(s,c,_g)=ended_in_outage(1,"synthetic");
+        network_failure(&s,"queue_radio",14);
+        assert!(c.observe_invalid(&s));assert!(!c.resume_pending());
+        let resume=c.resume.lock().unwrap();assert!(resume.canceled);
+        let failed=resume.failed.unwrap();assert!(failed.failed);assert_eq!((failed.phase,failed.generation),("failed",7));
     }
     fn current_resume_pending(f:&Arc<Mutex<Fixture>>)->bool {
         let state=f.lock().unwrap().epoch_states.last().unwrap().clone();

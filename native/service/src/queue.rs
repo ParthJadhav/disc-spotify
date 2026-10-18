@@ -180,6 +180,21 @@ impl Queue {
         self.pending=None;
         self.reserve(ticket.direction,false)
     }
+    /// Session recovery only: the reserved natural target made current without a Player start, so a
+    /// replacement session can load it from the beginning. Cached/Replay only: a page fetch needs the provider.
+    pub fn boundary(&self,ticket:Ticket)->Result<Self,Error> {
+        if !self.matches(ticket)||ticket.direction!=Direction::Next {return Err(Error::Stale);}
+        let mut next=self.clone();
+        match ticket.target {
+            Target::Replay=>{},
+            Target::Cached if self.index+1<self.items.len()=>{
+                next.index+=1;
+                while next.index>HISTORY {next.items.pop_front();next.order.pop_front();next.index-=1;}
+            },
+            _=>return Err(Error::Unavailable),
+        }
+        next.pending=None;next.armed=true;next.consumed_completion=None;Ok(next)
+    }
     pub fn terminal(&mut self,ticket:Ticket)->Result<(),Error> {
         if !self.matches(ticket)||self.target(ticket)?.is_some()||self.more {return Err(Error::Invalid);}
         self.pending=None;self.armed=false;Ok(())
