@@ -181,13 +181,14 @@ impl Queue {
         self.reserve(ticket.direction,false)
     }
     /// Session recovery only: a reserved step's target made current without a Player start, so a
-    /// replacement session can load it from the beginning. Cached/Replay only: a page fetch needs the provider.
+    /// replacement session can load it from the beginning. A FetchNext target only once its page was provided.
     pub fn boundary(&self,ticket:Ticket)->Result<Self,Error> {
         if !self.matches(ticket) {return Err(Error::Stale);}
         let mut next=self.clone();
         match (ticket.target,ticket.direction) {
             (Target::Replay,_)=>{},
-            (Target::Cached,Direction::Next) if self.index+1<self.items.len()=>{
+            (Target::Cached,Direction::Next) | (Target::FetchNext,Direction::Next)
+                if self.index+1<self.items.len() && (ticket.target==Target::Cached||self.page_provided)=>{
                 next.index+=1;
                 while next.index>HISTORY {next.items.pop_front();next.order.pop_front();next.index-=1;}
             },

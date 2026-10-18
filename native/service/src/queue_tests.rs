@@ -43,6 +43,8 @@ fn spotify_queue_outage_boundary_makes_the_reserved_next_current_without_a_start
     // a page fetch needs the provider; a manual Previous targets the previous occurrence
     let mut q=Queue::new(1,Kind::Liked,vec![uri(1)],0,true,10).unwrap();let t=q.natural(stopped(),completed()).unwrap();
     assert_eq!(t.target,Target::FetchNext);assert_eq!(q.boundary(t).err(),Some(Error::Unavailable));
+    // ... once the page is provided, its first occurrence is the target
+    q.provide(t,vec![uri(2),uri(3)],false).unwrap();assert_eq!(q.boundary(t).unwrap().current(),uri(2));
     let mut q=queue(false);let t=q.manual(Direction::Next,live()).unwrap();q.started(t,11).unwrap();
     let t=q.manual(Direction::Previous,Playback{generation:11,..live()}).unwrap();assert_eq!(q.boundary(t).unwrap().current(),uri(1));
     // a consumed ticket is stale

@@ -348,3 +348,36 @@ async fn outage_after_select_stop_next_continues_the_queue() {
     let resume=recovery.resume.lock().unwrap();let saved=resume.saved.as_ref().unwrap();
     assert_eq!((resume_uri(&saved.queue),saved.view.position_ms),(Some(b.as_str()),0));
 }
+// Review round 3: a filtered Liked Songs queue at the end of its 20-row block; the next block comes from the
+// scan held in memory (no provider request) and the resolved track's preparation fails on the network.
+#[tokio::test(flavor="current_thread")]
+async fn outage_after_a_supplied_page_restores_the_resolved_track() {
+    let rows=std::sync::Arc::new((1..=25).map(|n|catalog::CatalogRow{art:Default::default(),uri:uri(n),title:format!("Liked {n}"),artist:"Synthetic".into(),duration_ms:Some(1000+n)}).collect::<Vec<_>>());
+    let (context,items,chosen)=QueueContext::filtered_liked(rows,catalog::paging::Pager::terminal_fixture(),19).ok().unwrap();
+    assert!(context.more());
+    let mut s=state();
+    let current=context.row(&uri(20)).unwrap().into();
+    s.queue.owner=Some(Owner{model:model::Queue::new(9,model::Kind::Liked,items,chosen,true,10).unwrap(),context,current,saved:None});
+    let completion=model::Completion{generation:10,exhausted:true,terminal:true,failed:false,sink_ack:true,helper_ack:true,samples:100};
+    // track 20 ends; its natural step needs the next block
+    let ticket=reserve_natural(&mut s,completion).unwrap();assert_eq!(ticket.target,model::Target::FetchNext);
+    s.queue.age_boundary(super::super::epoch_recovery::AUTO_PLAY_LIMIT+Duration::from_secs(1));
+    let (mut next,mut context)={let o=s.queue.owner.as_ref().unwrap();(o.model.clone(),o.context.clone())};
+    let shared=Arc::new(Mutex::new(s));
+    // run(): the block is supplied from memory (the session is never used) ...
+    let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
+    let mut cancel:Cancellation=Box::pin(std::future::pending());
+    supply(&shared,&mut next,&mut context,ticket,&session,&mut cancel).await.ok().unwrap();
+    assert_eq!(next.target(ticket).unwrap(),Some(uri(21).as_str()));
+    // ... and preparing track 21 fails on the network; then the AP loss is seen
+    finish(&shared,&Err(Failure::new("audio_key",14)));
+    let recovery=lose_session(&shared);
+    let mut resume=recovery.resume.lock().unwrap();let saved=resume.saved.as_mut().unwrap();
+    assert_eq!(resume_uri(&saved.queue),Some(uri(21).as_str()),"the resolved track, not failed playback");
+    assert_eq!((saved.view.position_ms,saved.view.duration_ms),(0,Some(1021)));
+    assert_eq!(saved.ready_phase(),"paused","the Play window still runs from track 20's end");
+    restored(&mut saved.queue,11).ok().unwrap();
+    assert!(resume.failed.is_none());
+    session.shutdown();
+}
+

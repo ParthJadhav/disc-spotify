@@ -876,5 +876,7 @@ occurrence (same track-end time). A manual Next/Previous records its own target 
 not the one it left) and drops the last active snapshot. An accepted Select of another row is the newest intent: it
 drops the boundary and the last active snapshot, stops the old queue's natural progression, and until it starts its
 track (or a Stop or queue step supersedes it) every recovery candidate is fenced; a session lost meanwhile surfaces as
-failed playback, never the previous track or its queue. A next track that needs a provider page (end of the cached window, radio) cannot continue offline:
+failed playback, never the previous track or its queue. A next track that needs a page is resolved by the step first: once the page is supplied (provider, or a filtered
+Liked block from the in-memory scan) the boundary moves to that track before it is prepared. Only a page that was never
+supplied (end of the cached window, radio, during the outage) cannot continue offline:
 the next epoch shows failed playback instead of a silent idle. No protocol fields change.

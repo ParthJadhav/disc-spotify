@@ -232,10 +232,22 @@ fn skip_unavailable(state:&Shared,fence:model::Ticket,next:&mut model::Queue,pen
     }
     if *consecutive>=5 {return Err(Failure::new("track_unavailable",14));}
     let skipped=next.skip_unavailable(pending).map_err(|_|Failure::new("track_unavailable",14))?;
-    // The step now targets the following occurrence: so does a recorded outage boundary (same track end).
-    let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-    if let Some(boundary)=status.queue.boundary.as_mut() {boundary.next=advanced(next,context,skipped);}
+    retarget(state,next,context,skipped);
     Ok(skipped)
+}
+// The step's target changed (skip, supplied page): so does a recorded outage boundary, same track end.
+fn retarget(state:&Shared,next:&model::Queue,context:&QueueContext,pending:model::Ticket) {
+    let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+    if let Some(boundary)=status.queue.boundary.as_mut() {boundary.next=advanced(next,context,pending);}
+}
+// A FetchNext step's page (provider, or the filtered Liked memory block) committed to the private model copy,
+// before the target track is prepared: an outage during that preparation restores the resolved track.
+async fn supply(state:&Shared,next:&mut model::Queue,context:&mut QueueContext,pending:model::Ticket,session:&librespot_core::Session,cancel:&mut Cancellation)->Result<()> {
+    let batch=context.next_mode(session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
+    next.provide(pending,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
+    if batch.radio && !batch.rows.is_empty() {next.radio();}
+    retarget(state,next,context,pending);
+    Ok(())
 }
 pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shared,cancel:&mut Cancellation)->Result<()> {
     let (mut next,mut context,session)={
@@ -255,11 +267,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
     let mut pending=ticket;
     let mut consecutive=0;
     loop {
-        if pending.target==model::Target::FetchNext {
-            let batch=context.next_mode(&session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
-            next.provide(pending,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
-            if batch.radio && !batch.rows.is_empty() {next.radio();}
-        }
+        if pending.target==model::Target::FetchNext {supply(state,&mut next,&mut context,pending,&session,cancel).await?;}
         let Some(uri)=next.target(pending).map_err(|_|Failure::new("queue_stale",9))?.map(str::to_owned) else {
             if consecutive>0 {return Err(Failure::new("track_unavailable",14));}
             next.terminal(pending).map_err(|_|Failure::new("queue_context",9))?;
