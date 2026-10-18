@@ -853,7 +853,8 @@ is printed once per process; recovery epochs rebind the socket without repeating
 
 UI: the recovery screen's left pill is Try again (Wi-Fi while DISC has no Wi-Fi link; Stop only while a track is being
 restored), Sign out on the right, centred alone for a native without the capability. The hint says "Waiting for
-Wi-Fi...", "Trying again in N s" or "Connecting with your saved sign-in...". A brief poll miss (each failed attempt
+Wi-Fi..." (no link), "Waiting for the internet..." (linked, no route yet), "Trying again in N s" or
+"Connecting with your saved sign-in...". A brief poll miss (each failed attempt
 rebinds the socket) keeps the recovery screen instead of flashing the library, and a refused tap while connecting says
 "Still connecting to Spotify..." rather than "Spotify unavailable".
 
@@ -868,5 +869,7 @@ unconsumed natural completion), session recovery restores that next track from 0
 otherwise paused at the start of the track; the ten-minute bound also runs from the track end and its expiry surfaces
 `playback_failed`. The boundary is dropped by a started load, Select, manual step, Stop/Logout, a completed or terminal
 step and any non-network step failure (network-class: restore-retryable phases or kinds 4/14 other than
-`track_unavailable`). A next track that needs a provider page (end of the cached window, radio) cannot continue offline:
+`track_unavailable`). A preflight-unavailable next track that the step skips moves the boundary to the following
+occurrence (same track-end time). An accepted Select of another row fences the boundary, including the rebuild from an
+unconsumed completion, until that Select seeds a new queue. A next track that needs a provider page (end of the cached window, radio) cannot continue offline:
 the next epoch shows failed playback instead of a silent idle. No protocol fields change.

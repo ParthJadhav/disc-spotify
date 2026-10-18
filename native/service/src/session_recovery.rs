@@ -982,7 +982,7 @@ mod wifi_resume_tests {
                 "queue_context"=>network_failure(&s,"queue_context",9),
                 "disarm"=>s.lock().unwrap().queue.disarm(),
                 "stop"=>c.request_stop(),
-                _=>s.lock().unwrap().queue.forget_boundary(),
+                _=>s.lock().unwrap().queue.select_admitted(),
             }
             assert!(c.observe_invalid(&s),"{drop}");assert!(!c.resume_pending(),"{drop}: no restore");
             assert!(c.resume.lock().unwrap().failed.is_none(),"{drop}: nothing to surface");

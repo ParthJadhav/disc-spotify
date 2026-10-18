@@ -2154,8 +2154,9 @@ static void boot_recovery_flows(void) {
     int wo = wifi_opens; click(recovery_wifi); CHECK(wifi_opens == wo + 1, "recovery Wi-Fi pill opens Wi-Fi settings");
     /* the link is up but native has no default route yet */
     sp_test_wifi = true; status(&r);
-    CHECK(!strcmp(text(auth_hint), "Waiting for Wi-Fi...\nYour sign-in is saved") && shown(recovery_retry) && !lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
-          "link up, no route yet: still waiting, Try again offered");
+    scene("A10b-boot-no-route");
+    CHECK(!strcmp(text(auth_hint), "Waiting for the internet...\nYour sign-in is saved") && shown(recovery_retry) && !lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
+          "link up, no route yet: waiting for the internet, Try again offered: %s", text(auth_hint));
     /* backing off after a failed attempt */
     r.recovery.waiting_for_network = false; r.recovery.retry_in_ms = 15200; status(&r);
     scene("A11-boot-retry-countdown");

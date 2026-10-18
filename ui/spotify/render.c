@@ -432,7 +432,8 @@ static void render(void) {
             /* what native is doing: no Wi-Fi (the link, or native has no route yet), a backoff counting down, an attempt */
             const cat_recovery *r=&s->recovery;static char retry_text[64];
             title="Reconnecting Spotify";
-            if(no_link||(r->present&&r->waiting_for_network)) hint="Waiting for Wi-Fi...\nYour sign-in is saved";
+            if(no_link) hint="Waiting for Wi-Fi...\nYour sign-in is saved";
+            else if(r->present&&r->waiting_for_network) hint="Waiting for the internet...\nYour sign-in is saved";   /* linked, no route yet */
             else if(r->present&&r->retry_in_ms) {
                 snprintf(retry_text,sizeof retry_text,"Couldn't reach Spotify.\nTrying again in %u s",(unsigned)((r->retry_in_ms+999)/1000));hint=retry_text;
             } else hint=r->present||retry_seen?"Connecting with your\nsaved sign-in...":"Saved sign-in will retry\nautomatically";
