@@ -47,6 +47,11 @@ pub(super) struct Fixture {
     // Synthetic backoff wake inputs: default route present (None = present) and a wall-clock step.
     pub network:Option<bool>,
     #[cfg(test)]
+    // Or the real decision over a synthetic /proc/net/route and wlan0 operstate.
+    pub route_table:Option<String>,
+    #[cfg(test)]
+    pub operstate:Option<String>,
+    #[cfg(test)]
     pub clock_step_ms:i64,
     pub skip_player: bool,
     pub auto_players_constructed: u32,
@@ -362,8 +367,13 @@ impl Context {
     }
     fn network_up(&self)->bool {
         #[cfg(test)]
-        if let Some(f)=&self.fixture {return f.lock().unwrap_or_else(|e|e.into_inner()).network.unwrap_or(true);}
-        default_route(&std::fs::read_to_string("/proc/net/route").unwrap_or_default())
+        if let Some(f)=&self.fixture {
+            let f=f.lock().unwrap_or_else(|e|e.into_inner());
+            if let (None,Some(table))=(f.network,&f.route_table) {return network_usable(table,|_|f.operstate.clone());}
+            return f.network.unwrap_or(true);
+        }
+        network_usable(&std::fs::read_to_string("/proc/net/route").unwrap_or_default(),
+            |iface|std::fs::read_to_string(format!("/sys/class/net/{iface}/operstate")).ok())
     }
     // Wall minus monotonic time. Only its change matters: a step means the wall clock was set.
     fn skew_ms(&self)->i64 {
@@ -418,11 +428,20 @@ pub(super) fn restore_retryable(error:&Failure)->bool {
         || error.kind==10 && matches!(error.phase,"metadata"|"audio_key"|"audio_file")
 }
 // /proc/net/route (hex fields): Iface Destination Gateway Flags RefCnt Use Metric Mask ...
-// A usable network has an up (RTF_UP) default route: destination and mask zero.
-pub(super) fn default_route(table:&str)->bool {
-    table.lines().skip(1).any(|line|{
+// The interfaces of up (RTF_UP) IPv4 default routes: destination and mask zero.
+pub(super) fn default_routes(table:&str)->impl Iterator<Item=&str> {
+    table.lines().skip(1).filter_map(|line|{
         let f:Vec<&str>=line.split_whitespace().collect();
-        f.len()>7 && f[1]=="00000000" && f[7]=="00000000" && u32::from_str_radix(f[3],16).is_ok_and(|flags|flags&1!=0)
+        (f.len()>7 && f[1]=="00000000" && f[7]=="00000000" && u32::from_str_radix(f[3],16).is_ok_and(|flags|flags&1!=0)).then_some(f[0])
+    })
+}
+// Usable: a default route whose interface is operationally up. A wpa_supplicant disconnect keeps udhcpc's
+// route and the carrier; only operstate turns "dormant" until it reassociates. "unknown" (drivers that do not
+// report) and an unreadable operstate count as up; dormant/down/lowerlayerdown/notpresent/testing do not.
+pub(super) fn network_usable(table:&str,mut operstate:impl FnMut(&str)->Option<String>)->bool {
+    default_routes(table).any(|iface|{
+        let name=!iface.is_empty() && iface!="." && iface!=".." && iface.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'.'|b'-'|b'_'));
+        name && operstate(iface).is_none_or(|state|matches!(state.trim(),"up"|"unknown"))
     })
 }
 pub(super) fn next_delay(previous: Duration) -> Duration {
@@ -1018,6 +1037,39 @@ mod boot_recovery_tests {
         (Arc::new(Context::new(None,Duration::from_secs(delay),Some(f.clone()),global,local)),global_tx)
     }
     fn fixture(network:Option<bool>)->Arc<Mutex<Fixture>> {Arc::new(Mutex::new(Fixture{network,..Default::default()}))}
+    // Measured on the DISC: a 150 s wpa_cli disconnect kept the default route and carrier=1; operstate went
+    // up -> dormant -> up about a second after reassociation.
+    #[test]
+    fn boot_network_needs_the_default_route_interface_operationally_up() {
+        let table="Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+            wlan0\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";
+        for (state,want) in [(Some("up\n"),true),(Some("unknown\n"),true),(None,true),(Some("dormant\n"),false),(Some("down\n"),false),
+            (Some("lowerlayerdown\n"),false),(Some("notpresent\n"),false),(Some("testing\n"),false)] {
+            let mut asked=Vec::new();
+            assert_eq!(network_usable(table,|iface|{asked.push(iface.to_owned());state.map(str::to_owned)}),want,"{state:?}");
+            assert_eq!(asked,["wlan0"],"only the default route's interface is read");
+        }
+        // no default route (cold boot before DHCP): operstate is never read
+        assert!(!network_usable(&table.replace("\t00000000\t0100A8C0","\t0000A8C0\t00000000"),|_|panic!("read without a route")));
+        // any usable default route will do; a hostile interface name never becomes a path
+        let two=format!("{table}eth0\t00000000\t0101A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n");
+        assert!(network_usable(&two,|iface|Some(if iface=="eth0" {"up"}else{"dormant"}.into())));
+        assert!(!network_usable(&table.replace("wlan0",".."),|_|Some("up".into())));
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_backoff_wakes_when_a_dormant_interface_reassociates() {
+        let table="Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+            wlan0\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";
+        let f=Arc::new(Mutex::new(Fixture{route_table:Some(table.into()),operstate:Some("dormant\n".into()),..Default::default()}));
+        let(c,_g)=context(&f,30);let start=Instant::now();
+        let task=tokio::spawn({let c=c.clone();async move{c.backoff().await.is_ok()}});
+        tokio::time::sleep(Duration::from_millis(5500)).await;
+        assert!(!task.is_finished(),"the route alone is not a usable network");
+        assert!(c.hint().waiting_for_network,"STATUS says so while dormant");
+        f.lock().unwrap().operstate=Some("up\n".into());
+        assert!(task.await.unwrap());assert_eq!(start.elapsed(),Duration::from_secs(6));
+        assert!(c.expedited());assert!(!c.hint().waiting_for_network);
+    }
     #[test]
     fn boot_default_route_requires_an_up_zero_destination_and_mask() {
         let head="Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
@@ -1027,10 +1079,10 @@ mod boot_recovery_tests {
             (default.replace("\t0003\t","\t0002\t"),false),
             ("wlan0\t00000000\t0100A8C0\t0003\t0\t0\t0\t000000FF\t0\t0\t0\n".into(),false),
             (default.replace("\t0003\t","\tzz\t"),false),("wlan0\t00000000\t0100A8C0\n".into(),false)] {
-            assert_eq!(default_route(&format!("{head}{rows}")),want,"{rows}");
+            assert_eq!(default_routes(&format!("{head}{rows}")).next().is_some(),want,"{rows}");
         }
         // The first line is the header, never a route.
-        assert!(!default_route(default));
+        assert!(default_routes(default).next().is_none());
     }
     #[tokio::test(flavor="current_thread",start_paused=true)]
     async fn boot_backoff_wakes_when_a_default_route_appears() {
