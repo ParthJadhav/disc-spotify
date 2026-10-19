@@ -1,5 +1,8 @@
 # Native P2 implementation (2026-10-19)
 
+The first sections record round 1 at `9739d88`. Round 2 corrections and final
+validation are recorded at the end; they supersede the affected round-1 limits.
+
 Scope: `native-p2`, no device access or protocol additions. Default v7/v8 reply
 shapes and opt-in diagnostics remain unchanged. Existing P0/P1, P2-1, P2-11,
 HTTPS 5-second connect timeout and two 429 retries were verified before editing.
@@ -54,7 +57,7 @@ fail at the new limit. The five-second check is cooperative, not a hard deadline
 for a blocking source read. Hardware latency/RSS and live provider compatibility
 remain unverified by design.
 
-## Validation
+## Round 1 validation (9739d88)
 
 Regression coverage includes dormant/up debounce with a retained default route,
 TLS store reuse, actual TCP SO_KEEPALIVE and pooled HTTP connection reuse,
@@ -95,3 +98,83 @@ replaced a running self-spawning test executable. The independent vendored Ogg
 run also exposed an old fixture include path and Packet `Debug` assertions;
 those harness issues were corrected before the passing run. UI output was
 cleaned before the final run because its fixtures require fresh directories.
+
+## Round 2 independent-review corrections
+
+Scope: fixes the six follow-up findings on `native-p2`; no device access, push,
+merge, protocol additions, or UI source changes.
+
+1. **Long seek/restore:** remove the per-seek 256-page / 4 MiB / 100,000-packet
+   quotas counted from BOS. Legitimate replay is bounded by the pre-existing
+   finite-source `StrictLimits`, with a generous 60-second cooperative wall-time
+   guard checked between operations. A blocked source operation keeps its own
+   existing timeout; this is not a hard I/O deadline. The actor acknowledgement
+   timeout remains unchanged. The round-1 limit demonstrably broke ordinary long
+   seeks/restores, superseding the round-1 claimed qualification above.
+   Synthetic tests build 4- and 12-minute streams from actual encoded Vorbis
+   pages: 156 kbps / 4,078-byte pages and 314 kbps / 4,554-byte pages. Both seek
+   and fresh decoder request binding (the initial-position restore operation)
+   reach 90%, and decoded samples follow the Vorbis overlap packet. Reader tests
+   also drain the suffix and preserve the absence of continuous-prefix proof.
+2. **Categorized Search:** raise the collected provider-body cap to 512 KiB;
+   `CONTRACT-v8.md` now states that exception. This accommodates the recorded
+   356 KB live reply without allocating a generic JSON Value tree in production:
+   typed deserialization skips ignored fields, collects at most 512 KiB, and
+   rejects a 21st category hit during deserialization, before allocation of a
+   larger hit vector. A 100,000-empty-hit fixture checks this boundary. Total device RSS is not measured here.
+   HTTP regression accepts a categorized reply with 360,000 bytes of ignored
+   presentation data, and refuses 524,289 bytes before parsing.
+3. **Dropped diagnostics / long lines:** the next successful atomic batch
+   includes `disc_log_dropped_v1` with the accumulated count. A failed batch
+   restores that count and includes its newly dropped line. Oversized lines keep
+   the first 2,048 characters, also capped at a UTF-8 boundary within PIPE_BUF;
+   ordinary lines and the report share one at-most-4,096-byte write.
+4. **Supervisor pipe flags:** reopen `/proc/self/fd/N` with O_NONBLOCK and
+   O_CLOEXEC to obtain a separate open file description for each write. Never
+   apply F_SETFL to the shared stdout/stderr description. Pipe tests check flags
+   before/after full, recovered and closed states; no blocking fallback is used.
+5. **TCP keepalive:** retain the 30-second idle time and add a 5-second interval
+   with three probes. Tests inspect all four actual Linux socket options.
+6. **Trust-store recovery:** cache only successful connector construction.
+   Failed builds leave the OnceLock empty; a subsequent attempt can retry.
+   Tests cover failure, later success and reuse without another build.
+
+### Round 2 validation
+
+The independent diff review found category-allocation amplification after the
+Search cap increase. The bounded `search_hits` deserializer addresses it; the
+narrow follow-up review reported no remaining findings.
+
+- Extra offline package tests (same existing Docker wrapper, locked/offline,
+  `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=2`):
+  `cargo test --offline --locked -p disc-resident-service -p librespot-core -p librespot-playback -p symphonia-format-ogg --features offline-native-catalog-test --lib -- --test-threads=1`:
+  core 32 passed, playback 13 passed, Ogg 14 passed. The normal native script
+  does not select these vendored package tests.
+- `DISC_SKIP_FETCH=1 CARGO_BUILD_JOBS=2 scripts/build-native.sh`: exit 0;
+  static MIPS32r2 hard-float ABI check passed. Artifact 10,859,648 bytes;
+  SHA-256 `7f347463e9d0e7d4b85639dcdc098b66b9e54cafc21a959f569880fb22f2dc88`.
+- `python3 -m unittest discover -s firmware/tests`: exit 0, 59 passed.
+- `make -C ui/tests/spotify all OUT=/tmp/np2-ui2 -j8`: exit 0 with the existing
+  isolated `build/np2-python` environment on PATH for Pillow; 432 scenes,
+  341,903 geometry checks, 373 catalog parser checks. No UI source changes.
+- `DISC_SKIP_FETCH=1 scripts/test-native.sh /Users/parthjadhav/Development/disc-spotify-wt-np2/build/native-tests`:
+  exit 0; service 319 passed / 1 ignored, audio scratch 5 passed, trust 5 passed,
+  helper bridge 30 passed, helper binary 26 passed, helper self-check 2,495
+  checks, Python volume check and 4 control tests passed. Final host testing ran
+  without concurrent rebuilds of its output directory.
+- `git diff --check` and staged whitespace check: passed.
+
+Development failures were confined to fixture setup/expectations: missing
+fixture trait imports, the first Vorbis overlap packet having no samples,
+Failure lacking Debug for unwrap, the HTTP script's old 256 KiB reply cap,
+and a scripted metadata request left unconsumed until opening the search
+category. The HTTP test-only reply ceiling is now 1 MiB (aggregate still 2 MiB),
+allowing the 512 KiB-plus-one refusal test. Early full native runs with known
+fixture failures were stopped before rebuilding their self-spawning executable;
+their logs remain in ignored build output. Focused HTTP success/refusal tests
+both passed before restarting final validation.
+
+No physical-device latency, RSS, live Search, or partial-download wait behavior
+was measured. The in-memory long-track tests prove seek and initial-position
+binding/decoding, not hardware Wi-Fi resume. The cooperative wall-time deadline
+cannot interrupt an in-progress source read.

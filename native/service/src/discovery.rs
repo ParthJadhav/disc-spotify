@@ -11,7 +11,7 @@ const SEARCH_HASHES: [&str; 4] = [
     "4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49",
 ];
 // Contract provider-body ceiling, including unused search presentation fields.
-const SEARCH_BODY: usize = 64 * 1024;
+const SEARCH_BODY: usize = 512 * 1024;
 // Artist discographies have a separate bounded envelope; retained entities stay capped at 256.
 const ARTIST_BODY: usize = 256 * 1024;
 fn search_body(query: &str, hash: &str) -> Result<Vec<u8>> {
@@ -32,6 +32,26 @@ struct SearchMaybe<T>(Option<T>);
 trait SearchShape { const KIND:u8; }
 impl SearchShape for String { const KIND:u8=3; }
 impl<T> SearchShape for Vec<T> { const KIND:u8=2; }
+fn search_hits<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Vec<SearchMaybe<SearchHit>>,D::Error> {
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value=Vec<SearchMaybe<SearchHit>>;
+        fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result {f.write_str("at most 20 search hits")}
+        fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Self::Value,A::Error> {
+            // Ignore untrusted size_hint: tiny objects can expand far beyond the body cap.
+            let mut items=Vec::with_capacity(ROWS);
+            while items.len()<ROWS {
+                let Some(item)=seq.next_element()? else {return Ok(items);};
+                items.push(item);
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::custom("search item limit"));
+            }
+            Ok(items)
+        }
+    }
+    d.deserialize_seq(Visitor)
+}
 impl<'de,T:serde::Deserialize<'de>+SearchShape> serde::Deserialize<'de> for SearchMaybe<T> {
     fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error> {
         struct Visitor<T>(std::marker::PhantomData<T>);
@@ -86,7 +106,7 @@ struct SearchInner { data: SearchMaybe<SearchData> }
 #[serde(default)]
 struct SearchHit { data: SearchMaybe<SearchData>, item: SearchMaybe<SearchInner> }
 #[derive(serde::Deserialize)]
-struct SearchCategory { items: Vec<SearchMaybe<SearchHit>> }
+struct SearchCategory { #[serde(deserialize_with="search_hits")] items: Vec<SearchMaybe<SearchHit>> }
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
 struct SearchResults {
@@ -208,7 +228,6 @@ fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
     ] {
         let mut rows=Vec::with_capacity(ROWS);
         if let Some(category)=category {
-            if category.items.len()>ROWS {return Err(limit());}
             let mut seen=HashSet::new();
             for hit in category.items {
                 let Some(hit)=hit.0 else {continue;};

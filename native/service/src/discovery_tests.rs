@@ -303,8 +303,18 @@ fn typed_search_skips_large_unused_fields_and_wrong_optional_shapes() {
 
 #[test]
 fn search_contract_body_limit_includes_ignored_presentation_data() {
-    assert_eq!(SEARCH_BODY,65_536);
+    assert_eq!(SEARCH_BODY,512*1024);
     let mut row=hit("track",uri("track",1),"Kept");
     row["item"]["data"]["images"]=json!("x".repeat(SEARCH_BODY));
     assert!(search_sections(&pathfinder(vec![("track",vec![row])])).is_err());
+}
+
+#[test]
+fn search_categories_reject_the_twenty_first_item_during_deserialization() {
+    for count in [21,100_000] {
+        let body=pathfinder(vec![("track",vec![json!({});count])]);
+        assert!(body.len()<SEARCH_BODY);
+        let error=serde_json::from_slice::<SearchReply>(&body).err().unwrap().to_string();
+        assert!(error.contains("search item limit"));
+    }
 }

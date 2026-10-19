@@ -54,8 +54,9 @@ bytes. Artwork
 GET is separate (3,072 raw / 4,096 base64 bytes), not embedded in STATUS.
 The C tokenizer holds 640 bounded tokens; arrays never exceed `CAT_PAGE_MAX`.
 
-Provider HTTP bodies remain limited to 64 KiB (including categorized Search),
-except the bounded ARTIST_V4 envelope (256 KiB) and the v8.5 metadata batches below; context roots to 64 pages and
+Provider HTTP bodies remain limited to 64 KiB, except categorized Search
+(512 KiB, including ignored presentation fields), the bounded ARTIST_V4 envelope
+(256 KiB), and the v8.5 metadata batches below; context roots to 64 pages and
 256 inline tracks; URLs/cursors to 2,048 bytes. Search/Liked retains eight
 cursor checkpoints, library browser at most 64 per frame (v8.2 stack: at most five parents). Queue retains 32 previous
 occurrences, current, and one 20-track window (53 total); staged metadata cache

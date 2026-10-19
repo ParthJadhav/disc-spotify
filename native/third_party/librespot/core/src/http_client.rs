@@ -151,6 +151,8 @@ fn tcp_connector()->HttpConnector {
     http.enforce_http(false);
     http.set_connect_timeout(Some(Duration::from_secs(5)));
     http.set_keepalive(Some(Duration::from_secs(30)));
+    http.set_keepalive_interval(Some(Duration::from_secs(5)));
+    http.set_keepalive_retries(Some(3));
     http
 }
 
@@ -446,7 +448,8 @@ pub mod offline_http {
     // Full bounded library-filter scans need up to 115 scripted requests.
     const MAX_STEPS: usize = 256;
     const MAX_FRAMES: usize = 32;
-    const MAX_REPLY: usize = 262_144;
+    // Permit both realistic Search replies and a body just over its 512 KiB cap.
+    const MAX_REPLY: usize = 1024 * 1024;
     const MAX_TOTAL_REPLY: usize = 2_097_152;
     const MAX_REQUEST: usize = 65_536;
     const MAX_HEADERS: usize = 16_384;
@@ -577,7 +580,7 @@ pub mod offline_http {
     }
 
     impl Script {
-        /// 1..=32 ordered steps; <=32 frames and <=262144 bytes per reply;
+        /// 1..=256 ordered steps; <=32 frames and <=1 MiB per reply;
         /// <=2 MiB aggregate replies, <=16 KiB headers per reply.
         /// Channels contain bounded metadata only. No file/env response loaders.
         pub fn new(steps: Vec<Step>) -> Result<(Self, Control), ScriptError> {
@@ -1123,6 +1126,13 @@ mod keepalive_tests {
         assert_eq!(unsafe {libc::getsockopt(stream.inner().as_raw_fd(),libc::SOL_SOCKET,libc::SO_KEEPALIVE,
             (&mut enabled as *mut libc::c_int).cast(),&mut length)},0);
         assert_eq!(enabled,1);
+        #[cfg(target_os="linux")]
+        for (option, expected) in [(libc::TCP_KEEPIDLE,30),(libc::TCP_KEEPINTVL,5),(libc::TCP_KEEPCNT,3)] {
+            let mut value:libc::c_int=0;
+            assert_eq!(unsafe {libc::getsockopt(stream.inner().as_raw_fd(),libc::IPPROTO_TCP,option,
+                (&mut value as *mut libc::c_int).cast(),&mut length)},0);
+            assert_eq!(value,expected);
+        }
     }
     #[tokio::test(flavor="current_thread")]
     async fn http_requests_reuse_one_connection_after_consuming_the_body() {

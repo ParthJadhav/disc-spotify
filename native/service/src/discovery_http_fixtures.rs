@@ -360,11 +360,31 @@ async fn v82_http_search_refusal_never_publishes_a_partial_browser() {
 }
 
 #[tokio::test(flavor="current_thread",start_paused=true)]
-async fn search_http_rejects_a_65537_byte_body_before_parsing() {
+async fn search_http_accepts_a_360kb_categorized_reply() {
+    use super::super::library_browser::{Action,native};
+    let mut body:serde_json::Value=serde_json::from_slice(&discovery_search_body()).unwrap();
+    body["presentation"]=json!("x".repeat(360_000));
+    let body=Bytes::from(serde_json::to_vec(&body).unwrap());
+    assert!((360_000..370_000).contains(&body.len()));
+    let mut steps=search_bootstrap(Some(Reply::ok(body)));
+    steps.push(step(AP,check_metadata,Reply::ok(metadata_body())));
+    let expected=steps.len();let (session,mut control)=session(steps);
+    let mut cancel:Cancellation=Box::pin(std::future::pending());
+    let mut accounting=EventAccounting::new(expected,None);
+    let result={let mut op=Box::pin(async {
+        let root=native(&session,Action::Search("offline".into()),None,&mut cancel).await?;
+        native(&session,Action::Open(0),Some(&root),&mut cancel).await
+    });drive(op.as_mut(),&mut control,&mut accounting).await};
+    drain(&mut control,&mut accounting);assert!(control.finish().await.is_ok());session.shutdown();
+    assert_eq!(result.unwrap_or_else(|e|panic!("{}:{}",e.phase,e.kind)).tracks().len(),ROWS);assert_eq!(accounting.requests,expected);
+}
+
+#[tokio::test(flavor="current_thread",start_paused=true)]
+async fn search_http_rejects_a_524289_byte_body_before_parsing() {
     use super::super::library_browser::{Action,native};
     let mut steps=bootstrap();steps.remove(0);
     steps.push(step(PATHFINDER_ORIGIN,check_discovery_search,
-        Reply::response(StatusCode::OK,vec![Bytes::from(vec![b' ';65_537])])));
+        Reply::response(StatusCode::OK,vec![Bytes::from(vec![b' ';512*1024+1])])));
     let expected=steps.len();let (session,mut control)=session(steps);
     let mut cancel:Cancellation=Box::pin(std::future::pending());
     let mut accounting=EventAccounting::new(expected,None);

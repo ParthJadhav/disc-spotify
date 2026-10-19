@@ -533,6 +533,40 @@ mod native_envelope_tests {
 
     const RAW: &[u8] = include_bytes!("../../../../fixtures/highpacket.ogg");
 
+    mod long_seek { use symphonia::core; include!("../../../../fixtures/long_seek.rs"); }
+
+    #[test]
+    fn long_track_seek_and_initial_position_restore_decode_at_ninety_percent() {
+        for seed in [include_bytes!("../../../../fixtures/seek-160k.ogg").as_slice(),
+            include_bytes!("../../../../fixtures/seek-320k.ogg").as_slice()] {
+            for seconds in [240,720] {
+                let (bytes,end)=long_seek::long_track(seed,seconds);
+                let target=(end*9/10*1000/44100) as u32;
+                for restore in [false,true] {
+                    let mut decoder=SymphoniaDecoder::new_strict(Cursor::new(bytes.clone())).unwrap();
+                    let actual=if restore {
+                        // Same binding operation used by Player's initial-position load.
+                        decoder.bind_play_request(17,target).unwrap()
+                    } else {
+                        decoder.bind_play_request(17,0).unwrap();
+                        decoder.next_packet().unwrap().unwrap();
+                        decoder.seek(target).unwrap()
+                    };
+                    assert!(actual<=target&&target-actual<30);
+                    // Vorbis needs one overlap packet after the decoder reset.
+                    let mut samples=0;
+                    for _ in 0..2 {
+                        let (position,packet)=decoder.next_packet().unwrap().unwrap();
+                        assert!(position.position_ms<=target+60);
+                        samples+=packet.samples().unwrap().len();
+                    }
+                    assert!(samples>0);
+                    assert!(decoder.structural_evidence().is_none());
+                }
+            }
+        }
+    }
+
     fn aligned_bytes() -> (Vec<u8>, u8) {
         // The decoder receives the full post-prefix span, as in the remote Subfile.
         let tail = ((4 - (167 + RAW.len()) % 4) % 4) as u8;

@@ -123,15 +123,14 @@ impl StrictWitness {
 #[derive(Clone, Copy)]
 struct SeekBudget {
     started: std::time::Instant,
-    bytes: u64,
-    pages: u64,
-    packets: u64,
 }
 impl SeekBudget {
-    fn new() -> Self {Self {started:std::time::Instant::now(),bytes:4*1024*1024,pages:256,packets:100_000}}
-    fn exhausted(self, witness:&StrictWitness, acquired:u64)->bool {
-        witness.bytes_verified>=self.bytes || witness.pages_verified>=self.pages || acquired>=self.packets
-            || self.started.elapsed()>=std::time::Duration::from_secs(5)
+    fn new() -> Self {Self {started:std::time::Instant::now()}}
+    fn exhausted(self)->bool {
+        // Replay starts at BOS, so byte/page/packet quotas penalize legitimate long
+        // tracks. The finite source retains StrictLimits; only stalled/pathological
+        // acquisition gets an additional cooperative deadline (including source waits).
+        self.started.elapsed()>=std::time::Duration::from_secs(60)
     }
 }
 
@@ -244,7 +243,7 @@ impl StrictOggReader {
         inner.tracks = vec![Track::new(serial, inner.streams[&serial].codec_params().clone())];
     }
     fn read_page(&mut self) -> std::result::Result<(), StrictFailure> {
-        if self.seek_budget.is_some_and(|b|b.exhausted(&self.witness,self.packets_acquired)) {
+        if self.seek_budget.is_some_and(|b|b.exhausted()) {
             return Err(StrictFailure::ResourceLimit);
         }
         if self.witness.pages_verified >= self.limits.max_pages {
@@ -347,7 +346,7 @@ impl StrictOggReader {
         if let Some(failure) = self.witness.failure { return Err(failure); }
         if let Some(packet) = self.pending_packet.take() { return Ok(Some(packet)); }
         loop {
-            if self.seek_budget.is_some_and(|b|b.exhausted(&self.witness,self.packets_acquired)) {
+            if self.seek_budget.is_some_and(|b|b.exhausted()) {
                 return Err(self.latch(StrictFailure::ResourceLimit));
             }
             let inner = self.inner.as_mut().unwrap();
@@ -565,24 +564,47 @@ mod native_envelope_tests {
         assert!(matches!(reader.next_packet(),Err(error) if error==failure));
     }
 
+    mod long_seek { use symphonia_core as core; include!("../../fixtures/long_seek.rs"); }
+    use long_seek::long_track;
+
+    #[test]
+    fn realistic_160k_and_320k_long_tracks_seek_and_restore_at_ninety_percent() {
+        for seed in [include_bytes!("../../fixtures/seek-160k.ogg").as_slice(),
+            include_bytes!("../../fixtures/seek-320k.ogg").as_slice()] {
+            for seconds in [240,720] {
+                let (bytes,end)=long_track(seed,seconds);
+                let bitrate=bytes.len() as u64*8/seconds;
+                assert!((150_000..=170_000).contains(&bitrate)||(300_000..=340_000).contains(&bitrate));
+                for restore in [false,true] {
+                    let mut reader=make(bytes.clone(),bytes.len() as u64,None,StrictEnvelope::Exact);
+                    if !restore { for _ in 0..100 {reader.next_packet().unwrap().unwrap();} }
+                    let serial=reader.witness.selected_serial;let target=end*9/10;
+                    let sought=reader.seek(SeekMode::Accurate,SeekTo::TimeStamp {ts:target,track_id:serial},2).unwrap();
+                    assert_eq!(sought.required_ts,target);
+                    let packet=reader.next_packet().unwrap().unwrap();
+                    assert!(packet.ts<=target&&packet.ts+packet.dur>=target);
+                    assert!(reader.witness.pages_verified>256&&reader.witness.bytes_verified>4*1024*1024);
+                    assert!(reader.witness.failure.is_none());
+                    assert!(!reader.witness.prefix_verified&&!reader.witness.source_span_complete());
+                    // Continue through EOS: successful replay never certifies a skipped prefix.
+                    drain(&mut reader).unwrap();
+                    assert!(reader.witness.eos_observed&&!reader.witness.structurally_complete);
+                }
+            }
+        }
+    }
+
     #[test]
     fn seek_replay_stops_at_its_budget_without_certifying_completion() {
-        for dimension in 0..4 {
-            let mut reader=make(RAW.to_vec(),RAW.len() as u64,None,StrictEnvelope::Exact);
-            let serial=reader.witness.selected_serial;
-            let mut budget=SeekBudget::new();
-            match dimension {
-                0=>budget.bytes=1,
-                1=>budget.pages=1,
-                2=>budget.packets=1,
-                _=>budget.started-=std::time::Duration::from_secs(5),
-            }
-            assert_eq!(reader.seek_with_budget(SeekTo::TimeStamp {ts:u64::MAX/2,track_id:serial},2,budget)
-                .unwrap_err(),StrictFailure::ResourceLimit);
-            assert!(!reader.witness().structurally_complete);
-            assert!(!reader.witness().source_span_complete());
-            assert!(reader.next_packet().is_err());
-        }
+        let mut reader=make(RAW.to_vec(),RAW.len() as u64,None,StrictEnvelope::Exact);
+        let serial=reader.witness.selected_serial;
+        let mut budget=SeekBudget::new();
+        budget.started-=std::time::Duration::from_secs(60);
+        assert_eq!(reader.seek_with_budget(SeekTo::TimeStamp {ts:u64::MAX/2,track_id:serial},2,budget)
+            .unwrap_err(),StrictFailure::ResourceLimit);
+        assert!(!reader.witness().structurally_complete);
+        assert!(!reader.witness().source_span_complete());
+        assert!(reader.next_packet().is_err());
     }
 
     #[test]

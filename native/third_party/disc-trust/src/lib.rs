@@ -50,8 +50,17 @@ pub fn production_connector() -> Result<TlsConnector, &'static str> {
 }
 
 fn production_shared() -> Result<&'static TlsConnector, &'static str> {
-    static CONNECTOR: std::sync::OnceLock<Result<TlsConnector, &'static str>> = std::sync::OnceLock::new();
-    CONNECTOR.get_or_init(build_production_connector).as_ref().map_err(|error| *error)
+    static CONNECTOR: std::sync::OnceLock<TlsConnector> = std::sync::OnceLock::new();
+    cached_connector(&CONNECTOR, build_production_connector)
+}
+
+fn cached_connector(cache: &std::sync::OnceLock<TlsConnector>,
+    build: impl FnOnce() -> Result<TlsConnector, &'static str>) -> Result<&TlsConnector, &'static str> {
+    if let Some(connector) = cache.get() { return Ok(connector); }
+    // A failed build leaves the cell empty so the next recovery attempt can retry.
+    // Concurrent successful builders converge on the first published connector.
+    let connector = build()?;
+    Ok(cache.get_or_init(|| connector))
 }
 
 fn build_production_connector() -> Result<TlsConnector, &'static str> {
@@ -81,6 +90,16 @@ mod tests {
         let first = production_shared().unwrap();
         production_connector().unwrap();
         assert!(std::ptr::eq(first, production_shared().unwrap()));
+    }
+
+    #[test]
+    fn failed_build_can_retry_then_reuses_success() {
+        let cache = std::sync::OnceLock::new();
+        assert!(matches!(cached_connector(&cache, || Err("transient")), Err("transient")));
+        assert!(cache.get().is_none());
+        let first = cached_connector(&cache, build_production_connector).unwrap();
+        let again = cached_connector(&cache, || panic!("must reuse successful build")).unwrap();
+        assert!(std::ptr::eq(first, again));
     }
 
     #[test]
