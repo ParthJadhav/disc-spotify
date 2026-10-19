@@ -968,5 +968,59 @@ generation. After an accepted erase, the UI holds its controls until the next ST
 reply itself.
 
 **Fallback.** Without `auth_recovery` (a v8.6 or older native, or `info_v7_only`), the vault states keep the previous
-screen. Restart Spotify sends `recovery_retry` (v8.6) or Authorize. If native refuses, the screen says "Turn DISC off
-and on again". It never opts in, so a refused saved login shows the plain "Listen on DISC" screen with Sign in.
+screen. Restart Spotify sends `recovery_retry` (v8.6) or Authorize. If native refuses, the screen offers Restart SpotiDisc (or Restart DISC when the init script is unavailable). It never opts in, so a refused saved login shows the plain "Listen on DISC" screen with Sign in.
+
+
+## v8.8 error diagnostics and service restart (2026-10-19)
+
+v8 INFO additionally advertises `recovery_reason:1`, `reconnecting_reason:1`,
+`playback_failure:1`, `process_uptime:1`, and `status_detail:1`. v7 INFO retains
+its existing capabilities. These flags require an updated INFO parser: existing
+strict clients should retain v7 discovery until they support v8.8 discovery.
+No new STATUS key appears by default, including mutation/refusal replies.
+
+After discovery, request `{"v":8,"command":"status","detail":1}` for diagnostic
+STATUS, or `{"v":8,"command":"info","detail":1}` for process information.
+`detail` must be integer 1, only on these two v8 reads; null, duplicate, other
+values and use on other commands are refused. It is independent of `auth_reason`.
+The request-local opt-in does not change later connections or mutation replies.
+
+While recovering, diagnostic `state.recovery` adds `reason`, `attempts` (u32,
+failed authentication attempts since recovery began, saturating), and, only for
+`rate_limited`, `retry_after_ms` (the capped provider floor, not a new timer).
+Reasons are `no_network`, `clock`, `dns`, `unreachable`, `rate_limited`,
+`server_error`, `session_lost`, `unknown`. Live unusable route/operstate takes
+precedence, then an untrusted wall clock (before the reproducible build epoch,
+2025-01-01 fallback) or certificate-time failure, then the classified error.
+DNS is resolver failure; unreachable is connection/TLS failure or timeout;
+server_error is HTTP 5xx or malformed response; session_lost is AP invalidation.
+No provider error text is sent. Successful authentication resets the failure
+count. During track restoration `state.reconnecting_reason` uses the same enum.
+When failed, diagnostic `playback.failure` is `helper`, `decoder`, `sink`,
+`network`, `unavailable`, or `unknown`; absence means no failure. The legacy
+Player Unavailable event conflates media-open and decoder-open errors and is
+therefore `unknown`; only positively classified track availability is
+`unavailable`. Runtime decode/sample failures are `decoder`, helper transport
+failures `helper`, and remaining local output failures `sink`.
+
+Diagnostic INFO adds `uptime_ms`, monotonic process uptime across session epochs.
+`started_at_boot` is deliberately omitted: native cannot establish rcS provenance
+or whether this launch follows a supervisor crash. A UI detects process restarts
+by uptime decreasing against elapsed monotonic UI time; repeated decreases in a
+short observation window indicate a suspected crash loop. Session `instance_id`
+changes alone are not crash evidence. No wall clock or 64-bit atomic is required.
+
+`S99disc_spotify capabilities` prints `restart`. `restart` holds one control lock
+across stop and start, waits 20 s after TERM, and only then may KILL the exact
+snapshot-verified native owner. Plain stop never KILLs. The old supervisor must
+retire before the stop marker is cleared; start waits up to 60 s for a stop-marked
+supervisor (including a previous STOP_PENDING). Restart rotates the checked
+private `native.log` to `native.log.1` after retirement, before the new launch.
+Success is one `RESTARTED_OWNED_ONLY` line only after new custody is recorded;
+it does not prove socket readiness, audio, or successful Spotify authentication.
+
+UI callers should set `DISC_SPOTIFY_START=ui` on start/restart. This skips arming
+the 30 s update health trial: a user restarting a hung trial must not create a
+fresh chance to mark that trial healthy. Boot's existing first-owner trial and
+its identity fencing remain unchanged. The current parallel UI branch will adopt
+this verb and environment flag later; its old stop/start sequence remains valid.

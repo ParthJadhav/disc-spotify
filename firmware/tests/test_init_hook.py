@@ -33,11 +33,16 @@ if pathlib.Path(sys.argv[0]).name=='ssd':
   import time
   while p.exists():time.sleep(0.01)
   sys.exit(0)
- assert args==['-K','-s','TERM','-u',str(os.geteuid()),'-x',daemon,'-p',str(r/'run/native.pid')]
+ assert args==['-K','-s',args[2],'-u',str(os.geteuid()),'-x',daemon,'-p',str(r/'run/native.pid')]
+ assert args[2] in ('TERM','KILL')
+ assert (r/'run/control.lock').is_dir()
+ if args[2]=='KILL':
+  assert (r/'run/native.stop').exists()
+  assert (r/'run/native.owner').read_text().strip()=='48001 12345 '+str(os.stat(proc/'48001/exe').st_ino)
  p=proc/pidfile.read_text().strip()
  if not p.exists():sys.exit(1)
  if os.readlink(p/'exe')!=daemon:sys.exit(1)
- if not (r/'hold').exists():shutil.rmtree(p)
+ if not (r/'hold').exists() or args[2]=='KILL':shutil.rmtree(p)
  sys.exit(0)
 name=args.pop(0)
 if name=='id':print(os.geteuid())
@@ -54,6 +59,10 @@ elif name=='mount':
  (proc/'mounts').write_text(f'tmpfs {r/"ram"} tmpfs rw 0 0\nmqueue {r/"queues"} {fs} rw,nosuid,nodev,noexec 0 0\n')
  if (r/'mount-queues').exists():
   for n in ('ui','player'):(r/'queues'/n).touch()
+elif name=='mv':
+ assert args==[str(r/'run/native.log'),str(r/'run/native.log.1')]
+ assert (r/'run/control.lock').is_dir() and not (proc/'48001').exists()
+ pathlib.Path(args[0]).replace(args[1])
 elif name=='mkfifo':
  assert args[:2]==['-m','600'];os.mkfifo(args[2],0o600)
 elif name=='rm':
@@ -119,6 +128,10 @@ class InitHook(unittest.TestCase):
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False)
                 self.assertEqual(result.returncode,status,result.stdout+result.stderr)
                 self.assertIn(marker.encode(),result.stdout+result.stderr)
+                if action == 'restart' and status == 0:
+                    self.assertEqual(result.stdout,b'disc_spotify: RESTARTED_OWNED_ONLY\n')
+                    self.assertEqual(result.stderr,b'')
+                    self.assertTrue((root/'run/native.owner').exists())
                 if action == 'stop' and status == 0 and wait_stop:
                     import time
                     time.sleep(0.1)
@@ -126,7 +139,8 @@ class InitHook(unittest.TestCase):
                 return [json.loads(s) for s in (root/'calls').read_text().splitlines()] if (root/'calls').exists() else []
             def mount_calls():
                 return [c for c in calls() if c[0]=='mount']
-            call('restart',2,'USAGE_START_OR_STOP'); self.assertFalse((root/'run').exists())
+            call('capabilities',0,'restart'); self.assertFalse((root/'run').exists())
+            call('invalid',2,'USAGE_START_STOP_OR_RESTART'); self.assertFalse((root/'run').exists())
             call('stop',0,'ALREADY_STOPPED'); self.assertFalse((root/'run').exists())
             ready.unlink(); call('start',0,'DISABLED');self.assertFalse((root/'run').exists());ready.touch()
             (root/'malformed-ls').touch();call('start',1,'RUNTIME_REFUSED');(root/'malformed-ls').unlink()
@@ -150,6 +164,21 @@ class InitHook(unittest.TestCase):
             (root/'hold').touch();call('stop',1,'STOP_PENDING')
             self.assertTrue((root/'run/native.owner').exists());self.assertTrue((root/'proc/48001').exists())
             self.assertFalse(any('KILL' in c or '-9' in c for c in calls()));(root/'hold').unlink()
+            # Restart alone escalates a held owner; marker must be cleared and
+            # old evidence retained before new custody is acknowledged.
+            (root/'hold').touch()
+            (root/'run/native.log').write_text('before restart\n')
+            call('restart',0,'RESTARTED_OWNED_ONLY')
+            self.assertEqual((root/'run/native.log.1').read_text(),'before restart\n')
+            self.assertFalse((root/'run/native.stop').exists())
+            self.assertTrue(any('KILL' in c for c in calls()))
+            (root/'hold').unlink()
+            # Graceful restart rotates over the previous checked private backup.
+            (root/'run/native.log').write_text('before graceful restart\n')
+            before=sum('KILL' in c for c in calls())
+            call('restart',0,'RESTARTED_OWNED_ONLY')
+            self.assertEqual(sum('KILL' in c for c in calls()),before)
+            self.assertEqual((root/'run/native.log.1').read_text(),'before graceful restart\n')
             call('stop',0,'STOP_OBSERVED_STATUS_UNKNOWN');self.assertFalse((root/'run/native.owner').exists())
             self.assertFalse((root/'run/native.pid').exists());call('stop',0,'ALREADY_STOPPED')
             self.assertFalse((root/'run/control.lock').exists())

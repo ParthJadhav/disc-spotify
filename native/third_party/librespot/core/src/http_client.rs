@@ -95,6 +95,30 @@ impl From<HttpClientError> for Error {
     }
 }
 
+/// Classify connector evidence before the service erases the error chain.
+/// Text matching is limited to resolver and certificate-time errors because
+/// native-tls/platform resolvers do not expose portable typed variants.
+pub fn diagnostic_reason(error:&(dyn std::error::Error+'static))->&'static str {
+    let mut cause=Some(error);
+    let mut reason="unknown";
+    while let Some(error)=cause {
+        if let Some(http)=error.downcast_ref::<hyper_util::client::legacy::Error>() {
+            if http.is_connect(){reason="unreachable";}
+        }
+        if let Some(io)=error.downcast_ref::<std::io::Error>() {
+            if matches!(io.kind(),std::io::ErrorKind::TimedOut|std::io::ErrorKind::ConnectionRefused
+                |std::io::ErrorKind::ConnectionReset|std::io::ErrorKind::ConnectionAborted
+                |std::io::ErrorKind::NotConnected|std::io::ErrorKind::UnexpectedEof|std::io::ErrorKind::BrokenPipe)
+                || matches!(io.kind(),std::io::ErrorKind::NetworkUnreachable|std::io::ErrorKind::HostUnreachable) {reason="unreachable";}
+        }
+        let text=error.to_string().to_ascii_lowercase();
+        if ["certificate has expired","certificate is not yet valid","certificate not yet valid","certificate verify failed: certificate has expired"].iter().any(|s|text.contains(s)){return "clock";}
+        if ["dns error","failed to lookup address","name or service not known","temporary failure in name resolution","nodename nor servname provided"].iter().any(|s|text.contains(s)){return "dns";}
+        cause=error.source();
+    }
+    reason
+}
+
 type HyperClient = Client<ProxyConnector<HttpsConnector<HttpConnector>>, Full<bytes::Bytes>>;
 
 
@@ -398,6 +422,22 @@ pub mod offline_http {
     };
     use tokio::{io::DuplexStream, sync::{mpsc, oneshot, watch}, task::JoinHandle};
     use tower_service::Service;
+
+    /// A real Hyper parser failure over memory I/O, with no network connector.
+    pub async fn malformed_response_error()->hyper::Error {
+        use http_body_util::Full;
+        use tokio::io::{AsyncReadExt,AsyncWriteExt};
+        let (client,mut server)=tokio::io::duplex(4096);
+        let (mut sender,connection)=hyper::client::conn::http1::handshake::<_,Full<Bytes>>(TokioIo::new(client)).await.unwrap();
+        let connection=tokio::spawn(connection);
+        let responder=tokio::spawn(async move {
+            let mut request=[0u8;4096];let _=server.read(&mut request).await;
+            server.write_all(b"HTTP/1.1 invalid-status\r\n\r\n").await.unwrap();
+            server.shutdown().await.unwrap();
+        });
+        let error=sender.send_request(Request::builder().uri("/").body(Full::new(Bytes::new())).unwrap()).await.err().unwrap();
+        drop(sender);let _=connection.await;responder.await.unwrap();error
+    }
 
     // Full bounded library-filter scans need up to 115 scripted requests.
     const MAX_STEPS: usize = 256;

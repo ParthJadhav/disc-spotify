@@ -265,6 +265,12 @@ impl State {
         };
         self.error = None;
     }
+    fn playback_failed_with(&mut self,error:&Failure) {
+        let reason=error.playback_reason();
+        if let Some(handle)=&self.playback_handle {handle.failure_reason(reason);}
+        self.playback_failed();
+        if self.playback.failure.is_none(){self.playback.failure=Some(reason);}
+    }
     fn playback_failed(&mut self) {
         self.queue.failed("playback_failed");
         if let Some(handle)=&self.playback_handle {
@@ -409,11 +415,16 @@ struct Request {
     position_ms: Option<u32>,
     #[serde(default, deserialize_with = "non_null")]
     auth_reason: Option<u8>,
+    #[serde(default, deserialize_with = "non_null")]
+    detail: Option<u8>,
 }
 impl Request {
     fn validate(&self) -> std::result::Result<(), &'static str> {
         if !matches!(self.v,7|8) {
             return Err("unsupported_version");
+        }
+        if self.detail.is_some() && (self.v!=8 || !matches!(self.command,Command::Status|Command::Info) || self.detail!=Some(1)) {
+            return Err("invalid_parameters");
         }
         if self.auth_reason.is_some() && (self.v!=8 || self.command!=Command::Status || self.auth_reason!=Some(1)) {
             return Err("invalid_parameters");
@@ -657,6 +668,13 @@ async fn artwork_join(state:&Shared) {
     if let Some(task)=task {let _=task.await;}
 }
 #[derive(Serialize)]
+struct DetailedPlayback {
+    #[serde(flatten)]
+    view:PlaybackView,
+    #[serde(skip_serializing_if="Option::is_none")]
+    failure:Option<&'static str>,
+}
+#[derive(Serialize)]
 struct StatusSnapshot {
     grant_present: bool,
     authorization: Authorization,
@@ -673,7 +691,9 @@ struct StatusSnapshot {
     native_next_link_body_validated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     library: Option<catalog::library_browser::View>,
-    playback: PlaybackView,
+    playback: DetailedPlayback,
+    #[serde(skip_serializing_if="Option::is_none")]
+    reconnecting_reason: Option<crate::RecoveryReason>,
     #[serde(skip_serializing_if="std::ops::Not::not")]
     reconnecting: bool,
     #[serde(skip_serializing_if="Option::is_none")]
@@ -703,6 +723,7 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusR
         count.checks=if crate::service_config::persistent(){count.checks.saturating_add(1)}else{count.checks.saturating_add(1).min(MAX_JOBS)};
         let art=artwork_snapshot(&mut state);
         let (authorization,error)=signed_out_wire(&state,request.v==8 && request.auth_reason==Some(1) && request.validate().is_ok());
+        let detail=request.v==8 && request.detail==Some(1) && request.validate().is_ok();
         StatusSnapshot {
             grant_present: state.grant_present,
             authorization,
@@ -718,9 +739,10 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusR
             paging_qualified: state.paging_qualified,
             native_next_link_body_validated: state.native_next_link_body_validated,
             library: state.library.clone(),
-            playback: state.playback,
+            playback: DetailedPlayback {view:state.playback,failure:if detail && state.playback.failed {Some(state.playback.failure.unwrap_or("unknown"))}else{None}},
+            reconnecting_reason: if detail && state.reconnecting {Some(state.recovery_context.as_ref().map_or(crate::RecoveryReason::Unknown,|c|c.reason()))}else{None},
             reconnecting: state.reconnecting,
-            recovery: state.recovery,
+            recovery: if detail {state.recovery_context.as_ref().filter(|_|state.recovery.is_some()).map(|c|c.detailed_hint())}else{state.recovery},
             art,
         }
     };
@@ -875,7 +897,11 @@ fn dispatch(
             info["capabilities"]["recent"]=1.into();
             info["capabilities"]["filter"]=1.into();
             if state.recovery_context.is_some() {info["capabilities"]["recovery_retry"]=1.into();}
-            if request.v==8 {info["capabilities"]["auth_recovery"]=1.into();}
+            if request.v==8 {
+                info["capabilities"]["auth_recovery"]=1.into();
+                for flag in ["status_detail","recovery_reason","reconnecting_reason","playback_failure","process_uptime"] {info["capabilities"][flag]=1.into();}
+                if request.detail==Some(1) {info["uptime_ms"]=crate::diagnostics::process_uptime_ms().into();}
+            }
             if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
             if state.artwork.enabled {info["capabilities"]["art"]=1.into();}
             if state.queue.enabled {
@@ -1899,7 +1925,7 @@ async fn apply_control(
         None => view,
     };
     if !player.is_some_and(ResidentPlayer::is_session_invalid) {
-        if let Err(error)=&result {playback_failure_diagnostic(error);status.playback_failed();}
+        if let Err(error)=&result {playback_failure_diagnostic(error);status.playback_failed_with(error);}
         record_playback(counts, &status.playback);
         return Ok(());
     }
@@ -2035,6 +2061,7 @@ async fn worker_cycle(
                 }
                 match auth {
                     Err(error) if context.is_some() && epoch_recovery::retryable(&error) => {
+                        context.as_ref().unwrap().failed_attempt(&error);
                         context.as_ref().unwrap().mark_retry();
                         context.as_ref().unwrap().retry_after(error.retry_after);
                         epoch_recovery::recovering(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
@@ -2217,6 +2244,7 @@ async fn worker_cycle(
             }.await;
             if let Err(error)=restored {
                 playback_failure_diagnostic(&error);
+                c.record_failure(&error);
                 c.restore_failed();
                 // A second AP loss has already requested local shutdown. Keep
                 // the intent for that clean handoff; only global shutdown cancels.
@@ -2233,7 +2261,7 @@ async fn worker_cycle(
                 let mut s=state.lock().unwrap_or_else(|e|e.into_inner());s.playback_handle=None;
                 if let Some(view)=closed {s.playback=view;}
                 s.busy=false;s.work=WorkKind::None;s.reconnecting=false;
-                if c.resume_pending()||c.resume.lock().unwrap_or_else(|e|e.into_inner()).failed.is_some(){c.fail_resume(&mut s);}
+                if c.resume_pending()||c.resume.lock().unwrap_or_else(|e|e.into_inner()).failed.is_some(){c.fail_resume(&mut s);s.playback.failure.get_or_insert(error.playback_reason());}
                 else {s.playback.phase="stopped";s.playback.sink_running=false;s.playback.control_pending=false;s.playback.load_pending=false;s.queue.reset();}
                 drop(s);
                 if c.logout() {return Ok(());}
@@ -2449,7 +2477,7 @@ async fn worker_cycle(
                     other=>{
                         let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
                         status.seek_target=None;status.busy=false;status.work=WorkKind::None;
-                        if let Err(error)=other {playback_failure_diagnostic(&error);status.playback_failed();}
+                        if let Err(error)=other {playback_failure_diagnostic(&error);status.playback_failed_with(&error);}
                         continue;
                     }
                 }
@@ -2787,7 +2815,7 @@ async fn worker_cycle(
             }
             Err(error) => {
                 if matches!(job,Job::Seek | Job::Select(_,_) | Job::Pause | Job::Resume | Job::Stop) {
-                    playback_failure_diagnostic(&error);status.playback_failed();
+                    playback_failure_diagnostic(&error);status.playback_failed_with(&error);
                     counts.lock().unwrap_or_else(|e|e.into_inner()).failed=true;
                     continue;
                 }
@@ -4025,12 +4053,13 @@ async fn run_persistent(counts: Counters, fixture: Option<Arc<Mutex<epoch_recove
 }
 async fn supervise_epochs(counts: Counters, fixture: Option<Arc<Mutex<epoch_recovery::Fixture>>>, stopped: watch::Receiver<bool>) -> Result<()> {
     let mut held=None;let mut delay=Duration::ZERO;let mut ceiling=Duration::ZERO;let mut retry_floor=Duration::ZERO;let mut carried_logout=false;let mut observed=None;
+    let diagnostic=Arc::new(Mutex::new((crate::RecoveryReason::Unknown,0)));
     let resume=Arc::new(Mutex::new(epoch_recovery::ResumeState::default()));
     loop {
         if *stopped.borrow(){return Ok(());}
         let (local_stop,local_stopped)=watch::channel(false);
         let mut context=epoch_recovery::Context::new(held.take(),delay,fixture.clone(),stopped.clone(),local_stop);
-        context.resume=resume.clone();
+        context.resume=resume.clone();context.diagnostics=diagnostic.clone();
         context.min_delay=retry_floor;
         if let Some(observed)=observed {context.inherit(observed);}
         let context=Arc::new(context);
@@ -4456,3 +4485,7 @@ mod spin_tests {
 #[cfg(test)]
 #[path="resilience_actor_tests.rs"]
 mod resilience_actor_tests;
+
+#[cfg(test)]
+#[path="diagnostic_tests.rs"]
+mod diagnostic_tests;

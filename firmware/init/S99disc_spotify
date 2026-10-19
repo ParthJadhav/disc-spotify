@@ -184,17 +184,22 @@ queue_view() {
     queue_mount_type && [ "$QUEUE_FS" = mqueue ]
 }
 
-case "$1" in start|stop) ;; *) say USAGE_START_OR_STOP >&2; exit 2;; esac
+case "$1" in
+    capabilities) printf 'restart\n'; exit 0;;
+    start|stop|restart) ;;
+    *) say USAGE_START_STOP_OR_RESTART >&2; exit 2;;
+esac
+ACTION=$1
 [ "$("$BB" id -u)" = "$ROOT_UID" ] || fail ROOT_REQUIRED
 # Stop never creates userdata/runtime directories or consults a changed selector.
 if [ "$1" = stop ] && [ ! -e "$RUN" ] && [ ! -L "$RUN" ]; then
     say ALREADY_STOPPED; exit 0
 fi
-if [ "$1" = start ]; then
-    "$SELECTED" && [ ! -L "$READY" ] && [ -f "$READY" ] || { say DISABLED; exit 0; }
+if [ "$ACTION" != stop ]; then
+    "$SELECTED" && [ ! -L "$READY" ] && [ -f "$READY" ] || { [ "$ACTION" != restart ] || fail DISABLED; say DISABLED; exit 0; }
 fi
 # /run must already be the base image's tmpfs; never create RAM scratch on NAND.
-if [ "$1" = start ]; then
+if [ "$ACTION" != stop ]; then
     runtime_fs=
     while read -r device target fstype rest; do
         [ "$target" != "$RUN_MOUNT" ] || runtime_fs=$fstype
@@ -210,67 +215,95 @@ fi
 control_lock || fail CONTROL_BUSY
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 trap 'exit 1' HUP INT TERM
-# stop can finish while the native is absent but the watcher is still leaving
-# its sleep. Retire that stop-marked parent before admitting a fresh start.
-if [ "$1" = start ] && { [ -e "$STOP" ] || [ -L "$STOP" ]; }; then
-    private_file "$STOP" || fail STOP_RECORD_REFUSED
-    count=0
-    while watch_alive; do
-        [ "$count" -lt 20 ] || fail WATCH_STOP_PENDING
-        "$BB" sleep 1 || fail WAIT_FAILED
-        count=$((count + 1))
-    done
+# Restart publishes under the same lock used through new-owner publication.
+if [ "$ACTION" = restart ]; then
+    [ ! -L "$STOP" ] && { [ ! -e "$STOP" ] || private_file "$STOP"; } || fail STOP_RECORD_REFUSED
+    : > "$STOP" || fail STOP_RECORD_REFUSED
 fi
-if [ "$1" = stop ]; then
-    :
-elif watch_alive; then
-    say ALREADY_RUNNING; exit 0
-else
-    if [ -e "$WATCH" ] || [ -L "$WATCH" ]; then
-        private_file "$WATCH" || fail WATCH_RECORD_REFUSED
-        "$BB" rm "$WATCH" || fail WATCH_RECORD_REFUSED
-    fi
-    if [ -e "$STOP" ] || [ -L "$STOP" ]; then
-        private_file "$STOP" || fail STOP_RECORD_REFUSED
-        "$BB" rm "$STOP" || fail STOP_RECORD_REFUSED
-    fi
-fi
-
-if [ -e "$OWNER" ] || [ -L "$OWNER" ]; then
+stop_owner() {
+    [ -f "$OWNER" ] || return 0
+    # Recheck full custody immediately before each signal (including KILL).
     owned; state=$?
     case "$state" in
-        0) if [ "$1" = start ]; then say ALREADY_RUNNING; exit 0; fi;;
-        2) remove_records || fail RECORD_REFUSED; say RETIRED_STATUS_UNKNOWN
-           [ "$1" = start ] || exit 0;;
+        0) stop_snapshot=$SNAPSHOT;;
+        2) remove_records || fail RECORD_REFUSED; return 0;;
         *) fail OWNER_REFUSED;;
     esac
-elif [ -e "$PIDFILE" ] || [ -L "$PIDFILE" ]; then
-    # A crashed/interrupted starter never authorizes adopting a live process.
-    read_pid || fail PIDFILE_REFUSED
-    [ ! -d "$PROC/$PID" ] || fail UNRECORDED_PROCESS
-    "$BB" rm "$PIDFILE" || fail RECORD_REFUSED
-fi
-
-if [ "$1" = stop ]; then
-    [ -f "$OWNER" ] || { say ALREADY_STOPPED; exit 0; }
-    # The applet independently ANDs UID, argv executable and PID matches.
     "$SSD" -K -s TERM -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" >/dev/null 2>&1
     sent=$?
     [ "$sent" -le 1 ] || fail SIGNAL_FAILED
     count=0
-    while [ "$count" -lt 20 ]; do
+    while :; do
         process_start; state=$?
         case "$state" in
-            2) remove_records || fail RECORD_REFUSED; say STOP_OBSERVED_STATUS_UNKNOWN; exit 0;;
+            2) remove_records || fail RECORD_REFUSED; return 0;;
             0) [ "$STARTTIME" = "$OWN_START" ] || fail OWNER_CHANGED;;
             *) fail OWNER_UNCERTAIN;;
         esac
+        if [ "$count" -eq 20 ]; then
+            [ "$ACTION" = restart ] || fail STOP_PENDING
+            owned; state=$?
+            case "$state" in
+                0) [ "$SNAPSHOT" = "$stop_snapshot" ] || fail OWNER_CHANGED;;
+                2) remove_records || fail RECORD_REFUSED; return 0;;
+                *) fail OWNER_REFUSED;;
+            esac
+            "$SSD" -K -s KILL -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" >/dev/null 2>&1
+            sent=$?
+            [ "$sent" -le 1 ] || fail SIGNAL_FAILED
+        fi
+        [ "$count" -lt 25 ] || fail STOP_PENDING
         "$BB" sleep 1 || fail WAIT_FAILED
         count=$((count + 1))
     done
-    # Keep records and the live owner. Never escalate to KILL or report clean.
-    fail STOP_PENDING
+}
+# First resolve native custody; an absent owner during supervisor backoff is OK.
+if [ -e "$OWNER" ] || [ -L "$OWNER" ]; then
+    owned; state=$?
+    case "$state" in
+        0) if [ "$ACTION" = start ] && [ ! -e "$STOP" ]; then say ALREADY_RUNNING; exit 0; fi;;
+        2) remove_records || fail RECORD_REFUSED
+           if [ "$ACTION" = stop ]; then say RETIRED_STATUS_UNKNOWN; exit 0; fi;;
+        *) fail OWNER_REFUSED;;
+    esac
+elif [ -e "$PIDFILE" ] || [ -L "$PIDFILE" ]; then
+    read_pid || fail PIDFILE_REFUSED
+    [ ! -d "$PROC/$PID" ] || fail UNRECORDED_PROCESS
+    "$BB" rm "$PIDFILE" || fail RECORD_REFUSED
 fi
+if [ "$ACTION" != start ]; then
+    had_owner=0; [ ! -f "$OWNER" ] || had_owner=1
+    stop_owner
+    if [ "$ACTION" = stop ]; then
+        if [ "$had_owner" = 1 ]; then say STOP_OBSERVED_STATUS_UNKNOWN; else say ALREADY_STOPPED; fi
+        exit 0
+    fi
+fi
+# A prior STOP_PENDING can outlast TERM's 20 s. Give its parent up to 60 s
+# to leave; never clear the marker while it can still launch another native.
+if [ -e "$STOP" ] || [ -L "$STOP" ]; then
+    private_file "$STOP" || fail STOP_RECORD_REFUSED
+    count=0
+    while watch_alive; do
+        [ "$count" -lt 60 ] || fail WATCH_STOP_PENDING
+        "$BB" sleep 1 || fail WAIT_FAILED
+        count=$((count + 1))
+    done
+    # A missing watcher record never authorizes replacing a live native.
+    if [ -e "$OWNER" ]; then
+        owned; state=$?
+        [ "$state" = 2 ] || fail STOP_PENDING
+        remove_records || fail RECORD_REFUSED
+    fi
+elif watch_alive; then
+    say ALREADY_RUNNING; exit 0
+fi
+for record in "$WATCH" "$STOP"; do
+    if [ -e "$record" ] || [ -L "$record" ]; then
+        private_file "$record" || fail RECORD_REFUSED
+        "$BB" rm "$record" || fail RECORD_REFUSED
+    fi
+done
 
 [ -f "$DAEMON" ] && [ ! -L "$DAEMON" ] && [ -x "$DAEMON" ] || fail EXECUTABLE_REFUSED
 metadata "$DAEMON" && [ "$META_UID" = "$ROOT_UID" ] || fail EXECUTABLE_REFUSED
@@ -299,6 +332,10 @@ done
 # The reader stays attached across respawns and retires when the parent exits.
 [ ! -e "$PIPE" ] && [ ! -L "$PIPE" ] || fail LOG_PIPE_REFUSED
 [ ! -L "$LOG" ] && { [ ! -e "$LOG" ] || private_file "$LOG"; } || fail LOG_FILE_REFUSED
+if [ "$ACTION" = restart ] && [ -e "$LOG" ]; then
+    [ ! -L "$LOG.1" ] && { [ ! -e "$LOG.1" ] || private_file "$LOG.1"; } || fail LOG_FILE_REFUSED
+    "$BB" mv "$LOG" "$LOG.1" || fail LOG_FILE_REFUSED
+fi
 : > "$LOG" || fail LOG_FILE_REFUSED
 "$BB" mkfifo -m 600 "$PIPE" || fail LOG_PIPE_REFUSED
 bounded_log() {
@@ -342,7 +379,8 @@ supervise() (
         while [ "$count" -lt 5 ]; do
             if read_pid && snapshot; then
                 (set -C; printf '%s\n' "$SNAPSHOT" > "$OWNER") || break
-                if [ "$first" = 1 ] && [ -n "$APP_DIR" ]; then
+                # UI restarts must not re-arm a failing update's boot health trial.
+                if [ "$first" = 1 ] && [ -n "$APP_DIR" ] && [ "${DISC_SPOTIFY_START:-}" != ui ]; then
                     first_owner=$SNAPSHOT
                     ( "$BB" sleep 30
                       trial_healthy "$first_owner" && /opt/diskos/bin/disc-update healthy
@@ -387,7 +425,8 @@ count=0
 while [ "$count" -lt 5 ]; do
     if owned; then
         "$BB" rm "$PIPE" || fail LOG_PIPE_CLEANUP_FAILED
-        say STARTED_OWNED_ONLY; exit 0
+        if [ "$ACTION" = restart ]; then say RESTARTED_OWNED_ONLY; else say STARTED_OWNED_ONLY; fi
+        exit 0
     fi
     "$BB" sleep 1 || fail WAIT_FAILED
     count=$((count + 1))

@@ -104,3 +104,14 @@ $(OUT)/auth_status_test: $(HERE)/auth_status_test.c $(OVL)/catalog_ipc.c $(OVL)/
 	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -I$(OVL) -I$(UI) -o $@ $<
 
 .PHONY: auth-status
+
+# Default v8.8 serialization must remain readable by today's strict C parser.
+diagnostic-status: $(OUT)/diagnostic_status_test
+	$(OUT)/diagnostic_status_test $(UI)/../native/service/tests/fixtures
+
+$(OUT)/diagnostic_status_test: $(HERE)/diagnostic_status_test.c $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
+	@mkdir -p $(OUT)
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -I$(OVL) -I$(UI) -o $@ $<
+
+all: diagnostic-status
+.PHONY: diagnostic-status

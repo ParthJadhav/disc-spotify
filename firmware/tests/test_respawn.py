@@ -1,6 +1,8 @@
 """Execute the shipping sh respawn loop against private synthetic children."""
 from pathlib import Path
 import subprocess
+import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -39,11 +41,11 @@ exit 0
         # The only health launch is inside first-owner publication, before any
         # respawn can replace native.owner. No parent poll can adopt a retry.
         self.assertEqual(SOURCE.count('disc-update healthy'), 1)
-        self.assertIn('if [ "$first" = 1 ] && [ -n "$APP_DIR" ]; then', SUPERVISE)
+        self.assertIn('if [ "$first" = 1 ] && [ -n "$APP_DIR" ] && [ "${DISC_SPOTIFY_START:-}" != ui ]; then', SUPERVISE)
         self.assertIn('trial_healthy "$first_owner"', SUPERVISE)
 
     def test_actual_supervisor_never_marks_a_respawned_trial_healthy(self):
-        for crash in (False, True):
+        for crash, ui in ((False, False), (True, False), (False, True)):
             with tempfile.TemporaryDirectory(prefix='disc-trial-health-') as temporary:
                 root = Path(temporary)
                 (root/'uptime').write_text('100.00 0.00\n')
@@ -52,6 +54,7 @@ exit 0
 root=${0%/*}
 n=0; [ ! -f "$root/count" ] || n=$(cat "$root/count")
 n=$((n + 1)); printf '%s' "$n" > "$root/count"
+[ ! -f "$root/ui" ] || touch "$root/health-checked"
 if [ "$n" = 1 ] && [ -f "$root/crash" ]; then
     while [ ! -f "$root/health-scheduled" ]; do sleep .01; done
     exit 1
@@ -69,28 +72,42 @@ if [ "$2" = 30 ]; then
     if [ -f "$root/crash" ]; then
         while [ ! -f "$root/second-launched" ]; do sleep .01; done
     fi
-else sleep .01; fi
+else
+    while [ ! -f "$root/count" ]; do sleep .01; done
+    sleep .01
+fi
 ''')
                 bb.chmod(0o700)
                 if crash:
                     (root/'crash').touch()
+                if ui:
+                    (root/'ui').touch()
                 script = r'''
 RUN=$1; PROC=$RUN; STOP=$RUN/stop; LOCK=$RUN/lock
 OWNER=$RUN/owner; PIDFILE=$RUN/pid; SSD=$RUN/daemon; BB=$RUN/bb
 ROOT_UID=0; DAEMON=synthetic; HELPER=synthetic; APP_DIR=/trial
 say() { :; }
-read_pid() { [ -f "$RUN/count" ] || return 1; n=$(cat "$RUN/count"); SNAPSHOT="$n $n 200"; }
+read_pid() { [ -f "$RUN/count" ] || return 1; n=$(cat "$RUN/count"); [ -n "$n" ] || return 1; SNAPSHOT="$n $n 200"; }
 snapshot() { return 0; }
 owned() { read_pid && snapshot && [ "$(cat "$OWNER")" = "$SNAPSHOT" ]; result=$?; touch "$RUN/health-checked"; return "$result"; }
 retired() { return 0; }
 remove_records() { rm -f "$OWNER" "$PIDFILE"; }
-''' + function('trial_healthy', 'retired') + SUPERVISE.replace(
+''' + ('DISC_SPOTIFY_START=ui\n' if ui else '') + function('trial_healthy', 'retired') + SUPERVISE.replace(
                     '/opt/diskos/bin/disc-update healthy', 'touch "$RUN/healthy"') + '\nsupervise\n'
-                result = subprocess.run(['/bin/sh', '-c', script, 'fixture', str(root)],
-                                        capture_output=True, timeout=10)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                process = subprocess.Popen(['/bin/sh', '-c', script, 'fixture', str(root)],
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                try:
+                    stdout, stderr = process.communicate(timeout=10)
+                    self.assertEqual(process.returncode, 0, stdout + stderr)
+                finally:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
                 self.assertEqual((root/'count').read_text(), '2' if crash else '1')
-                self.assertEqual((root/'healthy').exists(), not crash)
+                self.assertEqual((root/'healthy').exists(), not crash and not ui)
+                self.assertEqual((root/'health-scheduled').exists(), not ui)
 
     def test_reused_pid_is_retired_but_uncertain_owner_is_refused(self):
         script = function('retired', 'control_lock') + r'''

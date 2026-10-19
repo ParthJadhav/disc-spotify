@@ -1,4 +1,5 @@
 //! Private native epoch handoff. No credentials are serialized by this module.
+use crate::diagnostics::{self, RecoveryReason};
 use super::{Authenticated, Failure, Payload, Result, Shared, State, Vault, WorkKind, config, fixture_payload, memory_session};
 use std::{sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::sync::{Notify, watch};
@@ -121,6 +122,7 @@ impl Resume {
 pub(super) struct ResumeState {pub saved:Option<Resume>,pub canceled:bool,pub failed:Option<super::PlaybackView>}
 pub(super) struct Context {
     pub resume: Arc<Mutex<ResumeState>>,
+    pub diagnostics: Arc<Mutex<(RecoveryReason,u32)>>,
     intent: Mutex<Intent>,
     pub global_stop: watch::Receiver<bool>,
     pub local_stop: watch::Sender<bool>,
@@ -139,14 +141,22 @@ pub(super) struct Context {
 // Optional STATUS state.recovery while signing in from the saved grant (INFO recovery_retry:1).
 // retry_in_ms is the remaining backoff; 0 while an attempt runs.
 #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize)]
-pub(super) struct Hint {pub waiting_for_network:bool,pub retry_in_ms:u64}
+pub(super) struct Hint {
+    pub waiting_for_network:bool,pub retry_in_ms:u64,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub reason:Option<RecoveryReason>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub attempts:Option<u32>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub retry_after_ms:Option<u64>,
+}
 // NTP stepping the clock after a boot without RTC makes TLS validation start to succeed.
 const CLOCK_STEP_MS: i64 = 30_000;
 impl Context {
     pub fn new(held: Option<Held>, delay: Duration, fixture: Option<Arc<Mutex<Fixture>>>, global_stop: watch::Receiver<bool>, local_stop: watch::Sender<bool>) -> Self {
         let continuation = held.is_some();
         let (wake, _) = watch::channel(0);
-        Self { resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, min_delay:Duration::ZERO, fixture, continuation,
+        Self { diagnostics:Arc::new(Mutex::new((RecoveryReason::Unknown,0))), resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, min_delay:Duration::ZERO, fixture, continuation,
             expedite:Notify::new(), backoff_until:Mutex::new(None), offline:AtomicBool::new(false), skew:Mutex::new(0) }
             .sampled()
     }
@@ -191,7 +201,11 @@ impl Context {
         let i=self.intent.lock().unwrap_or_else(|e|e.into_inner());
         i.authenticated.is_some_and(|at|i.invalidated_at.unwrap_or_else(tokio::time::Instant::now).saturating_duration_since(at)>=Duration::from_secs(60))
     }
-    pub fn mark_authenticated(&self) {self.intent.lock().unwrap_or_else(|e|e.into_inner()).authenticated=Some(tokio::time::Instant::now());}
+    pub fn mark_authenticated(&self) {
+        let reason=if self.resume_pending(){RecoveryReason::SessionLost}else{RecoveryReason::Unknown};
+        *self.diagnostics.lock().unwrap_or_else(|e|e.into_inner())=(reason,0);
+        self.intent.lock().unwrap_or_else(|e|e.into_inner()).authenticated=Some(tokio::time::Instant::now());
+    }
     pub fn restore_failed(&self) {
         if let Some(saved)=&mut self.resume.lock().unwrap_or_else(|e|e.into_inner()).saved {saved.play_sent=false;}
     }
@@ -296,10 +310,32 @@ impl Context {
     pub fn handoff(&self, held: Held) { self.intent.lock().unwrap_or_else(|e|e.into_inner()).held=Some(held); }
     pub fn retry(&self) -> bool { self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry }
     pub fn mark_retry(&self) { self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry=true; }
+    pub fn record_failure(&self,error:&Failure) {
+        self.diagnostics.lock().unwrap_or_else(|e|e.into_inner()).0=error.recovery_reason;
+        self.retry_after(error.retry_after);
+    }
+    pub fn failed_attempt(&self,error:&Failure) {
+        self.record_failure(error);
+        let mut d=self.diagnostics.lock().unwrap_or_else(|e|e.into_inner());
+        d.1=d.1.saturating_add(1);
+    }
+    pub fn reason(&self)->RecoveryReason {
+        if !self.network_up(){return RecoveryReason::NoNetwork;}
+        // Synthetic tests never depend on the host's current wall time.
+        if self.fixture.is_none() && diagnostics::clock_untrusted(){return RecoveryReason::Clock;}
+        self.diagnostics.lock().unwrap_or_else(|e|e.into_inner()).0
+    }
+    pub fn detailed_hint(&self)->Hint {
+        let mut hint=self.hint();let reason=self.reason();hint.reason=Some(reason);
+        hint.attempts=Some(self.diagnostics.lock().unwrap_or_else(|e|e.into_inner()).1);
+        if reason==RecoveryReason::RateLimited {hint.retry_after_ms=Some(self.min_delay.max(self.retry_floor()).as_millis() as u64);}
+        hint
+    }
     pub fn retry_after(&self,delay:Duration) {self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry_after=delay.min(Duration::from_secs(30));}
     pub fn retry_floor(&self)->Duration {self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry_after}
     pub fn reset_after_logout(&self) {
         *self.intent.lock().unwrap_or_else(|e|e.into_inner())=Intent::default();
+        *self.diagnostics.lock().unwrap_or_else(|e|e.into_inner())=(RecoveryReason::Unknown,0);
         if !*self.global_stop.borrow() { self.local_stop.send_replace(false); }
     }
     pub fn explicit_authorize(&self) { self.request_stop();self.intent.lock().unwrap_or_else(|e|e.into_inner()).logout=false; }
@@ -335,6 +371,7 @@ impl Context {
                 }
             }
         }
+        self.diagnostics.lock().unwrap_or_else(|e|e.into_inner()).0=RecoveryReason::SessionLost;
         s.active_session=None;recovering(&mut s);self.local_stop.send_replace(true);true
     }
     pub async fn interrupted(&self) {
@@ -389,7 +426,7 @@ impl Context {
     pub fn expedited(&self)->bool {self.intent.lock().unwrap_or_else(|e|e.into_inner()).expedited}
     pub fn hint(&self)->Hint {
         let until=*self.backoff_until.lock().unwrap_or_else(|e|e.into_inner());
-        Hint{waiting_for_network:self.offline.load(Ordering::Relaxed),
+        Hint{reason:None,attempts:None,retry_after_ms:None,waiting_for_network:self.offline.load(Ordering::Relaxed),
             retry_in_ms:until.map_or(0,|d|d.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64)}
     }
     fn network_up(&self)->bool {
@@ -451,7 +488,7 @@ pub(super) fn retryable(error: &Failure) -> bool {
 }
 pub(super) fn restore_retryable(error:&Failure)->bool {
     matches!(error.phase,"scratch_memory"|"metadata"|"audio_key"|"audio_file"|"playback"|"track_prepare"|"resident_playback"|"session_recovery")
-        && matches!(error.kind,4|14)
+        && (matches!(error.kind,4|14) || matches!(error.recovery_reason,RecoveryReason::Dns|RecoveryReason::Unreachable|RecoveryReason::Clock|RecoveryReason::RateLimited|RecoveryReason::ServerError))
         || error.kind==10 && matches!(error.phase,"metadata"|"audio_key"|"audio_file")
 }
 // /proc/net/route (hex fields): Iface Destination Gateway Flags RefCnt Use Metric Mask ...
@@ -1169,12 +1206,12 @@ mod boot_recovery_tests {
         let task=tokio::spawn({let c=c.clone();async move{c.backoff().await.is_ok()}});
         tokio::time::sleep(Duration::from_millis(3500)).await;
         assert!(!task.is_finished());
-        assert_eq!(c.hint(),Hint{waiting_for_network:true,retry_in_ms:26500});
+        assert_eq!(c.hint(),Hint{reason:None,attempts:None,retry_after_ms:None,waiting_for_network:true,retry_in_ms:26500});
         f.lock().unwrap().network=Some(true);
         assert!(task.await.unwrap());
         // the next one-second sample, not the 30 s delay
         assert_eq!(start.elapsed(),Duration::from_secs(4));
-        assert!(c.expedited());assert_eq!(c.hint(),Hint{waiting_for_network:false,retry_in_ms:0});
+        assert!(c.expedited());assert_eq!(c.hint(),Hint{reason:None,attempts:None,retry_after_ms:None,waiting_for_network:false,retry_in_ms:0});
     }
     #[tokio::test(flavor="current_thread",start_paused=true)]
     async fn boot_backoff_sleeps_the_full_delay_without_a_change() {

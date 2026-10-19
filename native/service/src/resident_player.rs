@@ -24,6 +24,8 @@ pub struct PlaybackView {
     pub pcm_nonzero: u64,
     pub sink_running: bool,
     pub failed: bool,
+    #[serde(skip)]
+    pub failure: Option<&'static str>,
     pub control_pending: bool,
     pub load_pending: bool,
     pub join_complete: bool,
@@ -39,6 +41,7 @@ impl Default for PlaybackView {
             pcm_nonzero: 0,
             sink_running: false,
             failed: false,
+            failure: None,
             control_pending: false,
             load_pending: false,
             join_complete: false,
@@ -106,6 +109,7 @@ struct Model {
     position_base: u64,
     position_samples: u64,
     failed: bool,
+    failure: Option<&'static str>,
     failure_latched: bool,
     callbacks: u64,
 }
@@ -159,6 +163,7 @@ impl PlaybackHandle {
                 track:String::new(), native_id:None, seek_pending:None, seek_completed:false,restore_paused:false,
                 position_base:0, position_samples:0,
                 failed: false,
+                failure: None,
                 failure_latched: false,
                 callbacks: 0,
             })),
@@ -214,6 +219,7 @@ impl PlaybackHandle {
             pcm_nonzero: output.1,
             sink_running: output.2,
             failed: model.failed || observed.phase == Phase::Failed,
+            failure: self.output.failure_reason().or(model.failure).or_else(||self.session.as_ref().filter(|s|s.is_invalid()).map(|_|"network")),
             control_pending: observed.control_pending || observed.closing_requested || model.seek_pending.is_some(),
             load_pending: observed.load_pending,
             join_complete: observed.phase == Phase::Closed,
@@ -259,6 +265,9 @@ impl PlaybackHandle {
             self.latch_failure();
         }
         result
+    }
+    pub(crate) fn failure_reason(&self,reason:&'static str) {
+        if let Ok(mut model)=self.model.lock(){model.failure.get_or_insert(reason);}
     }
     pub(crate) fn latch_failure(&self) {
         let first = {
@@ -348,7 +357,15 @@ impl PlaybackHandle {
                         // Pause whose command was queued while native STOP drained.
                         model.pause_settled_by_terminal=true;
                     }
-                    if !exhausted {model.failed=true;}
+                    if !exhausted {
+                        model.failed=true;
+                        model.failure=Some(match reason {
+                            TerminalReason::ReadFailure=>if self.session.as_ref().is_some_and(Session::is_invalid){"network"}else{"decoder"},
+                            TerminalReason::DecodeFailure|TerminalReason::SampleFailure=>"decoder",
+                            TerminalReason::SinkFailure|TerminalReason::SinkStopFailure=>"sink",
+                            _=>"unknown",
+                        });
+                    }
                 }
                 Ok(_)=>{},
                 Err(_)=>{model.failed=true;},
@@ -473,7 +490,15 @@ impl PlaybackHandle {
                         track: &track,
                     },
                 };
-                model.controller.observe(sequence, event).map(|_| ())
+                let unavailable=matches!(event,NativeEvent::Failed{..});
+                let result=model.controller.observe(sequence,event);
+                if matches!(result,Ok(Observation::Applied)) && unavailable {
+                    // Player's legacy Unavailable also covers CDN/decoder-open
+                    // errors. Metadata's explicit track_unavailable is classified
+                    // at the actor boundary; this lossy event is not that proof.
+                    model.failure=Some("unknown");
+                }
+                result.map(|_| ())
             }
             // Preloads and periodic position notifications do not mutate this adapter.
             _ => Ok(()),
@@ -1225,6 +1250,20 @@ mod wifi_resume_decoder_tests {
 #[cfg(test)]
 mod resilience_tests {
     use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn real_decoder_failures_project_decoder_reason() {
+        for terminal in [FixtureDecoderStep::DecodeFailure,FixtureDecoderStep::ReadFailure] {
+            let session=Session::new(librespot_core::config::SessionConfig::default(),None);
+            let mut player=ResidentPlayer::new(session.clone());
+            player.enqueue_completion_fixture(vec![FixtureDecoderStep::Samples(vec![0.25;882]),terminal]).ok().unwrap().await.unwrap().unwrap();
+            let handle=player.handle();let end=Instant::now()+Duration::from_secs(2);
+            while !handle.completion_snapshot().ok().unwrap().terminal_observed {
+                assert!(Instant::now()<end);tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let view=handle.snapshot().ok().unwrap();assert!(view.failed);assert_eq!(view.failure,Some("decoder"));
+            assert!(player.retire_playback().await.is_ok());session.shutdown();
+        }
+    }
     #[tokio::test(flavor="current_thread")]
     async fn model_failure_fences_decoder_and_late_seek_without_self_waking() {
         let session=Session::new(librespot_core::config::SessionConfig::default(),None);
