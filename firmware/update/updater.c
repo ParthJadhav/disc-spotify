@@ -33,6 +33,7 @@
 #define APP DATA "/app"
 #define STAGE APP "/.install"
 #define STATE DATA "/active"
+#define STATE_FORMAT DATA "/state-format"
 #define SELECTION DISC_ROOT "/tmp/.disc_spotify_selection"
 #define LINK DISC_ROOT "/tmp/disc-spotify-app"
 #define TRUST DISC_ROOT "/etc/disc-spotify-update"
@@ -51,6 +52,7 @@ static int logfd = -1;
 static unsigned base_epoch;
 static int publication_uncertain;
 static int verification_rollback;
+static int state_format_ready;
 static void log_event(const char *event) {
     struct stat s;
     if (logfd < 0) return;
@@ -190,7 +192,11 @@ static enum result run(char *const argv[], char *output, size_t cap) {
     close(pipefd[0]); if(output) output[n]=0;
     int status; while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return RUN_ERROR;
     if(!ok || !WIFEXITED(status))return RUN_ERROR;
-    return WEXITSTATUS(status)==0 ? RUN_OK : WEXITSTATUS(status)==1 ? RUN_REJECT : RUN_ERROR;
+    if(WEXITSTATUS(status)==0)return RUN_OK;
+    /* OpenSSL 1.1.1f also exits 1 for load/read/allocation errors. Only its
+     * exact cryptographic mismatch message is a deterministic rejection. */
+    return WEXITSTATUS(status)==1 && output && n==sizeof "Verification Failure\n"-1 &&
+           !memcmp(output,"Verification Failure\n",sizeof "Verification Failure\n"-1) ? RUN_REJECT : RUN_ERROR;
 }
 static int pem_entry(const struct dirent *e) {
     size_t n=strlen(e->d_name);return n>=5 && !strcmp(e->d_name+n-4,".pem");
@@ -237,35 +243,65 @@ static enum result signature_ok(const char *dir) {
         if(n<=8 && result!=RUN_OK) {
             path(key,sizeof key,TRUST "/keys",entries[i]->d_name);
             char *args[]={OPENSSL,"dgst","-sha256","-verify",key,"-signature",sig,man,NULL};
-            enum result r=regular(key,4096) ? run(args,NULL,0) : RUN_ERROR;
+            char output[128];
+            enum result r=regular(key,4096) ? run(args,output,sizeof output) : RUN_ERROR;
             if(r!=RUN_REJECT)result=r;
         }
         free(entries[i]);
     }
     free(entries);return result;
 }
-static int hash_ok(const char *file, unsigned size, const char *hash) {
+static enum result hash_ok(const char *file, unsigned size, const char *hash) {
     struct stat s; unsigned char elf[20];
-    if(!regular(file,MAX_PAYLOAD) || stat(file,&s) || s.st_size!=size) return 0;
-    int fd=open(file,O_RDONLY|O_NOFOLLOW); if(fd<0) return 0;
-    ssize_t n=read(fd,elf,sizeof elf); close(fd);
-    if(n!=20 || memcmp(elf,"\177ELF\1\1",6) || elf[18]!=8 || elf[19]!=0) return 0;
+    if(lstat(file,&s))return errno==ENOENT ? RUN_REJECT : RUN_ERROR;
+    if(!S_ISREG(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&0022) || s.st_size!=size)return RUN_REJECT;
+    int fd=open(file,O_RDONLY|O_NOFOLLOW); if(fd<0) return RUN_ERROR;
+    ssize_t n;do {n=read(fd,elf,sizeof elf);}while(n<0 && errno==EINTR);
+    int closed=close(fd);
+    if(n<0 || closed)return RUN_ERROR;
+    if(n!=20 || memcmp(elf,"\177ELF\1\1",6) || elf[18]!=8 || elf[19]!=0) return RUN_REJECT;
     char out[1024]; char *args[]={SHA256SUM,(char *)file,NULL};
-    return run(args,out,sizeof out)==RUN_OK && strlen(out)>64 && out[64]==' ' && !strncmp(out,hash,64);
+    if(run(args,out,sizeof out)!=RUN_OK || strlen(out)<65 || out[64]!=' ' ||
+       strspn(out,"0123456789abcdef")!=64)return RUN_ERROR;
+    return !strncmp(out,hash,64) ? RUN_OK : RUN_REJECT;
 }
-static int bundle_ok(const char *dir, struct manifest *m) {
-    struct stat s; if(lstat(dir,&s) || !S_ISDIR(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&0077)) return 0;
-    if(parse_manifest(dir,m)!=1 || m->epoch<=base_epoch || signature_ok(dir)!=RUN_OK) return 0;
-    for(int i=0;i<4;i++) {char file[512];path(file,sizeof file,dir,names[i]);if(!hash_ok(file,m->size[i],m->hash[i])) return 0;}
-    return 1;
+static enum result bundle_ok(const char *dir, struct manifest *m) {
+    struct stat s;
+    if(lstat(dir,&s))return errno==ENOENT ? RUN_REJECT : RUN_ERROR;
+    if(!S_ISDIR(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&0077))return RUN_REJECT;
+    int parsed=parse_manifest(dir,m);
+    if(parsed==-2)return RUN_ERROR;
+    if(parsed!=1 || m->epoch<=base_epoch)return RUN_REJECT;
+    enum result result=signature_ok(dir);if(result!=RUN_OK)return result;
+    for(int i=0;i<4;i++) {
+        char file[512];path(file,sizeof file,dir,names[i]);
+        result=hash_ok(file,m->size[i],m->hash[i]);if(result!=RUN_OK)return result;
+    }
+    return RUN_OK;
+}
+static void state_text(const struct state *s, char *buf, size_t cap) {
+    snprintf(buf,cap,"version=%s\nprevious=%s\nhighest=%u\nattempts=%u\nhealthy=%u\n",
+             s->version,s->previous,s->highest,s->attempts,s->healthy);
 }
 static void load_state(struct state *s) {
     strcpy(s->version,"baseline");strcpy(s->previous,"baseline");s->highest=base_epoch;s->attempts=s->healthy=0;
-    struct stat st; if(lstat(STATE,&st)) {if(errno==ENOENT) return;die("STATE_READ_FAILED");}
+    char marker[16];errno=0;int marked=read_text_status(STATE_FORMAT,marker,sizeof marker);
+    if(marked!=1 && !(marked<0 && errno==ENOENT)){publication_uncertain=1;log_event("STATE_FORMAT_FAILED");}
+    if(marked==1 && strcmp(marker,"2\n"))die("STATE_FORMAT_REFUSED");
+    state_format_ready=marked==1;
+    struct stat st; if(lstat(STATE,&st)) {
+        if(errno!=ENOENT)die("STATE_READ_FAILED");
+        if(!state_format_ready && !publication_uncertain) {
+            state_format_ready=try_atomic_text(STATE_FORMAT,"2\n",DATA);
+            if(!state_format_ready){publication_uncertain=1;log_event("STATE_FORMAT_FAILED");}
+        }
+        return;
+    }
     char buf[512], *p=buf, *v;
     if(!read_text(STATE,buf,sizeof buf)) die("STATE_REFUSED");
-    int old_format=strncmp(p,"format=",7)!=0;
-    if(!old_format && (!(v=field(&p,"format")) || strcmp(v,"2")))die("STATE_REFUSED");
+    int inline_format=strncmp(p,"format=",7)==0;
+    int old_format=!inline_format && !state_format_ready && !publication_uncertain;
+    if(inline_format && (!(v=field(&p,"format")) || strcmp(v,"2")))die("STATE_REFUSED");
     if(!(v=field(&p,"version")) || (strcmp(v,"baseline") && !version_ok(v))) die("STATE_REFUSED");
     strcpy(s->version,v);
     if(!(v=field(&p,"previous")) || (strcmp(v,"baseline") && !version_ok(v))) die("STATE_REFUSED");
@@ -273,12 +309,29 @@ static void load_state(struct state *s) {
     if(!(v=field(&p,"highest")) || !number(v,&s->highest)) die("STATE_REFUSED");
     if(!(v=field(&p,"attempts")) || !number(v,&s->attempts) || s->attempts>2) die("STATE_REFUSED");
     if(!(v=field(&p,"healthy")) || !number(v,&s->healthy) || s->healthy>1 || *p) die("STATE_REFUSED");
-    if(old_format && strcmp(s->previous,"baseline") && s->attempts==1) {
+    if(old_format && s->attempts==1) {
         s->healthy=1;s->attempts=0;log_event("LEGACY_CONFIRMED");
     }
     if(s->highest<base_epoch)s->highest=base_epoch;
+    if(!state_format_ready && !publication_uncertain) {
+        /* Normalize legacy confirmation BEFORE publishing the marker. A crash
+         * leaves either a readable legacy record or the new semantics. Inline
+         * format=2 records already identify their semantics across a crash. */
+        char normalized[512];state_text(s,normalized,sizeof normalized);
+        if((old_format && !try_atomic_text(STATE,normalized,DATA)) ||
+           !try_atomic_text(STATE_FORMAT,"2\n",DATA)) {
+            publication_uncertain=1;log_event("STATE_FORMAT_FAILED");
+        } else state_format_ready=1;
+    }
+    if(inline_format && state_format_ready) {
+        char normalized[512];state_text(s,normalized,sizeof normalized);
+        if(!try_atomic_text(STATE,normalized,DATA)) {
+            publication_uncertain=1;log_event("STATE_FORMAT_FAILED");
+        }
+    }
 }
 static int try_save_state(struct state *s) {
+    if(!state_format_ready)return 0;
 #ifdef DISC_TEST_TRIAL_IO
     if(!s->healthy && s->attempts){errno=ENOSPC;return 0;}
 #endif
@@ -289,7 +342,7 @@ static int try_save_state(struct state *s) {
 #ifdef DISC_TEST_STATE_IO
     (void)s; return 0;
 #endif
-    char buf[512]; snprintf(buf,sizeof buf,"format=2\nversion=%s\nprevious=%s\nhighest=%u\nattempts=%u\nhealthy=%u\n",s->version,s->previous,s->highest,s->attempts,s->healthy);
+    char buf[512];state_text(s,buf,sizeof buf);
     return try_atomic_text(STATE,buf,DATA);
 }
 static void save_state(struct state *s) {
@@ -335,7 +388,7 @@ static void cleanup_pending(struct state *s) {
     if(!strcmp(s->version,"baseline") || !regular(source,MAX_PAYLOAD+4096))return;
     char dir[512],file[512];struct manifest m;
     path(dir,sizeof dir,APP,s->version);
-    if(!bundle_ok(dir,&m))return;
+    if(bundle_ok(dir,&m)!=RUN_OK)return;
     int fd=open(source,O_RDONLY|O_NOFOLLOW);if(fd<0)return;
     unsigned char head[16];int consumed=0;
     if(read(fd,head,16)==16 && !memcmp(head,"DSPU0001",8)) {
@@ -383,6 +436,41 @@ static int attempt_budget(const char *file, const char *identity, unsigned *trie
     if(final || *tries>=3){log_event("ALREADY_ATTEMPTED");return 0;}
     return 1;
 }
+/* Attempt identity is an operational retry key, not authentication. Sample at
+ * most 128 KiB (including the entire bounded manifest/signature) using 4 KiB
+ * of stack. FAT/exFAT inode/device/ctime values are not stable across mounts. */
+static int card_identity(const char *source, const struct stat *st, char *out, size_t cap) {
+    int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return 0;
+    uint64_t hash=UINT64_C(14695981039346656037);unsigned char buf[4096];int ok=1;
+    off_t starts[]={0,st->st_size>65536 ? st->st_size-65536 : st->st_size};
+    for(unsigned i=0;i<2 && ok;i++) {
+        off_t end=starts[i]+65536;if(end>st->st_size)end=st->st_size;
+        for(off_t pos=starts[i];pos<end;) {
+            size_t want=end-pos<(off_t)sizeof buf ? (size_t)(end-pos) : sizeof buf;
+            ssize_t n=pread(fd,buf,want,pos);
+            if(n<0 && errno==EINTR)continue;
+            if(n<=0){ok=0;break;}
+            for(ssize_t j=0;j<n;j++){hash^=buf[j];hash*=UINT64_C(1099511628211);}
+            pos+=n;
+        }
+    }
+    struct stat got;
+    if(fstat(fd,&got) || got.st_dev!=st->st_dev || got.st_ino!=st->st_ino ||
+       got.st_size!=st->st_size || got.st_mtim.tv_sec!=st->st_mtim.tv_sec ||
+       got.st_mtim.tv_nsec!=st->st_mtim.tv_nsec)ok=0;
+    if(close(fd))ok=0;
+    if(ok)snprintf(out,cap,"card %lld %lld %ld %016llx %u",
+                   (long long)st->st_size,(long long)st->st_mtim.tv_sec,st->st_mtim.tv_nsec,
+                   (unsigned long long)hash,base_epoch);
+    return ok;
+}
+static int final_source(const char *file, const char *source_id) {
+    char prior[4608];if(read_text_status(file,prior,sizeof prior)!=1)return 0;
+    char *p=prior,*v=field(&p,"identity");unsigned tries,final;size_t n=strlen(source_id);
+    if(!v || strncmp(v,source_id,n) || v[n]!=' ')return 0;
+    return (v=field(&p,"tries")) && number(v,&tries) && tries<=3 &&
+           (v=field(&p,"final")) && number(v,&final) && final<=1 && !*p && (final || tries==3);
+}
 static void install(const char *source, struct state *s, const char *slot) {
     /* Source is untrusted removable media. No symlinks/FIFOs/devices, bounded bytes. */
     if(publication_uncertain || (strcmp(s->version,"baseline") && !s->healthy)) return;
@@ -390,23 +478,33 @@ static void install(const char *source, struct state *s, const char *slot) {
     if(!S_ISREG(st.st_mode)||st.st_size<16||st.st_size>MAX_PAYLOAD+4096){log_event("SOURCE_REFUSED");return;}
     /* Debit a bounded boot budget BEFORE staging, including interrupted boots.
      * Only deterministic rejections get a permanent verdict for this identity. */
-    char attempted[512], identity[4096], source_id[256], trust[3072], trust_slot[80];
-    snprintf(source_id,sizeof source_id,"%llu %llu %llu %lld %ld %lld %ld %u",
+    char attempted[512], trust_attempted[512], identity[4096], source_id[256], trust[3072], trust_slot[80];
+    if(!strcmp(slot,"attempted-pending"))snprintf(source_id,sizeof source_id,"%llu %llu %llu %lld %ld %lld %ld %u",
              (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,
              (unsigned long long)st.st_size,(long long)st.st_mtim.tv_sec,st.st_mtim.tv_nsec,
              (long long)st.st_ctim.tv_sec,st.st_ctim.tv_nsec,base_epoch);
+    else if(!card_identity(source,&st,source_id,sizeof source_id)){log_event("SOURCE_IDENTITY_FAILED");return;}
     /* Hash execution/read failures also get only three boots. Cheap key
      * metadata permits retry after a changed trust root, even if hashing failed. */
+    path(attempted,sizeof attempted,DATA,slot);
+    int final=final_source(attempted,source_id);
     trust_digest(trust,sizeof trust,1);
     snprintf(identity,sizeof identity,"%s %s",source_id,trust);
     snprintf(trust_slot,sizeof trust_slot,"%s-trust",slot);
-    path(attempted,sizeof attempted,DATA,trust_slot);
+    path(trust_attempted,sizeof trust_attempted,DATA,trust_slot);
     unsigned tries=0;
-    if(!attempt_budget(attempted,identity,&tries))return;
-    if(!save_attempt(attempted,identity,tries+1,0)){log_event("ATTEMPT_RECORD_FAILED");return;}
-    if(!trust_digest(trust,sizeof trust,0)){log_event("TRUST_DIGEST_FAILED");return;}
-    if(unlink(attempted) || !sync_dir(DATA)){log_event("ATTEMPT_RECORD_FAILED");return;}
-    path(attempted,sizeof attempted,DATA,slot);
+    if(!attempt_budget(trust_attempted,identity,&tries))return;
+    /* Final sources only recheck trust; they cannot stage on hash failure.
+     * Keep this success path read-only. Failures still consume the bounded
+     * trust budget; other sources debit BEFORE hashing (including interruption). */
+    if(!final && !save_attempt(trust_attempted,identity,tries+1,0)){log_event("ATTEMPT_RECORD_FAILED");return;}
+    if(!trust_digest(trust,sizeof trust,0)){
+        if(final && !save_attempt(trust_attempted,identity,tries+1,0))log_event("ATTEMPT_RECORD_FAILED");
+        log_event("TRUST_DIGEST_FAILED");return;
+    }
+    if(unlink(trust_attempted)) {
+        if(errno!=ENOENT){log_event("ATTEMPT_RECORD_FAILED");return;}
+    } else if(!sync_dir(DATA)){log_event("ATTEMPT_RECORD_FAILED");return;}
     snprintf(identity,sizeof identity,"%s %s",source_id,trust);
     if(!attempt_budget(attempted,identity,&tries))return;
     if(!save_attempt(attempted,identity,++tries,0)){log_event("ATTEMPT_RECORD_FAILED");return;}
@@ -433,7 +531,7 @@ static void install(const char *source, struct state *s, const char *slot) {
     if(size!=(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto rejected;}
     if(!space_ok(m.space)){log_event("SPACE_REJECTED");goto done;}
     for(int i=0;i<4;i++){char p[512];path(p,sizeof p,STAGE,names[i]);if(!copy_exact(fd,p,m.size[i],0755))goto io_failed;}
-    if(!bundle_ok(STAGE,&m)){log_event("PAYLOAD_REJECTED");goto done;}
+    if(bundle_ok(STAGE,&m)!=RUN_OK){log_event("PAYLOAD_REJECTED");goto done;}
     char target[512];path(target,sizeof target,APP,m.version);
     /* A previous interrupted publication may have left an unselected directory. */
     if(!lstat(target,&st)) clean_dir(target);
@@ -465,32 +563,39 @@ rejected:
 done:
     close(fd);clean_dir(STAGE);
 }
+/* Verify the fallback once. Never recursively re-verify a boot-only fallback:
+ * another transient failure must not turn an ENOSPC recovery into a fatal save. */
+static enum result previous_boot(struct state *s, char *dir, size_t cap, struct manifest *m) {
+    strcpy(s->version,s->previous);strcpy(s->previous,"baseline");s->attempts=0;s->healthy=1;
+    path(dir,cap,APP,s->version);
+    enum result result=!strcmp(s->version,"baseline") ? RUN_OK : bundle_ok(dir,m);
+    if(result!=RUN_OK)strcpy(s->version,"baseline");
+    return result;
+}
 static void select_boot(struct state *s, int publish) {
     char dir[512], record[256], linktemp[512];struct manifest m;
     path(dir,sizeof dir,APP,s->version);
     int exhausted=!s->healthy && s->attempts>=2;
-    int invalid=strcmp(s->version,"baseline") && !bundle_ok(dir,&m);
-    if(invalid)verification_rollback=1;
-    if(strcmp(s->version,"baseline") && (exhausted||invalid)) {
-        strcpy(s->version,s->previous);strcpy(s->previous,"baseline");s->attempts=0;s->healthy=1;
-        path(dir,sizeof dir,APP,s->version);
-        if(!strcmp(s->version,"baseline")||!bundle_ok(dir,&m)){strcpy(s->version,"baseline");}
-        save_state(s);log_event("ROLLED_BACK");
+    enum result valid=!strcmp(s->version,"baseline") ? RUN_OK : bundle_ok(dir,&m);
+    if(valid!=RUN_OK)verification_rollback=1;
+    if(strcmp(s->version,"baseline") && (exhausted || valid!=RUN_OK)) {
+        enum result previous=previous_boot(s,dir,sizeof dir,&m);
+        /* A transient error in EITHER set cannot durably discard that set. */
+        if(valid==RUN_ERROR || previous==RUN_ERROR || publication_uncertain) {
+            publication_uncertain=1;log_event("BOOT_ONLY_FALLBACK");
+        } else if(!try_save_state(s)) {
+            publication_uncertain=1;log_event("ROLLBACK_RECORD_FAILED");
+        } else log_event("ROLLED_BACK");
     }
     if(!publish) return;
-    if(strcmp(s->version,"baseline")) {
-        /* Confirmation is durable. Short later boots cannot demote a known
-         * good set; only an unconfirmed trial consumes the boot budget. */
-        if(!s->healthy){
-            s->attempts++;
-            if(!try_save_state(s)) {
-                log_event("TRIAL_RECORD_FAILED");publication_uncertain=1;
-                strcpy(s->version,s->previous);strcpy(s->previous,"baseline");s->attempts=0;s->healthy=1;
-                path(dir,sizeof dir,APP,s->version);
-                if(strcmp(s->version,"baseline") && !bundle_ok(dir,&m))strcpy(s->version,"baseline");
-                select_boot(s,1);return;
-            }
+    if(strcmp(s->version,"baseline") && !s->healthy) {
+        s->attempts++;
+        if(publication_uncertain || !try_save_state(s)) {
+            log_event("TRIAL_RECORD_FAILED");publication_uncertain=1;
+            previous_boot(s,dir,sizeof dir,&m);
         }
+    }
+    if(strcmp(s->version,"baseline")) {
         snprintf(record,sizeof record,"%s\n",s->version);atomic_text(SELECTION,record,DISC_ROOT "/tmp");
     } else {unlink(SELECTION);strcpy(dir,DISC_ROOT "/opt/diskos/bin");}
     snprintf(linktemp,sizeof linktemp,"%s.new",LINK);unlink(linktemp);
@@ -512,7 +617,7 @@ static void healthy(struct state *s) {
     if(!read_text(SELECTION,selected,sizeof selected))die("NO_SELECTION");
     selected[strlen(selected)-1]=0;
     if(strcmp(selected,s->version))die("SELECTION_CHANGED");
-    path(dir,sizeof dir,APP,s->version);if(!bundle_ok(dir,&m))die("HEALTH_VERIFY_FAILED");
+    path(dir,sizeof dir,APP,s->version);if(bundle_ok(dir,&m)!=RUN_OK)die("HEALTH_VERIFY_FAILED");
     /* Startup liveness only: exact inodes, independent of comm/argv0 (often 'exe'). */
     for(int i=0;i<3;i++){
         if(i==0) {
@@ -520,7 +625,7 @@ static void healthy(struct state *s) {
              * bytes (e.g. native-only release). Bind health to its verified
              * installed UI, not necessarily the bundle's hardlink. */
             snprintf(file,sizeof file,DISC_ROOT "/usr/data/mq_ui");
-            if(!hash_ok(file,m.size[0],m.hash[0]))die("UI_HEALTH_VERIFY_FAILED");
+            if(hash_ok(file,m.size[0],m.hash[0])!=RUN_OK)die("UI_HEALTH_VERIFY_FAILED");
         } else path(file,sizeof file,dir,names[i]);
         if(!process_exists(file))die("STARTUP_NOT_HEALTHY");
     }

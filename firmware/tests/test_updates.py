@@ -275,14 +275,16 @@ class Updates(unittest.TestCase):
         self.fake_healthy()
         self.bundle('1.2', 2)
         self.run_update()
-        state = (self.data / 'active').read_text().replace('format=2\n', '')
+        state = (self.data / 'active').read_text()
+        (self.data / 'state-format').unlink()
         (self.data / 'active').write_text(state)  # Old updater: healthy=0, attempts=1.
         for _ in range(4):
             self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
         self.assertIn('LEGACY_CONFIRMED', (self.data / 'update.log').read_text())
         self.bundle('1.3', 3)
         self.run_update()
-        self.assertEqual(self.state()['format'], '2')
+        self.assertNotIn('format', self.state())
+        self.assertEqual((self.data / 'state-format').read_text(), '2\n')
         self.run_update()
         self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
 
@@ -304,6 +306,69 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.run_update(), '')
         self.assertFalse((self.root / 'tmp/.disc_spotify_selection').exists())
         self.assertTrue((self.data / 'app/1.1').exists())
+
+    def test_legacy_attempt_one_with_baseline_previous_is_migrated(self):
+        self.bundle()
+        self.run_update()
+        (self.data / 'state-format').unlink()
+        # This also models the inherently indistinguishable unconfirmed old
+        # trial at attempts=1: migration deliberately treats it as confirmed.
+        self.assertEqual(self.state()['previous'], 'baseline')
+        for _ in range(4):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual(self.state()['healthy'], '1')
+        self.assertEqual(self.state()['attempts'], '0')
+        self.assertIn('LEGACY_CONFIRMED', (self.data / 'update.log').read_text())
+
+    def test_inline_format_two_migrates_without_confirming_trial(self):
+        self.bundle()
+        self.run_update()
+        active = self.data / 'active'
+        active.write_text('format=2\n' + active.read_text())
+        (self.data / 'state-format').unlink()
+        self.assertTrue(self.run_update())
+        self.assertEqual(self.state()['attempts'], '2')
+        # Exact schema accepted by the original updater's ordered parser.
+        self.assertEqual(list(self.state()), ['version', 'previous', 'highest', 'attempts', 'healthy'])
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], 'baseline')
+
+    def test_rollback_enospc_is_boot_only_and_retries_next_boot(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.run_update()
+        durable = (self.data / 'active').read_bytes()
+        self.compile(state_fault='IO')
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual((self.data / 'active').read_bytes(), durable)
+        self.assertTrue((self.data / 'app/1.2/mq_ui').exists())
+        self.assertIn('ROLLBACK_RECORD_FAILED', (self.data / 'update.log').read_text())
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual(self.state()['version'], '1.1')
+        self.assertFalse((self.data / 'app/1.2').exists())
+
+    def test_trial_enospc_and_fallback_verifier_error_select_baseline(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        durable = (self.data / 'active').read_bytes()
+        verifier = self.root / 'verifier'
+        openssl = os.environ.get('DISC_TEST_OPENSSL', shutil.which('openssl'))
+        verifier.write_text('#!/bin/sh\ncase "$*" in *"/app/1.1/manifest"*) exit 2;; esac\n'
+                            + 'exec ' + shlex.quote(openssl) + ' "$@"\n')
+        verifier.chmod(0o700)
+        self.compile(verifier=verifier, trial_fault=True)
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual((self.data / 'active').read_bytes(), durable)
+        self.assertTrue((self.data / 'app/1.2/mq_ui').exists())
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
 
     def test_19_mb_updates_fit_50_mb_then_31_mb_free(self):
         # Independent payload files rather than a second full bundle copy on userdata.
@@ -413,6 +478,12 @@ class Updates(unittest.TestCase):
     def test_attempt_identity_changes_with_base_epoch_and_trust_contents(self):
         key = self.root / 'etc/disc-spotify-update/keys/test.pem'
         key.write_bytes((ROOT / 'firmware/update/keys/development.pem').read_bytes())
+        # Isolate identity bookkeeping from host OpenSSL's version-specific
+        # mismatch spelling; the stock binary is checked separately below.
+        verifier = self.root / 'verifier'
+        verifier.write_text('#!/bin/sh\nprintf "Verification Failure\\n"\nexit 1\n')
+        verifier.chmod(0o700)
+        self.compile(verifier=verifier)
         self.bundle(epoch=2)
         self.assertEqual(self.run_update(), '')
         first = self.attempt()
@@ -426,6 +497,7 @@ class Updates(unittest.TestCase):
         self.assertNotEqual(first['identity'], second['identity'])
         self.assertEqual((second['tries'], second['final']), ('1', '1'))
         key.write_bytes(self.public.read_bytes())  # Same path, different trust root.
+        self.compile()
         self.assertTrue(self.run_update())
         third = self.attempt()
         self.assertNotEqual(second['identity'], third['identity'])
@@ -525,10 +597,108 @@ class Updates(unittest.TestCase):
         key.write_bytes(key.read_bytes())  # Changed trust metadata unlocks digest recomputation.
         self.assertTrue(self.run_update())
 
+    def test_verifier_exit_one_without_exact_failure_output_is_transient(self):
+        verifier = self.root / 'verifier'
+        for output in ('', 'Verification Failure', 'Verification Failure\nextra',
+                       'prefix Verification Failure\n', 'x' * 512, 'Verification Failure\0\n'):
+            with self.subTest(output=output):
+                self.bundle()
+                # printf format is fixed; escape the data including NUL.
+                escaped = output.replace('\\', '\\\\').replace('\n', '\\n').replace('\0', '\\000')
+                verifier.write_text('#!/bin/sh\nprintf ' + shlex.quote(escaped) + '\nexit 1\n')
+                verifier.chmod(0o700)
+                self.compile(verifier=verifier)
+                self.assertEqual(self.run_update(), '')
+                self.assertEqual(self.attempt()['final'], '0')
+                self.compile()
+                self.assertTrue(self.run_update())
+                # Reset the accepted set/state for the next subtest.
+                self.source.unlink()
+                shutil.rmtree(self.data)
+
+    def test_real_openssl_verification_failure_classification(self):
+        data = self.bundle().read_bytes()
+        ml, sl = struct.unpack('>II', data[8:16])
+        manifest = data[16:16 + ml].replace(b'version=1.1', b'version=1.9')
+        man, sig = self.root / 'manifest', self.root / 'signature'
+        man.write_bytes(manifest)
+        sig.write_bytes(data[16 + ml:16 + ml + sl])
+        openssl = os.environ.get('DISC_TEST_OPENSSL', shutil.which('openssl'))
+        result = subprocess.run([openssl, 'dgst', '-sha256', '-verify', str(self.public),
+                                 '-signature', str(sig), str(man)], capture_output=True)
+        self.assertEqual(result.returncode, 1)
+        if os.environ.get('DISC_TEST_QEMU'):
+            self.assertEqual(result.stdout, b'Verification Failure\n')
+        exact = result.stdout == b'Verification Failure\n'
+        self.source.write_bytes(data[:16] + manifest + data[16 + ml:])
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.attempt()['final'], '1' if exact else '0')
+        self.assertIn('AUTH_REJECTED' if exact else 'VERIFIER_FAILED', (self.data / 'update.log').read_text())
+
+    def test_real_openssl_key_load_failure_is_transient(self):
+        self.bundle()
+        key = self.root / 'etc/disc-spotify-update/keys/test.pem'
+        key.write_text('invalid public key\n')
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.attempt()['final'], '0')
+        self.assertIn('VERIFIER_FAILED', (self.data / 'update.log').read_text())
+        key.write_bytes(self.public.read_bytes())
+        self.assertTrue(self.run_update())
+
+    def test_card_attempt_identity_survives_recreated_inode(self):
+        self.source.write_bytes(b'invalid bundle contents')
+        self.run_update()
+        first = self.attempt()
+        self.assertEqual(first['final'], '1')
+        st = self.source.stat()
+        replacement = self.source.with_suffix('.replacement')
+        replacement.write_bytes(self.source.read_bytes())
+        os.utime(replacement, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertNotEqual(replacement.stat().st_ino, st.st_ino)
+        replacement.replace(self.source)
+        self.run_update()
+        self.assertEqual(self.attempt(), first)
+        self.assertIn('ALREADY_ATTEMPTED', (self.data / 'update.log').read_text())
+
+    def test_card_attempt_identity_samples_head_and_tail_with_fixed_metadata(self):
+        original = b'x' * 200_000
+        self.source.write_bytes(original)
+        self.run_update()
+        prior = self.attempt()
+        st = self.source.stat()
+        for index in (100, len(original) - 100):
+            data = bytearray(original)
+            data[index] = ord('y')
+            self.source.write_bytes(data)
+            os.utime(self.source, ns=(st.st_atime_ns, st.st_mtime_ns))
+            self.run_update()
+            current = self.attempt()
+            self.assertNotEqual(current['identity'], prior['identity'])
+            self.assertEqual(current['tries'], '1')
+            prior = current
+
+    def test_final_record_trust_recheck_does_not_rewrite_trust_budget(self):
+        self.source.write_bytes(b'invalid bundle contents')
+        self.run_update()
+        first = self.attempt()
+        harness = self.root / 'no-trust-writes.c'
+        source = (ROOT / 'firmware/update/updater.c').read_text()
+        source = source.replace('static int try_atomic_text(const char *p, const char *text, const char *parent) {',
+                                'static int try_atomic_text(const char *p, const char *text, const char *parent) {'
+                                'if(strstr(p,"-trust"))return 0;')
+        harness.write_text(source)
+        self.compile(source=harness)
+        for _ in range(3):
+            self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.attempt(), first)
+        log = (self.data / 'update.log').read_text()
+        self.assertEqual(log.count('ALREADY_ATTEMPTED'), 3)
+        self.assertNotIn('ATTEMPT_RECORD_FAILED', log)
+
     def test_verifier_exit_one_persists_a_final_verdict(self):
         self.bundle()
         verifier = self.root / 'verifier'
-        verifier.write_text('#!/bin/sh\nexit 1\n')
+        verifier.write_text('#!/bin/sh\nprintf \"Verification Failure\\n\"\nexit 1\n')
         verifier.chmod(0o700)
         self.compile(verifier=verifier)
         self.assertEqual(self.run_update(), '')
@@ -555,6 +725,35 @@ class Updates(unittest.TestCase):
         self.assertEqual(self.state()['highest'], '2')
         self.assertTrue((self.data / 'app/1.2/mq_ui').exists())
         self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
+        self.assertEqual(self.state()['version'], '1.2')
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
+
+    def test_confirmed_hash_execution_errors_preserve_both_sets_across_next_boot(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.fake_healthy()
+        durable = (self.data / 'active').read_bytes()
+        hasher = self.root / 'hasher'
+        sha = os.environ.get('DISC_TEST_SHA256SUM', shutil.which('sha256sum'))
+        for failure, fallback in [('exit 2', ''),
+                                  ('case "$*" in *"/app/1.2/"*) exit 2;; esac', '1.1')]:
+            with self.subTest(failure=failure):
+                hasher.write_text('#!/bin/sh\n' + failure + '\nexec ' + shlex.quote(sha) + ' "$@"\n')
+                hasher.chmod(0o700)
+                self.compile(hasher=hasher)
+                pin = self.run_update()
+                self.assertTrue(pin.startswith(str(self.data / 'app' / fallback)) if fallback else pin == '')
+                self.assertEqual((self.data / 'active').read_bytes(), durable)
+                self.compile()
+                self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+                self.assertEqual((self.data / 'active').read_bytes(), durable)
+                for version in ('1.1', '1.2'):
+                    self.assertTrue((self.data / 'app' / version / 'mq_ui').exists())
 
     def test_previous_good_version_and_corruption_fallback(self):
         self.bundle()
