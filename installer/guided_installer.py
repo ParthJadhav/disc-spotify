@@ -18,6 +18,25 @@ if getattr(sys, 'frozen', False) and sys.platform == 'darwin':
     # Use macOS's CA bundle, never the build machine's Python install path.
     os.environ.setdefault('SSL_CERT_FILE', '/etc/ssl/cert.pem')
 
+
+
+def _bundle_development_env():
+    """A double-clicked app has no shell to export DISC_DEV_SSH. A development bundle (packaged only with the explicit
+    dev opt-in and named -devkey/-devssh) says so in its pinned manifest; mirror that into the environment before
+    disc_installer and the recipe read it at import. Release bundles carry neither flag, so nothing changes for them."""
+    import json
+    root = Path(sys._MEIPASS) / 'release' if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
+    try:
+        manifest = json.loads((root / 'component-manifest.json').read_text())
+    except (OSError, ValueError):
+        return
+    if manifest.get('development_ssh_at_boot'):
+        os.environ['DISC_DEV_SSH'] = '1'
+    if manifest.get('development_update_key'):
+        os.environ['DISC_DEV_KEY'] = '1'
+
+
+_bundle_development_env()
 import disc_installer as cli
 from product import DISCLAIMER, PRODUCT_NAME
 from diskos_installer import platform_probe, ui
