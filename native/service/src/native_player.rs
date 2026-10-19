@@ -52,6 +52,7 @@ struct Output {
     running: bool,
     closing: bool,
     failed: bool,
+    failure: Option<&'static str>,
     samples: u64,
     nonzero: u64,
     starts: u64,
@@ -121,6 +122,7 @@ impl PcmState {
             state.stops,
         ))
     }
+    pub fn failure_reason(&self)->Option<&'static str> {self.0.output.lock().ok().and_then(|s|s.failure)}
     pub fn recovery_status(&self) -> Result<(bool, bool, u64), ()> {
         let state=self.0.output.lock().map_err(|_|())?;
         Ok((state.closing,state.helper_started,state.helper_stops))
@@ -189,9 +191,14 @@ impl PacedSink {
     }
 }
 impl PacedSink {
+    fn helper_failure(&self)->SinkError {
+        if let Ok(mut state)=self.state.0.output.lock(){state.failure=Some("helper");}
+        self.fail_packet()
+    }
     fn fail_packet(&self) -> SinkError {
         if let Ok(mut state) = self.state.0.output.lock() {
             state.failed = true;
+            state.failure.get_or_insert("sink");
             state.running = false;
             state.pacer.stop();
             self.state.0.wake.notify_all();
@@ -205,6 +212,7 @@ fn sink_error() -> SinkError {
 }
 fn fail_locked(state: &mut Output, shared: &Shared) -> SinkError {
     state.failed = true;
+    state.failure.get_or_insert("sink");
     state.running = false;
     state.pacer.stop();
     shared.wake.notify_all();
@@ -365,7 +373,7 @@ impl PacedSink {
                     {
                         return Ok(());
                     }
-                    return Err(self.fail_packet());
+                    return Err(self.helper_failure());
                 }
                 // DATA is counted after its exact ACK even when a normal control
                 // arrived during that exchange. Never send another chunk afterward.
@@ -472,7 +480,7 @@ impl HelperSink {
             if self.transport.send_epoch(audio_transport::DATA,&silence,io_epoch).is_err() {
                 let closing=self.paced.state.0.output.lock().map_err(|_|sink_error())?.closing;
                 if closing {return self.stop();}
-                return Err(sink_error());
+                return Err(self.paced.helper_failure());
             }
             // Count only a matching actual DATA ACK, independently of real PCM.
             {
@@ -536,11 +544,11 @@ impl Sink for HelperSink {
             && !crate::managed_audio::available()
         {
             helper_start_failure(HelperStartFailure::Unavailable, None);
-            return Err(self.paced.fail_packet());
+            return Err(self.paced.helper_failure());
         }
         if let Err(error) = self.transport.start() {
             helper_start_failure(HelperStartFailure::Transport, Some(&error));
-            return Err(self.paced.fail_packet());
+            return Err(self.paced.helper_failure());
         }
         self.paced.state.0.output.lock().map_err(|_| {
             helper_start_failure(HelperStartFailure::OutputLock, None);
@@ -568,7 +576,7 @@ impl Sink for HelperSink {
             return self.paced.stop();
         }
         if self.transport.send(audio_transport::STOP, &[]).is_err() {
-            return Err(self.paced.fail_packet());
+            return Err(self.paced.helper_failure());
         }
         {
             let mut output=self.paced.state.0.output.lock().map_err(|_|sink_error())?;
@@ -582,7 +590,7 @@ impl Sink for HelperSink {
     }
     fn flush(&mut self) -> SinkResult<()> {
         if self.transport.send(audio_transport::FLUSH, &[]).is_err() {
-            return Err(self.paced.fail_packet());
+            return Err(self.paced.helper_failure());
         }
         self.paced.state.seek_flushed().map_err(|_|self.paced.fail_packet())
     }
@@ -925,7 +933,7 @@ pub fn helper_fixture_checks() -> std::io::Result<u32> {
             if state.snapshot().map_err(|_|bad())?.0!=0 {return Err(bad());}
             let written=sink.write(AudioPacket::Samples(vec![1.0,-1.0,1.0,-1.0]),&mut Converter::new(None));
             let observed=state.snapshot().map_err(|_|bad())?;
-            if wrong_ack {if written.is_ok()||observed.0!=0||!observed.3 {return Err(bad());}}
+            if wrong_ack {if written.is_ok()||observed.0!=0||!observed.3||state.failure_reason()!=Some("helper") {return Err(bad());}}
             else {written.map_err(|_|bad())?;if observed.0!=4||observed.1!=4||!observed.2||observed.3 {return Err(bad());}sink.stop().map_err(|_|bad())?;if state.snapshot().map_err(|_|bad())?.2 {return Err(bad());}}
             Ok(())
         })();
@@ -1344,6 +1352,7 @@ mod eos_finish_tests {
         let output=state.snapshot().map_err(|_|bad())?;
         let counted=EOS_SYNTHETIC_FRAMES.lock().map_err(|_|bad())?.checked_sub(before).ok_or_else(bad)?;
         if counted!=sent || output.0!=4 || output.1!=4 || output.2 || output.3!=(mode==3) {return Err(bad());}
+        if mode==3 && state.failure_reason()!=Some("sink") {return Err(bad());}
         Ok((sent,stops,output.0,output.1,ok,elapsed))
     }
 

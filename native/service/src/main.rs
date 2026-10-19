@@ -1,4 +1,6 @@
 //! Host-only device-code grant, account agreement, and one native discard decode.
+mod diagnostics;
+use diagnostics::RecoveryReason;
 mod account;
 mod audio_transport;
 mod catalog;
@@ -39,15 +41,21 @@ struct Failure {
     saved_auth_retry: bool,
     auth_reason: Option<&'static str>,
     retry_after: Duration,
+    recovery_reason: RecoveryReason,
 }
 impl Failure {
     fn new(phase: &'static str, kind: i32) -> Self {
         Self { phase, kind, saved_auth_retry: matches!(kind,4|14) && Self::auth_phase(phase),
-            auth_reason: if matches!(kind,7|16)&&Self::auth_phase(phase){Some("credentials_refused")}else{None}, retry_after: Duration::ZERO }
+            auth_reason: if matches!(kind,7|16)&&Self::auth_phase(phase){Some("credentials_refused")}else{None}, retry_after: Duration::ZERO, recovery_reason: if phase=="session_invalidated" {RecoveryReason::SessionLost}else if kind==4 {RecoveryReason::Unreachable}else{RecoveryReason::Unknown} }
     }
     fn core(phase: &'static str, error: librespot_core::Error) -> Self {
         use librespot_core::{ApAuthenticationError as AuthenticationError, http_client::HttpClientError};
         use librespot_protocol::keyexchange::ErrorCode;
+        let recovery_reason=match librespot_core::http_client::diagnostic_reason(error.error.as_ref()) {
+            "clock"=>RecoveryReason::Clock,"dns"=>RecoveryReason::Dns,"unreachable"=>RecoveryReason::Unreachable,
+            _=>match error.kind as i32 {4=>RecoveryReason::Unreachable,15=>RecoveryReason::ServerError,_=>RecoveryReason::Unknown},
+        };
+        let mut recovery_reason=recovery_reason;
         let kind=error.kind as i32;
         let mut transient=matches!(kind,4|14);
         let mut refusal=false;
@@ -55,14 +63,18 @@ impl Failure {
         let mut retry_after=Duration::ZERO;
         let mut cause:Option<&(dyn std::error::Error+'static)>=Some(error.error.as_ref());
         while let Some(current)=cause {
+            if current.is::<serde_json::Error>() || current.is::<protobuf::Error>() {
+                recovery_reason=RecoveryReason::ServerError;transient=true;
+            }
             if let Some(http)=current.downcast_ref::<HttpClientError>() {
                 match http {
                     HttpClientError::StatusCode(code)=>{
+                        recovery_reason=if code.is_server_error(){RecoveryReason::ServerError}else if code.as_u16()==429{RecoveryReason::RateLimited}else if code.as_u16()==408{RecoveryReason::Unreachable}else{recovery_reason};
                         transient=code.is_server_error() || code.as_u16()==429 || matches!(code.as_u16(),408);
                         auth_reason=match code.as_u16() {401|403=>Some("credentials_refused"),402=>Some("premium_required"),451=>Some("authentication_failed"),_=>None};
                         refusal=auth_reason.is_some();
                     },
-                    HttpClientError::RateLimited { retry_after:wait }=>{transient=true;retry_after=*wait;},
+                    HttpClientError::RateLimited { retry_after:wait }=>{transient=true;retry_after=*wait;recovery_reason=RecoveryReason::RateLimited;},
                 }
             }
             if let Some(AuthenticationError::LoginFailed(code))=current.downcast_ref::<AuthenticationError>() {
@@ -81,12 +93,18 @@ impl Failure {
                     || matches!(io.raw_os_error(),Some(libc::ENETUNREACH|libc::EHOSTUNREACH));
             }
             if let Some(http)=current.downcast_ref::<hyper::Error>() {
+                if http.is_parse() || http.is_parse_status() {recovery_reason=RecoveryReason::ServerError;transient=true;}
                 transient |= http.is_incomplete_message() || http.is_closed() || http.is_timeout() || http.is_body_write_aborted();
             }
             cause=current.source();
         }
         if auth_reason.is_none() && matches!(kind,7|16) {auth_reason=Some("credentials_refused");}
-        Self {phase,kind,saved_auth_retry:!refusal && transient && Self::auth_phase(phase),auth_reason,retry_after}
+        Self {phase,kind,saved_auth_retry:!refusal && transient && Self::auth_phase(phase),auth_reason,retry_after,recovery_reason}
+    }
+    fn playback_reason(&self)->&'static str {
+        if self.phase=="track_unavailable" {"unavailable"}
+        else if self.phase=="session_invalidated" || self.recovery_reason!=RecoveryReason::Unknown {"network"}
+        else {"unknown"}
     }
     fn auth_phase(phase:&str)->bool {
         matches!(phase,"client_token"|"access_point"|"login5"|"enrollment_auth"|"cold_resume"|"session_recovery")
@@ -438,6 +456,7 @@ async fn run(
 mod fp_mode;
 
 fn main() {
+    let _=diagnostics::process_uptime_ms();
     fp_mode::check();
     // This is the sole scripted bypass. It cannot create a production Ready
     // permit and retains the existing modern-host/capability/loopback guard.

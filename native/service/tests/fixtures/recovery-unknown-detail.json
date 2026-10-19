@@ -1,0 +1,47 @@
+{
+  "v": 8,
+  "ok": true,
+  "accepted": false,
+  "error": null,
+  "state": {
+    "grant_present": false,
+    "authorization": {
+      "id": 0,
+      "phase": "idle",
+      "phone_url": "",
+      "remaining_ms": 0,
+      "cancelable": false,
+      "step": "playback"
+    },
+    "phase": "recovering",
+    "busy": true,
+    "generation": 7,
+    "query": "",
+    "offset": 0,
+    "tracks": [],
+    "has_more": false,
+    "error": null,
+    "load_queued": false,
+    "paging_qualified": false,
+    "native_next_link_body_validated": false,
+    "playback": {
+      "phase": "idle",
+      "generation": 0,
+      "pcm_samples": 0,
+      "position_ms": 0,
+      "duration_ms": null,
+      "pcm_nonzero": 0,
+      "sink_running": false,
+      "failed": false,
+      "control_pending": false,
+      "load_pending": false,
+      "join_complete": false
+    },
+    "recovery": {
+      "waiting_for_network": false,
+      "retry_in_ms": 0,
+      "reason": "unknown",
+      "attempts": 3
+    }
+  }
+}

@@ -98,3 +98,30 @@ fn retry_after_numeric_limits_and_http_date() {
         assert_eq!(HttpClient::get_retry_after(&headers),Some(Duration::from_secs(expected)));
     }
 }
+
+#[test]
+fn diagnostic_classification_keeps_real_failure_evidence() {
+    for (error,reason) in [
+        (librespot_core::Error::from(io::Error::new(io::ErrorKind::NotConnected,"failed to lookup address: synthetic resolver")),RecoveryReason::Dns),
+        (librespot_core::Error::from(io::Error::from_raw_os_error(libc::ENETUNREACH)),RecoveryReason::Unreachable),
+        (librespot_core::Error::from(io::Error::from(io::ErrorKind::TimedOut)),RecoveryReason::Unreachable),
+        (librespot_core::Error::unavailable(io::Error::other("certificate is not yet valid")),RecoveryReason::Clock),
+        (librespot_core::Error::unavailable(io::Error::other("certificate has expired")),RecoveryReason::Clock),
+        (HttpClientError::StatusCode(hyper::StatusCode::BAD_GATEWAY).into(),RecoveryReason::ServerError),
+        (HttpClientError::RateLimited{retry_after:Duration::from_secs(3)}.into(),RecoveryReason::RateLimited),
+        (serde_json::from_str::<serde_json::Value>("{").unwrap_err().into(),RecoveryReason::ServerError),
+        (librespot_core::Error::unavailable("synthetic unclassified error"),RecoveryReason::Unknown),
+    ] {
+        let failure=Failure::core("access_point",error);
+        assert_eq!(failure.recovery_reason,reason);assert!(failure.saved_auth_retry);
+    }
+}
+
+#[cfg(feature="offline-native-catalog-test")]
+#[tokio::test]
+async fn malformed_http_response_is_a_retryable_server_error() {
+    let error=librespot_core::http_client::offline_http::malformed_response_error().await;
+    assert!(error.is_parse() || error.is_parse_status());
+    let failure=Failure::core("login5",error.into());
+    assert_eq!(failure.recovery_reason,RecoveryReason::ServerError);assert!(failure.saved_auth_retry);
+}
