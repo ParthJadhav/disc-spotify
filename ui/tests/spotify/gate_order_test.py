@@ -74,6 +74,15 @@ check('modes_spotify_source_pending(m)' in body(modes, 'static void row_cb(lv_ev
 check('mark_pending(m)' in body(modes, 'void modes_spotify_source_pending(int m)')
       and 'lv_timer_create(settle_cb' in body(modes, 'void modes_spotify_source_pending(int m)'),
       'source hand-off feedback waits for the existing settle observation')
+# the sleep timer pauses Spotify too: Spotify playing counts as playing, and its pause goes through spotify_transport (a
+# fenced native Pause), checked before the stock toggle is sent
+i = main.find('switch(power_sleep_decide(')
+sleep = main[i:main.find('case PW_SLEEP_WAIT', i)] if i >= 0 else ''
+pre = main[main.rfind('int sleep_guarded', 0, i):i] if i >= 0 else ''
+check('spotify_home_playing()' in pre and 'playing || spotify_playing' in sleep, 'sleep timer: Spotify playing counts as playing')
+check(sleep.find('spotify_transport(SPOTIFY_TOGGLE)') >= 0 and sleep.find('if(spotify_playing)') >= 0
+      and sleep.find('if(spotify_playing)') < sleep.find('spotify_transport(SPOTIFY_TOGGLE)') < sleep.find('ipc_send_cmd("0201000C0000")'),
+      'sleep timer: Spotify is paused through spotify_transport, never the stock toggle')
 home = open(OVL + '/home.c').read()
 check('spotify_open_now_playing()' in body(home, 'static void nav_event_cb(lv_event_t *e)'), 'Home card opens Spotify Now Playing')
 

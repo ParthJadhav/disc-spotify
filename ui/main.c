@@ -3208,8 +3208,13 @@ int main(int argc, char **argv){
          * transiently wrong), disarm without toggling if already paused, and keep the timer armed if the
          * pause command fails to send. */
         int sleep_guarded = lv_tick_get() < g_sleep_seek_guard;
+        /* Spotify playing counts as playing: the timer pauses it through the same transport path as Home's play/pause
+         * (spotify_transport, a fenced native Pause), never the stock toggle. A refused pause (native busy or unreachable)
+         * keeps the timer armed and asks again at most every 3 s, so its toast does not repeat every loop. */
+        int spotify_playing = spotify_home_source() && spotify_home_playing();
+        static uint32_t sleep_spotify_retry;
         /* sleep timer: pause when it elapses */
-        switch(power_sleep_decide(g_sleep_ms, g_sleep_ms ? lv_tick_elaps(g_sleep_start) : 0, sleep_guarded, playing,
+        switch(power_sleep_decide(g_sleep_ms, g_sleep_ms ? lv_tick_elaps(g_sleep_start) : 0, sleep_guarded, playing || spotify_playing,
                                   cfg_get_int("sleep_action", POWER_SLEEP_PAUSE))){
         case PW_SLEEP_SHUTDOWN:        /* stock "sleep" powers off: close the card, sync, then the player's own power-off */
             g_sleep_ms = 0; cfg_set_int("sleep_idx", 0);
@@ -3217,7 +3222,12 @@ int main(int argc, char **argv){
             break;
         case PW_SLEEP_DISARM: g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); break;                 /* already stopped -> just disarm */
         case PW_SLEEP_PAUSE:
-            if(ipc_send_cmd("0201000C0000") == 0){ g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); }  /* paused OK -> disarm */
+            if(spotify_playing){
+                if(!sleep_spotify_retry || lv_tick_elaps(sleep_spotify_retry) >= 3000){
+                    sleep_spotify_retry = lv_tick_get() | 1;
+                    if(spotify_transport(SPOTIFY_TOGGLE) == 1){ g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); sleep_spotify_retry = 0; }  /* Pause sent -> disarm */
+                }
+            } else if(ipc_send_cmd("0201000C0000") == 0){ g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); }  /* paused OK -> disarm */
             /* else: send failed -> keep armed, retry next loop */
             break;
         case PW_SLEEP_WAIT: break;
