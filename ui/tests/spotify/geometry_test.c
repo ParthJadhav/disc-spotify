@@ -102,6 +102,8 @@ static const char *action_of(const lv_obj_t *obj) {
 }
 static int toasts; static char last_toast[96];
 void ui_toast(const char *msg) { toasts++; snprintf(last_toast, sizeof last_toast, "%s", msg); }
+static int (*toast_route)(const char *msg);   /* toast.c's route: the scenes that show a toast call it themselves */
+void ui_toast_route(int (*show)(const char *msg)) { toast_route = show; }
 static int source_cancels;
 void modes_spotify_source_cancel(void) { source_cancels++; }   /* modes.c is not linked here */
 static int screen_backs;
@@ -2459,6 +2461,61 @@ static void refusal_copy_flows(void) {
     fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
     playback(&play, "stopped", 81, false); forget_now(); status(&play); view = VIEW_HOME; render();
 }
+/* ---------------- Spotify's toast (ui-review P2-3): above the controls, never over play/pause, the transport or a mini-player ---------------- */
+static bool protected_action(const char *a) {
+    static const char *const keep[] = { "spotify.playback.", "spotify.queue.", "spotify.nowplaying.open", "spotify.nowplaying.list",
+        "spotify.nowplaying.retry", "spotify.nowplaying.back", "spotify.lyrics.open", "spotify.recovery.", "spotify.signin.", "spotify.context." };
+    for(unsigned i = 0; a && i < sizeof keep / sizeof *keep; i++) if(!strncmp(a, keep[i], strlen(keep[i]))) return true;
+    return false;
+}
+static int toast_covered;
+static void toast_clear_of(const char *name, lv_obj_t *o, const lv_area_t *t) {
+    if(!shown(o) || o == sp_toast) return;
+    const char *a = action_of(o); lv_area_t v;
+    if(protected_action(a) && visible_area(o, &v)) {
+        lv_area_t x = v; bool hit = clip(&x, t);
+        if(hit) toast_covered++;
+        CHECK(!hit, "%s: the toast (%d,%d..%d,%d) covers %s (%d,%d..%d,%d)", name, t->x1, t->y1, t->x2, t->y2, a, v.x1, v.y1, v.x2, v.y2);
+    }
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) toast_clear_of(name, lv_obj_get_child(o, i), t);
+}
+static void toast_scene(const char *name, const char *msg) {
+    CHECK(toast_route && toast_route(msg) == 1, "%s: the Spotify screen shows its own toast", name);
+    scene(name);   /* audit(): the toast's text clears the glass by >= 6 px like any label */
+    lv_area_t t; lv_obj_get_coords(sp_toast, &t);
+    CHECK(shown(sp_toast) && clearance(&t) >= 2.0 && lv_area_get_width(&t) <= TOAST_MAX_W && abs((t.x1 + t.x2 + 1) / 2 - 180) <= 1,
+          "%s: the toast is centred inside the glass (%.1f px, %d wide)", name, clearance(&t), lv_area_get_width(&t));
+    CHECK(lv_color_eq(lv_obj_get_style_bg_color(sp_toast, 0), sp(SP_RAISED)) && lv_obj_get_style_text_font(sp_toast_label, 0) == user_face(14),
+          "%s: Spotify's surface and face", name);
+    CHECK(lv_obj_get_index(sp_toast) == (int32_t)lv_obj_get_child_count(panel) - 1, "%s: the toast is the top layer", name);
+    toast_clear_of(name, screen, &t);
+    toast_hide(NULL); CHECK(!shown(sp_toast), "%s: the toast hides", name);
+}
+static void toast_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME; album_art = ART_SQUARE;
+    fake_queue_cap = true; fake_v8 = true; fake_page = 20; fake_filter = false; fake_recovery_retry = false;
+    cat_state play = base_state(); with_tracks(&play, 20, 0, true, NULL); playback(&play, "playing", 91, true);
+    play.playback.has_position = play.playback.has_duration = true; play.playback.position_ms = 61000; play.playback.duration_ms = 241000;
+    cat_queue q = qview("album", 91, "Toast Song With A Long Title", true, true, false, false); q.has_saved = true;
+    repin(&play); if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = q; respond(1, true, false, NULL, NULL); }
+    qpoll(&play, &q, false);
+    view = VIEW_PLAYING; playing_return = VIEW_HOME; render();
+    CHECK(shown(pause_button) && shown(prev_button) && shown(next_button) && shown(like_button), "toast: the full Now Playing row");
+    toast_covered = 0;
+    toast_scene("T1-toast-now-playing", "Skipping isn't available\nright now");
+    toast_scene("T1b-toast-now-playing-long", "Couldn't start Spotify. Tap the song again");
+    view = VIEW_HOME; render(); CHECK(shown(home_card) && shown(card_toggle), "toast: Home's mini-player");
+    toast_scene("T2-toast-home", "Pausing local music...");
+    view = VIEW_HOME; render(); click(home_liked); respond(1, true, true, NULL, &play); qpoll(&play, &q, false); render(); CHECK(shown(pill) && shown(rows[0]), "toast: a list with its Now Playing pill");
+    toast_scene("T3-toast-list", "Spotify didn't answer. Try again");
+    view = VIEW_HOME; sheet = SHEET_ACCOUNT; render(); toast_scene("T4-toast-over-sheet", "Spotify is busy. Try again"); sheet = SHEET_NONE; render();
+    CHECK(toast_covered == 0, "toast: no protected control was covered");
+    /* hidden: the stock toast */
+    spotify_catalog_visibility(false); CHECK(toast_route("Hidden") == 0 && !shown(sp_toast), "toast: a hidden Spotify screen leaves toasts to the stock pill");
+    spotify_catalog_visibility(true); qpoll(&play, &q, false);
+    playback(&play, "stopped", 91, false); cat_queue none = qview("none", 0, NULL, false, false, false, false); qpoll(&play, &none, false);
+    forget_now(); view = VIEW_HOME; render(); fake_queue_cap = fake_v8 = false; fake_page = 0;
+}
 /* ---------------- repaint and wakeup budget (device: mq_ui 8.6% of a core, ~88 wakeups/s while a song plays) ----------
  * Every pixel LVGL is asked to redraw goes through the display's INVALIDATE_AREA event: the union of those areas over one
  * poll is what the panel repaints for it. An idle poll (nothing changed but the clock) must repaint next to nothing, and
@@ -2655,6 +2712,7 @@ static void pass(void) {
     signin_error_flows();
     wake_flows();
     refusal_copy_flows();
+    toast_flows();
     lv_anim_delete_all(); perf_flows();
 }
 

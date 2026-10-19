@@ -9,6 +9,9 @@
 
 static lv_obj_t   *g_toast;
 static lv_timer_t *g_toast_timer;
+/* a screen that draws its own toasts (Spotify: above its controls, in its own palette) while it is on the glass */
+static int (*g_toast_route)(const char *msg);
+void ui_toast_route(int (*show)(const char *msg)) { g_toast_route = show; }
 
 static void toast_hide_cb(lv_timer_t *t)
 {
@@ -29,6 +32,7 @@ void ui_toast(const char *msg)
     msg = tr(msg);   /* the interface language; text with no entry (a name, a count) shows as given */
     if(g_toast){ lv_obj_delete_async(g_toast); g_toast = NULL; }
     if(g_toast_timer){ lv_timer_delete(g_toast_timer); g_toast_timer = NULL; }
+    if(g_toast_route && g_toast_route(msg)) return;   /* the screen on the glass showed it */
 
     g_toast = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(g_toast);

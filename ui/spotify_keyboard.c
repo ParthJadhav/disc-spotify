@@ -165,7 +165,7 @@ static void keyboard_open_with(const char *initial,const char *hint,bool recents
     if(!kb_panel) return;
     kb_hint=hint;kb_recents=recents;
     snprintf(kb_value,sizeof kb_value,"%s",initial?initial:"");kb_done=done;kb_symbol_page=false;
-    hidden(kb_panel,false);lv_obj_move_foreground(kb_panel);
+    hidden(kb_panel,false);lv_obj_move_foreground(kb_panel);toast_front();
     kb_relabel();kb_caret_restart();kb_render();
 }
 static void keyboard_open(const char *initial,void (*done)(const char *value)) { keyboard_open_with(initial,"Search songs",true,done); }

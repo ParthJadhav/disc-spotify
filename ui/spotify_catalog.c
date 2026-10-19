@@ -220,6 +220,8 @@ static char held_title[129], held_artist[97];
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
+static void toast_front(void);                /* build.c: Spotify's toast stays the top layer */
+static void toast_hide(lv_timer_t *unused);
 static void scrub_end(bool restore);          /* commands.c: the ring back to its resting look */
 static bool scrub_current(uint64_t *length);  /* commands.c: the scrub still belongs to what plays */
 static uint64_t seek_target_ms, seek_hold_until, seek_generation;   /* Now Playing's last named track, kept across a step */
@@ -692,6 +694,8 @@ void spotify_catalog_create(lv_obj_t *root) {
     build_header(panel);
     build_sheets(panel);
     keyboard_build(panel);
+    build_toast(panel);   /* last: above the sheets and the keyboard */
+    ui_toast_route(spotify_toast);
     owner_seen=home_spotify=pub_shown=false;pinned_instance[0]=0;memset(&rel,0,sizeof rel);memset(&lp,0,sizeof lp);
     /* the one status loop starts now and never pauses: hidden, it polls every second */
     last_poll=0;timer=lv_timer_create(tick,1000,NULL); render();
@@ -706,7 +710,7 @@ void spotify_catalog_visibility(bool value) {
     if(!value) {
         keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);hide_page();forget_code_attempt();
         if(cat_busy(&client)&&client.command==CAT_PAIRING) cat_cancel(&client);
-        lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
+        toast_hide(NULL);lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
     }
     /* Shown (opened, or woken from panel-off): the last valid state stays on the glass while the status loop, which kept
      * polling while hidden, asks again at once. Nothing resets to "Connecting to Spotify": only a miss that lasts the

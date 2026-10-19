@@ -447,3 +447,48 @@ static void build_sheets(lv_obj_t *root) {
     lv_obj_set_style_text_color(lv_obj_get_child(confirm_signout,0),sp(SP_INK),0);
     hidden(sheet_panel,true);
 }
+/* Spotify's toast. While this screen is on the glass every ui_toast lands here (toast.c routes it): a #2A2A2A pill in the
+ * upper chord, under the top of the glass and above everything Spotify plays with, so it never covers play/pause, the
+ * transport row, the Home mini-player or the list's Now Playing pill. Up to 216 px wide (at y 40 the glass is 226 px
+ * wide; the text sits >= 30 px inside it), taps pass through, gone after 2.2 s. */
+#define TOAST_Y 40
+#define TOAST_MAX_W 216
+#define TOAST_PAD_X 16
+#define TOAST_PAD_Y 9
+static lv_obj_t *sp_toast, *sp_toast_label;
+static lv_timer_t *sp_toast_timer;
+static void toast_hide(lv_timer_t *unused) {
+    (void)unused;
+    if(sp_toast) hidden(sp_toast,true);
+    if(sp_toast_timer) lv_timer_pause(sp_toast_timer);
+}
+static void toast_front(void) {
+    if(sp_toast&&!lv_obj_has_flag(sp_toast,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_index(sp_toast)!=(int32_t)lv_obj_get_child_count(panel)-1)
+        lv_obj_move_foreground(sp_toast);
+}
+static int spotify_toast(const char *msg) {
+    if(!msg||!sp_toast||!visible||lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN)) return 0;
+    const lv_font_t *font=lv_obj_get_style_text_font(sp_toast_label,0);lv_point_t size;
+    lv_text_get_size(&size,msg,font,0,0,TOAST_MAX_W-2*TOAST_PAD_X,LV_TEXT_FLAG_NONE);
+    lv_label_set_text(sp_toast_label,msg);lv_obj_set_width(sp_toast_label,size.x+1);
+    hidden(sp_toast,false);lv_obj_update_layout(sp_toast);
+    lv_obj_set_pos(sp_toast,180-lv_obj_get_width(sp_toast)/2,TOAST_Y);
+    toast_front();
+    lv_timer_reset(sp_toast_timer);lv_timer_resume(sp_toast_timer);
+    return 1;
+}
+static void build_toast(lv_obj_t *root) {
+    sp_toast=lv_obj_create(root);lv_obj_remove_style_all(sp_toast);
+    lv_obj_set_size(sp_toast,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(sp_toast,sp(SP_RAISED),0);lv_obj_set_style_bg_opa(sp_toast,LV_OPA_COVER,0);
+    lv_obj_set_style_radius(sp_toast,R_CARD*2,0);
+    lv_obj_set_style_border_width(sp_toast,1,0);lv_obj_set_style_border_color(sp_toast,sp(SP_PRESSED),0);
+    lv_obj_set_style_pad_hor(sp_toast,TOAST_PAD_X,0);lv_obj_set_style_pad_ver(sp_toast,TOAST_PAD_Y,0);
+    lv_obj_clear_flag(sp_toast,LV_OBJ_FLAG_CLICKABLE);lv_obj_clear_flag(sp_toast,LV_OBJ_FLAG_SCROLLABLE);
+    sp_toast_label=lv_label_create(sp_toast);lv_label_set_long_mode(sp_toast_label,LV_LABEL_LONG_WRAP);lv_label_set_text(sp_toast_label,"");
+    lv_obj_set_style_text_font(sp_toast_label,user_face(14),0);lv_obj_set_style_text_color(sp_toast_label,sp(SP_TEXT),0);
+    lv_obj_set_style_text_align(sp_toast_label,LV_TEXT_ALIGN_CENTER,0);
+    hidden(sp_toast,true);
+    if(sp_toast_timer) lv_timer_delete(sp_toast_timer);
+    sp_toast_timer=lv_timer_create(toast_hide,2200,NULL);lv_timer_pause(sp_toast_timer);
+}
