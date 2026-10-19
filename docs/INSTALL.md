@@ -8,7 +8,47 @@ SpotiDisc is pre-release software for the **FiiO SNOWSKY DISC**. It needs
 The release has host build/test coverage; physical reboot and saved-login
 acceptance are still pending. Keep a restore path available.
 
-## Prepare your computer
+**Windows users need a Mac or Linux computer to flash or restore.** Windows
+flashing remains disabled by diskOS. Intel Macs are not yet packaged.
+
+## macOS Apple Silicon: double-click installer
+
+When a release includes `disc-spotify-<version>-app-macos-arm64.zip`, download
+and extract it, then open **SpotiDisc Installer.app**. No Python, Terminal,
+venv, pip or Docker is needed. Keep the app bundle intact and several GB free.
+
+1. Read the welcome screen. Charge the DISC, back up your files, and make sure
+   it already runs the **complete official FiiO V2.57** (kernel and recovery).
+2. Choose your official V2.57 zip, or select **Download from FiiO**. The app
+   checks its pinned SHA-256 before continuing. It builds your image locally;
+   **never share the FiiO zip or generated image**.
+3. Power off the DISC, hold **Vol-Down**, and connect USB. The app waits for
+   exactly one DISC in flash mode.
+4. Read the flash summary and click **OK** only when ready. **Cancel** is the
+   default. Keep the DISC connected and the Mac awake throughout building,
+   flashing and verification (allow about 20 minutes for flashing).
+5. After **Verified**, power-cycle the DISC and follow [First sign-in](#first-sign-in).
+
+For recovery, reopen the same app, select **Restore stock firmware**, and use
+the official zip or download option. The same confirmation, base checks,
+backup generations and readback verification apply. Restoration preserves saved
+data, including Spotify credentials; sign out on the player first to remove
+your saved login.
+
+**Unsigned preview builds:** right-click (or Control-click) the app in Finder,
+choose **Open**, then confirm **Open**. On newer macOS versions, a blocked app
+may instead need **System Settings → Privacy & Security → Open Anyway** after
+the first launch attempt. Only do this for a release you trust. Don't disable
+Gatekeeper globally. Nested host tools can still be blocked in an unsigned
+preview; signing/notarization and a quarantined-download test are release gates,
+not implied by this workaround. See [RELEASING.md](RELEASING.md#macos-app-signing-and-notarization).
+Apple also documents the [Open Anyway flow](https://support.apple.com/en-us/102445).
+
+If the app reports an uncertain flash outcome, retain the exact recovery
+instructions in its details and leave the player powered/connected for the
+stated interval. The app never retries a write automatically.
+
+## Command-line installer (Linux / development)
 
 Download the installer zip for **macOS Apple Silicon**, **Linux x86-64**, or
 **Windows x86-64** and check its SHA-256 against the release's `SHA256SUMS`.

@@ -108,6 +108,102 @@ Python 3.10+ and network access for the hash-pinned PyUSB 1.3.1 / PyCryptodome
 3.23.0 dependencies are required. No private venv, absolute developer path or
 prebuilt FiiO-derived image is shipped.
 
+## Build the macOS double-click app
+
+From a clean tracked tree with the complete matching MIPS component outputs
+and production update public key/base epoch prepared as above, on an arm64 Mac:
+
+```sh
+# Build machine only: use native arm64 Python 3.10+ with working Tcl/Tk and pip.
+python3 installer/package_release.py --platform macos-arm64 --app
+```
+
+This additionally produces `dist/disc-spotify-<version>-app-macos-arm64.zip`
+(with the existing development suffix when applicable). The build creates an
+isolated temporary venv, installs `requirements.txt` and `requirements-build.txt`
+with `--require-hashes --only-binary=:all:`, then freezes the staged portable
+release. No Python installation or package download is needed by the app user.
+Build-time PyPI/tool downloads still need network access. Use `--cache DIR` for
+the existing hash-verified diskOS release cache. No FiiO zip is fetched or image
+built during packaging, and no USB probe or device access is performed.
+
+We use PyInstaller **onedir/windowed BUNDLE** with Tk: it already supports the
+upstream Python/ctypes stack and collects Python, Tcl/Tk and Crypto native
+modules. Onedir avoids extracting another runtime/tools tree at every launch,
+supports inside-out signing and retains LGPL relinkable private libraries. A
+Briefcase port would add an app-runtime integration, while a standalone Python
+distribution would still require our own `.app` bootstrap/dependency collector.
+The frozen resource root contains the allowlisted portable release, component
+manifest, notices and complete corresponding source, never a checkout glob.
+macOS uses its `/etc/ssl/cert.pem` for HTTPS, not a build-machine Python path.
+See [PyInstaller's macOS signing notes](https://pyinstaller.org/en/stable/feature-notes.html#macos-binary-code-signing).
+
+The GUI calls `disc_installer.run_diskos`, including upstream's CLI dispatch,
+machine-wide lock and public/no-OTA component adapter. A scoped presentation
+adapter supplies QueueReporter and replaces the terminal implementation of
+`ui.confirm` with a blocking modal dialog. `_cli_confirm` still prints the
+summary and calls `ui.confirm`; every prompt requires a fresh answer, defaulting
+to Cancel. No `--yes`, base override or Windows development flag is passed.
+Stock checks, stock-delta audit, backup generations, writer pin, base plan and
+readback verification stay upstream-owned. Restore uses that same CLI path.
+
+Only arm64 is packaged. The pinned upstream release has no macOS x86_64 host
+tools; Intel support requires qualifying that tool closure and its dylibs,
+plus a native x86_64 Python/Tk freeze. Rosetta is not an arm64-on-Intel solution.
+
+### macOS app signing and notarization
+
+Apple distribution requires an Apple Developer Program membership, a
+**Developer ID Application** certificate/private key in the build machine's
+Keychain, and Xcode command-line tools (`codesign`, `xcrun notarytool`, `stapler`,
+`spctl`, `ditto`). Store notarization credentials in a named Keychain profile
+using `notarytool store-credentials` outside the repo. Never put credentials,
+private keys, passwords or API keys in source, shell scripts, logs or Markdown.
+The macOS app signing identity is separate from the firmware update key.
+See [Apple's Developer ID guide](https://developer.apple.com/developer-id/).
+
+Supply **both** environment variables to enable the packaging hook:
+
+- `SPOTIDISC_CODESIGN_IDENTITY`: the Developer ID Application identity name
+  already installed in the Keychain.
+- `SPOTIDISC_NOTARY_PROFILE`: the existing notarization Keychain profile name.
+
+With neither variable the output is an ad-hoc preview. With only one, packaging
+fails. `installer/sign_macos.py <path-to-app>` signs nested Mach-O tools,
+libraries and frameworks first, then the app, with hardened runtime and secure
+timestamps; verifies signatures; submits a zip to Apple; requires **Accepted**;
+staples/validates the ticket; and runs `spctl`. The final distribution zip is
+created only after the hook succeeds. No credentials are echoed or committed.
+No App Sandbox is used: diskOS needs user-selected files, temporary build
+volumes and libusb access. No broad library-validation/JIT entitlements are added.
+Qualify the chosen Python/Tk runtime under hardened runtime before release.
+
+The app zip uses `ditto` to preserve framework symlinks and executable modes.
+`SHA256SUMS` hashes the final transport zip; the portable
+`PACKAGE-SHA256.json` is omitted from app resources because freezing/signing
+changes Mach-O bytes. Component/writer pins remain enforced at runtime.
+
+Until signed/notarized, clearly label previews and show the Finder
+**right-click → Open** instructions in INSTALL.md. Acceptance still requires a
+browser-downloaded quarantined zip on a clean Mac without development Python,
+including launch, dialogs, tool execution and offline stapled-ticket assessment.
+`SpotiDisc Installer.app/Contents/MacOS/SpotiDisc Installer --self-check` is a
+host-only check of Tk, AES, component pins, bundled tool paths and libusb loading;
+it never starts the controller, enumerates USB or executes a flasher. A smoke
+check is not a real Gatekeeper or hardware qualification.
+
+Host verification on 19 October 2026: all 37 installer tests pass with both
+system Python 3.9 and a Python 3.13 test environment; all 59 firmware host tests
+pass. The app build/runtime still requires Python 3.10+ on the build machine.
+A synthetic component stage (no FiiO firmware) passed the isolated hash-checked
+PyInstaller build, ad-hoc signing hook and `ditto` zip pipeline on arm64 macOS.
+The relocated, freshly extracted app passed `--self-check` with only
+`/usr/bin:/bin` on PATH after its build venv was deleted. Its bundled squashfs
+tools launched for version checks; no usbboot process was started. This tests
+runtime packaging, not a production component set, firmware build, flash,
+quarantined Gatekeeper launch or Apple notarization. Exact runtime license and
+dependency inventory remains part of public-release acceptance above.
+
 ## Licenses and release acceptance
 
 Retain root LICENSE/THIRD_PARTY.md, UI COPYING, native/helper dependency licenses,

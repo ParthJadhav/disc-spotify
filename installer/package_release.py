@@ -3,7 +3,9 @@
 import argparse
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
+import platform
 import shutil
 import subprocess
 import sys
@@ -17,6 +19,35 @@ sys.path.insert(0, str(ROOT / 'firmware/image'))
 import recipe
 from update_trust import check_development_ssh
 from product import DISCLAIMER, PRODUCT_NAME
+
+
+def check_app_host(tags):
+    if tags != ['macos-arm64'] or sys.platform != 'darwin' or platform.machine() != 'arm64':
+        raise ValueError('--app requires --platform macos-arm64 and native arm64 macOS Python')
+    import tkinter  # Fail before downloading/staging if the build Python has no Tk.
+    if sys.version_info < (3, 10):
+        raise ValueError('app packaging needs Python 3.10+ with Tcl/Tk (not system Python)')
+
+
+def build_app(stage, out, archive_name):
+    """Freeze only the already allowlisted portable stage; never the checkout."""
+    with tempfile.TemporaryDirectory(dir=out, prefix='freeze-') as temporary:
+        work = Path(temporary)
+        python = work / 'venv/bin/python'
+        subprocess.run([sys.executable, '-m', 'venv', str(work / 'venv')], check=True)
+        subprocess.run([str(python), '-m', 'pip', 'install', '--require-hashes', '--only-binary=:all:',
+                        '-r', str(ROOT / 'installer/requirements.txt'),
+                        '-r', str(ROOT / 'installer/requirements-build.txt')], check=True)
+        env = dict(os.environ, SPOTIDISC_STAGE=str(stage), PYTHONNOUSERSITE='1')
+        subprocess.run([str(python), '-m', 'PyInstaller', '--clean', '--noconfirm',
+                        '--distpath', str(work / 'dist'), '--workpath', str(work / 'work'),
+                        str(ROOT / 'installer/macos-app.spec')], env=env, check=True)
+        app = work / 'dist' / f'{PRODUCT_NAME} Installer.app'
+        # Refuses incomplete credentials. With no credentials this is ad-hoc only.
+        subprocess.run([str(python), str(ROOT / 'installer/sign_macos.py'), str(app)], check=True)
+        # ditto preserves the framework symlinks and executable modes in a .app.
+        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent',
+                        str(app), str(out / archive_name)], check=True)
 
 
 def safe_name(name):
@@ -138,7 +169,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cache', type=Path, default=ROOT / 'build/upstream/releases')
     parser.add_argument('--platform', action='append', choices=['linux-x86_64', 'macos-arm64', 'windows-x86_64'])
+    parser.add_argument('--app', action='store_true', help='also freeze a double-click macOS app (native arm64 macOS only)')
     args = parser.parse_args()
+    if args.app:
+        check_app_host(args.platform)
     if subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no']):
         raise ValueError('release packaging requires a clean tracked tree at HEAD')
     manifest = recipe.component_manifest(ROOT)
@@ -172,6 +206,8 @@ def main():
                 for path in sorted(hoststage.rglob('*')):
                     if path.is_file():
                         archive.write(path, str(Path('disc-spotify') / path.relative_to(hoststage)))
+            if args.app:
+                build_app(hoststage, out, f'disc-spotify-{version}-app-{tag}{suffix}.zip')
     sums = {p.name: recipe.sha256(p) for p in sorted(out.iterdir()) if p.is_file() and p.name != 'SHA256SUMS'}
     (out / 'SHA256SUMS').write_text(''.join(f'{digest}  {name}\n' for name, digest in sums.items()))
     print(out)
