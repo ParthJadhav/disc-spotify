@@ -41,7 +41,9 @@ bool cat_library_is_container(const cat_library *l) {
 }
 bool cat_busy(const cat_client *c) { return c->fd>=0; }
 static int fail(cat_client *c,const char *error) {
-    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=c->auth_recovery_capable=false;c->status_detail_capable=c->recovery_reason_capable=c->reconnecting_reason_capable=c->playback_failure_capable=c->process_uptime_capable=c->has_uptime=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    /* the optional detail INFO (v8.8) failing leaves the plain v8 INFO's pin in place: cat_step reports the discovery */
+    bool detail=c->command==CAT_INFO&&c->info_detail&&c->native_pinned;
+    if(!detail&&c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=c->auth_recovery_capable=false;c->status_detail_capable=c->recovery_reason_capable=c->reconnecting_reason_capable=c->playback_failure_capable=c->process_uptime_capable=c->has_uptime=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
     snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
 }
 static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
@@ -800,8 +802,7 @@ static int connect_request(cat_client *c,const char *path,cat_command command,in
     }
     return 0;
 }
-int cat_step(cat_client *c,uint64_t now) {
-    if(!cat_busy(c)) return -1;
+static int step_exchange(cat_client *c,uint64_t now) {
     if(now>=c->deadline) return fail(c,"request_timeout");
     struct pollfd p={c->fd,c->stage<3?POLLOUT:POLLIN,0}; int ready=poll(&p,1,0);
     if(ready<0) return errno==EINTR?0:fail(c,"socket_failed");
@@ -828,7 +829,8 @@ int cat_step(cat_client *c,uint64_t now) {
     bool info_v8=c->command==CAT_INFO&&c->request[5]=='8';
     if(cat_parse(c,c->response,length)) {
         /* a definite answer that is not a v8 INFO: later discovery stays v7 (this attempt fails like any bad INFO); one that
-         * is not a detail INFO: later discovery stops at the plain v8 INFO, and STATUS never asks for detail */
+         * is not a detail INFO: from now on discovery stops at the plain v8 INFO, whose pin this one keeps (cat_step), and
+         * STATUS never asks for detail */
         if(c->command==CAT_INFO&&c->info_detail) c->info_no_detail=true;
         else if(info_v8) c->info_v7_only=true;
         return fail(c,"invalid_response");
@@ -849,4 +851,21 @@ int cat_step(cat_client *c,uint64_t now) {
         return connect_request(c,c->path,CAT_INFO,n,now)?-1:0;
     }
     finish(c); return 1;
+}
+/* The detail INFO is optional: the plain v8 INFO already pinned this native. If it fails (no answer, a broken or refused
+ * connection, a reply that does not parse) the discovery still succeeds with that pin, only without the uptime. A reply
+ * that does not parse stops detail for this native at once (info_no_detail); CAT_DETAIL_MISSES transport failures in a
+ * row do the same, so a native that never answers it costs no more than that many slow discoveries. */
+int cat_step(cat_client *c,uint64_t now) {
+    if(!cat_busy(c)) return -1;
+    int r=step_exchange(c,now);
+    if(c->command==CAT_INFO&&c->info_detail) {
+        if(r>0) c->detail_misses=0;
+        else if(r<0&&c->native_pinned) {
+            if(++c->detail_misses>=CAT_DETAIL_MISSES) c->info_no_detail=true;
+            c->has_uptime=false;c->ok=true;c->accepted=false;c->error[0]=0;
+            return 1;
+        }
+    }
+    return r;
 }

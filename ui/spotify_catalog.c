@@ -311,7 +311,7 @@ bool spotify_service_restarting(void) { return restart_job.pid!=0; }
 static bool booting(void) { return uptime_s()<TROUBLE_BOOT_S; }
 static trouble_stage service_stage(uint64_t now) {
     if(!restart_job.pid&&!link_trouble.since) return TROUBLE_NONE;
-    link_trouble.crash_loop=trouble_crash_loop(&native_process);
+    link_trouble.crash_loop=trouble_crash_loop(&native_process,now);
     return trouble_service_stage(&link_trouble,&restart_job,now,ever_valid,link_trouble.since&&booting());
 }
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */

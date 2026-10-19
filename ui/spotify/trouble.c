@@ -205,14 +205,18 @@ bool trouble_escalated(uint64_t lasted, uint32_t attempts, uint64_t after_ms, ui
     return lasted >= after_ms || (after_attempts && attempts >= after_attempts);
 }
 /* A rate limit (reason rate_limited with retry_after_ms) is new when the reason starts or native counts another failed
- * attempt. Its own countdown never ends after native's: seen during native's backoff it is capped by retry_in_ms. */
+ * attempt. retry_after_ms is not a timer (CONTRACT-v8.md v8.8): it is the floor native applies to its own backoff. So
+ * the wait starts only while native's backoff runs (retry_in_ms > 0) and never ends after it; retry_in_ms 0 means an
+ * attempt is under way now, and nothing is started. The wait only holds Try again (cutting that backoff short would
+ * just be refused again). */
 void trouble_wait_seen(trouble_wait *w, const char *reason, uint32_t attempts, bool has_retry_after, uint32_t retry_after_ms, uint32_t retry_in_ms, uint64_t now) {
     if(!reason || strcmp(reason, "rate_limited") || !has_retry_after) { w->active = false; return; }
     if(w->active && w->attempts == attempts) return;
-    uint32_t wait = retry_in_ms && retry_in_ms < retry_after_ms ? retry_in_ms : retry_after_ms;
+    if(!retry_in_ms) return;
+    uint32_t wait = retry_in_ms < retry_after_ms ? retry_in_ms : retry_after_ms;
     w->active = true; w->attempts = attempts; w->until = now + wait;
 }
-/* what the screen counts down: native's remaining backoff, or while native reports none, what is left of Spotify's wait */
+/* what the screen counts down: native's remaining backoff (the wait above never outlasts it) */
 uint32_t trouble_wait_left(const trouble_wait *w, uint32_t retry_in_ms, uint64_t now) {
     uint64_t own = w->active && w->until > now ? w->until - now : 0;
     return retry_in_ms >= own ? retry_in_ms : (uint32_t)own;
@@ -236,12 +240,15 @@ void trouble_process_seen(trouble_process *p, uint64_t uptime_ms, uint64_t now, 
     if(expected) { p->respawns = 0; return; }
     p->respawn[1] = p->respawn[0]; p->respawn[0] = start; if(p->respawns < 2) p->respawns++;
 }
-/* a good exchange with the pinned process: once it has been up for the window, it is not crash-looping (any more) */
+/* a good exchange with the pinned process: once it has answered TROUBLE_CRASH_CLEAR_MS after its start, it is not
+ * crash-looping (any more), and a later brief miss is an ordinary one */
 void trouble_process_alive(trouble_process *p, uint64_t now) {
-    if(p->known && p->respawns && now <= ((uint64_t)1 << 62) && (int64_t)now - p->start >= (int64_t)TROUBLE_CRASH_WINDOW_MS) p->respawns = 0;
+    if(p->known && p->respawns && now <= ((uint64_t)1 << 62) && (int64_t)now - p->start >= (int64_t)TROUBLE_CRASH_CLEAR_MS) p->respawns = 0;
 }
-bool trouble_crash_loop(const trouble_process *p) {
-    return p->known && p->respawns >= 2 && p->respawn[0] - p->respawn[1] <= (int64_t)TROUBLE_CRASH_WINDOW_MS;
+/* two unexpected respawns close together, the newest of them recent: an old verdict never outlives the window */
+bool trouble_crash_loop(const trouble_process *p, uint64_t now) {
+    return p->known && p->respawns >= 2 && p->respawn[0] - p->respawn[1] <= (int64_t)TROUBLE_CRASH_WINDOW_MS
+        && now <= ((uint64_t)1 << 62) && (int64_t)now - p->respawn[0] <= (int64_t)TROUBLE_CRASH_WINDOW_MS;
 }
 
 /* ---------------- playback (P) and a track being restored ---------------- */

@@ -2931,13 +2931,14 @@ static void diagnostic_flows(void) {
     cat_state r = base_state(); r.grant_present = false; r.busy = true; snprintf(r.phase, sizeof r.phase, "recovering");
     snprintf(r.authorization.phase, sizeof r.authorization.phase, "idle"); playback(&r, "idle", 0, false); r.recovery.present = true;
 
-    /* N-02, the native fixture: Spotify asked to wait 3 s, native's countdown says nothing; the code at once (3 attempts) */
-    reason(&r, "rate_limited", 3, 0); r.recovery.has_retry_after = true; r.recovery.retry_after_ms = 3000; repin(&r);
-    recovery_scene("E15-recovery-rate-limited", "Spotify asked DISC to wait", "Your sign-in is saved.\nTrying again in 3 s", "N-02");
-    CHECK(shown(recovery_retry) && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "rate limited: Try again held while Spotify asked to wait");
-    status(&r); status(&r); CHECK(!strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again in 2 s"), "the wait counts down: %s", text(auth_hint));
-    status(&r); status(&r); status(&r);
-    CHECK(!strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again now..."), "the wait is over, native's attempt runs: %s", text(auth_hint));
+    /* N-02, the native fixture: Spotify asked to wait, but retry_in_ms 0 means native's attempt runs now. retry_after_ms
+     * is not a timer (review 2): no countdown of the UI's own, "Trying again now..."; the code at once (3 attempts) */
+    reason(&r, "rate_limited", 3, 0); r.recovery.has_retry_after = true; r.recovery.retry_after_ms = 30000; repin(&r);
+    recovery_scene("E15-recovery-rate-limited", "Spotify asked DISC to wait", "Your sign-in is saved.\nTrying again now...", "N-02");
+    CHECK(shown(recovery_retry) && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED) && !rate_wait.active, "rate limited mid-attempt: Try again off (an attempt runs), no timer started");
+    for(int i = 0; i < 5; i++) status(&r);
+    CHECK(!strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again now...") && !rate_wait.active, "seconds later, still no invented countdown: %s", text(auth_hint));
+    r.recovery.retry_after_ms = 3000;
     /* another 429 while native sleeps 4 s: native's countdown shows, Try again waits out Spotify's 3 s */
     reason(&r, "rate_limited", 4, 4000); r.recovery.has_retry_after = true; r.recovery.retry_after_ms = 3000; status(&r);
     recovery_scene("E15b-recovery-rate-limited-backoff", "Spotify asked DISC to wait", "Your sign-in is saved.\nTrying again in 4 s", "N-02");
@@ -3026,22 +3027,26 @@ static void diagnostic_flows(void) {
     fake_uptime = 600000; repin(&in);
     CHECK(native_process.known && !native_process.respawns, "crash loop: the first uptime is the baseline");
     fake_uptime = 1200; repin(&in);
-    CHECK(native_process.respawns == 1 && !trouble_crash_loop(&native_process) && shown(home), "one respawn: a crash, the service answers again");
+    CHECK(native_process.respawns == 1 && !trouble_crash_loop(&native_process, fake_now) && shown(home), "one respawn: a crash, the service answers again");
     fake_now += 20000; fake_uptime = 900; repin(&in);
-    CHECK(trouble_crash_loop(&native_process) && shown(home) && !shown(auth_panel), "a second respawn 20 s later: a loop, nothing on the glass while it answers");
+    CHECK(trouble_crash_loop(&native_process, fake_now) && shown(home) && !shown(auth_panel), "a second respawn 20 s later: a loop, nothing on the glass while it answers");
     fail_poll("catalog_unavailable"); uint64_t since = link_trouble.since; render();
     CHECK(shown(home) && !shown(auth_panel), "crash loop: a brief miss is still held");
     fail_until("catalog_unavailable", since, TROUBLE_GRACE_MS);
     service_screen("E20-service-crash-loop", PRODUCT_NAME " keeps stopping", NULL, "Restart DISC", "Try now", "S-17");
     CHECK(!strncmp(text(auth_hint), "Restart DISC to fix this.\n", 26), "crash loop: what fixes it (%s)", text(auth_hint));
     int discs = sp_test_disc_restarts; click(trouble_primary); CHECK(sp_test_disc_restarts == discs + 1, "crash loop: Restart DISC");
-    /* the same process answers for 2 min: the loop is over */
+    /* review 3: the same process answers on; 30 s after its start the loop is over, and a brief miss is an ordinary one */
     fake_now += poll_gap(600); tick(NULL); fake_uptime = (uint64_t)((int64_t)fake_now - native_process.start); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &in);
     CHECK(shown(home) && native_process.respawns == 2, "back: the same process, still counted");
-    while((int64_t)fake_now - native_process.start < (int64_t)TROUBLE_CRASH_WINDOW_MS) status(&in);
-    CHECK(!trouble_crash_loop(&native_process), "up for 2 min: no longer a crash loop");
+    CHECK(trouble_crash_loop(&native_process, fake_now), "a few seconds after its start: still suspected");
+    while((int64_t)fake_now - native_process.start < (int64_t)TROUBLE_CRASH_CLEAR_MS) status(&in);
+    CHECK(!trouble_crash_loop(&native_process, fake_now), "answering 30 s after its start: no longer a crash loop");
     fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, TROUBLE_GRACE_MS + 100);
-    CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME), "a later miss: connecting as usual (%s)", text(auth_title));
+    scene("E20b-service-miss-after-loop");
+    CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !shown(trouble_code), "a brief miss 30 s into a healthy process: connecting as usual, no S-17 (%s)", text(auth_title));
+    fail_until("catalog_unavailable", since, TROUBLE_CONNECT_MS);
+    CHECK(!strcmp(text(trouble_code), "Code S-10") && !strcmp(text(trouble_primary_label), "Restart " PRODUCT_NAME), "and FAILED offers Restart SpotiDisc again (%s)", text(trouble_code));
     fake_uptime = 0; reset_service(&in);
     fake_detail = false; fake_v8 = false; fake_page = 0; fake_recovery_retry = false; fake_auth_recovery = false;
     memset(&native_process, 0, sizeof native_process); repin(&in); view = VIEW_HOME; render();

@@ -33,8 +33,10 @@
 #define TROUBLE_REACH_WORDS_ATTEMPTS 6u     /* ... or this many failed attempts */
 /* crash-loop detection (v8.8 info.uptime_ms): the process start each detail INFO implies, on the UI's own monotonic clock */
 #define TROUBLE_RESPAWN_SLACK_MS 3000u      /* a later start than this is a new process (the exchange and the tick add jitter) */
-#define TROUBLE_CRASH_WINDOW_MS 120000u     /* two unexpected respawns this close together: a crash loop; and a process that
-                                             * has answered for this long ends the suspicion */
+#define TROUBLE_CRASH_WINDOW_MS 120000u     /* two unexpected respawns this close together: a crash loop, while the newest of
+                                             * them is no older than this */
+#define TROUBLE_CRASH_CLEAR_MS 30000u       /* a process that has answered this long after its start ends the suspicion: a
+                                             * crash-looping one dies within seconds (S99 backs off up to 30 s between) */
 #define TROUBLE_CLOCK_FLOOR 1735689600  /* 2025-01-01T00:00:00Z: an earlier wall clock has not been set (no RTC) */
 
 typedef enum { TROUBLE_NONE, TROUBLE_GRACE, TROUBLE_CONNECTING, TROUBLE_FAILED, TROUBLE_RESTARTING, TROUBLE_STUCK } trouble_stage;
@@ -102,7 +104,7 @@ uint32_t trouble_wait_left(const trouble_wait *w, uint32_t retry_in_ms, uint64_t
 
 void trouble_process_seen(trouble_process *p, uint64_t uptime_ms, uint64_t now, uint64_t restarted_at);
 void trouble_process_alive(trouble_process *p, uint64_t now);
-bool trouble_crash_loop(const trouble_process *p);
+bool trouble_crash_loop(const trouble_process *p, uint64_t now);
 
 const char *trouble_playback_ref(const char *failure);
 const char *trouble_playback_words(const char *failure);

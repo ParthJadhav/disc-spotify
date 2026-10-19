@@ -945,23 +945,44 @@ static void v88_cases(void) {
     info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 3001);
     info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 3002);
     info_peer(&p3, got, sizeof got, "{\"v\":7,\"ok\":false,\"accepted\":false,\"error\":\"invalid_request\",\"info\":null}");
-    CHECK(info_step(&c, 3003) < 0 && !c.native_pinned && c.info_no_detail && !c.info_v7_only && !c.status_detail_capable, "a refused detail INFO: not pinned, no detail from now on");
+    CHECK(info_step(&c, 3003) == 1 && c.native_pinned && c.ok && !c.error[0] && c.info_no_detail && !c.info_v7_only && c.status_detail_capable && !c.has_uptime,
+          "a refused detail INFO: the plain v8 pin stands, no detail from now on");
     close(p1); close(p2); close(p3);
     cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 4000);
     info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 4001);
     info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}"));
-    CHECK(info_step(&c, 4002) == 1 && c.native_pinned && c.status_detail_capable && !c.has_uptime, "then plain v8 discovery, pinned");
+    CHECK(info_step(&c, 4002) == 1 && c.native_pinned && c.status_detail_capable && !c.has_uptime, "then plain v8 discovery (no third INFO), pinned");
     close(p1); close(p2);
     struct stat st2; stat(path, &st2); c.native_inode = (uint64_t)st2.st_ino; c.native_device = (uint64_t)st2.st_dev;
     CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 4100) == 0 && !strstr(c.request, "detail"), "and STATUS without detail: %s", c.request);
     cat_cancel(&c); close(accept(listener, NULL, NULL));   /* that STATUS's connection, never answered */
-    /* the detail connection breaks: the INFO fails like any other, detail tried again next time */
+    /* review 1: the detail INFO is optional. Unreachable, closed without a reply, or never answered: the discovery keeps the
+     * plain v8 pin each time; two such misses in a row stop asking for it */
     cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 5000);
     info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 5001);
     info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}")); unlink(path);
-    CHECK(info_step(&c, 5002) < 0 && !c.native_pinned && !c.info_no_detail && !c.has_uptime, "detail INFO unreachable: INFO failed, detail still tried next time");
+    CHECK(info_step(&c, 5002) == 1 && c.native_pinned && c.ok && !c.error[0] && c.page_size == 20 && c.status_detail_capable && c.auth_recovery_capable
+          && !c.has_uptime && !c.info_no_detail && c.detail_misses == 1, "detail INFO unreachable: pinned by the v8 INFO, detail tried again next time");
+    close(p1); close(p2); close(listener); rmdir(dir);
+    serve();
+    cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 6000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 6001);
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}")); CHECK(info_step(&c, 6002) == 0 && c.info_detail, "asked for detail again");
+    p3 = accept(listener, NULL, NULL); close(p3);   /* closed without a reply */
+    CHECK(info_step(&c, 6003) == 1 && c.native_pinned && !c.has_uptime && c.info_no_detail && c.detail_misses == 2, "a second miss in a row: pinned, no detail from now on");
     close(p1); close(p2);
-    close(listener); rmdir(dir); listener = -1;
+    { struct stat s3; stat(path, &s3); c.native_inode = (uint64_t)s3.st_ino; c.native_device = (uint64_t)s3.st_dev; }
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 6100) == 0 && !strcmp(c.request, "{\"v\":8,\"command\":\"status\",\"auth_reason\":1}\n"), "and STATUS without detail: %s", c.request);
+    cat_cancel(&c); close(accept(listener, NULL, NULL));
+    /* never answered: its own 1.5 s deadline, then the pin stands */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 7000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 7001);
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}")); CHECK(info_step(&c, 7002) == 0 && c.info_detail && c.deadline == 7002 + 1500, "the detail INFO's own deadline");
+    p3 = accept(listener, NULL, NULL);
+    CHECK(info_step(&c, 8501) == 0 && info_step(&c, 8502) == 1 && c.native_pinned && !c.has_uptime && c.detail_misses == 1 && !c.info_no_detail, "unanswered: timed out, pinned");
+    { int other = info_step(&c, 9000); CHECK(other == -1 && c.native_pinned, "no exchange: cat_step reports nothing"); }
+    close(p1); close(p2); close(p3);
+    close(listener); unlink(path); rmdir(dir); listener = -1;
 }
 int main(void) {
     v88_cases();

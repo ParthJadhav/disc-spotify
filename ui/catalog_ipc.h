@@ -7,6 +7,7 @@
 #define CAT_PAGE_MAX 20
 #define CAT_RESPONSE_MAX 32767
 #define CAT_LEGACY_PAGE 5
+#define CAT_DETAIL_MISSES 2
 typedef enum { CAT_REPEAT_OFF, CAT_REPEAT_CONTEXT, CAT_REPEAT_TRACK } cat_repeat;
 typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CAT_CANCEL_AUTH, CAT_SERVICE_STATUS, CAT_SERVICE_LOGOUT, CAT_INFO, CAT_SAVED_TRACKS, CAT_PAIRING, CAT_PAUSE, CAT_RESUME, CAT_STOP,
     /* v7 library browser (library-browser/README.md); appended so existing values keep their numbers */
@@ -151,6 +152,9 @@ typedef struct {
     /* a "detail":1 INFO was answered with anything unparsable: this native's diagnostics are not used (discovery stays
      * plain v8, STATUS never opts in to detail). Like info_v7_only, it outlives a failure. */
     bool info_no_detail;
+    /* the detail INFO's transport failures in a row (no answer, a broken connection): the discovery keeps the plain v8
+     * pin each time, and CAT_DETAIL_MISSES of them set info_no_detail */
+    unsigned detail_misses;
     /* the native process's monotonic uptime from the last detail INFO (process_uptime:1); has_uptime only right after a
      * successful discovery that asked for it */
     bool has_uptime;

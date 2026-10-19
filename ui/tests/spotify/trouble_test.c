@@ -153,17 +153,22 @@ static void diagnostics(void) {
     CHECK(!trouble_escalated(59999, 3, TROUBLE_CLOCK_WORDS_MS, TROUBLE_CLOCK_WORDS_ATTEMPTS) && trouble_escalated(2000, 4, TROUBLE_CLOCK_WORDS_MS, TROUBLE_CLOCK_WORDS_ATTEMPTS),
           "clock words: after 60 s or 4 attempts");
     CHECK(!trouble_escalated(5000, 0, 10000, 0), "no attempt threshold: time only");
-    /* Spotify's requested wait: counted down only while native's countdown says nothing, never past native's */
+    /* Spotify's requested wait (review 2): retry_after_ms is not a timer. First seen while an attempt runs (retry_in_ms 0,
+     * native's fixture): nothing starts and nothing counts; during native's backoff it holds Try again, never past it */
     trouble_wait w = {0}; uint64_t now = 100000;
-    trouble_wait_seen(&w, "rate_limited", 3, true, 3000, 0, now);
-    CHECK(trouble_wait_left(&w, 0, now) == 3000 && trouble_wait_left(&w, 0, now + 1200) == 1800 && trouble_wait_left(&w, 0, now + 3000) == 0, "the fixture's 3 s wait counts down");
-    trouble_wait_seen(&w, "rate_limited", 3, true, 3000, 0, now + 1500);
-    CHECK(trouble_wait_left(&w, 0, now + 1500) == 1500, "the same limit seen again keeps its deadline");
-    CHECK(trouble_wait_left(&w, 2500, now + 1500) == 2500, "native's own countdown, when longer, is what shows");
-    trouble_wait_seen(&w, "rate_limited", 4, true, 3000, 1000, now + 2000);
-    CHECK(trouble_wait_left(&w, 1000, now + 2000) == 1000 && trouble_wait_left(&w, 0, now + 3100) == 0, "a new limit seen during native's backoff ends with it");
-    trouble_wait_seen(&w, "dns", 5, false, 0, 4000, now + 4000);
-    CHECK(!w.active && trouble_wait_left(&w, 0, now + 4000) == 0, "another reason ends the wait");
+    trouble_wait_seen(&w, "rate_limited", 3, true, 30000, 0, now);
+    CHECK(!w.active && trouble_wait_left(&w, 0, now) == 0 && trouble_wait_left(&w, 0, now + 1200) == 0, "first seen mid-attempt: no timer of the UI's (\"Trying again now...\")");
+    trouble_wait_seen(&w, "rate_limited", 4, true, 30000, 8000, now + 10000);
+    CHECK(w.active && w.until == now + 18000 && trouble_wait_left(&w, 8000, now + 10000) == 8000, "the next failure, an 8 s backoff: 8 s, capped by native's backoff");
+    CHECK(trouble_wait_left(&w, 0, now + 18000) == 0, "the backoff over: an attempt now, nothing left");
+    trouble_wait_seen(&w, "rate_limited", 4, true, 30000, 3000, now + 15000);
+    CHECK(w.until == now + 18000, "the same limit seen again keeps its deadline");
+    trouble_wait_seen(&w, "rate_limited", 5, true, 3000, 20000, now + 20000);
+    CHECK(w.until == now + 23000 && trouble_wait_left(&w, 20000, now + 20000) == 20000, "a shorter floor than the backoff: Try again held 3 s, the countdown is native's");
+    trouble_wait_seen(&w, "rate_limited", 6, true, 3000, 0, now + 40000);
+    CHECK(w.until == now + 23000 && trouble_wait_left(&w, 0, now + 40000) == 0, "a new failure seen mid-attempt starts nothing");
+    trouble_wait_seen(&w, "dns", 7, false, 0, 4000, now + 41000);
+    CHECK(!w.active && trouble_wait_left(&w, 0, now + 41000) == 0, "another reason ends the wait");
     /* playback failures: P-04 the DISC's own audio, P-02 unavailable, P-01 the rest; their words */
     static const struct { const char *failure, *ref, *words, *pill; } play[] = {
         { "helper", "P-04", "DISC's audio stopped. Try again", "Audio failed" }, { "sink", "P-04", "DISC's audio stopped. Try again", "Audio failed" },
@@ -189,30 +194,35 @@ static void diagnostics(void) {
     /* crash loops: two unexpected respawns within 2 min; a user restart is expected; an epoch is not a respawn */
     trouble_process p = {0}; uint64_t t = 1000000;
     trouble_process_seen(&p, 400000, t, 0);
-    CHECK(p.known && p.start == (int64_t)(t - 400000) && !p.respawns && !trouble_crash_loop(&p), "the first uptime is the baseline");
+    CHECK(p.known && p.start == (int64_t)(t - 400000) && !p.respawns && !trouble_crash_loop(&p, t), "the first uptime is the baseline");
     trouble_process_seen(&p, 400000 + 30000 + 800, t + 30000, 0);
     CHECK(!p.respawns, "an epoch (a new socket, the same process, a little jitter): no respawn");
     trouble_process_seen(&p, 2000, t + 60000, 0);
-    CHECK(p.respawns == 1 && !trouble_crash_loop(&p), "one respawn: not yet a loop");
+    CHECK(p.respawns == 1 && !trouble_crash_loop(&p, t + 60000), "one respawn: not yet a loop");
     trouble_process_seen(&p, 1500, t + 150000, 0);
-    CHECK(p.respawns == 2 && trouble_crash_loop(&p), "a second respawn 90 s after the first: a crash loop");
-    trouble_process_alive(&p, t + 150000 + 60000);
-    CHECK(trouble_crash_loop(&p), "answering for a minute does not end it");
-    trouble_process_alive(&p, t + 150000 - 1500 + TROUBLE_CRASH_WINDOW_MS);
-    CHECK(!trouble_crash_loop(&p) && !p.respawns, "up for 2 min: no longer a loop");
+    CHECK(p.respawns == 2 && trouble_crash_loop(&p, t + 150000), "a second respawn 90 s after the first: a crash loop");
+    trouble_process_alive(&p, t + 150000 + 10000);
+    CHECK(trouble_crash_loop(&p, t + 160000), "answering 11 s after its start does not end it (a looping process dies within seconds)");
+    /* review 3: a healthy process 30 s on is no longer suspected; a brief miss then is an ordinary one, not S-17 */
+    trouble_process_alive(&p, t + 150000 - 1500 + TROUBLE_CRASH_CLEAR_MS);
+    CHECK(!trouble_crash_loop(&p, t + 150000 - 1500 + TROUBLE_CRASH_CLEAR_MS) && !p.respawns, "answering 30 s after its start: no longer a loop");
+    /* and without any good exchange to clear it, the verdict ends with the window: only a recent respawn counts */
+    { trouble_process v = {0}; trouble_process_seen(&v, 300000, t, 0); trouble_process_seen(&v, 1000, t + 10000, 0); trouble_process_seen(&v, 1000, t + 20000, 0);
+      CHECK(trouble_crash_loop(&v, t + 20000) && trouble_crash_loop(&v, t + 19000 + TROUBLE_CRASH_WINDOW_MS), "two respawns 10 s apart: a loop while the newest is recent");
+      CHECK(!trouble_crash_loop(&v, t + 19000 + TROUBLE_CRASH_WINDOW_MS + 1), "the newest respawn 2 min old: no longer a loop, even unanswered"); }
     trouble_process_seen(&p, 1000, t + 400000, 0); trouble_process_seen(&p, 1000, t + 400000 + TROUBLE_CRASH_WINDOW_MS + 5000, 0);
-    CHECK(p.respawns == 2 && !trouble_crash_loop(&p), "two respawns more than 2 min apart: two crashes, not a loop");
+    CHECK(p.respawns == 2 && !trouble_crash_loop(&p, t + 400000 + TROUBLE_CRASH_WINDOW_MS + 5000), "two respawns more than 2 min apart: two crashes, not a loop");
     trouble_process q = {0};
     trouble_process_seen(&q, 300000, t, 0); trouble_process_seen(&q, 3000, t + 20000, 0);
     CHECK(q.respawns == 1, "a crash");
     trouble_process_seen(&q, 4000, t + 40000, t + 35000);
-    CHECK(!q.respawns && !trouble_crash_loop(&q), "Restart SpotiDisc: the respawn it asked for is expected and starts the count again");
+    CHECK(!q.respawns && !trouble_crash_loop(&q, t + 40000), "Restart SpotiDisc: the respawn it asked for is expected and starts the count again");
     trouble_process_seen(&q, 2000, t + 60000, t + 35000); trouble_process_seen(&q, 2000, t + 70000, t + 35000);
-    CHECK(trouble_crash_loop(&q), "crashing again after the restart: a loop");
+    CHECK(trouble_crash_loop(&q, t + 70000), "crashing again after the restart: a loop");
     { trouble_process e = {0}; trouble_process_seen(&e, 600000, t, 0); trouble_process_seen(&e, 1000, t + 500000, t - 100000);
       CHECK(e.respawns == 1, "a restart long before this respawn (past its 120 s) did not ask for it"); }
     trouble_process_seen(&q, UINT64_MAX, t + 80000, 0);
-    CHECK(trouble_crash_loop(&q) && q.start == (int64_t)(t + 68000), "an absurd uptime: an earlier start, ignored, no overflow");
+    CHECK(trouble_crash_loop(&q, t + 80000) && q.start == (int64_t)(t + 68000), "an absurd uptime: an earlier start, ignored, no overflow");
     /* the service screen: a crash loop is STUCK past the grace, with S-17, during boot too; a restart's own outcome first */
     trouble_link l = {0}; trouble_restart none = {0};
     trouble_link_failed(&l, "catalog_unavailable", t); l.crash_loop = true;

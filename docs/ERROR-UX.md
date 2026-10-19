@@ -112,11 +112,12 @@ drives both. A check in flight says "Checking now...". A good reply ends it all,
 - A start more than 3 s later than the one known is a new process. A session epoch rebinds the socket (a new instance,
   S-13) but keeps the start: it is not a respawn.
 - The first process to start within 120 s after a Restart SpotiDisc is the one the user asked for. It resets the count.
-- Two unexpected respawns whose starts are within 2 min are a crash loop. While the service answers between crashes
-  nothing shows; the next failure goes STUCK with S-17 as soon as GRACE ends.
-- The suspicion ends once the process has been up for 2 min with a good exchange (`trouble_process_alive`).
-- A native without `process_uptime`, or one whose detail INFO is unreadable (discovery then stops at the plain v8 INFO
-  for this UI's lifetime), gives no uptime: the stages are as before.
+- Two unexpected respawns whose starts are within 2 min are a crash loop, while the newest of them is under 2 min old.
+  While the service answers between crashes nothing shows; the next failure goes STUCK with S-17 as soon as GRACE ends.
+- The suspicion ends once the newest process answers 30 s after its start (`trouble_process_alive`): a crash-looping
+  service dies within seconds. A later brief miss is then an ordinary one, and FAILED offers Restart SpotiDisc again.
+- A native without `process_uptime`, or one whose detail INFO is unreadable or keeps going unanswered (discovery then
+  stops at the plain v8 INFO for this UI's lifetime), gives no uptime: the stages are as before.
 
 **Elsewhere.**
 
@@ -174,10 +175,10 @@ clock, about 25 s after Wi-Fi.
   cause on the glass and says "Trying again now...", so the screen does not flash "Connecting to Spotify" between
   attempts. `unknown` behaves as a native that does not say.
 - **N-02 and `retry_after_ms`.** It is the capped Retry-After floor native already applies to its backoff, not a timer
-  of its own. When the UI first sees a rate limit (a new reason, or another failed attempt) it starts Spotify's wait from
-  that moment, capped by native's own countdown (`trouble_wait_seen`). While native reports no countdown (as in native's
-  fixture: `retry_in_ms` 0, `retry_after_ms` 3000) the screen counts down what is left of that wait. Until it is over,
-  Try again is held, because cutting the backoff short would only be refused again.
+  (CONTRACT-v8.md), so the UI never counts it down. The countdown is native's `retry_in_ms`; `retry_in_ms` 0 (as in
+  native's fixture) means an attempt runs now: "Trying again now...". When the UI sees a rate limit during native's
+  backoff (a new reason, or another failed attempt, with `retry_in_ms` > 0) it holds Try again for Spotify's wait,
+  never longer than that backoff (`trouble_wait_seen`), because cutting it short would only be refused again.
 - **The UI's own checks stay the fallback** beneath native's reason, deepest layer first: no Wi-Fi link is W-01, no
   route (`waiting_for_network` or `no_network`) W-02, and a 2020 wall clock (or `clock`) T-01, whatever else native says.
 - **Other replies.** A reply that could not opt in (Try again's `recovery_retry`, a control) keeps the last opted-in
@@ -365,8 +366,10 @@ cannot know rcS provenance, so the UI detects respawns from `uptime_ms` alone (S
   `process_uptime` (level 1). They are known keys; any other unknown key or level is still refused.
 - Discovery is v7 INFO, then (a v8 native) v8 INFO, then (it listed `status_detail` and `process_uptime`) one
   `{"v":8,"command":"info","detail":1}`, all in one `cat_step` exchange. Only that third reply may carry `uptime_ms`.
-  An unreadable reply to it fails this discovery and sets `info_no_detail`: later discoveries stop at the plain v8
-  INFO, and STATUS never asks for detail. A transport miss fails the INFO; detail is tried again next time.
+  It is optional: whatever happens to it, the plain v8 INFO's pin stands and the discovery succeeds without the uptime.
+  A reply that does not parse sets `info_no_detail` at once; two transport misses in a row (no answer within its own
+  1.5 s, a closed connection) do the same. Then later discoveries stop at the plain v8 INFO, and STATUS never asks for
+  detail.
 - STATUS adds `"detail":1` only to a pinned v8 native that listed `status_detail` (and not `info_no_detail`),
   independently of `"auth_reason":1`: `{"v":8,"command":"status","auth_reason":1,"detail":1}`. Never on another command.
 - The diagnostic fields are accepted only in the reply to the request that opted in, each only from a native that
@@ -379,7 +382,11 @@ cannot know rcS provenance, so the UI detects respawns from `uptime_ms` alone (S
 plain whether or not the client opted in; the 14 detail replies are refused without the opt-in and parse with it to
 exactly the reason, attempts, `retry_after_ms` or failure they name; and each detail reply equals its default one plus
 the diagnostic fields. `catalog_parse_test` `v88_cases` covers the INFO flags, the three-step discovery over a socket,
-the requests and every refused shape.
+the requests and every refused shape. `discovery_test` drives the real parser the UI's way against a threaded fake
+native (v8.8, v8.7, v8.6, v7) on a real socket: the byte-exact requests, `c->path` intact after every INFO chain, the
+optional detail INFO refused, closed and unanswered, and each exchange's own deadline. `make sanitize` (part of `all`)
+rebuilds the parser, trouble, discovery and geometry tests with ASan and UBSan and `overlap_wrap.h`, which aborts on any
+`snprintf` whose destination overlaps a `%s` source: with the `path!=c->path` guard removed it stops at that line.
 
 **CONTRACT-v8.md, "v8.7 UI side", Fallback.** "Restart Spotify sends `recovery_retry`" still names the old button. The
 UI calls it Restart sign-in. Please update that line when the contract is next bumped.
