@@ -126,3 +126,44 @@ $(OUT)/diagnostic_status_test: $(HERE)/diagnostic_status_test.c $(OVL)/catalog_i
 
 all: diagnostic-status
 .PHONY: diagnostic-status
+
+# The real catalog_ipc.c against a threaded fake native on a real private socket: v8.8/v8.7/v8.6/v7 discovery, the
+# byte-exact requests, c->path intact after every INFO chain, the optional detail INFO and each exchange's deadline.
+discovery: $(OUT)/discovery_test
+	$(OUT)/discovery_test
+
+$(OUT)/discovery_test: $(HERE)/discovery_test.c $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
+	@mkdir -p $(OUT)
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -I$(OVL) -I$(UI) -o $@ $< -lpthread
+
+all: discovery
+.PHONY: discovery
+
+# AddressSanitizer + UndefinedBehaviorSanitizer, with overlap_wrap.h force-included: every snprintf aborts if its
+# destination overlaps a %s source (the class of bug macOS tolerates and the DISC's libc does not: the empty socket path).
+# The parsers, the trouble module, the discovery test and the whole screen (geometry_test; LVGL itself stays
+# uninstrumented) are rebuilt into $(OUT)/san and run. Any finding aborts the run.
+SAN := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -include $(HERE)/overlap_wrap.h
+SAN_ENV := ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1
+SAN_TESTS := $(addprefix $(OUT)/san/,catalog_parse_test diagnostic_status_test auth_status_test trouble_test discovery_test geometry_test)
+FIXTURES := $(UI)/../native/service/tests/fixtures
+sanitize: $(SAN_TESTS)
+	$(SAN_ENV) $(OUT)/san/catalog_parse_test
+	$(SAN_ENV) $(OUT)/san/diagnostic_status_test $(FIXTURES)
+	$(SAN_ENV) $(OUT)/san/auth_status_test $(FIXTURES)/refused-status-default.json $(FIXTURES)/logout-failed-status-default.json $(FIXTURES)/refused-status-opt-in.json $(FIXTURES)/logout-failed-status-opt-in.json
+	$(SAN_ENV) $(OUT)/san/trouble_test $(abspath $(OUT))/san/trouble-stage
+	$(SAN_ENV) $(OUT)/san/discovery_test
+	cd $(OUT)/san && $(SAN_ENV) ./geometry_test
+	@echo "sanitize (ASan, UBSan, snprintf overlap): PASS"
+
+$(OUT)/san/%_test: $(HERE)/%_test.c $(HERE)/overlap_wrap.h $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
+	@mkdir -p $(OUT)/san
+	@$(CC) $(SAN) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -Wno-missing-field-initializers -I$(OVL) -I$(UI) -o $@ $< -lpthread
+$(OUT)/san/trouble_test: $(HERE)/trouble_test.c $(HERE)/overlap_wrap.h $(UI)/spotify/trouble.c $(UI)/spotify/trouble.h
+	@mkdir -p $(OUT)/san/trouble-stage && chmod 700 $(OUT)/san/trouble-stage
+	@$(CC) $(SAN) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function '-DTROUBLE_RESTART_SCRIPT="$(abspath $(OUT))/san/trouble-stage/S99-fixture"' -I$(UI) -o $@ $< -lpthread
+$(OUT)/san/geometry_test: $(HERE)/geometry_test.c $(HERE)/overlap_wrap.h $(PARTS) $(OVL)/local_handoff.c $(OVL)/spotify_catalog.c $(OVL)/catalog_ipc.h $(HERE)/lv_conf.h $(LVGL_OBJS)
+	@mkdir -p $(OUT)/san
+	@$(CC) $(CFLAGS) $(SAN) -o $@ $(HERE)/geometry_test.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm
+all: sanitize
+.PHONY: sanitize
