@@ -19,7 +19,8 @@ static bool list_loading(void) {
     const cat_state *s=&client.state;
     return catalog_request()||(s->busy&&(!strcmp(s->phase,"searching")||!strcmp(s->phase,"library_loading")));
 }
-typedef enum { CARD_NONE, CARD_RETRY, CARD_CONTINUE } card_action;
+typedef enum { CARD_NONE, CARD_RETRY, CARD_CONTINUE, CARD_WIFI } card_action;
+static card_action shown_card;   /* the card button's action as last drawn (card_button) */
 /* "Nothing loaded yet": the open list has no window of its own (e.g. a fresh sign-in epoch after idle wake).
  * The list asks native for its root once by itself, read-only: never a Select, control or replayed action. */
 static bool nothing_loaded;
@@ -28,17 +29,24 @@ static char reloaded_instance[33];
 /* The list's single answer when it has no rows to show: loading, error, empty, still scanning. */
 static bool list_card(const char **text,card_action *action) {
     const cat_state *s=&client.state;const cat_library *l=library();*action=CARD_NONE;nothing_loaded=false;
-    if(!valid) { *text=cat_busy(&client)?"Connecting to Spotify...":"Spotify isn't responding.\nRetrying automatically";return true; }
+    /* a brief miss (the GRACE before the service screen takes the glass): calm, no error, no action */
+    if(!valid) { *text="Reconnecting...";return true; }
     if(back_pending.active) { *text="Going back...";return true; }   /* Back waits for the list to settle, then goes up */
     if(list_loading()) { *text=loading_text();return true; }
     if(s->busy&&!strcmp(s->phase,"signing_out")) { *text="Signing out...";return true; }
     if(retained_window()) return false;                     /* rows stay, the error sits above them */
+    /* a load that failed while DISC has no Wi-Fi link: that is the cause, and Wi-Fi settings the way on */
     if(s->error[0]) {
         *text=message(s->error);
         if(strcmp(s->error,"playback_failed")&&strcmp(s->error,"library_limit")) *action=CARD_RETRY;
+        if(*action==CARD_RETRY&&!wifi_link()) { *text="DISC isn't on Wi-Fi.\nConnect to load this list.";*action=CARD_WIFI; }
         return true;
     }
-    if(library_root()&&list_refusal[0]&&!family_ok()) { *text=message(list_refusal);*action=strcmp(list_refusal,"invalid_request")?CARD_RETRY:CARD_NONE;return true; }
+    if(library_root()&&list_refusal[0]&&!family_ok()) {
+        *text=message(list_refusal);*action=strcmp(list_refusal,"invalid_request")?CARD_RETRY:CARD_NONE;
+        if(*action==CARD_RETRY&&!wifi_link()) { *text="DISC isn't on Wi-Fi.\nConnect to load this list.";*action=CARD_WIFI; }
+        return true;
+    }
     if(!family_ok()) {
         if(s->busy||s->load_queued) { *text="Please wait";return true; }
         *text="Nothing loaded yet";*action=CARD_RETRY;nothing_loaded=true;return true;
@@ -226,9 +234,15 @@ static void render_list(bool in_list) {
         bool trouble=!valid||(client.state.error[0]&&strcmp(client.state.error,"library_limit"))||list_refusal[0];   /* an error, not an answer */
         text_color(state_label,trouble&&action==CARD_RETRY?SP_DANGER:SP_TEXT2);
         hidden(state_button,action==CARD_NONE);
-        label_text(state_button_label,action==CARD_CONTINUE?"Continue":"Try again");
-        enabled(state_button,action!=CARD_NONE&&can_act()&&(action!=CARD_CONTINUE||can_page(true)));
+        label_text(state_button_label,action==CARD_CONTINUE?"Continue":action==CARD_WIFI?"Wi-Fi settings":"Try again");
+        {   /* the pill fits its words (the card centres it) */
+            const char *words=lv_label_get_text(state_button_label);
+            int32_t width=lv_text_get_width(words,(uint32_t)strlen(words),lv_obj_get_style_text_font(state_button_label,0),0)+40;
+            style_num(state_button,LV_STYLE_WIDTH,width<136?136:width,0);
+        }
+        enabled(state_button,action==CARD_WIFI||(action!=CARD_NONE&&can_act()&&(action!=CARD_CONTINUE||can_page(true))));
     }
+    shown_card=card?action:CARD_NONE;
     bool listing=in_list&&!card&&page_visible&&family_ok();
     bool box=containers();
     unsigned count=listing?(box?l->entry_count:s->count):0;
@@ -417,16 +431,127 @@ static void render_playing(bool np) {
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
 static unsigned render_calls;   /* every render() (host tests count them per poll) */
+/* ---------------- what is wrong, on the glass (docs/ERROR-UX.md) ---------------- */
+/* a pill that fits its words ("Restart SpotiDisc"), centred on the glass, never narrower than min */
+static void fit_pill(lv_obj_t *pill,int32_t min) {
+    lv_obj_t *label=lv_obj_get_child(pill,0);const char *words=lv_label_get_text(label);
+    int32_t width=lv_text_get_width(words,(uint32_t)strlen(words),lv_obj_get_style_text_font(label,0),0)+48;
+    if(width<min) width=min;
+    style_num(pill,LV_STYLE_WIDTH,width,0);style_num(pill,LV_STYLE_X,180-width/2,0);
+}
+static const char *trouble_words(trouble_action action) {
+    return action==TROUBLE_ACT_RESTART?"Restart " PRODUCT_NAME:action==TROUBLE_ACT_DISC?"Restart DISC":action==TROUBLE_ACT_WIFI?"Wi-Fi settings":"Try now";
+}
+/* The second the service screen shows (its countdown to the next automatic check, or how long a restart has run). tick()
+ * redraws when it changes; trouble_shown is what the glass shows now (UINT64_MAX: no such number on the glass). */
+static uint64_t trouble_shown=UINT64_MAX;
+static uint64_t trouble_second(uint64_t now) {
+    if(restart_job.pid) return now>=restart_job.started?(now-restart_job.started)/1000:0;
+    if(valid||!link_trouble.since) return UINT64_MAX;
+    trouble_stage stage=service_stage(now);
+    if(stage!=TROUBLE_FAILED&&stage!=TROUBLE_STUCK) return UINT64_MAX;   /* GRACE and CONNECTING show no number */
+    if(cat_busy(&client)) return UINT64_MAX-1;   /* "Checking now..." */
+    uint64_t due=last_poll+poll_interval();
+    return due>now?(due-now+999)/1000:1;
+}
+/* The player service on this DISC cannot be reached: say which stage it is in, what happens by itself (a real countdown)
+ * and what the user can do. Stages: CONNECTING (calm, its reason), FAILED (Restart SpotiDisc, Try now), RESTARTING
+ * (progress), STUCK (Restart DISC). Sets the title, the hint and the code; shows the two pills. */
+static void render_service(trouble_stage stage,uint64_t now,const char **title,const char **hint,const char **code) {
+    static char text[96];
+    const char *ref=trouble_stage_ref(&link_trouble,&restart_job,stage);
+    uint64_t second=trouble_second(now);trouble_shown=second;
+    char again[40];
+    if(second==UINT64_MAX-1) snprintf(again,sizeof again,"Checking now...");
+    else snprintf(again,sizeof again,"Checking again in %u s",(unsigned)(second&&second<UINT64_MAX-1?second:1));
+    bool service=service_restart_available();
+    bool tried=link_trouble.since&&restart_job.finished&&restart_job.finished>=link_trouble.since;
+    trouble_action a=TROUBLE_ACT_NONE,b=TROUBLE_ACT_NONE;
+    *code=NULL;
+    if(stage==TROUBLE_RESTARTING) {
+        *title="Restarting " PRODUCT_NAME;
+        snprintf(text,sizeof text,"This can take a minute.\n%u s so far",(unsigned)second);
+        b=TROUBLE_ACT_RETRY;
+    } else if(stage==TROUBLE_STUCK) {
+        bool failed=!strcmp(ref,"S-21")||!strcmp(ref,"S-22");
+        *title=failed?"Couldn't restart " PRODUCT_NAME:!strcmp(ref,"S-20")?"Restart is taking too long"
+            :!strcmp(ref,"S-16")||!strcmp(ref,"S-14")?PRODUCT_NAME " hit a problem":PRODUCT_NAME " isn't responding";
+        if(restart_job.pid) snprintf(text,sizeof text,"Restart DISC to fix this.\n%u s so far",(unsigned)second);
+        else snprintf(text,sizeof text,"Restart DISC to fix this.\n%s",again);
+        /* S-16 is this UI's own socket setup: the service may be playing fine and restarting it cannot help */
+        a=TROUBLE_ACT_DISC;b=service&&!tried&&!restart_job.pid&&strcmp(ref,"S-16")&&trouble_restart_ready(&restart_job,now)?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;
+        *code=ref;
+    } else if(stage==TROUBLE_FAILED) {
+        bool unreadable=!strcmp(ref,"S-14");
+        *title=unreadable?PRODUCT_NAME " hit a problem":PRODUCT_NAME " isn't responding";
+        snprintf(text,sizeof text,"%s\n%s",!strcmp(ref,"S-12")?"Part of it stopped answering.":unreadable?"It got a reply it can't read.":"Part of it stopped running.",again);
+        a=service?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;b=service?TROUBLE_ACT_RETRY:TROUBLE_ACT_DISC;
+        *code=ref;
+    } else {   /* CONNECTING: nothing has failed for long; no code, and no false alarm */
+        bool restarted=link_trouble.since&&restart_job.outcome==RESTART_OK&&restart_job.finished>=link_trouble.since;
+        *title="Starting " PRODUCT_NAME;
+        snprintf(text,sizeof text,"%s",link_trouble.since&&booting()?"DISC is still starting up.\nThis can take a minute."
+            :restarted||link_trouble.restarted?"It restarted. Connecting...":!strcmp(link_trouble.error,"request_timeout")?"This is taking longer\nthan usual...":"One moment...");
+        if(link_trouble.since&&now-link_trouble.since>=TROUBLE_CONNECT_MS) b=TROUBLE_ACT_RETRY;   /* a long boot: a way to look again */
+    }
+    *hint=text;
+    trouble_actions[0]=a;trouble_actions[1]=b;
+    hidden(trouble_primary,a==TROUBLE_ACT_NONE);hidden(trouble_secondary,b==TROUBLE_ACT_NONE);
+    if(a!=TROUBLE_ACT_NONE) {
+        label_text(trouble_primary_label,trouble_words(a));fit_pill(trouble_primary,160);
+        enabled(trouble_primary,a!=TROUBLE_ACT_RESTART||trouble_restart_ready(&restart_job,now));
+    }
+    if(b!=TROUBLE_ACT_NONE) {
+        label_text(trouble_secondary_label,trouble_words(b));fit_pill(trouble_secondary,128);
+        enabled(trouble_secondary,b==TROUBLE_ACT_RETRY?!cat_busy(&client):b!=TROUBLE_ACT_RESTART||trouble_restart_ready(&restart_job,now));
+    }
+}
+/* native's sign-in recovery: the cause it waits on, and since when (a code shows once it has lasted) */
+static recovery_cause shown_cause;
+static uint64_t cause_since;
+static void render_recovery(bool restoring,bool link,uint64_t now,const char **title,const char **hint,const char **code) {
+    const cat_recovery *r=&client.state.recovery;static char text[80];
+    static bool retry_known;if(valid) retry_known=client.recovery_retry_capable;
+    recovery_cause cause=trouble_recovery_cause(link,r->present,r->waiting_for_network,r->retry_in_ms,trouble_clock_set(wall_s()));
+    if(cause!=shown_cause||!cause_since) { shown_cause=cause;cause_since=now?now:1; }
+    uint64_t lasted=now-cause_since;
+    *code=lasted>=TROUBLE_RECOVERY_CODE_MS?trouble_recovery_ref(cause):NULL;
+    switch(cause) {
+    case RECOVERY_WIFI:
+        if(booting()) { *title="Connecting to Wi-Fi";*hint="DISC is still starting up.\nYour sign-in is saved."; }
+        else { *title="DISC isn't on Wi-Fi";*hint="Connect to Wi-Fi to listen.\nYour sign-in is saved."; }
+        break;
+    case RECOVERY_INTERNET: *title="Waiting for the internet";*hint="DISC is on Wi-Fi, but the\ninternet isn't reachable yet.";break;
+    case RECOVERY_CLOCK:
+        if(lasted>=60000) { *title="DISC's clock isn't set";*hint="It sets itself online. Check\nthat Wi-Fi reaches the internet."; }
+        else { *title="Setting the clock";*hint="DISC needs the right time\nto reach Spotify. One moment..."; }
+        break;
+    case RECOVERY_SPOTIFY:
+        *title="Can't reach Spotify";
+        snprintf(text,sizeof text,"Your sign-in is saved.\nTrying again in %u s",(unsigned)((r->retry_in_ms+999)/1000));*hint=text;
+        break;
+    default:
+        *title="Connecting to Spotify";
+        *hint=r->present||retry_known?"Signing in with the sign-in\nsaved on this DISC...":"Using the sign-in saved\non this DISC";
+        break;
+    }
+    if(restoring) *title="Reconnecting to Spotify";   /* a track waits to be restored: the cause stays in the hint */
+}
 static void render(void) {
     const cat_state *s=&client.state;render_calls++;
     uint64_t now=sp_now_ms();
     if(valid) { ever_valid=true;invalid_since=0; } else if(!invalid_since) invalid_since=now?now:1;
-    /* a brief poll miss keeps the last screen (actions disabled); a lasting one says so */
-    bool offline=!valid&&(!ever_valid||now-invalid_since>=2000);
+    /* the link to the player service: a brief miss (GRACE, 2 s) keeps the last screen with its actions disabled; anything
+     * longer is the service screen, in the stage trouble.c says (no exchange failed yet: the first INFO, or a miss that
+     * is not the link's, which lasts no longer than the grace either) */
+    trouble_stage stage=service_stage(now);
+    if(!valid&&stage==TROUBLE_NONE) stage=ever_valid&&now-invalid_since<TROUBLE_GRACE_MS?TROUBLE_GRACE:TROUBLE_CONNECTING;
+    bool offline=stage>=TROUBLE_CONNECTING;
+    if(!offline) trouble_shown=UINT64_MAX;
     /* that brief miss keeps a sign-in or recovery screen too, never a flash of the library behind it */
     bool held=!valid&&!offline;
-    bool auth=(valid||held)&&!s->grant_present&&!s->reconnecting;
-    bool recovery=recovering()||(held&&recovery_shape());
+    bool auth=(valid||held)&&!s->grant_present&&!s->reconnecting&&!offline;
+    bool recovery=!offline&&(recovering()||(held&&recovery_shape()));
     static bool retry_seen, restart_seen;   /* recovery_retry as last pinned (a miss drops the capability until INFO); a restart error */
     /* a pair code that could not be fetched (kept through a brief miss): said, with Try again */
     bool trouble=auth&&code_failures&&!shown_code[0]&&!strcmp(s->authorization.phase,"awaiting_user")&&s->authorization.cancelable;
@@ -440,6 +565,7 @@ static void render(void) {
     bool body=!auth&&!offline;
     /* already signed out; the Sign out confirm of a refused sign-in (v8.7, nothing granted) stays */
     if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery&&!(sheet==SHEET_CONFIRM&&erasable())) sheet=SHEET_NONE;
+    if(sheet!=SHEET_NONE&&offline) sheet=SHEET_NONE;   /* the service screen is the whole glass */
     /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
      * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
     if(open_grace&&(now_showable()||now>=open_grace)) open_grace=0;
@@ -451,25 +577,20 @@ static void render(void) {
      * Wi-Fi while the link is down. A native without recovery_retry keeps Sign out alone. */
     const cat_playback *rp=&s->playback;
     bool restoring=recovery&&(s->reconnecting||rp->sink_running||rp->load_pending||!strcmp(rp->phase,"loading")||!strcmp(rp->phase,"playing")||!strcmp(rp->phase,"paused"));
-    /* the Wi-Fi link (getifaddrs) is read only while a screen that talks about it is up */
-    bool link=!(auth||offline||recovery)||wifi_link(), no_link=!link, left=restoring||(recovery&&(no_link||retry_seen));
+    /* the Wi-Fi link (getifaddrs) is read only while a screen that talks about it is up; the service screen does not:
+     * SpotiDisc's own player not answering has nothing to do with Wi-Fi */
+    bool link=!(auth||recovery)||wifi_link(), no_link=!link, left=restoring||(recovery&&(no_link||retry_seen));
     hidden(playback_label,!restoring);hidden(recovery_stop,!restoring);hidden(recovery_signout,!recovery);
     hidden(recovery_wifi,!recovery||restoring||!no_link);hidden(recovery_retry,!recovery||restoring||no_link||!retry_seen);
     style_num(recovery_signout,LV_STYLE_X,left?RECOVERY_RIGHT_X:RECOVERY_ALONE_X,0);
     enabled(recovery_stop,can_control(CAT_STOP));enabled(recovery_signout,can_logout());enabled(recovery_retry,can_recovery_retry());
+    if(!offline) { hidden(trouble_primary,true);hidden(trouble_secondary,true);trouble_actions[0]=trouble_actions[1]=TROUBLE_ACT_NONE; }
+    if(!recovery) cause_since=0;
+    const char *code=NULL;
     if(auth||offline) {
         const char *title="Restoring Spotify", *hint="Opening the sign-in saved\non this DISC";
-        if(offline) { title=cat_busy(&client)?"Connecting to Spotify":"Spotify isn't responding";hint=cat_busy(&client)?"Using the sign-in saved\non this DISC":"Retrying automatically"; }
-        else if(recovery) {
-            /* what native is doing: no Wi-Fi (the link, or native has no route yet), a backoff counting down, an attempt */
-            const cat_recovery *r=&s->recovery;static char retry_text[64];
-            title="Reconnecting Spotify";
-            if(no_link) hint="Waiting for Wi-Fi...\nYour sign-in is saved";
-            else if(r->present&&r->waiting_for_network) hint="Waiting for the internet...\nYour sign-in is saved";   /* linked, no route yet */
-            else if(r->present&&r->retry_in_ms) {
-                snprintf(retry_text,sizeof retry_text,"Couldn't reach Spotify.\nTrying again in %u s",(unsigned)((r->retry_in_ms+999)/1000));hint=retry_text;
-            } else hint=r->present||retry_seen?"Connecting with your\nsaved sign-in...":"Saved sign-in will retry\nautomatically";
-        }
+        if(offline) render_service(stage,now,&title,&hint,&code);
+        else if(recovery) render_recovery(restoring,link,now,&title,&hint,&code);
         else if(why) {
             /* v8.7: native refused the saved sign-in and says why; each screen has its way on */
             if(!strcmp(why,"premium_required")) { title="Spotify Premium needed";hint="Playing music on DISC needs\na Premium account"; }
@@ -477,6 +598,8 @@ static void render(void) {
             else if(!strcmp(why,"client_banned")) { title="Spotify can't be reached\nfrom DISC right now";hint="Your account is fine. Try later."; }
             else if(!strcmp(why,"logout_failed")) { title="Couldn't sign out";hint="Your sign-in is still on\nthis DISC. Try again."; }
             else { title="Couldn't sign in";hint="Spotify didn't accept the\nsaved sign-in on this DISC"; }
+            /* a plain outcome (Premium, signed out) carries no code; a failure does */
+            if(strcmp(why,"premium_required")&&strcmp(why,"credentials_refused")) code=trouble_account_ref(why,s->phase,s->authorization.phase);
         }
         else if(!strcmp(s->phase,"signed_out")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
         else if(!strcmp(s->phase,"requesting_code")) { title="Getting a sign-in code...";hint="Please wait"; }
@@ -496,21 +619,30 @@ static void render(void) {
         else if(!strcmp(s->phase,"canceled")) { title="Sign-in canceled";hint="Sign in again when\nyou're ready"; }
         else if(!strcmp(s->phase,"expired")) { title="Sign-in code expired";hint="Codes last a few minutes.\nGet a new one to sign in."; }
         else if(!strcmp(s->phase,"denied")) { title="Sign-in declined";hint="Sign in again when\nyou're ready"; }
-        else if(!strcmp(s->error,"authorization_failed")&&can_enroll()) { title="Sign-in didn't work";hint="Get a new code and\ntry again"; }
+        else if(!strcmp(s->error,"authorization_failed")&&can_enroll()) { title="Sign-in didn't work";hint="Get a new code and\ntry again";code="A-08"; }
         else if(!strcmp(s->error,"setup_required")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
         else if(signin_error()||erase||(held&&restart_seen)) {   /* a brief miss keeps the error's own words */
             bool unsure=!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||!strcmp(s->error,"vault_unconfirmed");
-            title=unsure?"Sign-in may not be saved":!strcmp(s->error,"vault_failed")?"Couldn't save your sign-in":"Spotify needs a restart";
-            hint=restart_refused?"Spotify couldn't restart.\nTurn DISC off and on again.":"Restart Spotify to check\nthe sign-in on this DISC";
+            title=unsure?"Sign-in may not be saved":!strcmp(s->error,"vault_failed")?"Couldn't save your sign-in":"Sign-in needs a restart";
+            /* native refused to restart its sign-in: a fresh service clears that state (Restart SpotiDisc), else the DISC */
+            hint=!restart_refused?"Restart sign-in to check\nthe sign-in saved on DISC"
+                :service_restart_available()?"Couldn't restart sign-in.\nRestart " PRODUCT_NAME " to fix it.":"Couldn't restart sign-in.\nRestart DISC to fix it.";
             if(erase) hint="Sign in again, or sign out\nof Spotify on this DISC";   /* v8.7: no restart needed */
+            code=trouble_account_ref(s->error,s->phase,s->authorization.phase);
         }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
-        if(no_link&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
+        if(auth&&no_link&&(!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen.";code=NULL; }
         else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
         label_text(auth_title,title);label_text(auth_hint,hint);
         /* a two-line title (client_banned) pushes the hint down a line; the buttons stay where they are */
         int32_t title_line=lv_obj_get_style_text_font(auth_title,0)->line_height,title_lines=strchr(title,'\n')?2:1;
         style_num(auth_title,LV_STYLE_HEIGHT,title_lines*title_line+4,0);style_num(auth_hint,LV_STYLE_Y,AUTH_HINT_Y+(title_lines-1)*title_line,0);
+    }
+    /* the reference code: under the service screen's pills, else under the sign-in and recovery pills */
+    hidden(trouble_code,!code);
+    if(code) {
+        char line[24];snprintf(line,sizeof line,"Code %s",code);label_text(trouble_code,line);
+        style_num(trouble_code,LV_STYLE_Y,offline?TROUBLE_SERVICE_CODE_Y:TROUBLE_CODE_Y,0);
     }
     bool display_code=visible&&auth&&awaiting_code()&&shown_code[0]&&code_deadline>now;
     if(!display_code&&shown_code[0]) clear_code();
@@ -524,19 +656,14 @@ static void render(void) {
         if(!strncmp(url,"www.",4)) url+=4;
         label_text(auth_hint,url);
     }
-    bool no_wifi=(auth||offline)&&!recovery&&no_link&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
+    bool no_wifi=auth&&!recovery&&no_link&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
     hidden(wifi_button,!no_wifi);
     /* v8.7 erase screens: two pills (client_banned, an unsaved sign-in) or Try again alone after a failed erase */
     bool erase_pair=erase&&!no_wifi&&(!why||!strcmp(why,"client_banned")), erase_retry=erase&&!no_wifi&&why&&!strcmp(why,"logout_failed");
     hidden(sign_in,!auth||!can_enroll()||no_wifi||erase_pair||erase_retry);enabled(sign_in,can_enroll());
     label_text(sign_in_label,why&&!strcmp(why,"premium_required")?"Use another account":why?"Sign in again"
         :!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
-    {   /* the pill fits its words ("Use another account"), centred, never narrower than 160 */
-        const char *words=lv_label_get_text(sign_in_label);
-        int32_t width=lv_text_get_width(words,(uint32_t)strlen(words),lv_obj_get_style_text_font(sign_in_label,0),0)+48;
-        if(width<160) width=160;
-        style_num(sign_in,LV_STYLE_WIDTH,width,0);style_num(sign_in,LV_STYLE_X,180-width/2,0);
-    }
+    fit_pill(sign_in,160);   /* the pill fits its words ("Use another account"), centred, never narrower than 160 */
     hidden(erase_signin,!erase_pair);hidden(erase_signout,!erase_pair);hidden(logout_retry,!erase_retry);
     label_text(erase_signin_label,why?"Try again":"Sign in");
     enabled(erase_signin,can_enroll());enabled(erase_signout,can_logout());enabled(logout_retry,can_erase_logout());
@@ -544,6 +671,8 @@ static void render(void) {
     bool restart=auth&&!no_wifi&&!erase&&(signin_error()||(held&&restart_seen))&&!can_enroll();
     if(valid) restart_seen=signin_error()&&!can_enroll();
     hidden(restart_button,!restart);enabled(restart_button,can_restart());
+    /* Restart sign-in; once native refused that, the service itself (Restart SpotiDisc), or the DISC without one */
+    if(restart) { label_text(lv_obj_get_child(restart_button,0),!restart_refused?"Restart sign-in":service_restart_available()?"Restart " PRODUCT_NAME:"Restart DISC");fit_pill(restart_button,160); }
     bool code_retry=auth&&!display_code&&trouble;
     hidden(pair_retry,!code_retry);enabled(pair_retry,can_retry_code());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());

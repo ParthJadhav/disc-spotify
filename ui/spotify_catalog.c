@@ -22,11 +22,16 @@
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <time.h>
 #ifndef DISKOS_HOST
 #include <ifaddrs.h>
 #include <net/if.h>
 #include <netinet/in.h>
+#else
+#define TROUBLE_FAKE_SPAWN   /* host tests script the Restart SpotiDisc child (trouble_spawn / trouble_reap below) */
 #endif
+/* error layers, escalation, reference codes and the Restart SpotiDisc child (docs/ERROR-UX.md): pure C, no screen state */
+#include "spotify/trouble.c"
 
 /* PHYSICALLY CIRCULAR 360x360 GLASS. Anything outside the chord is invisible and untappable. Every
  * touch target clears the circle by at least 8 px, text by 6 px; tests/geometry_test.c measures the
@@ -53,6 +58,10 @@
 #define RECOVERY_LEFT_X 72
 #define RECOVERY_RIGHT_X 184
 #define RECOVERY_ALONE_X 128
+#define TROUBLE_PRIMARY_Y 214     /* the service screen's pills and code line (build_auth, render_service) */
+#define TROUBLE_SECONDARY_Y 272
+#define TROUBLE_SERVICE_CODE_Y 318
+#define TROUBLE_CODE_Y 306        /* the code under the sign-in and recovery pills (248..300) */
 #define AUTH_HINT_Y 166   /* the sign-in hint under a one-line title (build_auth); a two-line title moves it a line down */
 #define FILTER_W (COL_W-24)   /* the search pill under the title (v8.5 library_filter), first in the column */
 #define FILTER_H 44
@@ -160,10 +169,15 @@ static void settings_load(void);
 static lv_obj_t *recovery_stop, *recovery_signout, *recovery_retry, *recovery_wifi;
 static lv_obj_t *wifi_button;
 static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *sign_in_label, *cancel_auth;
-static lv_obj_t *pair_retry, *restart_button;   /* Try again after a failed pair-code fetch; Restart Spotify on a sign-in error */
+static lv_obj_t *pair_retry, *restart_button;   /* Try again after a failed pair-code fetch; Restart sign-in on a sign-in error */
 /* v8.7 (auth_recovery): a sign-in native refused or could not save is erased or replaced without a restart. Two pills
  * (Sign in / Try again, which authorize, and a confirm-gated Sign out), or Try again alone after a failed erase. */
 static lv_obj_t *erase_signin, *erase_signin_label, *erase_signout, *logout_retry;
+/* the service screen (docs/ERROR-UX.md): a green pill and an outline one whose actions follow the stage, and the
+ * reference code line every error screen shares ("Code S-12") */
+typedef enum { TROUBLE_ACT_NONE, TROUBLE_ACT_RETRY, TROUBLE_ACT_RESTART, TROUBLE_ACT_DISC, TROUBLE_ACT_WIFI } trouble_action;
+static trouble_action trouble_actions[2];
+static lv_obj_t *trouble_primary, *trouble_primary_label, *trouble_secondary, *trouble_secondary_label, *trouble_code;
 static char shown_code[35], code_instance[33];
 static uint64_t code_attempt, code_deadline;
 static bool code_fetched;
@@ -174,7 +188,7 @@ static uint64_t code_retry_at;
 /* the second the pair code's countdown shows: it is redrawn when that changes, not on every tick */
 static uint64_t countdown_shown;
 static uint64_t countdown_second(uint64_t now) { return code_deadline>now?(code_deadline-now)/1000:0; }
-/* Restart Spotify on a signed-out error was refused by native: it cannot restart from here (the screen says so) */
+/* Restart sign-in on a signed-out error was refused by native: only a fresh service helps (the screen offers Restart SpotiDisc) */
 static bool restart_refused, restart_sent;
 static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index);
 static void ownership_step(int result,uint64_t now);
@@ -182,6 +196,7 @@ static void release_cancel(const char *why);
 static bool queue_holds(void);
 static bool queue_hold_latch;   /* set/cleared only by a fresh queue view; see queue_holds() */
 static void render(void);
+static uint32_t poll_interval(void);   /* commands.c: the status cadence (the service screen's countdown reads it) */
 /* the round search keyboard (spotify_keyboard.c, #included below the construction helpers) */
 static void keyboard_build(lv_obj_t *root);
 static void keyboard_open(const char *initial,void (*done)(const char *value));
@@ -252,7 +267,48 @@ static bool wifi_link(void) {
         if(a->ifa_addr&&a->ifa_addr->sa_family==AF_INET&&(a->ifa_flags&IFF_UP)&&!strncmp(a->ifa_name,"wlan",4)) up=true;
     freeifaddrs(list);return up;
 }
-#endif   /* the current list scroll began under a finger */
+#endif
+/* The DISC's uptime (a player that is not up yet during boot is not a failure) and wall clock (no RTC: before NTP it
+ * reads 2020 and TLS to Spotify fails). Read only while a trouble screen asks, uptime at most once a second. */
+#ifdef DISKOS_HOST
+static unsigned sp_test_uptime=1000;
+static int64_t sp_test_wall=1790000000;
+static bool sp_test_restart_script=true;
+static int sp_test_spawns, sp_test_disc_restarts;
+static pid_t sp_test_spawn_pid=4242;
+static int sp_test_reap, sp_test_reap_status;   /* the next trouble_reap(): 0 running, the pid when it ended, -1 */
+static unsigned uptime_s(void) { return sp_test_uptime; }
+static int64_t wall_s(void) { return sp_test_wall; }
+static bool service_restart_available(void) { return sp_test_restart_script; }
+pid_t trouble_spawn(void) { sp_test_spawns++;return sp_test_spawn_pid; }
+int trouble_reap(pid_t pid,int *status) { (void)pid;int r=sp_test_reap;if(r) { *status=sp_test_reap_status;sp_test_reap=0; }return r; }
+static void disc_restart(void) { sp_test_disc_restarts++; }
+#else
+static unsigned uptime_s(void) {
+    static uint64_t at;static unsigned up=TROUBLE_BOOT_S;
+    uint64_t now=sp_now_ms();
+    if(at&&now-at<1000) return up;
+    at=now?now:1;char text[32]={0};int fd=open("/proc/uptime",O_RDONLY|O_CLOEXEC);
+    if(fd<0) return up=TROUBLE_BOOT_S;   /* unknown: never claim the DISC is still starting */
+    ssize_t n=read(fd,text,sizeof text-1);close(fd);
+    return up=n>0?(unsigned)strtoul(text,NULL,10):TROUBLE_BOOT_S;
+}
+static int64_t wall_s(void) { return (int64_t)time(NULL); }
+static bool service_restart_available(void) { static int known=-1;if(known<0) known=!access(TROUBLE_RESTART_SCRIPT,X_OK);return known==1; }
+void settings_restart_prompt(const char *note);   /* settings.c: the safe DISC restart (drains SD writers, syncs), confirmed */
+static void disc_restart(void) { settings_restart_prompt("Restarts DISC. Your Spotify sign-in stays saved."); }
+#endif
+/* the link to the player service and the one Restart SpotiDisc child (trouble.h) */
+static trouble_link link_trouble;
+static trouble_restart restart_job;
+/* main.c: a theme reload re-execs the UI and would lose the child (a zombie, the rate limit reset, a second overlapping
+ * restart that strands S99's stop marker): it waits while one runs */
+bool spotify_service_restarting(void) { return restart_job.pid!=0; }
+static bool booting(void) { return uptime_s()<TROUBLE_BOOT_S; }
+static trouble_stage service_stage(uint64_t now) {
+    if(!restart_job.pid&&!link_trouble.since) return TROUBLE_NONE;
+    return trouble_service_stage(&link_trouble,&restart_job,now,ever_valid,link_trouble.since&&booting());
+}
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
 /* Back returns to where the user was: each level opened from a list (an album, a playlist, an artist, a category) keeps
  * the parent's scroll position, restored when native's Back window arrives. open_scroll is the position at the tap,
@@ -557,18 +613,18 @@ static const char *refusal_message(cat_command command,const char *error) {
     const char *e=error;bool browse=library_command(command)||command==CAT_SAVED_TRACKS||command==CAT_SEARCH;
     if(!strcmp(e,"stale_selection")||!strcmp(e,"stale_catalog")||!strcmp(e,"invalid_page")) return "This list changed. Try again";
     if(!strcmp(e,"stale_playback")) return "Playback changed. Tap again";
-    if(!strcmp(e,"stale_instance")) return "Spotify restarted. Try again";
+    if(!strcmp(e,"stale_instance")) return PRODUCT_NAME " restarted. Try again";
     if(!strcmp(e,"stale_authorization")) return "Sign-in changed. Try again";
-    if(!strcmp(e,"busy")) return "Spotify is busy. Try again";
-    if(!strcmp(e,"playback_busy")) return command==CAT_SELECT?"Stop the current track first":"Spotify is busy. Try again";
-    if(!strcmp(e,"operation_limit")) return "Spotify needs a moment.\nTry again soon";
+    if(!strcmp(e,"busy")) return PRODUCT_NAME " is busy. Try again";
+    if(!strcmp(e,"playback_busy")) return command==CAT_SELECT?"Stop the current track first":PRODUCT_NAME " is busy. Try again";
+    if(!strcmp(e,"operation_limit")) return PRODUCT_NAME " needs a moment.\nTry again soon";
     if(!strcmp(e,"setup_required")) return "Sign in to Spotify first";
-    if(!strcmp(e,"recovery_required")) return "Spotify is reconnecting.\nTry again soon";
+    if(!strcmp(e,"recovery_required")) return "Reconnecting to Spotify.\nTry again soon";
     if(!strcmp(e,"playback_unqualified")) return "Playback isn't available\non this DISC yet";
     if(!strcmp(e,"playback_failed")) return "Couldn't play this track";
     if(!strcmp(e,"playback_state")) return command==CAT_PAUSE?"Nothing is playing":command==CAT_RESUME?"Nothing to resume"
         :command==CAT_STOP?"Nothing is playing":command==CAT_SEEK?"Can't jump in this song now":command_failed(command)?command_failed(command):SOMETHING_WRONG;
-    if(!strcmp(e,"catalog_terminal")) return "Spotify can't browse right now.\nTry again later";
+    if(!strcmp(e,"catalog_terminal")) return PRODUCT_NAME " can't browse\nright now. Try again later";
     if(!strcmp(e,"queue_disabled")||!strcmp(e,"queue_unavailable"))
         return command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS?"Skipping isn't available\nright now":command==CAT_SAVE?"Liked Songs isn't available\nright now"
             :command_failed(command)?command_failed(command):"Not available right now";
@@ -652,8 +708,9 @@ static bool signin_error(void) {
     return !strcmp(s->phase,"error")||!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||s->error[0];
 }
 static bool can_restart(void) {
-    return visible&&signin_error()&&!can_enroll()&&client.native_pinned&&!client.state.busy
-        &&(!cat_busy(&client)||poll_command(client.command));
+    bool ok=visible&&signin_error()&&!can_enroll()&&client.native_pinned&&!client.state.busy&&(!cat_busy(&client)||poll_command(client.command));
+    /* after native refused, the same button restarts the service: once a minute */
+    return ok&&(!restart_refused||!service_restart_available()||trouble_restart_ready(&restart_job,sp_now_ms()));
 }
 static bool can_cancel_auth(void) {
     return visible&&valid&&client.native_pinned&&!client.state.grant_present&&client.state.authorization.id
@@ -729,7 +786,8 @@ void spotify_catalog_create(lv_obj_t *root) {
     memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=now_backdrop=NULL;art_forget();art_in_list=art_np=art_home=false;
     cat_init(&client);auth_code=NULL;settings_load();
     memset(shown_code,0,sizeof shown_code);forget_code_attempt();restart_refused=restart_sent=false;
-    visible=valid=rendered=ever_valid=screen_off=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    visible=valid=rendered=ever_valid=screen_off=false;invalid_since=0;memset(&link_trouble,0,sizeof link_trouble);   /* restart_job survives: its child is reaped */
+     query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);filtering=false;filter_query[0]=0;
     last_library=CAT_STATUS;list_refusal[0]=0;
     clear_page();

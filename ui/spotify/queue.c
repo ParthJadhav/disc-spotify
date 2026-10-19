@@ -107,7 +107,7 @@ static void update_now(void) {
 static const char *playback_text(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     if(!valid) return cat_busy(&client)?"Connecting...":"Playback unavailable";
-    if(s->reconnecting) return "Reconnecting...";
+    if(s->reconnecting) return wifi_link()?"Reconnecting...":"Waiting for Wi-Fi...";   /* native keeps the track up to 10 min */
     if(playback_failed()) return "Couldn't play this track";
     if(sw.active) return "Switching tracks...";
     if(control_wait!=CAT_STATUS||p->control_pending) return "Updating playback...";

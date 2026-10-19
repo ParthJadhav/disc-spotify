@@ -29,6 +29,7 @@
 #include "screens.h"
 #include "spotify.h"
 #include "spotify_catalog.h"
+#include "product.h"
 #include "spotify_keyboard.h"
 #include "local_handoff.h"
 #include "local_handoff.c"   /* joins this translation unit: the pinned Makefile is not edited */
@@ -2594,6 +2595,8 @@ static void boot_select_enforce(const char *path){
  * marked close-on-exec, so this process keeps running and the change applies at the next start. */
 int ui_theme_reload(const char *screen){
     if(scanner_active()){ ui_toast("Library scan running - try again when it finishes"); return -1; }
+    /* the exec would orphan Restart SpotiDisc's child (unreaped, rate limit lost, a second restart could overlap it) */
+    if(spotify_service_restarting()){ ui_toast(PRODUCT_NAME " is restarting - try again in a minute"); return -1; }
     art_kill_all();
     if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
     if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);

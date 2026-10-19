@@ -34,14 +34,19 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         command==CAT_RECOVERY_RETRY?cat_begin_recovery_retry(&client,socket_path(),client.native_instance,now):
         cat_begin(&client,socket_path(),command,text,offset,generation,index,now);
     if(started) {
-        ownership_step(-1,now);release_cancel("Spotify isn't responding. Try again");   /* no exchange happened: ambiguous */
+        /* nothing reached the player service: a broken local link (catalog_unavailable...) starts or extends its failure;
+         * a client-side fence (a stale identity, a refused query) asked nothing of the service and says nothing about it */
+        bool link=trouble_link_code(client.error);
+        if(link) trouble_link_failed(&link_trouble,client.error,now);
+        ownership_step(-1,now);release_cancel(PRODUCT_NAME " isn't responding. Try again");   /* no exchange happened: ambiguous */
         valid=false;control_wait=CAT_STATUS;clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
         if(command==CAT_PAIRING) pair_failed(now);   /* the sign-in screen says so and retries by itself */
         restart_sent=false;
         if(command==CAT_LOGOUT) logout_pending=false;
         if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
         if(command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE) setting_wait=CAT_STATUS;
-        if(!poll_command(command)&&command!=CAT_PAIRING) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify...":"Spotify unavailable. Try again");
+        if(!poll_command(command)&&command!=CAT_PAIRING) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify..."
+            :link?PRODUCT_NAME " isn't responding. Try again":"That changed. Try again");
     } else lv_timer_set_period(timer,20);
     /* a read-only poll that went out changes nothing on the glass (its reply renders); anything else, or a failure, does */
     bool quiet=command==CAT_STATUS||command==CAT_QUEUE_STATUS||command==CAT_INFO||command==CAT_LYRICS;
@@ -147,6 +152,10 @@ static bool signed_out_idle(void) {
 /* 500 ms only while the screen is on the glass with something to follow; hidden (Home and Quick Settings still read it,
  * their own controls settle fast), panel off or signed out, every 5 s; a pair code counting down, every second */
 static uint32_t poll_interval(void) {
+    /* Restart SpotiDisc in flight: look for the new service every second. A failure on the glass (FAILED, STUCK): check
+     * every TROUBLE_RETRY_MS, the countdown it shows; a dead socket is never hammered at the settling pace. */
+    if(restart_job.pid) return !visible||screen_off?5000u:1000u;   /* hidden or panel off: the battery's 5 s */
+    if(!valid&&link_trouble.since) { trouble_stage st=service_stage(sp_now_ms());if(st==TROUBLE_FAILED||st==TROUBLE_STUCK) return TROUBLE_RETRY_MS; }
     if(settling()) return POLL_SETTLE;
     if(!visible||screen_off||signed_out_idle()) return 5000u;
     return awaiting_code()?1000u:500u;
@@ -154,11 +163,15 @@ static uint32_t poll_interval(void) {
 /* the timer between requests: the poll cadence, or 100 ms while local playback is watched */
 static uint32_t tick_period(void) {
     uint32_t period=poll_interval();
+    /* a countdown or a restart's progress on the glass is redrawn each second; a restart is reaped each second */
+    if(visible&&!screen_off&&(restart_job.pid||(!valid&&link_trouble.since))&&period>1000u) period=1000u;
     return rel.active||lp.active?(period<100u?period:100u):period;
 }
 
 static void tick(lv_timer_t *unused) {
     (void)unused;uint64_t now=sp_now_ms();
+    /* Restart SpotiDisc: reaped here, never waited for; once it ends, look for the new service at once */
+    if(trouble_restart_poll(&restart_job,now)) { last_poll=0;lv_timer_set_period(timer,tick_period());render(); }
     if(art_job.active) { art_collect();if(!art_job.active) render(); }
     if(rel.active&&now>=rel.deadline) { release_cancel("Couldn't stop Spotify. Try again");render(); }   /* e.g. a queue that never disarms */
     if(control_wait!=CAT_STATUS&&now>=control_deadline) { control_wait=CAT_STATUS;valid=false;cancel_switch("Couldn't switch tracks");release_cancel("Couldn't stop Spotify. Try again");render(); }
@@ -172,9 +185,13 @@ static void tick(lv_timer_t *unused) {
         cat_command was_queue_wait=queue_wait,was_setting=setting_wait;
         if(command==CAT_QUEUE_STATUS) queue_before=client.queue;
         int result=cat_step(&client,now);if(!result) return;
+        /* a parsed reply proves the link to the service, except INFO's: every failure unpins, so a native that answers
+         * INFO but not STATUS (a version mismatch, S-14; a hung actor, S-12) would otherwise clear its own failure on
+         * every cycle. Any failed exchange is a link failure (trouble.h). */
+        if(result<0) trouble_link_failed(&link_trouble,client.error,now); else if(command!=CAT_INFO) trouble_link_ok(&link_trouble);
         if(result<0) ownership_step(result,now);
         if(command==CAT_INFO) {
-            if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel("Spotify restarted. Try again");
+            if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel(PRODUCT_NAME " restarted. Try again");
             if(result>0&&strcmp(pinned_instance,client.native_instance)) {   /* a different native: no earlier failure applies */
                 memset(art_failed,0,sizeof art_failed);art_failed_next=0;
                 snprintf(pinned_instance,sizeof pinned_instance,"%s",client.native_instance);
@@ -183,7 +200,7 @@ static void tick(lv_timer_t *unused) {
             /* the code itself is fetched again; a failed fetch's backoff stays with its attempt (update_deadline drops it
              * once STATUS shows another attempt or instance) */
             valid=false;control_wait=queue_wait=CAT_STATUS;logout_pending=false;clear_page();clear_code();code_fetched=false;last_poll=now;
-            if(result>0) restart_refused=false;   /* a (re)started native: Restart Spotify may work now */
+            if(result>0) restart_refused=false;   /* a (re)started native: Restart sign-in may work now */
             cancel_switch(NULL);render();
             if(result>0) begin(CAT_STATUS,NULL,0,0,0);else lv_timer_set_period(timer,tick_period());
             return;
@@ -275,9 +292,9 @@ static void tick(lv_timer_t *unused) {
         bool restart=restart_sent&&(command==CAT_RECOVERY_RETRY||command==CAT_AUTHORIZE);
         if(restart) restart_sent=false;
         if(valid&&!signin_error()) restart_refused=false;
-        /* Restart Spotify refused: native cannot restart its sign-in from here; the screen says what will */
-        if(restart&&result>0&&!client.ok) { restart_refused=true;ui_toast("Spotify couldn't restart. Turn DISC off and on"); }
-        else if(result<0&&command!=CAT_STATUS) ui_toast("Spotify didn't answer. Try again");
+        /* Restart sign-in refused: native cannot restart its sign-in from here; the screen offers Restart SpotiDisc */
+        if(restart&&result>0&&!client.ok) { restart_refused=true;ui_toast("Couldn't restart sign-in"); }
+        else if(result<0&&command!=CAT_STATUS) ui_toast(PRODUCT_NAME " didn't answer. Try again");
         /* a refused Try again means native moved on (a new attempt, a new instance): nothing went wrong */
         else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":refusal_message(command,client.error));
         last_poll=now;lv_timer_set_period(timer,tick_period());render();
@@ -295,6 +312,7 @@ static void tick(lv_timer_t *unused) {
         if(!cat_busy(&client)) lyrics_request(now);
     } else if(now-last_poll>=poll_interval()) { last_poll=now;begin(CAT_STATUS,NULL,0,0,0); }
     else if(shown_code[0]&&countdown_second(now)!=countdown_shown) render();
+    else if(visible&&trouble_second(now)!=trouble_shown) render();   /* the service screen's countdown or restart progress */
 }
 static void open_list(list_root kind) {
     cancel_switch(NULL);list_serial++;forget_levels();back_pending.active=false;
@@ -439,7 +457,8 @@ static void retry_list(lv_event_t *event) {
 }
 static void card_button(lv_event_t *event) {
     if(!clicked(event)) return;
-    if(!strcmp(lv_label_get_text(state_button_label),"Continue")) {
+    if(shown_card==CARD_WIFI) { wifi_open();return; }
+    if(shown_card==CARD_CONTINUE) {
         if(can_page(true)) library_action(CAT_LIBRARY_NEXT,0);
         return;
     }
@@ -510,6 +529,27 @@ static void retry_recovery(lv_event_t *event) {
     if(!clicked(event)||!can_recovery_retry()) return;
     retry_hold=sp_now_ms()+1500;begin(CAT_RECOVERY_RETRY,NULL,0,0,0);
 }
+/* Restart SpotiDisc (trouble.c): one detached stop+start of the service, at most one a minute. The screen follows it
+ * (RESTARTING, then the new service's INFO); its outcome escalates the screen if the service does not come back. */
+static void restart_service(void) {
+    uint64_t now=sp_now_ms();
+    if(!service_restart_available()) { disc_restart();return; }
+    if(!trouble_restart_ready(&restart_job,now)) { ui_toast(restart_job.pid?"Already restarting...":"Just restarted. Wait a moment");return; }
+    cancel_switch(NULL);local_pause_cancel(NULL);sheet=SHEET_NONE;
+    if(trouble_restart_begin(&restart_job,now)) ui_toast("Couldn't restart " PRODUCT_NAME);   /* S-22 on the service screen */
+    last_poll=now;lv_timer_set_period(timer,tick_period());render();
+}
+/* the service screen's two pills: what each one does is the screen's current choice (render_service) */
+static void trouble_tap(lv_event_t *event) {
+    if(!clicked(event)) return;
+    trouble_action action=lv_event_get_user_data(event)?trouble_actions[1]:trouble_actions[0];
+    if(action==TROUBLE_ACT_RESTART) restart_service();
+    else if(action==TROUBLE_ACT_DISC) disc_restart();
+    else if(action==TROUBLE_ACT_RETRY) {   /* check now: the countdown starts again from this attempt */
+        if(cat_busy(&client)) return;   /* a check is already out */
+        last_poll=sp_now_ms();begin(CAT_STATUS,NULL,0,0,0);render();
+    } else if(action==TROUBLE_ACT_WIFI) wifi_open();
+}
 static void authorize(lv_event_t *event) {
     if(!clicked(event)||!can_enroll()) return;
     clear_code();code_fetched=false;begin(CAT_AUTHORIZE,NULL,0,0,0);
@@ -524,10 +564,13 @@ static void retry_code(lv_event_t *event) {
     if(!clicked(event)||!can_retry_code()) return;
     code_retry_at=0;code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0);
 }
-/* Restart Spotify on a signed-out error: restart the sign-in from the saved grant (recovery_retry, v8.6), or a native
+/* Restart sign-in on a signed-out error: restart the sign-in from the saved grant (recovery_retry, v8.6), or a native
  * without it a new sign-in (authorize). A refusal means only restarting the service (the DISC) helps; it is said. */
+static void restart_service(void);
 static void restart_spotify(lv_event_t *event) {
     if(!clicked(event)||!can_restart()) return;
+    /* native refused to restart its sign-in: only a fresh service (or DISC) clears that state */
+    if(restart_refused) { if(service_restart_available()) restart_service(); else disc_restart();return; }
     cat_command command=client.recovery_retry_capable?CAT_RECOVERY_RETRY:CAT_AUTHORIZE;
     clear_code();code_fetched=false;begin(command,NULL,0,0,0);
     restart_sent=cat_busy(&client)&&client.command==command;
