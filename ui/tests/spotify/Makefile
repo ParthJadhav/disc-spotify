@@ -97,7 +97,7 @@ all: run guard metadata volume parser auth-status worker artdec theme gates
 
 # Shared native serialization fixtures through the unchanged shipping C parser.
 auth-status: $(OUT)/auth_status_test
-	$(OUT)/auth_status_test $(UI)/../native/service/tests/fixtures/refused-status-default.json $(UI)/../native/service/tests/fixtures/logout-failed-status-default.json
+	$(OUT)/auth_status_test $(UI)/../native/service/tests/fixtures/refused-status-default.json $(UI)/../native/service/tests/fixtures/logout-failed-status-default.json $(UI)/../native/service/tests/fixtures/refused-status-opt-in.json $(UI)/../native/service/tests/fixtures/logout-failed-status-opt-in.json
 
 $(OUT)/auth_status_test: $(HERE)/auth_status_test.c $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
 	@mkdir -p $(OUT)
