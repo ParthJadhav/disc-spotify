@@ -416,8 +416,9 @@ static void build_auth(lv_obj_t *root) {
     sign_in=primary(auth_panel,100,248,160,52,"Sign in",authorize,NULL,"spotify.signin.begin");
     sign_in_label=lv_obj_get_child(sign_in,0);   /* "Sign in", "Get a new code" or "Try again": the hint's own words */
     wifi_button=primary(auth_panel,100,248,160,52,"Wi-Fi settings",open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
-    /* every signed-out error has its one action: Restart Spotify where a new sign-in cannot help */
-    restart_button=primary(auth_panel,100,248,160,52,"Restart Spotify",restart_spotify,NULL,"spotify.signin.restart");hidden(restart_button,true);
+    /* every signed-out error has its one action: Restart sign-in where a new sign-in cannot help (render relabels it
+     * Restart SpotiDisc once native refused) */
+    restart_button=primary(auth_panel,100,248,160,52,"Restart sign-in",restart_spotify,NULL,"spotify.signin.restart");hidden(restart_button,true);
     /* v8.7 auth_recovery: a sign-in native refused or could not save. The recovery screen's two pills: Sign in (or Try
      * again) authorizes, which erases it and pairs again; Sign out (confirm-gated) erases it. A failed erase: Try again. */
     erase_signin=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Sign in",authorize,NULL,"spotify.signin.erase_signin");hidden(erase_signin,true);
@@ -434,6 +435,14 @@ static void build_auth(lv_obj_t *root) {
     recovery_retry=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Try again",retry_recovery,NULL,"spotify.recovery.retry");
     recovery_wifi=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Wi-Fi",open_wifi,NULL,"spotify.recovery.wifi");
     recovery_signout=outline(auth_panel,RECOVERY_RIGHT_X,RECOVERY_Y,104,48,"Sign out",ask_logout,NULL,"spotify.recovery.signout");
+    /* the service screen (SpotiDisc's own player not answering, docs/ERROR-UX.md): the stage's main action as a green pill
+     * that grows to its words (214..262), a second one as an outline pill under it (272..312), the reference code under
+     * both (318..336, > 18 px inside the glass). Every other error screen shows its code under its pills (TROUBLE_CODE_Y). */
+    trouble_primary=primary(auth_panel,100,TROUBLE_PRIMARY_Y,160,48,"Restart " PRODUCT_NAME,trouble_tap,(void*)(uintptr_t)0,"spotify.trouble.primary");
+    trouble_primary_label=lv_obj_get_child(trouble_primary,0);hidden(trouble_primary,true);
+    trouble_secondary=outline(auth_panel,116,TROUBLE_SECONDARY_Y,128,40,"Try now",trouble_tap,(void*)(uintptr_t)1,"spotify.trouble.secondary");
+    trouble_secondary_label=lv_obj_get_child(trouble_secondary,0);hidden(trouble_secondary,true);
+    trouble_code=caption(auth_panel,110,TROUBLE_CODE_Y,140,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");hidden(trouble_code,true);
 }
 /* a sheet is the whole glass: no card (a rounded rectangle reads wrong on round glass), its content centred on it */
 static lv_obj_t *sheet_page(lv_obj_t *parent) {

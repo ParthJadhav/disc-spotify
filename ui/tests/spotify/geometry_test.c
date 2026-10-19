@@ -416,10 +416,11 @@ static void sign_in_flows(void) {
     spotify_catalog_visibility(true);
     CHECK(sent_count == 1 && sent[0] == CAT_INFO, "first request is INFO");
     scene("A1-connecting");
-    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "Connecting to Spotify") && !shown(home), "explicit connecting state");
-    respond(-1, false, false, NULL, NULL);                       /* no native yet */
+    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !strcmp(text(auth_hint), "One moment...") && !shown(home)
+          && !shown(trouble_primary) && !shown(trouble_code), "explicit connecting state: calm, no code, no false alarm");
+    respond(-1, false, false, "catalog_unavailable", NULL);      /* no native yet */
     scene("A5-not-responding");
-    CHECK(!strcmp(text(auth_title), "Spotify isn't responding") && !strcmp(text(auth_hint), "Retrying automatically"), "explicit unavailable state");
+    CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !shown(trouble_code), "a first miss is not a failure yet (%s)", text(auth_title));
     fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "retries INFO on its own");
     respond(1, true, false, NULL, NULL);
     CHECK(sent[sent_count - 1] == CAT_STATUS, "status after INFO");
@@ -1284,7 +1285,7 @@ static void global_flows(void) {
     hidden_reset(); hstatus(&play);
     fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "request_timeout", NULL);
     for(int i = 0; i < 5; i++) { fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "request_timeout", NULL); }
-    CHECK(spotify_owns_audio() && spotify_transport(SPOTIFY_TOGGLE) == -1 && !strcmp(home_np.artist, "Spotify isn't responding"), "hung native: still owned, refused, said");
+    CHECK(spotify_owns_audio() && spotify_transport(SPOTIFY_TOGGLE) == -1 && !strcmp(home_np.artist, PRODUCT_NAME " isn't responding"), "hung native: still owned, refused, said (%s)", home_np.artist);
     lh_intent d = { .kind = LH_LIST, .list_type = 1, .pos = 1 }; t0 = toasts;
     CHECK(lh_gate(&d) == 0 && !lh_pending() && toasts > t0, "local play refused while native is unreachable");
     /* review: an absent/refused socket for well past 3 s proves nothing about the old Player: still held */
@@ -2196,7 +2197,7 @@ static void boot_recovery_flows(void) {
     sp_test_wifi = false; repin(&r);
     CHECK(client.recovery_retry_capable, "boot: recovery_retry advertised");
     scene("A10-boot-no-wifi");
-    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "Reconnecting Spotify") && !strcmp(text(auth_hint), "Waiting for Wi-Fi...\nYour sign-in is saved"),
+    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "DISC isn't on Wi-Fi") && !strcmp(text(auth_hint), "Connect to Wi-Fi to listen.\nYour sign-in is saved."),
           "boot without Wi-Fi says so: %s", text(auth_hint));
     CHECK(shown(recovery_wifi) && !shown(recovery_retry) && !shown(recovery_stop) && !shown(playback_label) && !shown(wifi_button) && shown(recovery_signout),
           "no Wi-Fi: the Wi-Fi pill beside Sign out; no Stop, no overlapping sign-in Wi-Fi button");
@@ -2205,12 +2206,12 @@ static void boot_recovery_flows(void) {
     /* the link is up but native has no default route yet */
     sp_test_wifi = true; status(&r);
     scene("A10b-boot-no-route");
-    CHECK(!strcmp(text(auth_hint), "Waiting for the internet...\nYour sign-in is saved") && shown(recovery_retry) && !lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
+    CHECK(!strcmp(text(auth_title), "Waiting for the internet") && shown(recovery_retry) && !lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
           "link up, no route yet: waiting for the internet, Try again offered: %s", text(auth_hint));
     /* backing off after a failed attempt */
     r.recovery.waiting_for_network = false; r.recovery.retry_in_ms = 15200; status(&r);
     scene("A11-boot-retry-countdown");
-    CHECK(!strcmp(text(auth_hint), "Couldn't reach Spotify.\nTrying again in 16 s"), "countdown hint: %s", text(auth_hint));
+    CHECK(!strcmp(text(auth_title), "Can't reach Spotify") && !strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again in 16 s"), "countdown hint: %s", text(auth_hint));
     pill_inside("Try again", recovery_retry); pill_inside("recovery Sign out", recovery_signout);
     lv_area_t ra, sa; lv_obj_get_coords(recovery_retry, &ra); lv_obj_get_coords(recovery_signout, &sa);
     CHECK(ra.x2 < sa.x1 && ra.y1 == sa.y1 && 180 - ra.x1 == sa.x2 + 1 - 180, "Try again and Sign out side by side, symmetric about the centre");
@@ -2221,7 +2222,7 @@ static void boot_recovery_flows(void) {
     respond(1, true, true, NULL, &r);
     CHECK(lv_obj_has_state(recovery_retry, LV_STATE_DISABLED) && toasts == t0, "accepted: no toast, held until STATUS can show the attempt");
     r.recovery.retry_in_ms = 0; status(&r);
-    CHECK(!strcmp(text(auth_hint), "Connecting with your\nsaved sign-in...") && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
+    CHECK(!strcmp(text(auth_title), "Connecting to Spotify") && !strcmp(text(auth_hint), "Signing in with the sign-in\nsaved on this DISC...") && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED),
           "attempt running: says so, Try again disabled");
     fake_now += 2000; r.recovery.retry_in_ms = 1000; status(&r);
     CHECK(!lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "the next backoff: Try again again");
@@ -2230,7 +2231,7 @@ static void boot_recovery_flows(void) {
     /* the next attempt's epoch rebinds the socket: the brief miss keeps this screen, never the library behind it */
     fake_now += 2000; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL);
     render(); scene("A12-boot-socket-rebind");
-    CHECK(shown(auth_panel) && !shown(home) && !strcmp(text(auth_title), "Reconnecting Spotify") && shown(recovery_retry)
+    CHECK(shown(auth_panel) && !shown(home) && !strcmp(text(auth_title), "Can't reach Spotify") && shown(recovery_retry)
           && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED) && lv_obj_has_state(recovery_signout, LV_STATE_DISABLED),
           "socket rebind: the recovery screen is held, its actions disabled");
     t0 = toasts; begin(CAT_RECOVERY_RETRY, NULL, 0, 0, 0);
@@ -2241,7 +2242,7 @@ static void boot_recovery_flows(void) {
     fake_recovery_retry = false; r.recovery.present = false; repin(&r);
     scene("A13-recovery-legacy");
     CHECK(!shown(recovery_retry) && !shown(recovery_stop) && !shown(recovery_wifi) && shown(recovery_signout) && lv_obj_get_style_x(recovery_signout, 0) == RECOVERY_ALONE_X
-          && !strcmp(text(auth_hint), "Saved sign-in will retry\nautomatically"), "legacy recovery: Sign out alone, centred");
+          && !strcmp(text(auth_hint), "Using the sign-in saved\non this DISC"), "legacy recovery: Sign out alone, centred, no promise it cannot show");
     pill_inside("lone Sign out", recovery_signout);
     lv_obj_get_coords(recovery_signout, &sa); CHECK(180 - sa.x1 == sa.x2 + 1 - 180, "lone Sign out is centred");
     /* a track being restored (a legacy native's recovery with playback still active) keeps Stop */
@@ -2315,8 +2316,8 @@ static bool says_open_link(lv_obj_t *o) {
     return false;
 }
 static bool one_action(void) {   /* the auth screen offers an enabled way on */
-    lv_obj_t *const b[] = { sign_in, restart_button, pair_retry, wifi_button, erase_signin, logout_retry };
-    for(unsigned i = 0; i < 6; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) return true;
+    lv_obj_t *const b[] = { sign_in, restart_button, pair_retry, wifi_button, erase_signin, logout_retry, trouble_primary, trouble_secondary };
+    for(unsigned i = 0; i < 8; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) return true;
     return false;
 }
 static cat_state signed_out_state(const char *phase, const char *auth_phase, const char *error, uint64_t id) {
@@ -2388,26 +2389,29 @@ static void signin_error_flows(void) {
     respond(1, true, false, "busy", &failed);
     cat_state vault = signed_out_state("error", "error", "vault_failed", 9); status(&vault);
     scene("A14-vault-failed");
-    CHECK(!strcmp(text(auth_title), "Couldn't save your sign-in") && strstr(text(auth_hint), "Restart Spotify") && shown(restart_button) && !shown(sign_in)
-          && one_action(), "vault failed: Restart Spotify (%s)", text(auth_title));
-    pill_inside("Restart Spotify", restart_button);
+    CHECK(!strcmp(text(auth_title), "Couldn't save your sign-in") && strstr(text(auth_hint), "Restart sign-in") && shown(restart_button) && !shown(sign_in)
+          && !strcmp(text(lv_obj_get_child(restart_button, 0)), "Restart sign-in") && one_action() && shown(trouble_code) && !strcmp(text(trouble_code), "Code A-06"),
+          "vault failed: Restart sign-in, Code A-06 (%s)", text(auth_title));
+    pill_inside("Restart sign-in", restart_button);
     /* Restart Spotify: recovery_retry on a v8.6 native, authorize otherwise; a refusal says what will help */
     before = sent_count; click(restart_button); CHECK(sent[before] == CAT_AUTHORIZE, "restart (no recovery_retry): authorize");
     CHECK(lv_obj_has_state(restart_button, LV_STATE_DISABLED), "restart: no second tap while it is in flight");
     t0 = toasts; respond(1, false, false, "recovery_required", &vault);
     scene("A18-restart-refused");
-    CHECK(restart_refused && strstr(text(auth_hint), "Turn DISC off and on") && toasts == t0 + 1 && shown(restart_button) && one_action(),
-          "restart refused: said, and the button stays (%s / %s)", text(auth_hint), last_toast);
+    CHECK(restart_refused && strstr(text(auth_hint), "Restart " PRODUCT_NAME " to fix it") && toasts == t0 + 1 && shown(restart_button) && one_action()
+          && !strcmp(text(lv_obj_get_child(restart_button, 0)), "Restart " PRODUCT_NAME),
+          "restart refused: said, and the button restarts the service (%s / %s)", text(auth_hint), last_toast);
+    pill_inside("Restart SpotiDisc (sign-in)", restart_button);
     fake_recovery_retry = true; repin(&vault);
-    CHECK(!restart_refused && strstr(text(auth_hint), "Restart Spotify"), "a re-pinned native: Restart may work again");
+    CHECK(!restart_refused && strstr(text(auth_hint), "Restart sign-in"), "a re-pinned native: Restart may work again");
     before = sent_count; click(restart_button); CHECK(sent[before] == CAT_RECOVERY_RETRY, "restart (v8.6): recovery_retry");
     cat_state rec = signed_out_state("recovering", "idle", NULL, 0); rec.busy = true; respond(1, true, true, NULL, &rec);
-    CHECK(!restart_refused && shown(auth_panel) && !strcmp(text(auth_title), "Reconnecting Spotify"), "restart accepted: native signs in again from the saved grant");
+    CHECK(!restart_refused && shown(auth_panel) && !strcmp(text(auth_title), "Connecting to Spotify"), "restart accepted: native signs in again from the saved grant (%s)", text(auth_title));
     cat_state unsure = signed_out_state("save_unconfirmed", "save_unconfirmed", "vault_unconfirmed", 9); status(&unsure);
     scene("A14b-save-unconfirmed");
-    CHECK(!strcmp(text(auth_title), "Sign-in may not be saved") && shown(restart_button) && one_action(), "save unconfirmed: Restart Spotify");
+    CHECK(!strcmp(text(auth_title), "Sign-in may not be saved") && shown(restart_button) && one_action() && !strcmp(text(trouble_code), "Code A-07"), "save unconfirmed: Restart sign-in, A-07");
     cat_state other = signed_out_state("error", "error", "operation_failed", 0); status(&other);
-    CHECK(!strcmp(text(auth_title), "Spotify needs a restart") && shown(restart_button) && one_action(), "an operation failure: Restart Spotify (%s)", text(auth_title));
+    CHECK(!strcmp(text(auth_title), "Sign-in needs a restart") && shown(restart_button) && one_action() && !strcmp(text(trouble_code), "Code A-09"), "an operation failure: Restart sign-in (%s)", text(auth_title));
     cat_state setup = signed_out_state("error", "idle", "setup_required", 0); status(&setup);
     CHECK(shown(sign_in) && !shown(restart_button) && one_action(), "setup required: Sign in");
     sp_test_wifi = false; status(&other);
@@ -2513,7 +2517,7 @@ static void auth_recovery_flows(void) {
     sp_test_wifi = true;
     /* an older native (no auth_recovery, so no opted-in reasons): the vault states keep Restart Spotify */
     fake_auth_recovery = false; repin(&vault);
-    CHECK(!client.auth_recovery_capable && shown(restart_button) && !shown(erase_signin) && strstr(text(auth_hint), "Restart Spotify"), "legacy vault: Restart Spotify");
+    CHECK(!client.auth_recovery_capable && shown(restart_button) && !shown(erase_signin) && strstr(text(auth_hint), "Restart sign-in"), "legacy vault: Restart sign-in");
     before = sent_count; click(restart_button); CHECK(sent[before] == CAT_RECOVERY_RETRY, "legacy vault: the v8.6 restart");
     respond(1, false, false, "not_recovering", &vault);
     fake_recovery_retry = false; fake_v8 = false; fake_page = 0;
@@ -2587,14 +2591,14 @@ static void refusal_copy_flows(void) {
     int t0 = toasts; click(pause_button); respond(1, false, false, "playback_state", &play);
     CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Nothing is playing"), "refused Pause: %s", last_toast);
     status(&play); t0 = toasts; click(pause_button); respond(-1, false, false, "request_timeout", NULL);
-    CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Spotify didn't answer. Try again"), "unanswered Pause: %s", last_toast);
+    CHECK(toasts == t0 + 1 && !strcmp(last_toast, PRODUCT_NAME " didn't answer. Try again"), "unanswered Pause: %s", last_toast);
     fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
     playback(&play, "stopped", 81, false); forget_now(); status(&play); view = VIEW_HOME; render();
 }
 /* ---------------- Spotify's toast (ui-review P2-3): above the controls, never over play/pause, the transport or a mini-player ---------------- */
 static bool protected_action(const char *a) {
     static const char *const keep[] = { "spotify.playback.", "spotify.queue.", "spotify.nowplaying.open", "spotify.nowplaying.list",
-        "spotify.nowplaying.retry", "spotify.nowplaying.back", "spotify.lyrics.open", "spotify.recovery.", "spotify.signin.", "spotify.context." };
+        "spotify.nowplaying.retry", "spotify.nowplaying.back", "spotify.lyrics.open", "spotify.recovery.", "spotify.signin.", "spotify.context.", "spotify.trouble." };
     for(unsigned i = 0; a && i < sizeof keep / sizeof *keep; i++) if(!strncmp(a, keep[i], strlen(keep[i]))) return true;
     return false;
 }
@@ -2637,14 +2641,209 @@ static void toast_flows(void) {
     view = VIEW_HOME; render(); CHECK(shown(home_card) && shown(card_toggle), "toast: Home's mini-player");
     toast_scene("T2-toast-home", "Pausing local music...");
     view = VIEW_HOME; render(); click(home_liked); respond(1, true, true, NULL, &play); qpoll(&play, &q, false); render(); CHECK(shown(pill) && shown(rows[0]), "toast: a list with its Now Playing pill");
-    toast_scene("T3-toast-list", "Spotify didn't answer. Try again");
-    view = VIEW_HOME; sheet = SHEET_ACCOUNT; render(); toast_scene("T4-toast-over-sheet", "Spotify is busy. Try again"); sheet = SHEET_NONE; render();
+    toast_scene("T3-toast-list", PRODUCT_NAME " didn't answer. Try again");
+    view = VIEW_HOME; sheet = SHEET_ACCOUNT; render(); toast_scene("T4-toast-over-sheet", PRODUCT_NAME " is busy. Try again"); sheet = SHEET_NONE; render();
     CHECK(toast_covered == 0, "toast: no protected control was covered");
     /* hidden: the stock toast */
     spotify_catalog_visibility(false); CHECK(toast_route("Hidden") == 0 && !shown(sp_toast), "toast: a hidden Spotify screen leaves toasts to the stock pill");
     spotify_catalog_visibility(true); qpoll(&play, &q, false);
     playback(&play, "stopped", 91, false); cat_queue none = qview("none", 0, NULL, false, false, false, false); qpoll(&play, &none, false);
     forget_now(); view = VIEW_HOME; render(); fake_queue_cap = fake_v8 = false; fake_page = 0;
+}
+/* ---------------- the error experience (docs/ERROR-UX.md): honest, specific, calm, always a way out ----------------
+ * The player service on this DISC (S), Wi-Fi (W), the clock (T), Spotify (N), the account (A): each said in its own
+ * words, escalated on a clock (GRACE 2 s, CONNECTING to 12 s, FAILED with Restart SpotiDisc / Try now and a real countdown,
+ * STUCK with Restart DISC), with a reference code once it is a failure. */
+static void fail_poll(const char *code) {   /* the next automatic check, and the service still not answering */
+    fake_now += poll_gap(600); tick(NULL);
+    if(!cat_busy(&client)) { fake_now += poll_gap(600); tick(NULL); }   /* the stage changed under the gap: FAILED checks every 5 s */
+    CHECK(cat_busy(&client) && (client.command == CAT_INFO || client.command == CAT_STATUS), "a check went out (%s)", code);
+    respond(-1, false, false, code, NULL);
+}
+static void fail_until(const char *code, uint64_t since, uint64_t elapsed) { while(fake_now - since < elapsed) fail_poll(code); render(); }
+static bool under(lv_obj_t *upper, lv_obj_t *lower) {   /* lower sits wholly below upper */
+    lv_area_t a, b; lv_obj_get_coords(upper, &a); lv_obj_get_coords(lower, &b); return a.y2 < b.y1;
+}
+static void way_out(const char *name) {   /* Back plus at least one enabled action, every pill and line inside the glass */
+    CHECK(shown(back_button) && !lv_obj_has_state(back_button, LV_STATE_DISABLED), "%s: Back is there", name);
+    bool action = false; lv_obj_t *const b[] = { trouble_primary, trouble_secondary, recovery_retry, recovery_wifi, recovery_signout, sign_in, restart_button, erase_signin, state_button };
+    for(unsigned i = 0; i < sizeof b / sizeof *b; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) action = true;
+    CHECK(action, "%s: at least one enabled action", name);
+    CHECK(label_fits(auth_title) && label_fits(auth_hint), "%s: title and hint fit (%s / %s)", name, text(auth_title), text(auth_hint));
+    if(shown(trouble_primary)) { pill_inside(name, trouble_primary); CHECK(under(auth_hint, trouble_primary), "%s: the main pill under the hint", name); }
+    if(shown(trouble_secondary)) { CHECK(under(trouble_primary, trouble_secondary) || !shown(trouble_primary), "%s: the second pill under the first", name);
+        lv_area_t a; lv_obj_get_coords(trouble_secondary, &a); CHECK(clearance(&a) >= 8.0 && lv_area_get_height(&a) >= 36, "%s: the second pill inside the glass", name); }
+    if(shown(trouble_code)) { lv_obj_t *const above[] = { trouble_secondary, trouble_primary, sign_in, restart_button, erase_signin, recovery_signout, recovery_retry };
+        for(unsigned i = 0; i < sizeof above / sizeof *above; i++) if(shown(above[i])) CHECK(under(above[i], trouble_code), "%s: the code under %s", name, action_of(above[i]));
+        CHECK(label_fits(trouble_code), "%s: the code fits", name); }
+}
+static void service_screen(const char *name, const char *title, const char *hint, const char *primary_words, const char *secondary_words, const char *code) {
+    render(); scene(name);
+    CHECK(shown(auth_panel) && !shown(home) && !shown(list) && !strcmp(text(auth_title), title), "%s: title \"%s\"", name, text(auth_title));
+    CHECK(!hint || !strcmp(text(auth_hint), hint), "%s: hint \"%s\"", name, text(auth_hint));
+    CHECK(primary_words ? shown(trouble_primary) && !strcmp(text(trouble_primary_label), primary_words) : !shown(trouble_primary), "%s: main pill \"%s\"", name, shown(trouble_primary) ? text(trouble_primary_label) : "-");
+    CHECK(secondary_words ? shown(trouble_secondary) && !strcmp(text(trouble_secondary_label), secondary_words) : !shown(trouble_secondary), "%s: second pill \"%s\"", name, shown(trouble_secondary) ? text(trouble_secondary_label) : "-");
+    char want[24]; if(code) snprintf(want, sizeof want, "Code %s", code);
+    CHECK(code ? shown(trouble_code) && !strcmp(text(trouble_code), want) : !shown(trouble_code), "%s: code \"%s\"", name, shown(trouble_code) ? text(trouble_code) : "-");
+    CHECK(!shown(sign_in) && !shown(wifi_button) && !shown(recovery_signout) && !shown(restart_button), "%s: nothing of the sign-in screens", name);
+    if(primary_words || secondary_words) way_out(name);
+}
+static void reset_service(const cat_state *s) {   /* the service answers again */
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, s); render();
+}
+static void error_ux_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_queue_cap = false; fake_v8 = false; fake_page = 0; fake_filter = false; fake_recovery_retry = false; fake_auth_recovery = false;
+    sp_test_wifi = true; sp_test_uptime = 1000; sp_test_wall = 1790000000; sp_test_restart_script = true; sp_test_spawn_pid = 4242;
+    memset(&restart_job, 0, sizeof restart_job); fake_now += RESTART_MIN_GAP_MS;
+    cat_state in = base_state(); repin(&in); render();
+    CHECK(shown(home) && !shown(auth_panel) && !link_trouble.since, "errors: signed in on Home, the link fine");
+
+    /* GRACE: a brief miss keeps Home, actions off; no error, no flash */
+    fail_poll("catalog_unavailable"); uint64_t since = link_trouble.since; render();
+    CHECK(since && shown(home) && !shown(auth_panel) && lv_obj_has_state(home_liked, LV_STATE_DISABLED), "grace: Home held, its tiles off");
+    fake_now += 1500; render(); CHECK(shown(home) && !shown(auth_panel), "grace: still Home 1.5 s in");
+    /* CONNECTING (2-12 s): a calm, specific screen, no code, no pill */
+    fail_until("catalog_unavailable", since, 2500);
+    service_screen("E1-service-connecting", "Starting " PRODUCT_NAME, "One moment...", NULL, NULL, NULL);
+    CHECK(poll_interval() == 500, "connecting: the usual 500 ms cadence (%u)", (unsigned)poll_interval());
+    /* the cause words follow the code: a hung service, a restarted one */
+    fail_poll("request_timeout"); render(); CHECK(!strcmp(text(auth_hint), "This is taking longer\nthan usual..."), "connecting, hung: %s", text(auth_hint));
+    fail_poll("catalog_restarted"); render(); CHECK(!strcmp(text(auth_hint), "It restarted. Connecting..."), "connecting, restarted: %s", text(auth_hint));
+    /* FAILED (12 s): honest words, Restart SpotiDisc and Try now, a real countdown, the code */
+    fail_until("catalog_unavailable", since, TROUBLE_CONNECT_MS);
+    service_screen("E2-service-failed", PRODUCT_NAME " isn't responding", "Part of it stopped running.\nChecking again in 5 s", "Restart " PRODUCT_NAME, "Try now", "S-10");
+    CHECK(poll_interval() == TROUBLE_RETRY_MS && timer->period <= 1000, "failed: a check every 5 s, the countdown redrawn every second (%u, %u)", (unsigned)poll_interval(), (unsigned)timer->period);
+    CHECK(!strstr(text(auth_hint), "Spotify") && !strstr(text(auth_title), "Spotify "), "failed: the service's failure never blames Spotify");
+    sp_test_wifi = false; render();
+    CHECK(!strcmp(text(auth_title), PRODUCT_NAME " isn't responding") && !shown(wifi_button) && !strstr(text(auth_hint), "Wi-Fi"), "failed: not a Wi-Fi problem, whatever the link");
+    sp_test_wifi = true; render();
+    fake_now += 2000; int r0 = render_calls; tick(NULL);
+    CHECK(!cat_busy(&client) && render_calls == r0 + 1 && !strcmp(text(auth_hint), "Part of it stopped running.\nChecking again in 3 s"), "the countdown counts: %s", text(auth_hint));
+    fake_now += 3100; tick(NULL); CHECK(cat_busy(&client) && client.command == CAT_INFO, "the countdown's end is a real check");
+    render(); CHECK(!strcmp(text(auth_hint), "Part of it stopped running.\nChecking now..."), "checking: %s", text(auth_hint));
+    respond(-1, false, false, "request_timeout", NULL); render();
+    service_screen("E2b-service-failed-timeout", PRODUCT_NAME " isn't responding", "Part of it stopped answering.\nChecking again in 5 s", "Restart " PRODUCT_NAME, "Try now", "S-12");
+    /* Try now: a check at once, and the countdown starts again from it */
+    fake_now += 3000; tick(NULL); render(); int before = sent_count; click(trouble_secondary);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_INFO && lv_obj_has_state(trouble_secondary, LV_STATE_DISABLED), "Try now: one check now, no second tap while it is out");
+    respond(-1, false, false, "request_timeout", NULL); render();
+    CHECK(!strcmp(text(auth_hint), "Part of it stopped answering.\nChecking again in 5 s"), "Try now failed: the countdown starts again (%s)", text(auth_hint));
+
+    /* Restart SpotiDisc: one detached child, progress on the glass, the new service's INFO ends it */
+    int spawns = sp_test_spawns; click(trouble_primary);
+    CHECK(sp_test_spawns == spawns + 1 && restart_job.pid == sp_test_spawn_pid, "Restart SpotiDisc starts one child");
+    service_screen("E3-service-restarting", "Restarting " PRODUCT_NAME, "This can take a minute.\n0 s so far", NULL, "Try now", NULL);
+    CHECK(poll_interval() == 1000 && timer->period <= 1000, "restarting: look for the new service every second");
+    CHECK(!trouble_restart_ready(&restart_job, fake_now), "restarting: no second restart");
+    fake_now += 7000; tick(NULL); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL); render();
+    CHECK(!strcmp(text(auth_hint), "This can take a minute.\n7 s so far"), "restarting: real progress (%s)", text(auth_hint));
+    sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL);
+    CHECK(!restart_job.pid && restart_job.outcome == RESTART_OK && cat_busy(&client) && client.command == CAT_INFO, "the restart ended: the new service is looked for at once");
+    respond(-1, false, false, "catalog_unavailable", NULL);
+    service_screen("E3b-service-restarted", "Starting " PRODUCT_NAME, "It restarted. Connecting...", NULL, "Try now", NULL);
+    reset_service(&in);
+    CHECK(shown(home) && !shown(auth_panel) && !link_trouble.since, "the new service answers: Home");
+    CHECK(!trouble_restart_ready(&restart_job, fake_now), "at most one restart a minute");
+
+    /* a restart that failed: STUCK, Restart DISC (the safe reboot, confirmed in Settings' own modal), the restart's code */
+    fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, RESTART_MIN_GAP_MS);
+    CHECK(shown(trouble_primary) && !lv_obj_has_state(trouble_primary, LV_STATE_DISABLED), "a minute on: Restart SpotiDisc offered again");
+    click(trouble_primary); CHECK(restart_job.pid, "second restart");
+    sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 1 << 8; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
+    service_screen("E4-service-restart-failed", "Couldn't restart " PRODUCT_NAME, NULL, "Restart DISC", "Try now", "S-21");
+    CHECK(!strncmp(text(auth_hint), "Restart DISC to fix this.\nChecking again in ", 44), "stuck: what fixes it, and the check that goes on (%s)", text(auth_hint));
+    int discs = sp_test_disc_restarts; click(trouble_primary); CHECK(sp_test_disc_restarts == discs + 1, "Restart DISC opens the DISC restart");
+    reset_service(&in);
+    /* a restart that never ends: reported at 90 s (never killed: the init script's lock must not be left behind) */
+    fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, TROUBLE_CONNECT_MS);
+    click(trouble_primary); uint64_t began = fake_now;
+    fail_until("catalog_unavailable", began, RESTART_OVERDUE_MS);
+    service_screen("E4b-service-restart-overdue", "Restart is taking too long", NULL, "Restart DISC", "Try now", "S-20");
+    CHECK(restart_job.pid && strstr(text(auth_hint), "s so far"), "overdue: still followed, not killed (%s)", text(auth_hint));
+    sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
+    if(cat_busy(&client)) respond(1, true, false, NULL, &in); render();
+    CHECK(shown(home) && !restart_job.pid, "overdue restart ended, the service answers: Home");
+    /* stuck by time (3 min), never restarted: Restart DISC, and Restart SpotiDisc still on offer */
+    fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, TROUBLE_STUCK_MS);
+    service_screen("E5-service-stuck", PRODUCT_NAME " isn't responding", NULL, "Restart DISC", "Restart " PRODUCT_NAME, "S-12");
+    reset_service(&in);
+    /* unreadable replies three times: a mismatch or a bug, said at once (no waiting) */
+    fail_poll("invalid_response"); fail_poll("invalid_response"); fail_poll("invalid_response");
+    service_screen("E6-service-unreadable", PRODUCT_NAME " hit a problem", NULL, "Restart " PRODUCT_NAME, "Try now", "S-14");
+    CHECK(!strncmp(text(auth_hint), "It got a reply it can't read.\n", 30), "unreadable: %s", text(auth_hint));
+    reset_service(&in);
+    /* this DISC's socket setup: waiting cannot fix it */
+    fail_poll("private_socket_required");
+    service_screen("E7-service-setup", PRODUCT_NAME " hit a problem", NULL, "Restart DISC", "Restart " PRODUCT_NAME, "S-16");
+    reset_service(&in);
+    /* no init script (a development run): Try now, and Restart DISC */
+    sp_test_restart_script = false; fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, TROUBLE_CONNECT_MS);
+    service_screen("E8-service-failed-no-restart", PRODUCT_NAME " isn't responding", NULL, "Try now", "Restart DISC", "S-10");
+    sp_test_restart_script = true; reset_service(&in);
+    /* boot: the service is not up yet; nothing has failed, DISC is starting */
+    sp_test_uptime = 30; fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, 20000);
+    service_screen("E9-service-boot", "Starting " PRODUCT_NAME, "DISC is still starting up.\nThis can take a minute.", NULL, "Try now", NULL);
+    sp_test_uptime = 1000; render();
+    CHECK(!strcmp(text(auth_title), PRODUCT_NAME " isn't responding"), "boot over: a failure after all (%s)", text(auth_title));
+    reset_service(&in);
+
+    /* sign-in recovery: the layer native waits on, in its own words; the code once it has lasted 15 s */
+    fake_recovery_retry = true;
+    cat_state r = base_state(); r.grant_present = false; r.busy = true; snprintf(r.phase, sizeof r.phase, "recovering");
+    snprintf(r.authorization.phase, sizeof r.authorization.phase, "idle"); playback(&r, "idle", 0, false);
+    r.recovery.present = true; r.recovery.waiting_for_network = false; r.recovery.retry_in_ms = 8000;
+    sp_test_wall = 1583020800; repin(&r);   /* 2020-03-01: the DISC's clock before NTP */
+    scene("E10-recovery-clock");
+    CHECK(!strcmp(text(auth_title), "Setting the clock") && !shown(trouble_code) && shown(recovery_retry) && shown(recovery_signout), "clock not set: said, Try again and Sign out (%s)", text(auth_title));
+    way_out("E10-recovery-clock");
+    for(int i = 0; i < 130; i++) status(&r);
+    scene("E10b-recovery-clock-lasting");
+    CHECK(!strcmp(text(auth_title), "DISC's clock isn't set") && shown(trouble_code) && !strcmp(text(trouble_code), "Code T-01"), "clock lasting: %s, %s", text(auth_title), text(trouble_code));
+    way_out("E10b-recovery-clock-lasting");
+    sp_test_wall = 1790000000; status(&r);
+    CHECK(!strcmp(text(auth_title), "Can't reach Spotify") && !shown(trouble_code), "clock set, Spotify still unreachable: a new cause, its code not yet");
+    for(int i = 0; i < 30; i++) status(&r);
+    scene("E11-recovery-spotify-lasting");
+    CHECK(!strcmp(text(trouble_code), "Code N-01"), "Spotify unreachable 15 s: N-01 (%s)", text(trouble_code));
+    way_out("E11-recovery-spotify-lasting");
+    r.recovery.waiting_for_network = true; for(int i = 0; i < 30; i++) status(&r);
+    scene("E11b-recovery-internet");
+    CHECK(!strcmp(text(auth_title), "Waiting for the internet") && !strcmp(text(trouble_code), "Code W-02"), "no route: W-02 (%s)", text(trouble_code));
+    sp_test_wifi = false; sp_test_uptime = 40; status(&r);
+    scene("E12-recovery-boot-wifi");
+    CHECK(!strcmp(text(auth_title), "Connecting to Wi-Fi") && shown(recovery_wifi), "boot without Wi-Fi yet: connecting, Wi-Fi offered (%s)", text(auth_title));
+    sp_test_wifi = true; sp_test_uptime = 1000; fake_recovery_retry = false;
+    reset_service(&in); repin(&in);
+
+    /* a list that failed to load while DISC has no Wi-Fi: that is the cause, Wi-Fi settings the way on */
+    view = VIEW_HOME; render(); before = sent_count; click(home_albums);
+    cat_state loading = admitted(&in); respond(1, true, true, NULL, &loading);
+    cat_state failed = library_failed(&loading, "library_unavailable"); sp_test_wifi = false; status(&failed);
+    scene("E13-list-no-wifi");
+    CHECK(shown(state_card) && !strcmp(text(state_label), "DISC isn't on Wi-Fi.\nConnect to load this list.") && shown(state_button)
+          && !strcmp(text(state_button_label), "Wi-Fi settings") && !lv_obj_has_state(state_button, LV_STATE_DISABLED), "list, no Wi-Fi: %s", text(state_label));
+    CHECK(lv_obj_get_width(state_button) >= lv_obj_get_width(state_button_label) + 24, "list, no Wi-Fi: the pill fits \"Wi-Fi settings\" (%d for %d)",
+          (int)lv_obj_get_width(state_button), (int)lv_obj_get_width(state_button_label));
+    int wo = wifi_opens; click(state_button); CHECK(wifi_opens == wo + 1, "the card opens Wi-Fi settings");
+    sp_test_wifi = true; status(&failed);
+    CHECK(!strcmp(text(state_button_label), "Try again"), "Wi-Fi back: Try again");
+    view = VIEW_HOME; render();
+    /* Now Playing while native restores a track across a lost session, without Wi-Fi */
+    cat_state rec = in; rec.reconnecting = true; sp_test_wifi = false; status(&rec);
+    CHECK(!strcmp(playback_text(), "Waiting for Wi-Fi..."), "reconnecting without Wi-Fi: %s", playback_text());
+    sp_test_wifi = true; status(&rec); CHECK(!strcmp(playback_text(), "Reconnecting..."), "reconnecting: %s", playback_text());
+    status(&in);
+
+    /* account: a failure carries its code under the pills; a plain outcome (Premium, signed out) none */
+    fake_v8 = true; fake_page = 20; fake_auth_recovery = true;
+    cat_state banned = signed_out_state("signed_out", "error", "client_banned", 0); repin(&banned);
+    scene("E14-account-banned");
+    CHECK(shown(erase_signin) && !strcmp(text(trouble_code), "Code A-03"), "client_banned: A-03 (%s)", text(trouble_code));
+    way_out("E14-account-banned");
+    cat_state premium = signed_out_state("signed_out", "error", "premium_required", 0); status(&premium);
+    CHECK(!shown(trouble_code), "premium: no code");
+    fake_v8 = false; fake_page = 0; fake_auth_recovery = false; repin(&in); view = VIEW_HOME; render();
 }
 /* ---------------- Back from an album (ui-review P2-4): the list where the user left it, never Home while it loads ---------------- */
 static void back_flows(void) {
@@ -2923,6 +3122,7 @@ static void pass(void) {
     refusal_copy_flows();
     toast_flows();
     back_flows();
+    error_ux_flows();
     lv_anim_delete_all(); perf_flows();
 }
 

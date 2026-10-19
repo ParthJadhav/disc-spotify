@@ -92,8 +92,16 @@ $(OUT)/theme_pass_test: $(HERE)/theme_pass_test.c $(OVL)/spotify_catalog.c $(PAR
 # Static: every local/output/source entry point gates on Spotify ownership before its first stock side effect.
 gates:
 	python3 -I -B $(HERE)/gate_order_test.py $(OVL) $(UP) $(HERE)/fixtures/r3-main.c
-all: run guard metadata volume parser auth-status worker artdec theme gates
-.PHONY: all run guard parser worker artdec theme gates
+# The error layers, escalation and the real Restart SpotiDisc child (ui/spotify/trouble.c) against a fixture init
+# script in a private stage directory: a fake clock, no device, socket or network.
+trouble: $(OUT)/trouble_test
+	$(OUT)/trouble_test $(abspath $(OUT))/trouble-stage
+
+$(OUT)/trouble_test: $(HERE)/trouble_test.c $(UI)/spotify/trouble.c $(UI)/spotify/trouble.h
+	@mkdir -p $(OUT)/trouble-stage && chmod 700 $(OUT)/trouble-stage
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function '-DTROUBLE_RESTART_SCRIPT="$(abspath $(OUT))/trouble-stage/S99-fixture"' -I$(UI) -o $@ $< -lpthread
+all: run guard metadata volume parser auth-status worker artdec theme gates trouble
+.PHONY: all run guard parser worker artdec theme gates trouble
 
 # Shared native serialization fixtures through the unchanged shipping C parser.
 auth-status: $(OUT)/auth_status_test

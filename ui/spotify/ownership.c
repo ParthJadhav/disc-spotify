@@ -64,7 +64,7 @@ static void release_step(cat_command command,int result) {
     if(command==CAT_STOP) {
         if(result<0||!client.ok||!client.accepted) { release_cancel("Couldn't stop Spotify. Try again");return; }
         rel.acked=true;rel.ack_reads=queue_reads;
-    } else if(result<0) { release_cancel("Spotify didn't answer. Try again");return; }
+    } else if(result<0) { release_cancel(PRODUCT_NAME " didn't answer. Try again");return; }
     if(!release_fenced()) { release_cancel("Spotify changed. Try again");return; }
     if(playback_failed()) { release_cancel("Playback failed; retry Spotify");return; }
     if(client.state.playback.generation!=rel.generation) { release_cancel("Spotify started something else. Try again");return; }
@@ -76,9 +76,9 @@ static void release_step(cat_command command,int result) {
 }
 uint64_t spotify_release_begin(void) {
     if(rel.active) return rel.serial;
-    if(!valid||!client.native_pinned) { ui_toast("Spotify isn't responding. Try again");return 0; }
+    if(!valid||!client.native_pinned) { ui_toast(PRODUCT_NAME " isn't responding. Try again");return 0; }
     if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return 0; }   /* native Stop refuses a failed Player */
-    if(!can_control(CAT_STOP)) { ui_toast("Spotify is busy. Try again");return 0; }
+    if(!can_control(CAT_STOP)) { ui_toast(PRODUCT_NAME " is busy. Try again");return 0; }
     cancel_switch(NULL);local_pause_cancel(NULL);
     memset(&rel,0,sizeof rel);
     rel.active=true;rel.recovering=recovering();rel.serial=++rel_serials;rel.generation=client.state.playback.generation;rel.deadline=sp_now_ms()+15000;
@@ -104,7 +104,7 @@ int spotify_transport(int which) {
         }
         return queue_send(command)?1:-1;
     }
-    if(!valid) { ui_toast(spotify_owns_audio()?"Spotify isn't responding":connecting()?"Still connecting to Spotify...":"Spotify unavailable");return -1; }
+    if(!valid) { ui_toast(spotify_owns_audio()?PRODUCT_NAME " isn't responding":connecting()?"Still connecting to Spotify...":PRODUCT_NAME " isn't ready yet");return -1; }
     if(rel.active) { ui_toast("Stopping Spotify...");return -1; }
     const cat_playback *p=&client.state.playback;
     cat_command command=!strcmp(p->phase,"paused")?CAT_RESUME:CAT_PAUSE;
@@ -133,7 +133,10 @@ static void publish_home(void) {
     const char *artist;
     const char *state=playback_text();
     bool plain=!strcmp(state,"Playing")||!strcmp(state,"Paused");
-    if(!valid) artist=spotify_owns_audio()?"Spotify isn't responding":"Spotify";
+    /* the stock Home card: a brief miss is not news; a failure the service screen shows is said here too */
+    trouble_stage stage=valid?TROUBLE_NONE:service_stage(sp_now_ms());
+    if(!valid) artist=!spotify_owns_audio()?"Spotify":stage==TROUBLE_RESTARTING?"Restarting " PRODUCT_NAME "..."
+        :stage>=TROUBLE_FAILED?PRODUCT_NAME " isn't responding":"Reconnecting...";
     else if(rel.active) artist="Stopping Spotify...";
     else artist=named()&&plain?named_artist():state;
     bool playing=spotify_home_playing();

@@ -115,7 +115,7 @@ static void render_lyrics(bool on) {
     const cat_playback *p=&client.state.playback;uint64_t now=sp_now_ms(),at=0,length=0;
     label_text(lv_obj_get_child(lyr_collapse,1),named()?named_title():"Lyrics");
     const char *state=NULL;
-    if(!client.lyrics_capable) state="Lyrics aren't available\non this Spotify service";
+    if(!client.lyrics_capable) state="Lyrics aren't available\non this DISC yet";
     else if(playback_failed()) state="Nothing is playing";
     else if(!lyr.known||lyr.phase==CAT_LYRICS_LOADING) state="Loading lyrics...";
     else if(lyr.phase==CAT_LYRICS_UNAVAILABLE) state="No lyrics for this song";
