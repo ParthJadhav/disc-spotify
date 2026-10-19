@@ -270,7 +270,7 @@ impl PacedSink {
             start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.key_ms,load.elapsed().as_millis(),state.decoded_ms))
     }
     fn report_first_pcm(line:Option<String>) {
-        if let Some(line)=line {use std::io::Write;let _=writeln!(std::io::stderr().lock(),"{line}");}
+        if let Some(line)=line {librespot_core::disc_eprintln!("{line}");}
     }
     fn write_packet(
         &mut self,
@@ -535,7 +535,7 @@ fn helper_start_failure_line(stage: HelperStartFailure, error: Option<&std::io::
 fn helper_start_failure(stage: HelperStartFailure, error: Option<&std::io::Error>) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
     let line = helper_start_failure_line(stage, error);
-    if line.len() <= 256 { let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes()); }
+    if line.len() <= 256 { librespot_core::disc_eprintln!("{}",line.trim_end_matches('\n')); }
 }
 
 impl Sink for HelperSink {

@@ -15,8 +15,8 @@ async fn recoverable_failures_keep_the_actor_alive() {
     let root=std::path::PathBuf::from("/dev/shm").join(format!("disc-resilience-{}",std::process::id()));
     for path in [root.clone(),root.join("vault"),root.join("scratch")] {fs::create_dir(&path).unwrap();fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();}
     assert!(crate::service_config::install(crate::service_config::Settings{state_dir:root.clone(),vault_dir:root.join("vault"),scratch_dir:root.join("scratch"),catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),manage_audio_helper:false,discard_audio:true,persistent:true}).is_ok());
-    for case in ["missing_key_logout","key_format_logout","permissions_logout","limit_logout","missing_key_authorize","key_format_authorize","permissions_authorize","limit_authorize","refusal_logout","refusal_authorize","queued_save_logout","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
-        eprintln!("resilience actor case: {case}");
+    for case in ["missing_key_logout","key_format_logout","permissions_logout","limit_logout","missing_key_authorize","key_format_authorize","permissions_authorize","limit_authorize","refusal_logout","refusal_authorize","queued_save_logout","missing_page_result","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
+        librespot_core::disc_eprintln!("resilience actor case: {case}");
         let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
         if case=="failed_vault_logout" {
             let path=crate::service_config::vault_dir().join("credentials.vault");
@@ -31,6 +31,7 @@ async fn recoverable_failures_keep_the_actor_alive() {
         if case=="stale_cleanup" {fs::write(&stale,[]).unwrap();fs::set_permissions(&stale,fs::Permissions::from_mode(0o600)).unwrap();}
         let (release,gate)=tokio::sync::oneshot::channel();
         let fixture=Arc::new(Mutex::new(epoch_recovery::Fixture{skip_player:!matches!(case,"helper_failure"|"close_timeout"|"logout_close_timeout"),
+            paging:case=="missing_page_result",missing_page_result:case=="missing_page_result",
             erase_failure:case=="erase_failure",logout_close_timeout:case=="logout_close_timeout",
             refuse:case.starts_with("refusal"),latch_invalid_failure:case=="helper_failure",close_timeout:case=="close_timeout",
             paging_poll_gate:if case=="queued_save_logout"{Some(gate)}else{None},
@@ -64,6 +65,16 @@ async fn recoverable_failures_keep_the_actor_alive() {
                     let reply=send(request).await.ok().unwrap();assert_eq!(reply["accepted"],true,"{reply}");
                     until(||!crate::service_config::vault_dir().join("credentials.vault").exists()).await;
                     if command=="logout" {until(||{let s=state.lock().unwrap();s.phase=="signed_out"&&!s.control_queued}).await;}
+                } else if case=="missing_page_result" {
+                    let reply=send(json!({"v":8,"command":"search","query":"offline"})).await.ok().unwrap();
+                    assert_eq!(reply["accepted"],true);
+                    until(||{let s=state.lock().unwrap();!s.busy&&s.error==Some("operation_failed")}).await;
+                    let status=send(json!({"v":8,"command":"status"})).await.ok().unwrap();
+                    assert_eq!(status["state"]["grant_present"],true);
+                    let retry=send(json!({"v":8,"command":"search","query":"offline"})).await.ok().unwrap();
+                    assert_eq!(retry["accepted"],true);
+                    until(||{let s=state.lock().unwrap();!s.busy&&s.phase=="ready"}).await;
+                    assert_eq!(state.lock().unwrap().tracks.len(),20);
                 } else if case=="queued_save_logout" {
                     until(||fixture.lock().unwrap().paging_gate_waiting).await;
                     {

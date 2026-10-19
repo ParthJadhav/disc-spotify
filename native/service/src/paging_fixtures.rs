@@ -114,12 +114,7 @@ async fn queued_logout_checks(checks:&mut u32,observe_logout_state:bool)->Result
         }
         let line=serde_json::to_string(&observation).map_err(|_|fail())?;
         if line.len()>=2048{return Err(fail());}
-        {
-            use std::io::Write as _;
-            let mut output=std::io::stdout().lock();
-            writeln!(output,"{}",line).map_err(|_|fail())?;
-            output.flush().map_err(|_|fail())?;
-        }
+        librespot_core::disc_println!("{}",line);
         check(observation["fixture_skip_player"]==true
             &&observation["fixture_auto_player_eligible"]==false
             &&observation["fixture_auto_player_constructed"]==false

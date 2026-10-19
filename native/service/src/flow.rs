@@ -105,51 +105,60 @@ pub(super) async fn poll_memory(
     authorization: &MemoryAuthorization,
     stats: &mut Stats,
 ) -> Result<OwnedTokens> {
-    let mut interval = authorization.grant.interval;
+    poll_grant(client, client_id, &authorization.grant, authorization.deadline,
+        Duration::from_secs(1), false, stats).await
+}
+
+async fn poll_grant(client:&HttpClient, client_id:&str, grant:&DeviceAuthorization,
+    deadline:Instant, unit:Duration, fixture:bool, stats:&mut Stats)->Result<OwnedTokens> {
+    poll_with(grant.interval, deadline, unit, stats, || {
+        let form=form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id",client_id)
+            .append_pair("grant_type","urn:ietf:params:oauth:grant-type:device_code")
+            .append_pair("device_code",&grant.device_code).finish();
+        post(client,if fixture {FIXTURE_TOKEN}else{TOKEN},form,"device_poll",fixture)
+    }).await
+}
+
+async fn poll_with<F,Fut>(mut interval:u64, deadline:Instant, unit:Duration,
+    stats:&mut Stats, mut request:F)->Result<OwnedTokens>
+where F:FnMut()->Fut, Fut:std::future::Future<Output=Result<(u16,Zeroizing<Vec<u8>>)>> {
+    let mut failures=0u32;
     loop {
-        tokio::time::sleep_until(
-            (Instant::now() + Duration::from_secs(interval)).min(authorization.deadline),
-        )
-        .await;
-        if Instant::now() >= authorization.deadline {
-            return Err(Failure::new("device_poll", 4));
-        }
-        if stats.poll_requests >= MAX_POLLS {
-            return Err(Failure::new("device_poll", 8));
-        }
-        stats.poll_requests += 1;
-        let form = form_urlencoded::Serializer::new(String::new())
-            .append_pair("client_id", client_id)
-            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
-            .append_pair("device_code", &authorization.grant.device_code)
-            .finish();
-        let (status, body) = tokio::time::timeout_at(
-            authorization.deadline,
-            post(client, TOKEN, form, "device_poll", false),
-        )
-        .await
-        .map_err(|_| Failure::new("device_poll", 4))??;
-        if Instant::now() >= authorization.deadline {
-            return Err(Failure::new("device_poll", 4));
-        }
-        if status == 200 {
-            let tokens = parse_tokens(&body)?;
-            stats.grant_received = true;
-            stats.scope_echoed = tokens.scope.is_some();
+        let retry=if failures==0 {0}else{(1u64 << (failures-1)).min(30)};
+        tokio::time::sleep_until((Instant::now()+unit*interval.max(retry).min(240) as u32).min(deadline)).await;
+        if Instant::now()>=deadline {return Err(Failure::new("device_poll",4));}
+        if stats.poll_requests>=MAX_POLLS {return Err(Failure::new("device_poll",8));}
+        stats.poll_requests+=1;
+        let result=tokio::time::timeout_at(deadline,request()).await
+            .map_err(|_|Failure::new("device_poll",4))?;
+        if Instant::now()>=deadline {return Err(Failure::new("device_poll",4));}
+        let result=result.and_then(|(status,body)| {
+            if status==200 || status==400 {Ok((status,body))}
+            else {Err(status_error(status,"device_poll"))}
+        });
+        let (status,body)=match result {
+            Err(error) if matches!(error.kind,4|8|14)=>{
+                failures+=1;
+                if failures>=8 {return Err(error);}
+                continue;
+            },
+            other=>other?,
+        };
+        if status==200 {
+            let tokens=parse_tokens(&body)?;
+            stats.grant_received=true;stats.scope_echoed=tokens.scope.is_some();
             return Ok(tokens);
         }
-        if status != 400 {
-            return Err(status_error(status, "device_poll"));
-        }
-        match parse_error(&body, "device_poll")?.as_str() {
-            "authorization_pending" => {}
-            "slow_down" => {
-                interval = interval
-                    .checked_add(5)
-                    .ok_or_else(|| Failure::new("device_poll", 8))?;
-                stats.slow_downs += 1;
-            }
-            error => return Err(Failure::new("device_poll", error_kind(error))),
+        match parse_error(&body,"device_poll")?.as_str() {
+            "authorization_pending"=>failures=0,
+            "slow_down"=>{
+                failures=0;interval=interval.saturating_add(5).min(240);stats.slow_downs+=1;
+            },
+            "server_error"|"temporarily_unavailable"=>{
+                failures+=1;if failures>=8 {return Err(Failure::new("device_poll",14));}
+            },
+            error=>return Err(Failure::new("device_poll",error_kind(error))),
         }
     }
 }
@@ -306,7 +315,7 @@ async fn post(
         let body = Limited::new(response.into_body(), RESPONSE_LIMIT)
             .collect()
             .await
-            .map_err(|_| Failure::new(phase, 3))?
+            .map_err(|error| Failure::new(phase, if error.is::<http_body_util::LengthLimitError>() {3}else{14}))?
             .to_bytes();
         Ok((status, Zeroizing::new(body.to_vec())))
     };
@@ -406,59 +415,13 @@ pub async fn receive_token(
             return Err(Failure::new("device_poll", 4));
         }
         export_private(&grant, remaining)?;
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"qualification_device_authorization_ready", "credential_files":false,
             "device_deadline_seconds":240, "protocol_deadline_seconds":75})
         );
     }
-    let mut interval = grant.interval;
-    loop {
-        let next = Instant::now() + unit * interval as u32;
-        tokio::time::sleep_until(next.min(deadline)).await;
-        if Instant::now() >= deadline {
-            return Err(Failure::new("device_poll", 4));
-        }
-        if stats.poll_requests >= MAX_POLLS {
-            return Err(Failure::new("device_poll", 8));
-        }
-        stats.poll_requests += 1;
-        let form = form_urlencoded::Serializer::new(String::new())
-            .append_pair("client_id", client_id)
-            .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
-            .append_pair("device_code", &grant.device_code)
-            .finish();
-        let (status, body) = post(
-            client,
-            if fixture { FIXTURE_TOKEN } else { TOKEN },
-            form,
-            "device_poll",
-            fixture,
-        )
-        .await?;
-        if Instant::now() >= deadline {
-            return Err(Failure::new("device_poll", 4));
-        }
-        if status == 200 {
-            let tokens = parse_tokens(&body)?;
-            stats.scope_echoed = tokens.scope.is_some();
-            stats.grant_received = true;
-            return Ok(tokens);
-        }
-        if status != 400 {
-            return Err(status_error(status, "device_poll"));
-        }
-        match parse_error(&body, "device_poll")?.as_str() {
-            "authorization_pending" => {}
-            "slow_down" => {
-                interval = interval
-                    .checked_add(5)
-                    .ok_or_else(|| Failure::new("device_poll", 8))?;
-                stats.slow_downs += 1;
-            }
-            error => return Err(Failure::new("device_poll", error_kind(error))),
-        }
-    }
+    poll_grant(client,client_id,&grant,deadline,unit,fixture,stats).await
 }
 
 pub fn fixture_parser_checks() -> Result<u32> {
@@ -534,4 +497,38 @@ pub fn fixture_parser_checks() -> Result<u32> {
     interval += 5;
     check(interval == 11 && MAX_POLLS == 240)?;
     Ok(checks)
+}
+
+#[cfg(test)]
+mod poll_tests {
+    use super::*;
+    fn body(status:u16, text:&str)->Result<(u16,Zeroizing<Vec<u8>>)> {
+        Ok((status,Zeroizing::new(text.as_bytes().to_vec())))
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn pairing_recovers_transport_timeout_server_and_rate_limit_polls() {
+        let mut replies=std::collections::VecDeque::from([
+            Err(Failure::new("device_poll",14)),Err(Failure::new("device_poll",4)),
+            body(503,""),body(429,""),body(400,r#"{"error":"temporarily_unavailable"}"#),
+            body(400,r#"{"error":"authorization_pending"}"#),body(200,r#"{"access_token":"SYNTHETIC","token_type":"Bearer","expires_in":3600}"#)]);
+        let mut stats=Stats::default();let start=Instant::now();
+        assert!(poll_with(1,start+Duration::from_secs(240),Duration::from_secs(1),&mut stats,
+            ||std::future::ready(replies.pop_front().unwrap())).await.is_ok());
+        assert_eq!(stats.poll_requests,7);assert!(stats.grant_received);
+        assert!(Instant::now()-start>Duration::from_secs(7));
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn pairing_retries_are_bounded_and_terminal_denial_is_immediate() {
+        for (status,text,expected) in [(503,"",8),(400,r#"{"error":"access_denied"}"#,1),
+            (400,r#"{"error":"expired_token"}"#,1)] {
+            let mut stats=Stats::default();
+            assert!(poll_with(1,Instant::now()+Duration::from_secs(240),Duration::from_secs(1),&mut stats,
+                ||std::future::ready(body(status,text))).await.is_err());
+            assert_eq!(stats.poll_requests,expected);
+        }
+        let mut stats=Stats::default();let start=Instant::now();
+        assert!(poll_with(1,start+Duration::from_secs(3),Duration::from_secs(1),&mut stats,
+            ||std::future::pending()).await.is_err());
+        assert_eq!(Instant::now()-start,Duration::from_secs(3));
+    }
 }

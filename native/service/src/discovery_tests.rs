@@ -138,8 +138,8 @@ fn v82_artist_market_tracks_and_albums_nested_back_and_limits() {
     let mut too_many = artist.clone();
     too_many.top_track[0]
         .track
-        .resize(ALBUM_TRACKS + 1, Track::default());
-    assert!(artist_sections(&too_many, "IN").is_err());
+        .resize(ALBUM_TRACKS + 1, artist.top_track[0].track[0].clone());
+    assert_eq!(fixture(artist_sections(&too_many,"IN"))[0].1.len(),ALBUM_TRACKS);
     let mut too_many = artist.clone();
     too_many.album_group[0].album = (1..=ALBUM_TRACKS + 1)
         .map(|n| Album {
@@ -147,7 +147,7 @@ fn v82_artist_market_tracks_and_albums_nested_back_and_limits() {
             ..Default::default()
         })
         .collect();
-    assert!(artist_sections(&too_many, "IN").is_err());
+    assert_eq!(fixture(artist_sections(&too_many,"IN"))[1].1.len(),ALBUM_TRACKS);
 }
 #[test]
 fn v82_discovery_provider_limits_identity_text_and_body() {
@@ -294,9 +294,17 @@ fn v82_search_body_carries_the_query_as_data_only() {
 #[test]
 fn typed_search_skips_large_unused_fields_and_wrong_optional_shapes() {
     let mut row=hit("track",uri("track",4),"Kept");
-    row["item"]["data"]["images"]=json!([{"unused":"x".repeat(300_000)}]);
+    row["item"]["data"]["images"]=json!([{"unused":"x".repeat(30_000)}]);
     row["item"]["data"]["artists"]=json!({"items":[{"profile":false}]});
     let body=pathfinder(vec![("track",vec![json!(false),json!({"item":[]}),row])]);
     let parsed=fixture(search_sections(&body));
     assert_eq!(parsed[0].1.len(),1);assert_eq!(parsed[0].1[0].title,"Kept");assert_eq!(parsed[0].1[0].artist,"");
+}
+
+#[test]
+fn search_contract_body_limit_includes_ignored_presentation_data() {
+    assert_eq!(SEARCH_BODY,65_536);
+    let mut row=hit("track",uri("track",1),"Kept");
+    row["item"]["data"]["images"]=json!("x".repeat(SEARCH_BODY));
+    assert!(search_sections(&pathfinder(vec![("track",vec![row])])).is_err());
 }

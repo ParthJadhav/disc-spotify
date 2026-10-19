@@ -1085,7 +1085,7 @@ fn playback_failure_diagnostic(site: PlaybackFailureSite, detail: PlaybackFailur
     let line = playback_failure_line(site, detail);
     if line.len() <= 256 {
         // Best-effort publication, matching the existing terminal diagnostic boundary.
-        let _ = io::Write::write_all(&mut io::stderr().lock(), line.as_bytes());
+        librespot_core::disc_eprintln!("{}",line.trim_end_matches('\n'));
     }
 }
 
@@ -2177,7 +2177,7 @@ impl PlayerInternal {
             let line = terminal_diagnostic_line(reason, error, snapshot);
             if line.len() <= 2048 {
                 // Diagnostic publication is best-effort, never a playback/admission decision.
-                let _ = io::Write::write_all(&mut io::stderr().lock(), line.as_bytes());
+                librespot_core::disc_eprintln!("{}",line.trim_end_matches('\n'));
             }
         }
         // Capture from this exact decoder before moving it or waiting for remote STOP ACK.

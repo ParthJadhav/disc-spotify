@@ -255,7 +255,7 @@ pub(super) async fn run(
             &mut cancellation,
         )
         .await?;
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"qualification_device_token_received","phase":phase})
         );

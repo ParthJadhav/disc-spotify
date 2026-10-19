@@ -106,7 +106,7 @@ impl Login5Manager {
             }
 
             if message.has_error() {
-                eprintln!("{{\"event\":\"receiver_auth_diagnostic\",\"phase\":\"login5_response\",\"kind\":{}}}", message.error() as i32);
+                crate::disc_eprintln!("{{\"event\":\"receiver_auth_diagnostic\",\"phase\":\"login5_response\",\"kind\":{}}}", message.error() as i32);
                 match message.error() {
                     LoginError::TIMEOUT | LoginError::TOO_MANY_ATTEMPTS | LoginError::TRY_AGAIN_LATER => {
                         sleep(LOGIN_TIMEOUT).await

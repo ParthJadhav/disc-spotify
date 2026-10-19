@@ -62,12 +62,12 @@ fn diagnostic_event(diagnostic: MetadataDiagnostic) -> serde_json::Value {
 
 fn metadata_failure(error: librespot_core::Error) -> Failure {
     // Typed inspection only: never format the error, its source chain, or payload.
-    println!("{}", diagnostic_event(classify_metadata(&error)));
+    librespot_core::disc_println!("{}", diagnostic_event(classify_metadata(&error)));
     Failure::core("metadata", error)
 }
 
 fn local_metadata_failure(cause: &'static str, kind: i32) -> Failure {
-    println!(
+    librespot_core::disc_println!(
         "{}",
         diagnostic_event(MetadataDiagnostic {
             cause,
@@ -128,7 +128,7 @@ fn audio_key_diagnostic_event(diagnostic: AudioKeyDiagnostic) -> serde_json::Val
 }
 
 fn audio_key_failure(error: librespot_core::Error) -> Failure {
-    println!("{}", audio_key_diagnostic_event(classify_audio_key(&error)));
+    librespot_core::disc_println!("{}", audio_key_diagnostic_event(classify_audio_key(&error)));
     Failure::core("audio_key", error)
 }
 
@@ -340,7 +340,7 @@ fn advisory_bytes(duration_ms: u32, format: AudioFileFormat) -> Option<u64> {
     (1..=86_400_000).contains(&duration_ms).then(|| estimated_spool_bytes(duration_ms, bitrate(format)))
 }
 fn scratch_refused(bytes: u64, format: AudioFileFormat, error: &std::io::Error) {
-    println!("{}", serde_json::json!({"event":"disc_scratch_refused_v1",
+    librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_scratch_refused_v1",
         "bytes":bytes,"format":bitrate(format),
         "mem_available":librespot_audio::scratch::available_bytes().unwrap_or(0),
         "errno":error.raw_os_error().unwrap_or(0)}));
@@ -409,13 +409,13 @@ where
             return Err(local_metadata_failure("identity_mismatch", 9));
         }
         if source.availability.is_err() {
-            println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
+            librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
                 "outcome":"metadata_restricted"}));
             continue;
         }
         let files = ogg_files(&source);
         if files.is_empty() {
-            println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
+            librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
                 "outcome":"no_supported_file"}));
         }
         let source_id = SpotifyId::try_from(&identity).map_err(|_| Failure::new("metadata", 3))?;
@@ -431,7 +431,7 @@ where
                 Err(e) if classify_audio_key(e).refusal_code_received || classify_audio_key(e).cause == "legacy_refused" => "key_refused",
                 Err(_) => "key_error",
             };
-            println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
+            librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
                 "format":match format { AudioFileFormat::OGG_VORBIS_160=>160, AudioFileFormat::OGG_VORBIS_96=>96, _=>320 },
                 "outcome":outcome}));
             match result {

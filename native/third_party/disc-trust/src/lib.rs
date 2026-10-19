@@ -46,6 +46,15 @@ pub fn connector_for_pem(pem: &[u8]) -> Result<TlsConnector, &'static str> {
 }
 
 pub fn production_connector() -> Result<TlsConnector, &'static str> {
+    production_shared().cloned()
+}
+
+fn production_shared() -> Result<&'static TlsConnector, &'static str> {
+    static CONNECTOR: std::sync::OnceLock<Result<TlsConnector, &'static str>> = std::sync::OnceLock::new();
+    CONNECTOR.get_or_init(build_production_connector).as_ref().map_err(|error| *error)
+}
+
+fn build_production_connector() -> Result<TlsConnector, &'static str> {
     let certificates = certificates(BUNDLE)?;
     if certificates.len() != ROOT_COUNT { return Err("ca_pinned_count"); }
     let mut builder = TlsConnector::builder();
@@ -65,6 +74,13 @@ mod tests {
         assert_eq!(format!("{:x}", Sha256::digest(BUNDLE)), BUNDLE_SHA256);
         assert_eq!(certificates(BUNDLE).unwrap().len(), ROOT_COUNT);
         production_connector().unwrap();
+    }
+
+    #[test]
+    fn recovery_reuses_the_process_trust_store() {
+        let first = production_shared().unwrap();
+        production_connector().unwrap();
+        assert!(std::ptr::eq(first, production_shared().unwrap()));
     }
 
     #[test]

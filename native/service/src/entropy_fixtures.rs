@@ -142,10 +142,10 @@ pub(crate) fn checks() -> crate::Result<Proof> {
     }
     let mut c = Case::one(P::WouldBlock, Ok(()));
     c.outcomes = vec![P::WouldBlock, P::Interrupted, P::FullRead]; c.probes = 3;
-    c.pauses = vec![20, 20]; c.elapsed_ms = 40; run_case(c, &mut proof)?;
+    c.pauses = vec![20, 40]; c.elapsed_ms = 60; run_case(c, &mut proof)?;
     for pending in [P::WouldBlock, P::Interrupted] {
         let mut c = Case::one(pending, Err(E::TimedOut)); c.budget_ms = 50;
-        c.probes = 3; c.pauses = vec![20, 20, 10]; c.elapsed_ms = 50;
+        c.probes = 2; c.pauses = vec![20, 30]; c.elapsed_ms = 50;
         run_case(c, &mut proof)?;
     }
     for (outcome, error) in [(P::Unavailable, E::Unavailable), (P::PermanentFailure, E::PermanentFailure),
@@ -182,7 +182,7 @@ pub(crate) fn checks() -> crate::Result<Proof> {
         c.clock_sequence = clocks; c.cancel_at_call = cancel_at_call;
         run_case(c, &mut proof)?;
     }
-    for invalid_budget in [0, 2001] {
+    for invalid_budget in [0, 60001] {
         let mut c = Case::one(P::FullRead, Err(E::InvalidBudget)); c.budget_ms = invalid_budget; c.probes = 0;
         run_case(c, &mut proof)?;
     }

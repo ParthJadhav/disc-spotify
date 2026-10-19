@@ -1299,6 +1299,7 @@ dependencies = [
  "hyper-util",
  "librespot-oauth",
  "librespot-protocol",
+ "libc",
  "log",
  "native-tls",
  "nonzero_ext",

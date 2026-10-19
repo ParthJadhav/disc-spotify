@@ -11,6 +11,7 @@ pub(super) struct Held {
 #[derive(Default)]
 struct Intent {
     positive_invalid: bool,
+    network_down_since: Option<tokio::time::Instant>,
     logout: bool,
     stop: bool,
     retry: bool,
@@ -25,6 +26,8 @@ struct Intent {
 pub(super) struct Fixture {
     #[cfg(test)]
     pub epoch_states:Vec<Shared>,
+    #[cfg(test)]
+    pub missing_page_result:bool,
     #[cfg(test)]
     pub restore_calls:u32,
     #[cfg(test)]
@@ -339,6 +342,24 @@ impl Context {
         if !*self.global_stop.borrow() { self.local_stop.send_replace(false); }
     }
     pub fn explicit_authorize(&self) { self.request_stop();self.intent.lock().unwrap_or_else(|e|e.into_inner()).logout=false; }
+    /// Called by the existing epoch monitor: no extra timer, and no network
+    /// sampling without an authenticated session. Require three seconds down
+    /// to avoid replacing a healthy AP for a single reassociation sample.
+    pub fn observe_network(&self, state: &Shared) {
+        let s=state.lock().unwrap_or_else(|e|e.into_inner());
+        if s.mutations_closed || self.invalidating() || s.active_session.is_none() {
+            self.intent.lock().unwrap_or_else(|e|e.into_inner()).network_down_since=None;
+            return;
+        }
+        let up=self.network_up();
+        let now=tokio::time::Instant::now();
+        let mut intent=self.intent.lock().unwrap_or_else(|e|e.into_inner());
+        if up {intent.network_down_since=None;return;}
+        let since=*intent.network_down_since.get_or_insert(now);
+        if now.duration_since(since)>=Duration::from_secs(3) {
+            if let Some(session)=&s.active_session {session.shutdown();}
+        }
+    }
     pub fn observe_invalid(&self, state: &Shared) -> bool {
         let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
         if s.mutations_closed {return false;}
@@ -863,7 +884,7 @@ mod wifi_resume_tests {
             manage_audio_helper:false,discard_audio:true,persistent:true};
         assert!(crate::service_config::install(config).is_ok());
         for case in ["restore","paused","pause_load","stop_load","logout_load","invalid","metadata","track_unavailable","scratch_memory","network","metadata_aborted","audio_key_aborted","audio_file_aborted","aborted_exhausted","exhausted","offline","pause_offline","stop_offline","expiry_auth","expiry_load","expiry_preflight","expiry_publish","long_restore","unpause_expiry","unpause_timeout_late","unpause_timeout_expired","invalid_many","auth_refusal","wake","retry_now","ended","ended_late"] {
-            eprintln!("Wi-Fi regression case: {case}");
+            librespot_core::disc_eprintln!("Wi-Fi regression case: {case}");
             let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();
             assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
             let f=Arc::new(Mutex::new(Fixture{skip_player:true,paging:true,real_restore:matches!(case,"expiry_preflight"|"unpause_expiry"|"unpause_timeout_late"|"unpause_timeout_expired"),..Default::default()}));
@@ -1153,6 +1174,30 @@ mod boot_recovery_tests {
         (Arc::new(Context::new(None,Duration::from_secs(delay),Some(f.clone()),global,local)),global_tx)
     }
     fn fixture(network:Option<bool>)->Arc<Mutex<Fixture>> {Arc::new(Mutex::new(Fixture{network,..Default::default()}))}
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn signed_in_wifi_drop_uses_operstate_with_debounce_and_no_idle_timer() {
+        let f=fixture(None);
+        {let mut f=f.lock().unwrap();
+            f.route_table=Some("Iface Destination Gateway Flags RefCnt Use Metric Mask\nwlan0 00000000 0100A8C0 0003 0 0 0 00000000\n".into());
+            f.operstate=Some("dormant\n".into());}
+        let (c,_global)=context(&f,30);
+        let state=Arc::new(Mutex::new(State::new("a".repeat(32),1)));
+        c.observe_network(&state);
+        assert!(c.intent.lock().unwrap().network_down_since.is_none());
+        let session=memory_session(config(None).ok().unwrap()).ok().unwrap();
+        state.lock().unwrap().active_session=Some(session.0.clone());
+        c.observe_network(&state);
+        tokio::time::advance(Duration::from_secs(2)).await;c.observe_network(&state);
+        assert!(!session.0.is_invalid());
+        f.lock().unwrap().operstate=Some("up\n".into());c.observe_network(&state);
+        f.lock().unwrap().operstate=Some("dormant\n".into());c.observe_network(&state);
+        tokio::time::advance(Duration::from_secs(2)).await;c.observe_network(&state);
+        assert!(!session.0.is_invalid());
+        tokio::time::advance(Duration::from_secs(1)).await;c.observe_network(&state);
+        assert!(session.0.is_invalid());assert!(c.observe_invalid(&state));
+        assert!(c.invalidating());
+    }
+
     // Measured on the DISC: a 150 s wpa_cli disconnect kept the default route and carrier=1; operstate went
     // up -> dormant -> up about a second after reassociation.
     #[test]

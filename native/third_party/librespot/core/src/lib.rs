@@ -15,6 +15,7 @@ pub mod channel;
 pub mod config;
 mod connection;
 pub mod date;
+pub mod disc_log;
 #[allow(dead_code)]
 pub mod dealer;
 pub mod deserialize_with;

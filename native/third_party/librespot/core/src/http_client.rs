@@ -145,6 +145,15 @@ pub struct HttpClient {
         RateLimiter<String, DefaultKeyedStateStore<String>, MonotonicClock, NoOpMiddleware>,
 }
 
+#[cfg(all(feature="native-tls",not(feature="__rustls")))]
+fn tcp_connector()->HttpConnector {
+    let mut http=HttpConnector::new();
+    http.enforce_http(false);
+    http.set_connect_timeout(Some(Duration::from_secs(5)));
+    http.set_keepalive(Some(Duration::from_secs(30)));
+    http
+}
+
 impl HttpClient {
     pub fn new(proxy_url: Option<&Url>) -> Self {
         let zero_str = String::from("0");
@@ -227,19 +236,12 @@ impl HttpClient {
         };
 
         #[cfg(all(feature = "native-tls", not(feature = "__rustls")))]
-        let https_connector = match self.tls_connector.clone() {
-            Some(tls) => {
-                let mut http = HttpConnector::new();
-                http.enforce_http(false);
-                http.set_connect_timeout(Some(Duration::from_secs(5)));
-                HttpsConnector::from((http, tokio_native_tls::TlsConnector::from(tls)))
-            },
-            None => {
-                let mut http=HttpConnector::new();
-                http.enforce_http(false);
-                http.set_connect_timeout(Some(Duration::from_secs(5)));
-                HttpsConnector::from((http,tokio_native_tls::TlsConnector::from(native_tls::TlsConnector::new().map_err(Error::unavailable)?)))
-            },
+        let https_connector = {
+            let tls=match self.tls_connector.clone() {
+                Some(tls)=>tls,
+                None=>native_tls::TlsConnector::new().map_err(Error::unavailable)?,
+            };
+            HttpsConnector::from((tcp_connector(),tokio_native_tls::TlsConnector::from(tls)))
         };
 
         // When not using a proxy a dummy proxy is configured that will not intercept any traffic.
@@ -251,6 +253,8 @@ impl HttpClient {
         let proxy_connector = ProxyConnector::from_proxy(https_connector, proxy)?;
 
         let client = Client::builder(TokioExecutor::new())
+            .pool_idle_timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(1)
             .http2_adaptive_window(true)
             .build(proxy_connector);
         Ok(client)
@@ -1101,5 +1105,46 @@ pub mod offline_http {
             // errors/holds, and avoids pretending a held body is already EOF.
             SizeHint::default()
         }
+    }
+}
+
+#[cfg(all(test,feature="native-tls",not(feature="__rustls")))]
+mod keepalive_tests {
+    use super::*;
+    use tower_service::Service;
+    use std::os::fd::AsRawFd;
+    #[tokio::test(flavor="current_thread")]
+    async fn tcp_keepalive_is_enabled_on_http_connections() {
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri=format!("http://{}/",listener.local_addr().unwrap()).parse().unwrap();
+        let stream=tcp_connector().call(uri).await.unwrap();
+        let mut enabled:libc::c_int=0;
+        let mut length=std::mem::size_of_val(&enabled) as libc::socklen_t;
+        assert_eq!(unsafe {libc::getsockopt(stream.inner().as_raw_fd(),libc::SOL_SOCKET,libc::SO_KEEPALIVE,
+            (&mut enabled as *mut libc::c_int).cast(),&mut length)},0);
+        assert_eq!(enabled,1);
+    }
+    #[tokio::test(flavor="current_thread")]
+    async fn http_requests_reuse_one_connection_after_consuming_the_body() {
+        use tokio::io::{AsyncReadExt,AsyncWriteExt};
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address=listener.local_addr().unwrap();
+        let server=tokio::spawn(async move {
+            let (mut stream,_)=listener.accept().await.unwrap();
+            for _ in 0..2 {
+                let mut request=Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {request.push(stream.read_u8().await.unwrap());}
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
+            }
+        });
+        let client=HttpClient::new(None);
+        tokio::time::timeout(Duration::from_secs(3),async {
+            for _ in 0..2 {
+                let request=Request::builder().uri(format!("http://{address}/")).body(Bytes::new()).unwrap();
+                let response=client.request_fut(request).unwrap().await.unwrap();
+                assert_eq!(response.into_body().collect().await.unwrap().to_bytes(),Bytes::from_static(b"ok"));
+            }
+            server.await.unwrap();
+        }).await.unwrap();
     }
 }

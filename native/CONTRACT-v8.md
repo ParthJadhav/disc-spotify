@@ -54,13 +54,16 @@ bytes. Artwork
 GET is separate (3,072 raw / 4,096 base64 bytes), not embedded in STATUS.
 The C tokenizer holds 640 bounded tokens; arrays never exceed `CAT_PAGE_MAX`.
 
-Provider HTTP bodies remain limited to 64 KiB; context roots to 64 pages and
+Provider HTTP bodies remain limited to 64 KiB (including categorized Search),
+except the bounded ARTIST_V4 envelope (256 KiB) and the v8.5 metadata batches below; context roots to 64 pages and
 256 inline tracks; URLs/cursors to 2,048 bytes. Search/Liked retains eight
 cursor checkpoints, library browser at most 64 per frame (v8.2 stack: at most five parents). Queue retains 32 previous
 occurrences, current, and one 20-track window (53 total); staged metadata cache
 at most 73 distinct identities. No whole-library shuffle or collection scan is
 allocated. Previous beyond the cursor ring replays a mutable root and may
-report a changed catalog. These bounds do not claim a total RSS measurement.
+report a changed catalog. A window has a 30-second total deadline and at most
+64 provider operations; replay retains the last eight checkpoints before its
+target so nearby Previous presses reuse them. These bounds do not claim a total RSS measurement.
 
 ## Requests and replies
 
@@ -431,7 +434,8 @@ exposes selectable hydrated tracks; Albums exposes openable albums (album,
 single and compilation groups, deduplicated by album identity). Artist tracks
 use the current country group, or an explicitly unscoped/worldwide group;
 another country's group is never substituted. Artist tracks and albums each
-have a 256-entity ceiling, with 20-row `library_next` / `library_previous`
+retain the first 256 entities (deduplicated albums), truncating larger
+discographies, with 20-row `library_next` / `library_previous`
 windows. Album expansion is the existing 256-track bounded metadata path.
 Artist metadata envelope type, extension kind, status, URI and GID all must
 match before publication. Track hydration retains existing identity checks.
@@ -659,6 +663,15 @@ decoder exhaustion, the current request/proof epoch, positive admitted PCM,
 legal EOS, drained actual decoder packet queue, full declared-source span and
 EOF proof, plus matching sink/helper STOP ACKs. The strict reader replays and
 validates pages from BOS during seek but does not decode the skipped prefix.
+Replay is now capped at 4 MiB, 256 pages, 100,000 acquired packets, and five
+seconds checked between source operations (at most one page/read-ahead beyond
+the byte threshold). Initial position restore uses the same bound. A source
+read already in progress still obeys the spool's existing download timeout;
+this is not an interruptible five-second I/O deadline. Exceeding a bound fails
+the seek/restore without a success acknowledgement; the existing ten-second
+actor confirmation bound and playback-failure behavior remain. A verified page
+index is deferred: restarting requires retained Vorbis header, continuation and
+overlap state, plus separate suffix-span evidence, not just granule offsets.
 Its `prefix_verified:false` / `complete_for():false` negative evidence remains
 intact: the suffix-exhaustion predicate is separate, gated by the real Seeked
 acknowledgement. It never claims continuous-prefix decoding or codec integrity.
@@ -836,7 +849,12 @@ and carrier and only turns operstate `dormant`, so the route alone misses Wi-Fi 
 monotonic clock by more than 30 s (NTP makes TLS validation succeed); or the UI sends `recovery_retry`. The next
 backoff then restarts at 1 s. Both observations carry across recovery epochs, so a route or a clock step that arrives
 during an attempt wakes the following backoff at its first sample. Sampling is one `/proc/net/route` read, one operstate read and
-two clock reads per second, only while a backoff sleeps; there is no polling otherwise.
+two clock reads per second while a backoff sleeps. The existing signed-in
+epoch monitor also samples route/operstate (normally once per second, 250 ms
+while restoring playback), without a new
+timer, and invalidates the AP session after three continuous seconds down. A
+single up sample resets that debounce. No network sampling is added while
+signed out; playback and authentication use the existing invalidation handoff.
 
 INFO adds `capabilities.recovery_retry:1` on the resident service. STATUS may then include, only while
 `phase:"recovering"` without a grant:

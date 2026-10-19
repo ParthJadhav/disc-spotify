@@ -18,7 +18,7 @@ pub fn check() {
         // Do not execute an FPU instruction after a failed prctl/FR check.
         let fcsr = if mode >= 0 && mode & 1 != 0 { unsafe { disc_get_fcsr() } } else { 0 };
         if let Err(reason) = validate(mode, fcsr) {
-            eprintln!("hard-float startup check failed: {reason}; fp_mode={mode}, fcsr={fcsr:#010x}");
+            librespot_core::disc_eprintln!("hard-float startup check failed: {reason}; fp_mode={mode}, fcsr={fcsr:#010x}");
             std::process::exit(1);
         }
     }
