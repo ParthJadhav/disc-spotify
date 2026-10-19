@@ -102,13 +102,13 @@ static void escalation(void) {
 
 static void recovery_and_account(void) {
     CHECK(!trouble_clock_set(1583020800) && trouble_clock_set(1790000000) && trouble_clock_set(TROUBLE_CLOCK_FLOOR), "2020 (no RTC) is unset; 2026 is set");
-    CHECK(trouble_recovery_cause(false, true, true, 5000, false) == RECOVERY_WIFI, "no link: Wi-Fi first, whatever else");
-    CHECK(trouble_recovery_cause(true, true, true, 5000, false) == RECOVERY_INTERNET, "link, no route: the internet");
-    CHECK(trouble_recovery_cause(true, true, false, 5000, false) == RECOVERY_CLOCK, "route, 2020 clock: the clock");
-    CHECK(trouble_recovery_cause(true, false, false, 0, false) == RECOVERY_CLOCK, "a legacy native, 2020 clock: the clock");
-    CHECK(trouble_recovery_cause(true, true, false, 5000, true) == RECOVERY_SPOTIFY, "all fine here, backing off: Spotify");
-    CHECK(trouble_recovery_cause(true, true, false, 0, true) == RECOVERY_SIGNING_IN, "an attempt running: signing in");
-    CHECK(trouble_recovery_cause(true, false, false, 0, true) == RECOVERY_SIGNING_IN, "a legacy native: signing in");
+    CHECK(trouble_recovery_cause(false, true, true, 5000, false, "") == RECOVERY_WIFI, "no link: Wi-Fi first, whatever else");
+    CHECK(trouble_recovery_cause(true, true, true, 5000, false, "") == RECOVERY_INTERNET, "link, no route: the internet");
+    CHECK(trouble_recovery_cause(true, true, false, 5000, false, "") == RECOVERY_CLOCK, "route, 2020 clock: the clock");
+    CHECK(trouble_recovery_cause(true, false, false, 0, false, "") == RECOVERY_CLOCK, "a legacy native, 2020 clock: the clock");
+    CHECK(trouble_recovery_cause(true, true, false, 5000, true, "") == RECOVERY_SPOTIFY, "all fine here, backing off: Spotify");
+    CHECK(trouble_recovery_cause(true, true, false, 0, true, "") == RECOVERY_SIGNING_IN, "an attempt running: signing in");
+    CHECK(trouble_recovery_cause(true, false, false, 0, true, "") == RECOVERY_SIGNING_IN, "a legacy native: signing in");
     CHECK(!strcmp(trouble_recovery_ref(RECOVERY_WIFI), "W-01") && !strcmp(trouble_recovery_ref(RECOVERY_INTERNET), "W-02")
           && !strcmp(trouble_recovery_ref(RECOVERY_CLOCK), "T-01") && !strcmp(trouble_recovery_ref(RECOVERY_SPOTIFY), "N-01")
           && !trouble_recovery_ref(RECOVERY_SIGNING_IN), "recovery codes");
@@ -124,6 +124,116 @@ static void recovery_and_account(void) {
         CHECK(r && !strcmp(r, acc[i].ref), "account %s/%s -> %s (%s)", acc[i].error, acc[i].phase, acc[i].ref, r ? r : "null");
     }
     CHECK(!trouble_account_ref("", "signed_out", "idle") && !trouble_account_ref(NULL, NULL, NULL), "plain signed out: no code");
+}
+
+/* v8.8 diagnostics: native's reasons on the recovery screen (the UI's Wi-Fi and clock checks stay first), escalation on
+ * attempts as well as time, Spotify's requested wait, the playback failures and the restore reasons, crash loops */
+static void diagnostics(void) {
+    static const struct { const char *reason; recovery_cause cause; const char *ref; } map[] = {
+        { "clock", RECOVERY_CLOCK, "T-01" }, { "dns", RECOVERY_SPOTIFY, "N-01" }, { "unreachable", RECOVERY_SPOTIFY, "N-01" },
+        { "rate_limited", RECOVERY_RATE_LIMITED, "N-02" }, { "server_error", RECOVERY_SPOTIFY_TROUBLE, "N-03" },
+        { "session_lost", RECOVERY_SESSION_LOST, "N-04" }, { "no_network", RECOVERY_INTERNET, "W-02" } };
+    for(unsigned i = 0; i < sizeof map / sizeof *map; i++) {
+        recovery_cause c = trouble_recovery_cause(true, true, false, 4000, true, map[i].reason);
+        CHECK(c == map[i].cause && !strcmp(trouble_recovery_ref(c), map[i].ref), "reason %s -> %s (%s)", map[i].reason, map[i].ref, trouble_recovery_ref(c) ? trouble_recovery_ref(c) : "-");
+        /* while an attempt runs (retry_in_ms 0) the cause stays: no flash of "Connecting to Spotify" between attempts */
+        CHECK(trouble_recovery_cause(true, true, false, 0, true, map[i].reason) == map[i].cause, "reason %s: kept while an attempt runs", map[i].reason);
+        /* the UI's own checks stay the fallback: no Wi-Fi link is W-01, a 2020 clock is T-01, whatever native says */
+        CHECK(trouble_recovery_cause(false, true, false, 4000, true, map[i].reason) == RECOVERY_WIFI, "reason %s without a Wi-Fi link: W-01", map[i].reason);
+        if(strcmp(map[i].reason, "no_network"))
+            CHECK(trouble_recovery_cause(true, true, false, 4000, false, map[i].reason) == RECOVERY_CLOCK, "reason %s with a 2020 clock: T-01", map[i].reason);
+    }
+    CHECK(trouble_recovery_cause(true, true, true, 4000, true, "dns") == RECOVERY_INTERNET, "no route beats a DNS failure");
+    CHECK(trouble_recovery_cause(true, true, false, 4000, true, "unknown") == RECOVERY_SPOTIFY && trouble_recovery_cause(true, true, false, 0, true, "unknown") == RECOVERY_SIGNING_IN,
+          "unknown: as a native that does not say");
+    CHECK(trouble_recovery_cause(true, true, false, 4000, true, NULL) == RECOVERY_SPOTIFY, "no reason at all: as before");
+    /* escalation: time or attempts, whichever comes first; a native that does not count attempts escalates on time */
+    CHECK(!trouble_escalated(1000, 2, TROUBLE_RECOVERY_CODE_MS, TROUBLE_RECOVERY_CODE_ATTEMPTS) && trouble_escalated(1000, 3, TROUBLE_RECOVERY_CODE_MS, TROUBLE_RECOVERY_CODE_ATTEMPTS)
+          && trouble_escalated(TROUBLE_RECOVERY_CODE_MS, 0, TROUBLE_RECOVERY_CODE_MS, TROUBLE_RECOVERY_CODE_ATTEMPTS), "code: after 15 s or 3 failed attempts");
+    CHECK(!trouble_escalated(59999, 3, TROUBLE_CLOCK_WORDS_MS, TROUBLE_CLOCK_WORDS_ATTEMPTS) && trouble_escalated(2000, 4, TROUBLE_CLOCK_WORDS_MS, TROUBLE_CLOCK_WORDS_ATTEMPTS),
+          "clock words: after 60 s or 4 attempts");
+    CHECK(!trouble_escalated(5000, 0, 10000, 0), "no attempt threshold: time only");
+    /* Spotify's requested wait (review 2): retry_after_ms is not a timer. First seen while an attempt runs (retry_in_ms 0,
+     * native's fixture): nothing starts and nothing counts; during native's backoff it holds Try again, never past it */
+    trouble_wait w = {0}; uint64_t now = 100000;
+    trouble_wait_seen(&w, "rate_limited", 3, true, 30000, 0, now);
+    CHECK(!w.active && trouble_wait_left(&w, 0, now) == 0 && trouble_wait_left(&w, 0, now + 1200) == 0, "first seen mid-attempt: no timer of the UI's (\"Trying again now...\")");
+    trouble_wait_seen(&w, "rate_limited", 4, true, 30000, 8000, now + 10000);
+    CHECK(w.active && w.until == now + 18000 && trouble_wait_left(&w, 8000, now + 10000) == 8000, "the next failure, an 8 s backoff: 8 s, capped by native's backoff");
+    CHECK(trouble_wait_left(&w, 0, now + 18000) == 0, "the backoff over: an attempt now, nothing left");
+    trouble_wait_seen(&w, "rate_limited", 4, true, 30000, 3000, now + 15000);
+    CHECK(w.until == now + 18000, "the same limit seen again keeps its deadline");
+    trouble_wait_seen(&w, "rate_limited", 5, true, 3000, 20000, now + 20000);
+    CHECK(w.until == now + 23000 && trouble_wait_left(&w, 20000, now + 20000) == 20000, "a shorter floor than the backoff: Try again held 3 s, the countdown is native's");
+    trouble_wait_seen(&w, "rate_limited", 6, true, 3000, 0, now + 40000);
+    CHECK(w.until == now + 23000 && trouble_wait_left(&w, 0, now + 40000) == 0, "a new failure seen mid-attempt starts nothing");
+    trouble_wait_seen(&w, "dns", 7, false, 0, 4000, now + 41000);
+    CHECK(!w.active && trouble_wait_left(&w, 0, now + 41000) == 0, "another reason ends the wait");
+    /* playback failures: P-04 the DISC's own audio, P-02 unavailable, P-01 the rest; their words */
+    static const struct { const char *failure, *ref, *words, *pill; } play[] = {
+        { "helper", "P-04", "DISC's audio stopped. Try again", "Audio failed" }, { "sink", "P-04", "DISC's audio stopped. Try again", "Audio failed" },
+        { "unavailable", "P-02", "This track isn't available", "Unavailable" }, { "decoder", "P-01", "Couldn't play this track", "Couldn't play" },
+        { "network", "P-01", "Couldn't load this track", "Couldn't play" }, { "unknown", "P-01", "Couldn't play this track", "Couldn't play" },
+        { "", "P-01", "Couldn't play this track", "Couldn't play" } };
+    for(unsigned i = 0; i < sizeof play / sizeof *play; i++)
+        CHECK(!strcmp(trouble_playback_ref(play[i].failure), play[i].ref) && !strcmp(trouble_playback_words(play[i].failure), play[i].words)
+              && !strcmp(trouble_playback_short(play[i].failure), play[i].pill), "failure \"%s\" -> %s, \"%s\"", play[i].failure, play[i].ref, trouble_playback_words(play[i].failure));
+    CHECK(!strstr(trouble_playback_words("helper"), "Couldn't play this track"), "a helper failure never blames the track");
+    CHECK(!strcmp(trouble_playback_title("helper"), "DISC's audio stopped") && !strcmp(trouble_playback_title("sink"), "DISC's audio stopped")
+          && !strcmp(trouble_playback_title("unavailable"), "This track isn't available") && !strcmp(trouble_playback_title(""), "Couldn't play this track"),
+          "without Try again on the glass: no \"Try again\" in the words");
+    /* a track being restored: the short reason; no Wi-Fi link first */
+    static const struct { const char *reason, *words; } restore[] = {
+        { "no_network", "Waiting for the internet..." }, { "clock", "Setting the clock..." }, { "dns", "Trying to reach Spotify..." },
+        { "unreachable", "Trying to reach Spotify..." }, { "rate_limited", "Spotify asked to wait..." }, { "server_error", "Spotify is having trouble..." },
+        { "session_lost", "Reconnecting..." }, { "unknown", "Reconnecting..." }, { "", "Reconnecting..." } };
+    for(unsigned i = 0; i < sizeof restore / sizeof *restore; i++) {
+        CHECK(!strcmp(trouble_reconnecting_words(restore[i].reason, true), restore[i].words), "restoring, %s: %s", restore[i].reason, trouble_reconnecting_words(restore[i].reason, true));
+        CHECK(!strcmp(trouble_reconnecting_words(restore[i].reason, false), "Waiting for Wi-Fi..."), "restoring, %s, no Wi-Fi link: Wi-Fi first", restore[i].reason);
+    }
+    /* crash loops: two unexpected respawns within 2 min; a user restart is expected; an epoch is not a respawn */
+    trouble_process p = {0}; uint64_t t = 1000000;
+    trouble_process_seen(&p, 400000, t, 0);
+    CHECK(p.known && p.start == (int64_t)(t - 400000) && !p.respawns && !trouble_crash_loop(&p, t), "the first uptime is the baseline");
+    trouble_process_seen(&p, 400000 + 30000 + 800, t + 30000, 0);
+    CHECK(!p.respawns, "an epoch (a new socket, the same process, a little jitter): no respawn");
+    trouble_process_seen(&p, 2000, t + 60000, 0);
+    CHECK(p.respawns == 1 && !trouble_crash_loop(&p, t + 60000), "one respawn: not yet a loop");
+    trouble_process_seen(&p, 1500, t + 150000, 0);
+    CHECK(p.respawns == 2 && trouble_crash_loop(&p, t + 150000), "a second respawn 90 s after the first: a crash loop");
+    trouble_process_alive(&p, t + 150000 + 10000);
+    CHECK(trouble_crash_loop(&p, t + 160000), "answering 11 s after its start does not end it (a looping process dies within seconds)");
+    /* review 3: a healthy process 30 s on is no longer suspected; a brief miss then is an ordinary one, not S-17 */
+    trouble_process_alive(&p, t + 150000 - 1500 + TROUBLE_CRASH_CLEAR_MS);
+    CHECK(!trouble_crash_loop(&p, t + 150000 - 1500 + TROUBLE_CRASH_CLEAR_MS) && !p.respawns, "answering 30 s after its start: no longer a loop");
+    /* and without any good exchange to clear it, the verdict ends with the window: only a recent respawn counts */
+    { trouble_process v = {0}; trouble_process_seen(&v, 300000, t, 0); trouble_process_seen(&v, 1000, t + 10000, 0); trouble_process_seen(&v, 1000, t + 20000, 0);
+      CHECK(trouble_crash_loop(&v, t + 20000) && trouble_crash_loop(&v, t + 19000 + TROUBLE_CRASH_WINDOW_MS), "two respawns 10 s apart: a loop while the newest is recent");
+      CHECK(!trouble_crash_loop(&v, t + 19000 + TROUBLE_CRASH_WINDOW_MS + 1), "the newest respawn 2 min old: no longer a loop, even unanswered"); }
+    trouble_process_seen(&p, 1000, t + 400000, 0); trouble_process_seen(&p, 1000, t + 400000 + TROUBLE_CRASH_WINDOW_MS + 5000, 0);
+    CHECK(p.respawns == 2 && !trouble_crash_loop(&p, t + 400000 + TROUBLE_CRASH_WINDOW_MS + 5000), "two respawns more than 2 min apart: two crashes, not a loop");
+    trouble_process q = {0};
+    trouble_process_seen(&q, 300000, t, 0); trouble_process_seen(&q, 3000, t + 20000, 0);
+    CHECK(q.respawns == 1, "a crash");
+    trouble_process_seen(&q, 4000, t + 40000, t + 35000);
+    CHECK(!q.respawns && !trouble_crash_loop(&q, t + 40000), "Restart SpotiDisc: the respawn it asked for is expected and starts the count again");
+    trouble_process_seen(&q, 2000, t + 60000, t + 35000); trouble_process_seen(&q, 2000, t + 70000, t + 35000);
+    CHECK(trouble_crash_loop(&q, t + 70000), "crashing again after the restart: a loop");
+    { trouble_process e = {0}; trouble_process_seen(&e, 600000, t, 0); trouble_process_seen(&e, 1000, t + 500000, t - 100000);
+      CHECK(e.respawns == 1, "a restart long before this respawn (past its 120 s) did not ask for it"); }
+    trouble_process_seen(&q, UINT64_MAX, t + 80000, 0);
+    CHECK(trouble_crash_loop(&q, t + 80000) && q.start == (int64_t)(t + 68000), "an absurd uptime: an earlier start, ignored, no overflow");
+    /* the service screen: a crash loop is STUCK past the grace, with S-17, during boot too; a restart's own outcome first */
+    trouble_link l = {0}; trouble_restart none = {0};
+    trouble_link_failed(&l, "catalog_unavailable", t); l.crash_loop = true;
+    CHECK(trouble_service_stage(&l, &none, t + 100, true, false) == TROUBLE_GRACE, "crash loop: a brief miss is still a miss");
+    CHECK(trouble_service_stage(&l, &none, t + TROUBLE_GRACE_MS, true, false) == TROUBLE_STUCK && !strcmp(trouble_stage_ref(&l, &none, TROUBLE_STUCK), "S-17"),
+          "crash loop: stuck at once past the grace, S-17");
+    CHECK(trouble_service_stage(&l, &none, t + TROUBLE_GRACE_MS, true, true) == TROUBLE_STUCK, "crash loop during boot: stuck too");
+    trouble_restart failed = {0}; failed.started = t + 1; failed.finished = t + 2; failed.outcome = RESTART_FAILED;
+    CHECK(!strcmp(trouble_stage_ref(&l, &failed, TROUBLE_STUCK), "S-21"), "a failed restart's own code first");
+    l.crash_loop = false;
+    CHECK(trouble_service_stage(&l, &none, t + TROUBLE_GRACE_MS, true, false) == TROUBLE_CONNECTING, "no loop: connecting as before");
 }
 
 /* ---- the real child against a fixture init script ---- */
@@ -224,6 +334,7 @@ int main(int argc, char **argv) {
     classification();
     escalation();
     recovery_and_account();
+    diagnostics();
     restart_child();
     printf("trouble checks %d, failures %d. %s\n", checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

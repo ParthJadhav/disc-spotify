@@ -301,12 +301,17 @@ static void disc_restart(void) { settings_restart_prompt("Restarts DISC. Your Sp
 /* the link to the player service and the one Restart SpotiDisc child (trouble.h) */
 static trouble_link link_trouble;
 static trouble_restart restart_job;
+/* v8.8: the service's process as its detail INFOs show it (crash loops), and Spotify's requested wait after a rate limit
+ * (the recovery screen counts it down and holds Try again until it is over) */
+static trouble_process native_process;
+static trouble_wait rate_wait;
 /* main.c: a theme reload re-execs the UI and would lose the child (a zombie, the rate limit reset, a second overlapping
  * restart that strands S99's stop marker): it waits while one runs */
 bool spotify_service_restarting(void) { return restart_job.pid!=0; }
 static bool booting(void) { return uptime_s()<TROUBLE_BOOT_S; }
 static trouble_stage service_stage(uint64_t now) {
     if(!restart_job.pid&&!link_trouble.since) return TROUBLE_NONE;
+    link_trouble.crash_loop=trouble_crash_loop(&native_process,now);
     return trouble_service_stage(&link_trouble,&restart_job,now,ever_valid,link_trouble.since&&booting());
 }
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
@@ -431,8 +436,11 @@ static bool can_recovery_interrupt(void) {
 static uint64_t retry_hold;
 static bool can_recovery_retry(void) {
     const cat_recovery *r=&client.state.recovery;
+    uint64_t now=sp_now_ms();
+    /* Spotify asked DISC to wait (v8.8 rate_limited): cutting native's backoff short would only be refused again */
+    bool asked_to_wait=rate_wait.active&&rate_wait.until>now&&!strcmp(r->reason,"rate_limited");
     return client.recovery_retry_capable&&can_recovery_interrupt()&&!client.state.reconnecting
-        &&(!r->present||r->retry_in_ms>0)&&sp_now_ms()>=retry_hold;
+        &&(!r->present||r->retry_in_ms>0)&&now>=retry_hold&&!asked_to_wait;
 }
 static bool can_erase_logout(void);
 static bool can_logout(void) {

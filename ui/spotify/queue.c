@@ -107,8 +107,9 @@ static void update_now(void) {
 static const char *playback_text(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     if(!valid) return cat_busy(&client)?"Connecting...":"Playback unavailable";
-    if(s->reconnecting) return wifi_link()?"Reconnecting...":"Waiting for Wi-Fi...";   /* native keeps the track up to 10 min */
-    if(playback_failed()) return "Couldn't play this track";
+    /* native keeps the track up to 10 min; v8.8 says why it waits (no Wi-Fi link first, as on the recovery screen) */
+    if(s->reconnecting) return trouble_reconnecting_words(s->reconnecting_reason,wifi_link());
+    if(playback_failed()) return trouble_playback_words(p->failure);   /* v8.8: the part that failed, when native says */
     if(sw.active) return "Switching tracks...";
     if(control_wait!=CAT_STATUS||p->control_pending) return "Updating playback...";
     if(p->load_pending||s->load_queued||!strcmp(p->phase,"loading")) return "Loading track...";

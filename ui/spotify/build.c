@@ -361,7 +361,9 @@ static void build_playing(lv_obj_t *root) {
     title_fade_r=box(now_panel,272,title_y,18,title_h,0,SP_BG);lv_obj_set_style_bg_grad_dir(title_fade_r,LV_GRAD_DIR_HOR,0);
     lv_obj_set_style_bg_grad_color(title_fade_r,sp(SP_BG),0);lv_obj_set_style_bg_main_opa(title_fade_r,LV_OPA_TRANSP,0);lv_obj_set_style_bg_grad_opa(title_fade_r,LV_OPA_COVER,0);
     now_artist=caption(now_panel,60,artist_y,240,artist_h,user_face(16),SP_TEXT2,"");lv_label_set_long_mode(now_artist,LV_LABEL_LONG_DOT);
-    now_state=caption(now_panel,60,state_y,240,artist_h,user_face(16),SP_GREEN,"");lv_label_set_long_mode(now_state,LV_LABEL_LONG_DOT);
+    /* the state line is a little wider than the artist's: "DISC's audio stopped. Try again" fits whole (x 44..316 clears the
+     * glass by > 25 px at this height) */
+    now_state=caption(now_panel,44,state_y,272,artist_h,user_face(16),SP_GREEN,"");lv_label_set_long_mode(now_state,LV_LABEL_LONG_DOT);
     /* the transport row: secondary Stop/List or transport Previous/Next centred at x 110 and 250 around the primary */
     int row_s=NP_ROW_Y+(TARGET_P-TARGET_S)/2, row_t=NP_ROW_Y+(TARGET_P-TARGET_T)/2;
     stop_button=transport(now_panel,NP_LEFT_X-TARGET_S/2,row_s,TARGET_S,LV_SYMBOL_STOP,ICON_S,playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.playback.stop");

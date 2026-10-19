@@ -47,7 +47,9 @@ SpotiDisc is an unofficial Spotify client for the SNOWSKY DISC. Read [README.md]
    facts above that apply.
 5. **Test the smallest thing first:**
    ```sh
-   make -C ui/tests/spotify all OUT=$PWD/build/ui-tests -j8   # UI: parsers + every scene vs the round glass
+   make -C ui/tests/spotify all OUT=$PWD/build/ui-tests -j8   # UI: parsers + every scene vs the round glass, then all
+                                                              # of it again under ASan/UBSan with an snprintf-overlap
+                                                              # check (also alone: the `sanitize` target)
    python3 scripts/render-ui.py                               # PNG contact sheets to look at
    scripts/test-native.sh                                     # native host tests (Docker)
    scripts/build-native.sh && scripts/build-ui.sh             # MIPS builds: catches MIPS-only failures
