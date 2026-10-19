@@ -115,7 +115,7 @@ fn helper_report_line(report: &Report) -> String {
 fn helper_report_diagnostic(report: &Report) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
     let line = helper_report_line(report);
-    if line.len() <= 512 { let _ = io::stderr().lock().write_all(line.as_bytes()); }
+    if line.len() <= 512 { librespot_core::disc_eprintln!("{}",line.trim_end_matches('\n')); }
 }
 
 struct Owner {

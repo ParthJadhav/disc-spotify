@@ -1,0 +1,8 @@
+Synthetic pink-noise Vorbis seeds, generated with FFmpeg's native encoder:
+
+ffmpeg -f lavfi -i anoisesrc=color=pink:sample_rate=44100:duration=2:seed=42 -ac 2 -c:a vorbis -strict experimental -q:a 4 -page_duration 200000 seek-160k.ogg
+ffmpeg -f lavfi -i anoisesrc=color=pink:sample_rate=44100:duration=2:seed=42 -ac 2 -c:a vorbis -strict experimental -q:a 20 -page_duration 100000 seek-320k.ogg
+
+strict.rs repeats interior audio pages with rebuilt granules, sequence, EOS and
+CRC to synthesize 4/12-minute files with approximately 160/320 kbps and 4-5 KiB
+pages. No live provider, device, or account data. No runtime FFmpeg dependency.

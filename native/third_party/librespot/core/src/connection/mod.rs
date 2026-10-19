@@ -58,7 +58,7 @@ impl From<AuthenticationError> for Error {
 
 impl From<APLoginFailed> for AuthenticationError {
     fn from(login_failure: APLoginFailed) -> Self {
-        eprintln!("{{\"event\":\"receiver_auth_diagnostic\",\"phase\":\"access_point_response\",\"kind\":{}}}", login_failure.error_code() as i32);
+        crate::disc_eprintln!("{{\"event\":\"receiver_auth_diagnostic\",\"phase\":\"access_point_response\",\"kind\":{}}}", login_failure.error_code() as i32);
         Self::LoginFailed(login_failure.error_code())
     }
 }

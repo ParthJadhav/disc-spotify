@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 pub const HISTORY: usize = 8;
 const MAX_LINK: usize = 2048;
 const PHASE: &str = "catalog_paging";
+const WINDOW_REQUESTS: u16 = 64;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Root {
@@ -254,16 +255,17 @@ fn continuation_page(body: &[u8]) -> Result<Page> {
     Ok(page)
 }
 
-enum Source<'a> { Native(&'a Session), NativeQueue(&'a Session,u8), Generated(&'a mut Generated) }
+enum Source<'a> { Native(&'a Session,u16), NativeQueue(&'a Session,u16), Generated(&'a mut Generated,u16) }
 impl Source<'_> {
     fn queue_budget(&mut self)->Result<()> {
-        if let Self::NativeQueue(_,remaining)=self {
-            if *remaining==0{return Err(fail("queue_limit",8));}*remaining-=1;
-        }Ok(())
+        let phase=if matches!(self,Self::NativeQueue(..)) {"queue_limit"} else {"catalog_page_limit"};
+        let (Self::Native(_,remaining)|Self::NativeQueue(_,remaining)|Self::Generated(_,remaining))=self;
+        if *remaining==0 {return Err(fail(phase,8));}
+        *remaining-=1;Ok(())
     }
 
     fn check(&self, binding:&Binding)->Result<()> {
-        if let Self::Native(session)|Self::NativeQueue(session,_)=self {
+        if let Self::Native(session,_)|Self::NativeQueue(session,_)=self {
             if session.is_invalid(){return Err(fail("session_invalidated",1));}
             if session.username()!=binding.account.as_str(){return Err(fail("catalog_page_account",9));}
         }
@@ -272,7 +274,7 @@ impl Source<'_> {
     async fn fetch(&mut self, root:bool, target:&str, binding:&Binding, cancel:&mut Cancellation)->Result<Bytes> {
         self.check(binding)?;self.queue_budget()?;
         let result=match self {
-            Self::Native(session)|Self::NativeQueue(session,_)=>{
+            Self::Native(session,_)|Self::NativeQueue(session,_)=>{
                 let mut attempted=false;let mut status=0;
                 let future=async {
                     let raw=session.spclient().base_url().await.map_err(|e|Failure::core(PHASE,e))?;
@@ -281,7 +283,7 @@ impl Source<'_> {
                 };
                 bounded(PHASE,10,future,cancel).await
             },
-            Self::Generated(generated)=>{
+            Self::Generated(generated,_)=>{
                 bounded(PHASE,10,generated.fetch(root,target),cancel).await
             },
         }?;
@@ -296,8 +298,8 @@ impl Source<'_> {
         self.queue_budget()?;
         let mut stats=Stats::default();
         let rows=match self {
-            Self::Native(session)|Self::NativeQueue(session,_)=>bounded("catalog_metadata",10,metadata_request(session,uris,&mut stats),cancel).await?,
-            Self::Generated(_)=>{
+            Self::Native(session,_)|Self::NativeQueue(session,_)=>bounded("catalog_metadata",10,metadata_request(session,uris,&mut stats),cancel).await?,
+            Self::Generated(_,_)=>{
                 // Generated protobuf metadata follows the same identity-checked
                 // hydrator. No fixture row bypass or real-account fallback.
                 let body=generated_metadata(uris)?;
@@ -340,7 +342,7 @@ impl Cursor {
                 self.cycle.visit(&target)?;
                 let body=source.fetch(false,&target,binding,cancel).await?;
                 let fetched=continuation_page(&body)?;
-                if matches!(&*source,Source::Native(_)|Source::NativeQueue(_,_)){*native_next_link_body_validated=true;}
+                if matches!(&*source,Source::Native(_,_)|Source::NativeQueue(_,_)){*native_next_link_body_validated=true;}
                 self.pages.push_back(fetched);continue;
             }
             return Ok(None);
@@ -353,6 +355,12 @@ impl Cursor {
 }
 
 async fn window(source:&mut Source<'_>,root:Root,binding:Binding,previous:Option<&Pager>,
+    previous_generation:Option<u64>,offset:u32,cancel:&mut Cancellation)->Result<Window> {
+    tokio::time::timeout(Duration::from_secs(30),
+        window_inner(source,root,binding,previous,previous_generation,offset,cancel)).await
+        .map_err(|_|fail(PHASE,4))?
+}
+async fn window_inner(source:&mut Source<'_>,root:Root,binding:Binding,previous:Option<&Pager>,
     previous_generation:Option<u64>,offset:u32,cancel:&mut Cancellation)->Result<Window> {
     // Never retain the witness in a cursor, checkpoint, or pager.
     let mut native_next_link_body_validated=false;
@@ -370,7 +378,7 @@ async fn window(source:&mut Source<'_>,root:Root,binding:Binding,previous:Option
         let context=root.context(&binding.account)?;
         let body=source.fetch(true,&context,&binding,cancel).await?;
         let pages=root_pages(&body,&context)?;
-        let geometry=matches!(&*source,Source::Native(_)|Source::NativeQueue(_,_)).then(||RootGeometry::capture(&pages));
+        let geometry=matches!(&*source,Source::Native(_,_)|Source::NativeQueue(_,_)).then(||RootGeometry::capture(&pages));
         Pager {geometry,root:root.clone(),binding:binding.clone(),offset:0,next:Cursor::new(pages),has_more:false,history:VecDeque::new()}
     };
     let mut cursor=if previous.is_none() || offset>pager.offset {pager.next.clone()}
@@ -381,13 +389,18 @@ async fn window(source:&mut Source<'_>,root:Root,binding:Binding,previous:Option
         let context=root.context(&binding.account)?;
         let body=source.fetch(true,&context,&binding,cancel).await?;
         let pages=root_pages(&body,&context)?;
-        pager.geometry=matches!(&*source,Source::Native(_)|Source::NativeQueue(_,_)).then(||RootGeometry::capture(&pages));
+        pager.geometry=matches!(&*source,Source::Native(_,_)|Source::NativeQueue(_,_)).then(||RootGeometry::capture(&pages));
         let mut cursor=Cursor::new(pages);
+        pager.history.clear();
         for skipped in 0..offset {
+            if skipped % ROWS as u32 == 0 {
+                if pager.history.len()==HISTORY {pager.history.pop_front();}
+                pager.history.push_back(Checkpoint {offset:skipped,cursor:cursor.clone()});
+            }
             if cursor.take(source,&binding,&mut native_next_link_body_validated,cancel).await?.is_none(){return Err(fail("catalog_page_replay_changed",9));}
             if skipped%32==0 {tokio::task::yield_now().await;}
         }
-        pager.history.clear();cursor
+        cursor
     };
     let start=cursor.clone();let mut uris=Vec::with_capacity(ROWS);
     for _ in 0..ROWS {match cursor.take(source,&binding,&mut native_next_link_body_validated,cancel).await?{Some(uri)=>uris.push(uri),None=>break}}
@@ -409,7 +422,7 @@ async fn window(source:&mut Source<'_>,root:Root,binding:Binding,previous:Option
 pub async fn native(session:&Session,root:Root,instance:String,generation:u64,
     previous:Option<&Pager>,previous_generation:Option<u64>,offset:u32,cancel:&mut Cancellation)->Result<Window> {
     let binding=Binding::native(session,instance,generation)?;
-    window(&mut Source::Native(session),root,binding,previous,previous_generation,offset,cancel).await
+    window(&mut Source::Native(session,WINDOW_REQUESTS),root,binding,previous,previous_generation,offset,cancel).await
 }
 
 // Scan-only batching: the public browser and queue still consume 20 rows.
@@ -419,7 +432,7 @@ pub(super) async fn filter_liked_scan(session: &Session, cancel: &mut Cancellati
     -> Result<(Vec<CatalogRow>, Pager, Pager)> {
     let binding = Binding::native(session, "0".repeat(32), 1)?;
     let root = Root::Collection;
-    let mut source = Source::Native(session);
+    let mut source = Source::Native(session,u16::MAX);
     let context = root.context(&binding.account)?;
     let body = source.fetch(true, &context, &binding, cancel).await?;
     let pages = root_pages(&body, &context)?;
@@ -476,7 +489,7 @@ pub async fn generated(source:&mut Generated,root:Root,instance:String,generatio
     previous:Option<&Pager>,previous_generation:Option<u64>,offset:u32,cancel:&mut Cancellation)->Result<Window> {
     crate::host_only(true)?;
     let binding=Binding{instance,generation,account:Zeroizing::new("disc-fixture".into())};
-    window(&mut Source::Generated(source),root,binding,previous,previous_generation,offset,cancel).await
+    window(&mut Source::Generated(source,WINDOW_REQUESTS),root,binding,previous,previous_generation,offset,cancel).await
 }
 
 fn generated_page(root:bool,target:&str,cycle:bool,empty:bool,total:u32)->Result<Vec<u8>> {
@@ -566,20 +579,20 @@ pub async fn fixture_checks()->Result<u32> {
     let mut chain_source=Generated::default();
     let mut chain=Cursor::new(empty_root("hm://fixture/empty")?);
     for index in 1u128..=5 {
-        check(chain.take(&mut Source::Generated(&mut chain_source),&binding,&mut native_next_link_body_validated,&mut cancel).await?
+        check(chain.take(&mut Source::Generated(&mut chain_source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await?
             ==Some(format!("spotify:track:{}",SpotifyId{id:index}.to_base62().map_err(|_|fail(PHASE,3))?)))?;
     }
-    check(chain_source.requests==2&&chain.more(&mut Source::Generated(&mut chain_source),&binding,&mut native_next_link_body_validated,&mut cancel).await?)?;
+    check(chain_source.requests==2&&chain.more(&mut Source::Generated(&mut chain_source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await?)?;
     let mut terminal=Cursor::new(empty_root("hm://fixture/terminal")?);
-    check(terminal.take(&mut Source::Generated(&mut chain_source),&binding,&mut native_next_link_body_validated,&mut cancel).await?.is_none())?;
-    check(chain_source.requests==3&&!terminal.more(&mut Source::Generated(&mut chain_source),&binding,&mut native_next_link_body_validated,&mut cancel).await?)?;
+    check(terminal.take(&mut Source::Generated(&mut chain_source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await?.is_none())?;
+    check(chain_source.requests==3&&!terminal.more(&mut Source::Generated(&mut chain_source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await?)?;
     let mut empty_cycle_source=Generated{cycle:true,..Default::default()};
     let mut empty_cycle=Cursor::new(empty_root("hm://fixture/empty")?);
-    check(empty_cycle.take(&mut Source::Generated(&mut empty_cycle_source),&binding,&mut native_next_link_body_validated,&mut cancel).await.is_err())?;
+    check(empty_cycle.take(&mut Source::Generated(&mut empty_cycle_source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await.is_err())?;
     let mut empty_stalled_source=Generated{delay:Duration::from_secs(1),..Default::default()};
     let mut empty_stalled=Cursor::new(empty_root("hm://fixture/empty")?);
     let mut empty_cancel:Cancellation=Box::pin(async {tokio::time::sleep(Duration::from_millis(10)).await;Ok(())});
-    check(empty_stalled.take(&mut Source::Generated(&mut empty_stalled_source),&binding,&mut native_next_link_body_validated,&mut empty_cancel).await.is_err())?;
+    check(empty_stalled.take(&mut Source::Generated(&mut empty_stalled_source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut empty_cancel).await.is_err())?;
     check(empty_stalled_source.requests==1)?;
     // Loaded inline page_url must not be fetched. The next inline page is
     // unresolved; it must be fetched before its successor is considered.
@@ -588,11 +601,11 @@ pub async fn fixture_checks()->Result<u32> {
         {"pageUrl":"hm://fixture/page/12","nextPageUrl":"hm://fixture/page/24"}]})).map_err(|_|fail(PHASE,3))?;
     let mut cursor=Cursor::new(root_pages(&body,"spotify:search:a")?);
     let before=source.requests;
-    check(cursor.take(&mut Source::Generated(&mut source),&binding,&mut native_next_link_body_validated,&mut cancel).await?==Some(duplicate))?;
+    check(cursor.take(&mut Source::Generated(&mut source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await?==Some(duplicate))?;
     check(source.requests==before)?;
-    let next=cursor.take(&mut Source::Generated(&mut source),&binding,&mut native_next_link_body_validated,&mut cancel).await?;
+    let next=cursor.take(&mut Source::Generated(&mut source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await?;
     check(next==Some(format!("spotify:track:{}",SpotifyId{id:13}.to_base62().map_err(|_|fail(PHASE,3))?))&&source.requests==before+1)?;
-    for _ in 0..12{cursor.take(&mut Source::Generated(&mut source),&binding,&mut native_next_link_body_validated,&mut cancel).await?;}
+    for _ in 0..12{cursor.take(&mut Source::Generated(&mut source,WINDOW_REQUESTS),&binding,&mut native_next_link_body_validated,&mut cancel).await?;}
     check(source.requests==before+2)?;
     let first=generated(&mut source,root.clone(),instance.clone(),generation,None,None,0,&mut cancel).await?;
     check(first.rows.len()==ROWS&&first.has_more&&first.offset==0)?;let mut pager=first.pager;
@@ -1174,5 +1187,45 @@ mod v8_window_tests {
             result=generated(&mut source,root,instance,generation+1,Some(&result.pager),Some(generation),40,&mut cancel).await.ok().unwrap();
             assert_eq!(result.rows.len(),20);assert_eq!(result.offset,40);
         }
+    }
+}
+
+#[cfg(test)]
+mod replay_bound_tests {
+    use super::*;
+    async fn initial(source:&mut Generated)->Window {
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        generated(source,Root::Collection,"a".repeat(32),1,None,None,0,&mut cancel).await.ok().unwrap()
+    }
+    async fn step(source:&mut Generated,prior:&Window,offset:u32)->Result<Window> {
+        let mut cancel:Cancellation=Box::pin(std::future::pending());
+        generated(source,Root::Collection,"a".repeat(32),prior.pager.binding.generation+1,
+            Some(&prior.pager),Some(prior.pager.binding.generation),offset,&mut cancel).await
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn deep_previous_keeps_replayed_checkpoints_instead_of_replaying_each_press() {
+        let mut source=Generated {total:600,..Default::default()};
+        let mut window=initial(&mut source).await;
+        for offset in (20..600).step_by(20) {window=step(&mut source,&window,offset).await.ok().unwrap();}
+        for offset in (400..580).step_by(20).rev() {window=step(&mut source,&window,offset).await.ok().unwrap();}
+        assert_eq!(window.offset,400);assert_eq!(source.root_requests,2);
+        assert!(window.pager.history.len()<=HISTORY);
+        let roots=source.root_requests;
+        window=step(&mut source,&window,380).await.ok().unwrap();
+        assert_eq!(window.offset,380);assert_eq!(source.root_requests,roots);
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn catalog_window_has_total_deadline_and_replay_request_cap() {
+        let mut source=Generated {total:2000,..Default::default()};
+        let mut window=initial(&mut source).await;
+        for offset in (20..1200).step_by(20) {window=step(&mut source,&window,offset).await.ok().unwrap();}
+        window.pager.history.clear();
+        let before=source.requests;
+        assert!(matches!(step(&mut source,&window,1160).await,Err(e) if e.kind==8));
+        assert_eq!(source.requests-before,u32::from(WINDOW_REQUESTS));
+        source.delay=Duration::from_secs(9);
+        let start=tokio::time::Instant::now();
+        assert!(matches!(step(&mut source,&window,1160).await,Err(e) if e.kind==4));
+        assert_eq!(tokio::time::Instant::now()-start,Duration::from_secs(30));
     }
 }

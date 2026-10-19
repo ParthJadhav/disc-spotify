@@ -2,8 +2,9 @@
 //! No device fallback, OpenSSL/rand initialization, storage, or byte publication.
 use std::time::{Duration, Instant};
 
-const MAX_WAIT: Duration = Duration::from_secs(2);
+const MAX_WAIT: Duration = Duration::from_secs(60);
 const BACKOFF: Duration = Duration::from_millis(20);
+const MAX_BACKOFF: Duration = Duration::from_millis(250);
 
 /// Only the real nonblocking syscall path can return this startup permit.
 /// It is deliberately neither constructible outside this module nor clonable.
@@ -41,7 +42,7 @@ pub(crate) fn wait(cancelled: impl FnMut() -> bool) -> Result<Ready, WaitError> 
     wait_for(MAX_WAIT, cancelled)
 }
 
-/// The real VM probe may choose a smaller budget; callers cannot extend two seconds.
+/// The real VM probe may choose a smaller budget; callers cannot extend sixty seconds.
 pub(crate) fn wait_for(
     budget: Duration,
     cancelled: impl FnMut() -> bool,
@@ -108,6 +109,7 @@ fn wait_core(
     }
     let start = now()?;
     let mut previous = start;
+    let mut backoff = BACKOFF;
     loop {
         if cancelled() {
             return Err(WaitError::Cancelled);
@@ -167,8 +169,9 @@ fn wait_core(
         if cancelled() {
             return Err(WaitError::Cancelled);
         }
-        pause(BACKOFF.min(budget - elapsed));
-        // Cancellation is observed after every sleep, at most one 20ms backoff later.
+        pause(backoff.min(budget - elapsed));
+        backoff = (backoff * 2).min(MAX_BACKOFF);
+        // Cancellation is observed after every sleep, at most one 250ms backoff later.
         if cancelled() {
             return Err(WaitError::Cancelled);
         }
@@ -213,4 +216,27 @@ fn classify(count: isize, error: Option<std::io::Error>) -> ProbeOutcome {
 /// Tests the production return classifier without a syscall, buffer, or Ready constructor.
 pub(crate) fn fixture_classify(count: isize, errno: i32) -> ProbeOutcome {
     classify(count, if count < 0 { Some(std::io::Error::from_raw_os_error(errno)) } else { None })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cold_boot_rng_can_become_ready_after_two_seconds_with_bounded_backoff() {
+        use std::cell::Cell;
+        let elapsed = Cell::new(Duration::ZERO);
+        let probes = Cell::new(0);
+        assert_eq!(fixture_wait(MAX_WAIT, || {
+            probes.set(probes.get() + 1);
+            if elapsed.get() >= Duration::from_secs(10) { ProbeOutcome::FullRead }
+            else { ProbeOutcome::WouldBlock }
+        }, || elapsed.get(), || false, |delay| {
+            assert!(delay <= MAX_BACKOFF); elapsed.set(elapsed.get() + delay);
+        }), Ok(()));
+        assert!(probes.get() < 50);
+        elapsed.set(Duration::ZERO);
+        assert_eq!(fixture_wait(MAX_WAIT, || ProbeOutcome::WouldBlock, || elapsed.get(),
+            || false, |delay| elapsed.set(elapsed.get()+delay)), Err(WaitError::TimedOut));
+        assert_eq!(elapsed.get(), MAX_WAIT);
+    }
 }

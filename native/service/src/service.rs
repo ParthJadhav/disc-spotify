@@ -647,7 +647,7 @@ fn summary(fixture: bool, result: &Result<()>, stats: &Counters) -> Value {
 pub(super) async fn run(fixture: bool) -> Result<()> {
     let counts = Arc::new(Mutex::new(Stats::default()));
     let result = run_inner(fixture, counts.clone()).await;
-    println!("{}", summary(fixture, &result, &counts));
+    librespot_core::disc_println!("{}", summary(fixture, &result, &counts));
     result
 }
 async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
@@ -685,7 +685,7 @@ async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
     tokio::pin!(interrupt);
     let lifetime = tokio::time::sleep(Duration::from_secs(173));
     tokio::pin!(lifetime);
-    println!(
+    librespot_core::disc_println!(
         "{}",
         json!({"event":"qualification_resident_ready","fixture_only":fixture,"socket_ready":true,"lifetime_seconds":180,"hardware_actions":0})
     );

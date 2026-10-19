@@ -257,9 +257,10 @@ impl Browser {
 }
 
 fn decode<M: Message>(body: &[u8]) -> Result<M> {
-    if body.len() > MAX_BODY {
-        return Err(limit());
-    }
+    decode_bounded(body,MAX_BODY)
+}
+fn decode_bounded<M:Message>(body:&[u8],maximum:usize)->Result<M> {
+    if body.len()>maximum {return Err(limit());}
     M::parse_from_bytes(body).map_err(|_| fail(3))
 }
 fn typed_id(uri: &str, kind: &str) -> Result<SpotifyId> {
@@ -604,7 +605,9 @@ async fn fetch(
     };
     let response_limit=if matches!(target,Target::Metadata) {
         let count=body.as_ref().and_then(|b|BatchedEntityRequest::parse_from_bytes(b).ok()).map_or(1,|v|v.entity_request.len());
-        super::metadata_limit(count)
+        if body.as_ref().and_then(|b|BatchedEntityRequest::parse_from_bytes(b).ok()).is_some_and(|v|
+            v.entity_request.len()==1 && v.entity_request[0].query.iter().any(|q|q.extension_kind.enum_value()==Ok(ExtensionKind::ARTIST_V4))) {ARTIST_BODY}
+        else {super::metadata_limit(count)}
     }else{MAX_BODY};
     let operation = async {
         let raw = session

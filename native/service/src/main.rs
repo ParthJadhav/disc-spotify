@@ -230,7 +230,7 @@ async fn authenticate_named(
     } else {
         flags.client_token_accepted = true;
     }
-    println!(
+    librespot_core::disc_println!(
         "{}",
         json!({"event":"qualification_client_token_accepted","phase":phase})
     );
@@ -243,7 +243,7 @@ async fn authenticate_named(
     } else {
         flags.ap_accepted = true;
     }
-    println!(
+    librespot_core::disc_println!(
         "{}",
         json!({"event":"qualification_ap_accepted","phase":phase})
     );
@@ -270,7 +270,7 @@ async fn authenticate_named(
     } else {
         flags.login5_accepted = true;
     }
-    println!(
+    librespot_core::disc_println!(
         "{}",
         json!({"event":"qualification_login5_accepted","phase":phase})
     );
@@ -341,7 +341,7 @@ async fn run(
     let mut cancellation: Cancellation = Box::pin(tokio::signal::ctrl_c());
     if fixture {
         *parser_checks = flow::fixture_parser_checks()?;
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"fixture_device_flow_ready","port":37383,
             "interval_scale_millis":100,"flow_deadline_seconds":8,"http_deadline_seconds":3,
@@ -359,7 +359,7 @@ async fn run(
         drop(tokens);
         return Ok(());
     }
-    println!(
+    librespot_core::disc_println!(
         "{}",
         json!({"event":"qualification_device_token_received","phase":"device_initial"})
     );
@@ -392,7 +392,7 @@ async fn run(
         return Err(Failure::new("account_agreement", 3));
     }
     if initial_audio {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"qualification_audio_session","phase":"device_initial"})
         );
@@ -473,16 +473,16 @@ fn main() {
                     "success":true,"fixture_only":true,"hardware_actions":0});
                 let Some(fields) = serde_json::to_value(proof).ok()
                     .and_then(|value| value.as_object().cloned()) else {
-                    println!("{}", json!({"event":"resident_entropy_ready_fixture_failed",
+                    librespot_core::disc_println!("{}", json!({"event":"resident_entropy_ready_fixture_failed",
                         "phase":"entropy_fixture","kind":9,"hardware_actions":0}));
                     std::process::exit(1);
                 };
                 summary.as_object_mut().expect("fixed summary object").extend(fields);
-                println!("{}", summary);
+                librespot_core::disc_println!("{}", summary);
                 return;
             }
             Err(error) => {
-                println!("{}", json!({"event":"resident_entropy_ready_fixture_failed",
+                librespot_core::disc_println!("{}", json!({"event":"resident_entropy_ready_fixture_failed",
                     "phase":error.phase,"kind":error.kind,"hardware_actions":0}));
                 std::process::exit(1);
             }
@@ -490,7 +490,7 @@ fn main() {
     }
     if let Err(error) = startup::run(async_dispatch) {
         let (phase, kind) = error.diagnostic();
-        println!("{}", json!({"event":"resident_startup_failed","status":"STARTUP_REFUSED",
+        librespot_core::disc_println!("{}", json!({"event":"resident_startup_failed","status":"STARTUP_REFUSED",
             "phase":phase,"kind":kind,"hardware_actions":0}));
         std::process::exit(1);
     }
@@ -514,7 +514,7 @@ async fn async_dispatch() {
         let proof = match result {
             Ok(proof) => proof,
             Err(error) => {
-                println!("{}", json!({"event":"resident_pcm_conversion_failed","phase":error.phase,
+                librespot_core::disc_println!("{}", json!({"event":"resident_pcm_conversion_failed","phase":error.phase,
                     "kind":error.kind,"hardware_actions":0}));
                 std::process::exit(1);
             }
@@ -527,7 +527,7 @@ async fn async_dispatch() {
             Some(fields) => summary.as_object_mut().expect("summary object").extend(fields.clone()),
             None => std::process::exit(1),
         }
-        println!("{}",summary);
+        librespot_core::disc_println!("{}",summary);
         return;
     }
     if mode == "--fixture-strict-ogg" {
@@ -553,7 +553,7 @@ async fn async_dispatch() {
         let proof = match result {
             Ok(proof) => proof,
             Err(error) => {
-                println!("{}", json!({"event":"resident_strict_ogg_fixture_failed", "phase":error.phase,
+                librespot_core::disc_println!("{}", json!({"event":"resident_strict_ogg_fixture_failed", "phase":error.phase,
                     "kind":error.kind,"hardware_actions":0}));
                 std::process::exit(1);
             }
@@ -569,7 +569,7 @@ async fn async_dispatch() {
             None => { std::process::exit(1); }
         };
         summary.as_object_mut().expect("summary object").extend(counts);
-        println!("{}",summary);
+        librespot_core::disc_println!("{}",summary);
         return;
     }
     if mode == "--fixture-native-completion" {
@@ -595,7 +595,7 @@ async fn async_dispatch() {
         let proof = match result {
             Ok(proof) => proof,
             Err(error) => {
-                println!("{}", json!({"event":"resident_native_completion_fixture_failed", "phase":error.phase,
+                librespot_core::disc_println!("{}", json!({"event":"resident_native_completion_fixture_failed", "phase":error.phase,
                     "kind":error.kind,"hardware_actions":0}));
                 std::process::exit(1);
             }
@@ -610,10 +610,10 @@ async fn async_dispatch() {
             serde_json::to_value(&proof).ok().and_then(|v| v.as_object().cloned())) {
             target.extend(fields.clone());target.extend(counts);
         } else {
-            println!("{}",json!({"event":"resident_native_completion_fixture_failed","phase":"completion_fixture","kind":9,"hardware_actions":0}));
+            librespot_core::disc_println!("{}",json!({"event":"resident_native_completion_fixture_failed","phase":"completion_fixture","kind":9,"hardware_actions":0}));
             std::process::exit(1);
         }
-        println!("{summary}");
+        librespot_core::disc_println!("{summary}");
         return;
     }
     if mode == "--fixture-pacing-clock" {
@@ -653,10 +653,10 @@ async fn async_dispatch() {
             Ok::<(), Failure>(())
         })();
         if let Err(error) = &result {
-            println!("{}", json!({"event":"resident_pacing_clock_fixture_failed","phase":error.phase,"kind":error.kind,"hardware_actions":0}));
+            librespot_core::disc_println!("{}", json!({"event":"resident_pacing_clock_fixture_failed","phase":error.phase,"kind":error.kind,"hardware_actions":0}));
             std::process::exit(1);
         }
-        println!("{}", json!({"event":"resident_pacing_clock_fixture_summary",
+        librespot_core::disc_println!("{}", json!({"event":"resident_pacing_clock_fixture_summary",
             "success":result.is_ok(),"fixture_only":true,"production_sink_path_exercised":result.is_ok(),
             "generated_pcm":true,"checks":proof.checks,"packets":proof.packets,"samples":proof.samples,
             "nonzero":proof.nonzero,"starts":proof.starts,"stops":proof.stops,"pause_hold_ms":proof.pause_hold_ms,
@@ -672,9 +672,9 @@ async fn async_dispatch() {
             enrollment::logout_state_fixture_checks().await
         }.await;
         match result {
-            Ok(summary)=>println!("{}",summary),
+            Ok(summary)=>librespot_core::disc_println!("{}",summary),
             Err(error)=>{
-                println!("{}",json!({"event":"resident_logout_state_fixture_summary","success":false,
+                librespot_core::disc_println!("{}",json!({"event":"resident_logout_state_fixture_summary","success":false,
                     "fixture_only":true,"phase":error.phase,"kind":error.kind,"hardware_actions":0,
                     "account_content_exposed":false,"credential_bytes_exposed":false,"pcm_files":false}));
                 std::process::exit(1);
@@ -689,9 +689,9 @@ async fn async_dispatch() {
             enrollment::catalog_paging_fixture_checks().await
         }.await;
         match result {
-            Ok(summary)=>println!("{}",summary),
+            Ok(summary)=>librespot_core::disc_println!("{}",summary),
             Err(error)=>{
-                println!("{}",json!({"event":"resident_catalog_paging_fixture_summary","success":false,"fixture_only":true,
+                librespot_core::disc_println!("{}",json!({"event":"resident_catalog_paging_fixture_summary","success":false,"fixture_only":true,
                     "phase":error.phase,"kind":error.kind,"hardware_actions":0,"account_content_exposed":false,"credential_bytes_exposed":false,"pcm_files":false}));
                 std::process::exit(1);
             },
@@ -705,9 +705,9 @@ async fn async_dispatch() {
             enrollment::session_recovery_fixture_checks().await
         }.await;
         match result {
-            Ok(summary)=>println!("{}",summary),
+            Ok(summary)=>librespot_core::disc_println!("{}",summary),
             Err(error)=>{
-                println!("{}",json!({"event":"resident_session_recovery_fixture_summary","success":false,"fixture_only":true,"phase":error.phase,"kind":error.kind,"hardware_actions":0,"credential_bytes_exposed":false,"pcm_files":false}));
+                librespot_core::disc_println!("{}",json!({"event":"resident_session_recovery_fixture_summary","success":false,"fixture_only":true,"phase":error.phase,"kind":error.kind,"hardware_actions":0,"credential_bytes_exposed":false,"pcm_files":false}));
                 std::process::exit(1);
             }
         }
@@ -720,14 +720,14 @@ async fn async_dispatch() {
             resident_player::ended_stop_fixture_checks().await
         }.await;
         let (checks, cases) = result.as_ref().copied().unwrap_or((0, 0));
-        println!("{}", json!({"event":"resident_ended_stop_fixture_summary",
+        librespot_core::disc_println!("{}", json!({"event":"resident_ended_stop_fixture_summary",
             "success":result.is_ok(),"fixture_only":true,"checks":checks,"cases":cases,
             "synthetic_native_events":true,"generated_pcm_only":true,
             "production_wait_path_exercised":result.is_ok(),"native_authentication_qualified":false,
             "real_spotify_pcm_qualified":false,"natural_spotify_end_qualified":false,
             "speaker_output":false,"external_network_actions":0,"hardware_actions":0}));
         if let Err(error) = result {
-            println!("{}", json!({"event":"resident_ended_stop_fixture_failed",
+            librespot_core::disc_println!("{}", json!({"event":"resident_ended_stop_fixture_failed",
                 "phase":error.phase,"kind":error.kind,"hardware_actions":0}));
             std::process::exit(1);
         }
@@ -769,14 +769,14 @@ async fn async_dispatch() {
                 .map_err(|_| Failure::new("helper_fixture", 9))?;
             Ok::<(), Failure>(())
         })();
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"resident_helper_integration_fixture_summary","success":result.is_ok(),
             "fixture_only":true,"checks":checks,"generated_pcm_only":true,"external_network_actions":0,
             "hardware_actions":0,"alsa_qualified":false,"speaker_output":false})
         );
         if let Err(error) = result {
-            println!(
+            librespot_core::disc_println!(
                 "{}",
                 json!({"event":"resident_helper_integration_fixture_failed","phase":error.phase,"kind":error.kind})
             );
@@ -850,13 +850,13 @@ async fn async_dispatch() {
         }
         .await;
         if mode != "--resident-service" {
-            println!(
+            librespot_core::disc_println!(
                 "{}",
                 json!({"event":if fixture{"fixture_service_config_summary"}else{"service_config_summary"},"success":result.is_ok(),"fixture_only":fixture,"checks":checks,"authentication_attempted":false,"storage_mutated":fixture,"socket_created":fixture,"hardware_actions":0})
             );
         }
         if let Err(error) = result {
-            println!(
+            librespot_core::disc_println!(
                 "{}",
                 json!({"event":"resident_service_failed","phase":error.phase,"kind":error.kind})
             );
@@ -871,7 +871,7 @@ async fn async_dispatch() {
         }
         .await;
         if let Err(error) = result {
-            println!(
+            librespot_core::disc_println!(
                 "{}",
                 json!({"event":"resident_interrupt_actor_failed","phase":error.phase,"kind":error.kind,"hardware_actions":0})
             );
@@ -919,7 +919,7 @@ async fn async_dispatch() {
                 audio_cancel,
                 player_cancel,
             )) => {
-                println!(
+                librespot_core::disc_println!(
                     "{}",
                     json!({"event":"resident_native_adapter_fixture_summary",
                 "success":true,"fixture_only":true,"controller_checks":controller,"pacing_checks":pacing,"sink_checks":sink,
@@ -932,7 +932,7 @@ async fn async_dispatch() {
                 )
             }
             Err(error) => {
-                println!(
+                librespot_core::disc_println!(
                     "{}",
                     json!({"event":"resident_native_adapter_fixture_failed","phase":error.phase,"kind":error.kind,"hardware_actions":0})
                 );
@@ -1012,12 +1012,12 @@ async fn async_dispatch() {
     if resident || enrollment {
         // The resident owner emits its own redacted summary after listener/session cleanup.
     } else if persistent {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             persistence_stats.summary(&mode, success, &playback_state)
         );
     } else if let Some(vault_mode) = mode.strip_prefix("--fixture-vault-") {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"fixture_vault_summary","mode":vault_mode,"success":success,
             "checks":parser_checks,"fixture_only":true,"synthetic_credentials_only":true,
@@ -1025,7 +1025,7 @@ async fn async_dispatch() {
             "credential_bytes_exposed":false,"oauth_tokens_persisted":false})
         );
     } else if fixture {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"fixture_device_flow_summary", "success":success,
             "authorization_accepted":stats.authorization_accepted,"grant_received":stats.grant_received,
@@ -1034,13 +1034,13 @@ async fn async_dispatch() {
             "parser_checks":parser_checks,"hardware_actions":0,"external_network_actions":0})
         );
     } else if mode == "--fixture-private-export" {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"fixture_private_export_summary","success":success,"fixture_only":true,
             "hardware_actions":0,"external_network_actions":0})
         );
     } else if mode == "--fixture-catalog" {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"fixture_catalog_summary","success":success,
             "fixture_only":true,"checks":parser_checks,"hardware_actions":0,
@@ -1048,13 +1048,13 @@ async fn async_dispatch() {
             "account_content_exposed":false})
         );
     } else if mode == "--fixture-metadata" {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"fixture_metadata_summary", "success":success, "fixture_only":true,
             "checks":parser_checks,"hardware_actions":0,"external_network_actions":0,"private_export_attempted":false})
         );
     } else if mode == "--fixture-playback" {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"fixture_playback_summary","success":success,"fixture_only":true,
             "checks":parser_checks,"hardware_actions":0,"external_network_actions":0,
@@ -1069,7 +1069,7 @@ async fn async_dispatch() {
             && flags.reconnect_ap_accepted
             && flags.reconnect_login5_accepted
             && flags.reconnect_cache_has_validated_reusable_credentials;
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"qualification_protocol_summary","success":protocol_success,
             "device_authorization_received":stats.authorization_accepted,"device_token_received":stats.grant_received,
@@ -1084,13 +1084,13 @@ async fn async_dispatch() {
             "playback_qualified":false,"hardware_actions":0})
         );
         if mode == "--qualification-metadata-run" {
-            println!(
+            librespot_core::disc_println!(
                 "{}",
                 metadata_stats.summary(success, account_flags.native_username_stable)
             );
         } else {
             let pcm = playback::snapshot(&playback_state);
-            println!(
+            librespot_core::disc_println!(
                 "{}",
                 json!({"event":"qualification_playback_summary","success":success,
             "profile_qualification_skipped":matches!(mode.as_str(),"--qualification-audio-run"|"--qualification-initial-audio-run"),
@@ -1111,12 +1111,12 @@ async fn async_dispatch() {
         }
     }
     if let Err(failure) = result {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":if fixture {"fixture_device_flow_failed"} else {"qualification_failed"},
             "phase":failure.phase,"kind":failure.kind})
         );
-        eprintln!("qualification_failed");
+        librespot_core::disc_eprintln!("qualification_failed");
     }
     // A timed-out Player destructor may own a blocked worker. Process exit releases only this probe's
     // memory/sockets/unlinked scratch files; root independently verifies terminal exit and cleanup.

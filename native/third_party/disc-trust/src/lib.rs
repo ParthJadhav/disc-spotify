@@ -46,6 +46,24 @@ pub fn connector_for_pem(pem: &[u8]) -> Result<TlsConnector, &'static str> {
 }
 
 pub fn production_connector() -> Result<TlsConnector, &'static str> {
+    production_shared().cloned()
+}
+
+fn production_shared() -> Result<&'static TlsConnector, &'static str> {
+    static CONNECTOR: std::sync::OnceLock<TlsConnector> = std::sync::OnceLock::new();
+    cached_connector(&CONNECTOR, build_production_connector)
+}
+
+fn cached_connector(cache: &std::sync::OnceLock<TlsConnector>,
+    build: impl FnOnce() -> Result<TlsConnector, &'static str>) -> Result<&TlsConnector, &'static str> {
+    if let Some(connector) = cache.get() { return Ok(connector); }
+    // A failed build leaves the cell empty so the next recovery attempt can retry.
+    // Concurrent successful builders converge on the first published connector.
+    let connector = build()?;
+    Ok(cache.get_or_init(|| connector))
+}
+
+fn build_production_connector() -> Result<TlsConnector, &'static str> {
     let certificates = certificates(BUNDLE)?;
     if certificates.len() != ROOT_COUNT { return Err("ca_pinned_count"); }
     let mut builder = TlsConnector::builder();
@@ -65,6 +83,23 @@ mod tests {
         assert_eq!(format!("{:x}", Sha256::digest(BUNDLE)), BUNDLE_SHA256);
         assert_eq!(certificates(BUNDLE).unwrap().len(), ROOT_COUNT);
         production_connector().unwrap();
+    }
+
+    #[test]
+    fn recovery_reuses_the_process_trust_store() {
+        let first = production_shared().unwrap();
+        production_connector().unwrap();
+        assert!(std::ptr::eq(first, production_shared().unwrap()));
+    }
+
+    #[test]
+    fn failed_build_can_retry_then_reuses_success() {
+        let cache = std::sync::OnceLock::new();
+        assert!(matches!(cached_connector(&cache, || Err("transient")), Err("transient")));
+        assert!(cache.get().is_none());
+        let first = cached_connector(&cache, build_production_connector).unwrap();
+        let again = cached_connector(&cache, || panic!("must reuse successful build")).unwrap();
+        assert!(std::ptr::eq(first, again));
     }
 
     #[test]

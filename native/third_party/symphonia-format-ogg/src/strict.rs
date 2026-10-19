@@ -118,7 +118,24 @@ impl StrictWitness {
 /// A complete witness requires legal Ogg EOS, every packet returned, and positive full-source
 /// span/EOF proof under its explicit profile. Exact requires Ogg EOS at the declared source end.
 /// Reads may block in the source; cancel() is cooperative between calls, not an I/O interrupt.
+// ponytail: bounded BOS replay, not an index. Page restarts need Vorbis packet
+// continuation/overlap state and must preserve full-span negative evidence.
+#[derive(Clone, Copy)]
+struct SeekBudget {
+    started: std::time::Instant,
+}
+impl SeekBudget {
+    fn new() -> Self {Self {started:std::time::Instant::now()}}
+    fn exhausted(self)->bool {
+        // Replay starts at BOS, so byte/page/packet quotas penalize legitimate long
+        // tracks. The finite source retains StrictLimits; only stalled/pathological
+        // acquisition gets an additional cooperative deadline (including source waits).
+        self.started.elapsed()>=std::time::Duration::from_secs(60)
+    }
+}
+
 pub struct StrictOggReader {
+    seek_budget: Option<SeekBudget>,
     inner: Option<OggReader>,
     limits: StrictLimits,
     length: u64,
@@ -140,8 +157,13 @@ impl StrictOggReader {
         generation: u64, limits: StrictLimits) -> std::result::Result<Self, StrictFailure> {
         Self::try_new_profile(source, options, generation, limits, StrictEnvelope::SpotifyZeroAlign4V1)
     }
-    fn try_new_profile(mut source: MediaSourceStream, options: &FormatOptions,
+    fn try_new_profile(source: MediaSourceStream, options: &FormatOptions,
         generation: u64, limits: StrictLimits, profile: StrictEnvelope) -> std::result::Result<Self, StrictFailure> {
+        Self::try_new_budget(source, options, generation, limits, profile, None)
+    }
+    fn try_new_budget(mut source: MediaSourceStream, options:&FormatOptions, generation:u64,
+        limits:StrictLimits, profile:StrictEnvelope, seek_budget:Option<SeekBudget>)
+        -> std::result::Result<Self,StrictFailure> {
         if !limits.valid() { return Err(StrictFailure::InvalidLimits); }
         if generation == 0 { return Err(StrictFailure::InvalidGeneration); }
         if source.pos() != 0 { return Err(StrictFailure::Boundary); }
@@ -170,7 +192,7 @@ impl StrictOggReader {
         let inner = OggReader { reader: source, pages, options: *options,
             streams, tracks: Vec::new(), cues: Vec::new(), metadata: Default::default(),
             phys_byte_range_start: 0, phys_byte_range_end: Some(length) };
-        let mut reader = Self { inner: Some(inner), limits, length, next_sequence: 1,
+        let mut reader = Self { seek_budget, inner: Some(inner), limits, length, next_sequence: 1,
             witness: StrictWitness { envelope_profile: profile, source_span_length: length,
                 envelope_tail: 0, envelope_tail_verified: false, source_eof_verified: false,
                 generation, bytes_verified: position, pages_verified: 1,
@@ -221,6 +243,9 @@ impl StrictOggReader {
         inner.tracks = vec![Track::new(serial, inner.streams[&serial].codec_params().clone())];
     }
     fn read_page(&mut self) -> std::result::Result<(), StrictFailure> {
+        if self.seek_budget.is_some_and(|b|b.exhausted()) {
+            return Err(StrictFailure::ResourceLimit);
+        }
         if self.witness.pages_verified >= self.limits.max_pages {
             return Err(StrictFailure::ResourceLimit);
         }
@@ -321,6 +346,9 @@ impl StrictOggReader {
         if let Some(failure) = self.witness.failure { return Err(failure); }
         if let Some(packet) = self.pending_packet.take() { return Ok(Some(packet)); }
         loop {
+            if self.seek_budget.is_some_and(|b|b.exhausted()) {
+                return Err(self.latch(StrictFailure::ResourceLimit));
+            }
             let inner = self.inner.as_mut().unwrap();
             if let Some(packet) = inner.streams.get_mut(&self.witness.selected_serial).unwrap().next_packet() {
                 if self.packets_acquired >= self.limits.max_packets {
@@ -357,6 +385,10 @@ impl StrictOggReader {
     /// seek is a new generation from BOS. Unsupported/out-of-range seeks fail closed.
     pub fn seek(&mut self, _mode: SeekMode, to: SeekTo, generation: u64)
         -> std::result::Result<SeekedTo, StrictFailure> {
+        self.seek_with_budget(to,generation,SeekBudget::new())
+    }
+    fn seek_with_budget(&mut self,to:SeekTo,generation:u64,budget:SeekBudget)
+        -> std::result::Result<SeekedTo,StrictFailure> {
         self.layout_diagnostic = None; // A new attempt never projects a preceding layout refusal.
         self.tail_diagnostic = None;
         self.witness.envelope_tail = 0;
@@ -384,7 +416,7 @@ impl StrictOggReader {
         // Keep a valid holder if reinitialization fails; no further successful reads are allowed.
         // The new reader owns the source once passed into try_new, so this operation consumes the
         // old demuxer. A failed acquisition leaves inner absent and the witness latched.
-        let fresh = Self::try_new_profile(inner.reader, &options, generation, self.limits, self.witness.envelope_profile);
+        let fresh = Self::try_new_budget(inner.reader, &options, generation, self.limits, self.witness.envelope_profile,Some(budget));
         match fresh {
             Ok(reader) => *self = reader,
             Err(failure) => { self.witness.generation = generation; return Err(self.latch(failure)); }
@@ -396,6 +428,7 @@ impl StrictOggReader {
                 Some(packet) if packet.ts.saturating_add(packet.dur) >= required_ts => {
                     let actual_ts = packet.ts;
                     self.pending_packet = Some(packet);
+                    self.seek_budget = None;
                     return Ok(SeekedTo { track_id: serial, required_ts, actual_ts });
                 }
                 Some(_) => (),
@@ -479,7 +512,7 @@ mod native_envelope_tests {
     use std::io::{self, Cursor, Read, Seek};
     use symphonia_core::io::MediaSource;
 
-    const RAW: &[u8] = include_bytes!("../../../fixtures/highpacket.ogg");
+    const RAW: &[u8] = include_bytes!("../../fixtures/highpacket.ogg");
 
     struct Source {
         cursor: Cursor<Vec<u8>>,
@@ -528,7 +561,50 @@ mod native_envelope_tests {
         assert!(!witness.eos_observed && !witness.structurally_complete && !witness.source_span_complete());
         assert!(!witness.envelope_tail_verified && !witness.source_eof_verified);
         assert_eq!(witness.envelope_tail, 0);
-        assert_eq!(reader.next_packet().unwrap_err(), failure);
+        assert!(matches!(reader.next_packet(),Err(error) if error==failure));
+    }
+
+    mod long_seek { use symphonia_core as core; include!("../../fixtures/long_seek.rs"); }
+    use long_seek::long_track;
+
+    #[test]
+    fn realistic_160k_and_320k_long_tracks_seek_and_restore_at_ninety_percent() {
+        for seed in [include_bytes!("../../fixtures/seek-160k.ogg").as_slice(),
+            include_bytes!("../../fixtures/seek-320k.ogg").as_slice()] {
+            for seconds in [240,720] {
+                let (bytes,end)=long_track(seed,seconds);
+                let bitrate=bytes.len() as u64*8/seconds;
+                assert!((150_000..=170_000).contains(&bitrate)||(300_000..=340_000).contains(&bitrate));
+                for restore in [false,true] {
+                    let mut reader=make(bytes.clone(),bytes.len() as u64,None,StrictEnvelope::Exact);
+                    if !restore { for _ in 0..100 {reader.next_packet().unwrap().unwrap();} }
+                    let serial=reader.witness.selected_serial;let target=end*9/10;
+                    let sought=reader.seek(SeekMode::Accurate,SeekTo::TimeStamp {ts:target,track_id:serial},2).unwrap();
+                    assert_eq!(sought.required_ts,target);
+                    let packet=reader.next_packet().unwrap().unwrap();
+                    assert!(packet.ts<=target&&packet.ts+packet.dur>=target);
+                    assert!(reader.witness.pages_verified>256&&reader.witness.bytes_verified>4*1024*1024);
+                    assert!(reader.witness.failure.is_none());
+                    assert!(!reader.witness.prefix_verified&&!reader.witness.source_span_complete());
+                    // Continue through EOS: successful replay never certifies a skipped prefix.
+                    drain(&mut reader).unwrap();
+                    assert!(reader.witness.eos_observed&&!reader.witness.structurally_complete);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn seek_replay_stops_at_its_budget_without_certifying_completion() {
+        let mut reader=make(RAW.to_vec(),RAW.len() as u64,None,StrictEnvelope::Exact);
+        let serial=reader.witness.selected_serial;
+        let mut budget=SeekBudget::new();
+        budget.started-=std::time::Duration::from_secs(60);
+        assert_eq!(reader.seek_with_budget(SeekTo::TimeStamp {ts:u64::MAX/2,track_id:serial},2,budget)
+            .unwrap_err(),StrictFailure::ResourceLimit);
+        assert!(!reader.witness().structurally_complete);
+        assert!(!reader.witness().source_span_complete());
+        assert!(reader.next_packet().is_err());
     }
 
     #[test]
@@ -613,7 +689,7 @@ mod native_envelope_tests {
         let witness = reader.witness();
         assert_eq!(witness.failure, Some(StrictFailure::Cancelled));
         assert!(!witness.source_span_complete() && !witness.envelope_tail_verified && !witness.source_eof_verified);
-        assert_eq!(reader.next_packet().unwrap_err(), StrictFailure::Cancelled);
+        assert!(matches!(reader.next_packet(),Err(StrictFailure::Cancelled)));
     }
 
     #[test]

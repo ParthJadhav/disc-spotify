@@ -358,3 +358,65 @@ async fn v82_http_search_refusal_never_publishes_a_partial_browser() {
     assert!(result.is_err());
     assert_eq!(accounting.requests, expected);
 }
+
+#[tokio::test(flavor="current_thread",start_paused=true)]
+async fn search_http_accepts_a_360kb_categorized_reply() {
+    use super::super::library_browser::{Action,native};
+    let mut body:serde_json::Value=serde_json::from_slice(&discovery_search_body()).unwrap();
+    body["presentation"]=json!("x".repeat(360_000));
+    let body=Bytes::from(serde_json::to_vec(&body).unwrap());
+    assert!((360_000..370_000).contains(&body.len()));
+    let mut steps=search_bootstrap(Some(Reply::ok(body)));
+    steps.push(step(AP,check_metadata,Reply::ok(metadata_body())));
+    let expected=steps.len();let (session,mut control)=session(steps);
+    let mut cancel:Cancellation=Box::pin(std::future::pending());
+    let mut accounting=EventAccounting::new(expected,None);
+    let result={let mut op=Box::pin(async {
+        let root=native(&session,Action::Search("offline".into()),None,&mut cancel).await?;
+        native(&session,Action::Open(0),Some(&root),&mut cancel).await
+    });drive(op.as_mut(),&mut control,&mut accounting).await};
+    drain(&mut control,&mut accounting);assert!(control.finish().await.is_ok());session.shutdown();
+    assert_eq!(result.unwrap_or_else(|e|panic!("{}:{}",e.phase,e.kind)).tracks().len(),ROWS);assert_eq!(accounting.requests,expected);
+}
+
+#[tokio::test(flavor="current_thread",start_paused=true)]
+async fn search_http_rejects_a_524289_byte_body_before_parsing() {
+    use super::super::library_browser::{Action,native};
+    let mut steps=bootstrap();steps.remove(0);
+    steps.push(step(PATHFINDER_ORIGIN,check_discovery_search,
+        Reply::response(StatusCode::OK,vec![Bytes::from(vec![b' ';512*1024+1])])));
+    let expected=steps.len();let (session,mut control)=session(steps);
+    let mut cancel:Cancellation=Box::pin(std::future::pending());
+    let mut accounting=EventAccounting::new(expected,None);
+    let result={let mut op=Box::pin(native(&session,Action::Search("offline".into()),None,&mut cancel));
+        drive(op.as_mut(),&mut control,&mut accounting).await};
+    drain(&mut control,&mut accounting);assert!(control.finish().await.is_ok());session.shutdown();
+    assert!(matches!(result,Err(e) if e.kind==8));assert_eq!(accounting.requests,expected);
+}
+
+#[tokio::test(flavor="current_thread",start_paused=true)]
+async fn large_artist_envelope_is_bounded_separately_and_discography_is_truncated() {
+    use super::super::library_browser::{Action,native};
+    use librespot_protocol::metadata::AlbumGroup;
+    let artist=Artist {gid:Some(SpotifyId{id:1}.to_raw().to_vec()),name:Some("Artist".into()),
+        album_group:vec![AlbumGroup {album:(1..=300).map(|id|librespot_protocol::metadata::Album {
+            gid:Some(SpotifyId{id}.to_raw().to_vec()),name:Some("x".repeat(256)),..Default::default()
+        }).collect(),..Default::default()}],..Default::default()};
+    let envelope=discovery_extension(discovery_uri("artist"),ExtensionKind::ARTIST_V4,artist);
+    assert!(envelope.len()>65_536 && envelope.len()<256*1024);
+    let mut steps=search_bootstrap(Some(Reply::ok(discovery_search_body())));
+    steps.push(step(AP,check_discovery_artist,Reply::ok(envelope)));
+    let expected=steps.len();let (session,mut control)=session(steps);
+    let mut cancel:Cancellation=Box::pin(std::future::pending());
+    let mut accounting=EventAccounting::new(expected,None);
+    let result={let mut op=Box::pin(async {
+        let root=native(&session,Action::Search("offline".into()),None,&mut cancel).await?;
+        let artists=native(&session,Action::Open(1),Some(&root),&mut cancel).await?;
+        let artist=native(&session,Action::Open(0),Some(&artists),&mut cancel).await?;
+        assert_eq!(artist.view().view,"artist");
+        assert_eq!(artist.view().entries.len(),2);
+        Ok::<_,Failure>(())
+    });drive(op.as_mut(),&mut control,&mut accounting).await};
+    drain(&mut control,&mut accounting);assert!(control.finish().await.is_ok());session.shutdown();
+    assert!(result.is_ok());assert_eq!(accounting.requests,expected);
+}

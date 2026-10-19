@@ -1962,6 +1962,30 @@ async fn worker_epoch(
         skip=true;
     }
 }
+fn invariant_diagnostic(phase:&'static str) {
+    librespot_core::disc_eprintln!("{}",json!({"event":"disc_invariant_v1","phase":phase}));
+}
+
+// Result fences are local admission failures, never session/custody failures.
+// A stale result must not overwrite a newer operation's state.
+fn contain_publication_invariant(status:&mut State,job:&Job,library_ready:bool,window_ready:bool)->bool {
+    let (phase,current)=match job {
+        Job::Library(library) if library_result_current(status,library).is_err() || !library_ready =>
+            ("library_result",status.instance==library.instance && status.generation==library.generation),
+        Job::Page(page) if status.mutations_closed || status.instance!=page.instance || status.generation!=page.generation
+            || status.paging_root.as_ref()!=Some(&page.root) || !window_ready =>
+            ("catalog_result",status.instance==page.instance && status.generation==page.generation),
+        _=>return false,
+    };
+    invariant_diagnostic(phase);
+    if current && !status.mutations_closed {
+        status.busy=false;status.load_queued=false;status.work=WorkKind::None;
+        status.phase="error";
+        status.error=Some(if matches!(job,Job::Library(_)) {"library_unavailable"}else{"operation_failed"});
+    }
+    true
+}
+
 async fn worker_cycle(
     fixture: bool,
     scenario: Scenario,
@@ -2302,7 +2326,7 @@ async fn worker_cycle(
                     if context.as_ref().is_some_and(|c|c.observe_invalid(&state)) { break; }
                     let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
                     if matches!(status.work, WorkKind::Select | WorkKind::Catalog) {
-                        if !matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_) | Job::Save { .. } | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { return Err(Failure::new("resident_playback",13)); }
+                        if !matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_) | Job::Save { .. } | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { invariant_diagnostic("logout_queued_job"); }
                     }
                     status.control_queued=false;status.work=WorkKind::Logout;status.busy=true;status.queue.disarm();
                     status.clear();status.phase="signing_out";Job::Logout
@@ -2312,7 +2336,7 @@ async fn worker_cycle(
                         // A SELECT accepted but not yet polled can be canceled without
                         // sending a native load or inventing a Stopped confirmation.
                         if state.lock().unwrap_or_else(|e|e.into_inner()).work==WorkKind::Select {
-                            if !matches!(jobs.try_recv(),Ok(Job::Select(_, _) | Job::QueueStep(_))) { return Err(Failure::new("resident_playback",13)); }
+                            if !matches!(jobs.try_recv(),Ok(Job::Select(_, _) | Job::QueueStep(_))) { invariant_diagnostic("stop_queued_job"); }
                             let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
                             status.busy=false;status.load_queued=false;status.work=WorkKind::None;
                         }
@@ -2532,7 +2556,7 @@ async fn worker_cycle(
                                 return Err(Failure::new("library_probe_stale", 9));
                             }
                             // Fixed schema: numeric/boolean probe fields only; no titles, URIs, account or tokens.
-                            eprintln!("{}", json!({"event":"disc_library_probe_v1","generation":generation,"report":report}));
+                            librespot_core::disc_eprintln!("{}", json!({"event":"disc_library_probe_v1","generation":generation,"report":report}));
                             Ok(Operation::Complete(None))
                         },
                         Operation::Stopped => Ok(Operation::Stopped),
@@ -2697,7 +2721,7 @@ async fn worker_cycle(
             }.await,
             Job::Pause | Job::Resume | Job::Stop => Err(Failure::new("resident_playback",9)),
             Job::Logout => Ok(Operation::Logout),
-            Job::Authorize(_) => unreachable!(),
+            Job::Authorize(_) => {invariant_diagnostic("unexpected_authorize");Err(Failure::new("enrollment",9))},
         };
         let result: Result<Option<Vec<Row>>> = match operation {
             Ok(Operation::Complete(rows))=>Ok(rows),
@@ -2756,14 +2780,21 @@ async fn worker_cycle(
             break;
         }
         let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(test)]
+        if matches!(job,Job::Page(_)) && context.as_ref().and_then(|c|c.fixture.as_ref())
+            .is_some_and(|f|std::mem::take(&mut f.lock().unwrap().missing_page_result)) {
+            pending_window=None;
+        }
+        if result.is_ok() && contain_publication_invariant(&mut status,&job,pending_library.is_some(),pending_window.is_some()) {
+            continue;
+        }
         status.busy = false;
         status.load_queued = false;
         status.work = WorkKind::None;
         match result {
             Ok(rows) => {
-                if let Job::Library(library)=&job {
-                    library_result_current(&status, library)?;
-                    let browser=pending_library.take().ok_or_else(||Failure::new("library_browser",13))?;
+                if let Job::Library(_)=&job {
+                    let Some(browser)=pending_library.take() else {continue;};
                     let (images,context)=browser.artwork();status.library_art=images;status.context_art=context;
                     status.library=Some(browser.view());status.offset=browser.offset();status.has_more=browser.has_more();
                     status.query.clear();status.error=None;
@@ -2773,12 +2804,8 @@ async fn worker_cycle(
                         status.paging_qualified=true;library_browser=None;
                     } else {library_browser=Some(browser);}
                 }
-                if let Job::Page(page)=&job {
-                    if status.mutations_closed || status.instance!=page.instance || status.generation!=page.generation
-                        || status.paging_root.as_ref()!=Some(&page.root) {
-                        return Err(Failure::new("catalog_page_stale",9));
-                    }
-                    let (next,offset,has_more,native_next_link_body_validated,geometry)=pending_window.take().ok_or_else(||Failure::new("catalog_paging",13))?;
+                if let Job::Page(_)=&job {
+                    let Some((next,offset,has_more,native_next_link_body_validated,geometry))=pending_window.take() else {continue;};
                     pager=Some(next);status.offset=offset;status.has_more=has_more;status.paging_qualified=true;
                     status.native_next_link_body_validated=native_next_link_body_validated;status.catalog_geometry=geometry;
                 }
@@ -2972,12 +2999,11 @@ fn transient_accept(error:&std::io::Error)->bool {
         || error.kind()==std::io::ErrorKind::Interrupted
 }
 fn accept_diagnostic(error:&std::io::Error) {
-    eprintln!("{{\"event\":\"disc_accept_retry_v1\",\"errno\":{}}}",error.raw_os_error().unwrap_or(0));
+    librespot_core::disc_eprintln!("{{\"event\":\"disc_accept_retry_v1\",\"errno\":{}}}",error.raw_os_error().unwrap_or(0));
 }
 fn playback_failure_diagnostic(error:&Failure) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()!=Some(std::ffi::OsStr::new("1")){return;}
-    use std::io::Write;
-    let _=writeln!(std::io::stderr().lock(),"{{\"event\":\"disc_playback_contained_v1\",\"kind\":{},\"phase\":\"{}\"}}",error.kind,error.phase);
+    librespot_core::disc_eprintln!("{{\"event\":\"disc_playback_contained_v1\",\"kind\":{},\"phase\":\"{}\"}}",error.kind,error.phase);
 }
 fn recovery(state: &Shared, counts: &Counters, reason: &'static str) {
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3069,7 +3095,7 @@ pub(super) async fn logout_state_fixture_checks() -> Result<Value> { paging_fixt
 pub(super) async fn run(fixture: bool) -> Result<()> {
     let counts = Arc::new(Mutex::new(Stats::default()));
     let result = if !fixture && crate::service_config::persistent() { run_persistent(counts.clone(),None).await } else { run_inner(fixture, counts.clone()).await };
-    println!("{}", summary(fixture, &result, &counts));
+    librespot_core::disc_println!("{}", summary(fixture, &result, &counts));
     result
 }
 async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
@@ -3147,12 +3173,12 @@ async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
     tokio::pin!(lifetime);
     let mut handlers = tokio::task::JoinSet::new();
     if crate::service_config::persistent() {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"resident_service_ready","persistent":true,"simulation_discard":crate::service_config::settings().unwrap().discard_audio,"socket_ready":true,"lifetime_bounded":false})
         );
     } else {
-        println!(
+        librespot_core::disc_println!(
             "{}",
             json!({"event":"qualification_enrollment_ready","fixture_only":fixture,"socket_ready":true,
         "outer_lifetime_seconds":if fixture{90}else{540},"authenticated_lifetime_seconds":if fixture{60}else{180},"hardware_actions":0})
@@ -4124,7 +4150,7 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
     // Every recovery epoch rebinds the socket; the process-level ready line is printed once.
     static READY: std::sync::Once = std::sync::Once::new();
     if context.fixture.is_none() { READY.call_once(|| {
-        println!("{}",json!({"event":"resident_service_ready","persistent":true,"simulation_discard":crate::service_config::settings().is_some_and(|s|s.discard_audio),"socket_ready":true,"lifetime_bounded":false}));
+        librespot_core::disc_println!("{}",json!({"event":"resident_service_ready","persistent":true,"simulation_discard":crate::service_config::settings().is_some_and(|s|s.discard_audio),"socket_ready":true,"lifetime_bounded":false}));
     }); }
     let mut transport_failure=None;let mut accepting=true;
     let mut accept_after=Instant::now();
@@ -4139,6 +4165,7 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
             },
             _=monitor.tick(),if !stop_seen=>{
                 context.expire_resume(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
+                context.observe_network(&state);
                 context.observe_invalid(&state);
                 let reconnecting=state.lock().unwrap_or_else(|e|e.into_inner()).reconnecting;
                 monitor.reset_after(if reconnecting {Duration::from_millis(250)}else{Duration::from_secs(1)});
@@ -4434,7 +4461,7 @@ mod performance_tests {
                 let encoded=if direct {serde_json::to_vec(&response).unwrap()}else{serde_json::to_vec(&serde_json::to_value(response).unwrap()).unwrap()};
                 black_box(encoded);
             }
-            eprintln!("status_poll direct={direct} iterations=5000 elapsed_us={}",started.elapsed().as_micros());
+            librespot_core::disc_eprintln!("status_poll direct={direct} iterations=5000 elapsed_us={}",started.elapsed().as_micros());
         }
     }
 
@@ -4489,3 +4516,29 @@ mod resilience_actor_tests;
 #[cfg(test)]
 #[path="diagnostic_tests.rs"]
 mod diagnostic_tests;
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+    #[test]
+    fn stale_and_missing_catalog_results_are_contained_without_losing_authentication() {
+        let mut state=State::new("a".repeat(32),1);state.generation=7;state.grant_present=true;
+        state.busy=true;state.work=WorkKind::Catalog;state.phase="searching";
+        let library=Job::Library(LibraryJob {action:catalog::library_browser::Action::Playlists,
+            instance:state.instance.clone(),generation:6});
+        assert!(contain_publication_invariant(&mut state,&library,true,false));
+        assert_eq!(state.phase,"searching");assert!(state.busy && state.grant_present);
+        let library=Job::Library(LibraryJob {action:catalog::library_browser::Action::Playlists,
+            instance:state.instance.clone(),generation:7});
+        assert!(contain_publication_invariant(&mut state,&library,false,false));
+        assert_eq!(state.error,Some("library_unavailable"));assert!(!state.busy && state.grant_present);
+        state.paging_root=Some(catalog::paging::Root::Collection);
+        let page=Job::Page(CatalogJob {root:catalog::paging::Root::Collection,offset:20,
+            previous_generation:Some(6),generation:7,instance:state.instance.clone()});
+        assert!(contain_publication_invariant(&mut state,&page,false,false));
+        assert_eq!(state.error,Some("operation_failed"));assert!(state.grant_present);
+        assert!(!contain_publication_invariant(&mut state,&page,false,true));
+        state.paging_root=None;
+        assert!(contain_publication_invariant(&mut state,&page,false,true));
+    }
+}

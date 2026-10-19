@@ -45,7 +45,7 @@ fn spawn_configured() -> io::Result<Owner> {
 
 fn retry_diagnostic(joined: bool, eof: bool, absent: bool) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()!=Some(std::ffi::OsStr::new("1")){return;}
-    let _ = writeln!(io::stderr().lock(),
+    librespot_core::disc_eprintln!(
         "{{\"event\":\"disc_audio_retirement_v1\",\"child_joined\":{},\"both_eof\":{},\"socket_absent\":{}}}",
         joined,eof,absent);
 }

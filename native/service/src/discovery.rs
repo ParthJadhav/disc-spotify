@@ -10,8 +10,10 @@ const SEARCH_HASHES: [&str; 4] = [
     "3c9d3f60dac5dea3876b6db3f534192b1c1d90032c4233c1bbaba526db41eb31",
     "4801118d4a100f756e833d33984436a3899cff359c532f8fd3aaf174b60b3b49",
 ];
-// A searchDesktop answer carries images and extra fields per hit: 20 per category fits well inside this.
-const SEARCH_BODY: usize = 1024 * 1024;
+// Contract provider-body ceiling, including unused search presentation fields.
+const SEARCH_BODY: usize = 512 * 1024;
+// Artist discographies have a separate bounded envelope; retained entities stay capped at 256.
+const ARTIST_BODY: usize = 256 * 1024;
 fn search_body(query: &str, hash: &str) -> Result<Vec<u8>> {
     serde_json::to_vec(&serde_json::json!({
         "variables":{"searchTerm":query,"offset":0,"limit":ROWS,"numberOfTopResults":5,"includeAudiobooks":false,
@@ -30,6 +32,26 @@ struct SearchMaybe<T>(Option<T>);
 trait SearchShape { const KIND:u8; }
 impl SearchShape for String { const KIND:u8=3; }
 impl<T> SearchShape for Vec<T> { const KIND:u8=2; }
+fn search_hits<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Vec<SearchMaybe<SearchHit>>,D::Error> {
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value=Vec<SearchMaybe<SearchHit>>;
+        fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result {f.write_str("at most 20 search hits")}
+        fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Self::Value,A::Error> {
+            // Ignore untrusted size_hint: tiny objects can expand far beyond the body cap.
+            let mut items=Vec::with_capacity(ROWS);
+            while items.len()<ROWS {
+                let Some(item)=seq.next_element()? else {return Ok(items);};
+                items.push(item);
+            }
+            if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::custom("search item limit"));
+            }
+            Ok(items)
+        }
+    }
+    d.deserialize_seq(Visitor)
+}
 impl<'de,T:serde::Deserialize<'de>+SearchShape> serde::Deserialize<'de> for SearchMaybe<T> {
     fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error> {
         struct Visitor<T>(std::marker::PhantomData<T>);
@@ -84,7 +106,7 @@ struct SearchInner { data: SearchMaybe<SearchData> }
 #[serde(default)]
 struct SearchHit { data: SearchMaybe<SearchData>, item: SearchMaybe<SearchInner> }
 #[derive(serde::Deserialize)]
-struct SearchCategory { items: Vec<SearchMaybe<SearchHit>> }
+struct SearchCategory { #[serde(deserialize_with="search_hits")] items: Vec<SearchMaybe<SearchHit>> }
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
 struct SearchResults {
@@ -124,7 +146,7 @@ fn persisted_query_missing(body:&[u8])->bool {
 // Opt-in (DISC_PLAYBACK_DIAGNOSTIC=1): which hash slot answered and how. Never the query, names, URIs or tokens.
 fn search_diagnostic(slot: usize, status: u16, bytes: usize, outcome: &str) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
-    eprintln!("{}", serde_json::json!({"event":"disc_search_v1","slot":slot,"status":status,"bytes":bytes,"outcome":outcome}));
+    librespot_core::disc_eprintln!("{}", serde_json::json!({"event":"disc_search_v1","slot":slot,"status":status,"bytes":bytes,"outcome":outcome}));
 }
 async fn pathfinder_post(session: &Session, body: Vec<u8>, status: &mut u16) -> Result<Bytes> {
     const PHASE: &str = "library_browser";
@@ -206,7 +228,6 @@ fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
     ] {
         let mut rows=Vec::with_capacity(ROWS);
         if let Some(category)=category {
-            if category.items.len()>ROWS {return Err(limit());}
             let mut seen=HashSet::new();
             for hit in category.items {
                 let Some(hit)=hit.0 else {continue;};
@@ -269,7 +290,7 @@ fn artist_request(uri: &str) -> Result<Vec<u8>> {
     .map_err(|_| fail(3))
 }
 fn artist_metadata(body: &[u8], uri: &str) -> Result<Artist> {
-    let response: BatchedExtensionResponse = decode(body)?;
+    let response: BatchedExtensionResponse = decode_bounded(body,ARTIST_BODY)?;
     if response.extended_metadata.len() != 1 {
         return Err(fail(3));
     }
@@ -288,7 +309,7 @@ fn artist_metadata(body: &[u8], uri: &str) -> Result<Artist> {
     if any.type_url != format!("type.googleapis.com/{}", Artist::descriptor().full_name()) {
         return Err(fail(9));
     }
-    let artist: Artist = decode(&any.value)?;
+    let artist: Artist = decode_bounded(&any.value,ARTIST_BODY)?;
     if artist.gid.as_deref() != Some(typed_id(uri, "artist")?.to_raw().as_slice()) {
         return Err(fail(9));
     }
@@ -318,16 +339,13 @@ fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<(Kind, Vec<Entr
         });
     let mut tracks = Vec::new();
     if let Some(group) = top {
-        if group.track.len() > ALBUM_TRACKS {
-            return Err(limit());
-        }
-        for track in &group.track {
+        for track in group.track.iter().take(ALBUM_TRACKS) {
             tracks.push(Entry::bare(metadata_uri(track.gid.as_deref(), "track")?));
         }
     }
     let mut albums = Vec::new();
     let mut seen = HashSet::new();
-    for group in artist
+    'albums: for group in artist
         .album_group
         .iter()
         .chain(&artist.single_group)
@@ -335,7 +353,7 @@ fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<(Kind, Vec<Entr
     {
         for album in &group.album {
             if albums.len() == ALBUM_TRACKS {
-                return Err(limit());
+                break 'albums;
             }
             let uri = metadata_uri(album.gid.as_deref(), "album")?;
             if !seen.insert(uri.clone()) {

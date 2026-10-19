@@ -580,9 +580,9 @@ async fn one_inner(
     .await;
     if emit {
         if let Err(failure) = &result {
-            println!("{}", stats.diagnostic(mode, failure));
+            librespot_core::disc_println!("{}", stats.diagnostic(mode, failure));
         }
-        println!("{}", stats.summary(mode, result.is_ok()));
+        librespot_core::disc_println!("{}", stats.summary(mode, result.is_ok()));
     }
     result
 }
