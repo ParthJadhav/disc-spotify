@@ -301,6 +301,9 @@ static void render_progress(bool failed) {
     bool known=!failed&&(playback_active(p)||!strcmp(p->phase,"paused"))&&progress_numbers(&at,&length);
     hidden(now_ring,!known);hidden(now_time,!known);
     if(known&&client.seek_capable) lv_obj_add_flag(now_ring,LV_OBJ_FLAG_CLICKABLE); else lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);   /* the ring is the scrubber */
+    /* a poll under the finger: the position or length became unknown, or another track plays: the scrub ends here */
+    uint64_t scrub_len;
+    if(scrubbing&&(!known||!scrub_current(&scrub_len))) scrub_end(false);
     if(!known||scrubbing) return;   /* while a finger scrubs, the ring and time follow the finger */
     lv_arc_set_value(now_ring,(int32_t)(at*1000u/length));
     char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,length);

@@ -1525,6 +1525,35 @@ static void v8_flows(void) {
     cat_state there = play; there.playback.position_ms = 113000; qpoll(&there, &qp, false);
     CHECK(!strcmp(text(now_time), "1:53 / 3:45") && !seek_hold_until, "v8.3: native's position takes over once it arrives");
     qpoll(&play, &qp, false);
+    /* P2-1: a scrub belongs to the track it started on. The track auto-advances under the finger: the scrub is cancelled at
+     * the next poll (thin ring, no knob) and the release seeks nothing */
+    { cat_state next_track = play; next_track.playback.generation = 42; next_track.playback.position_ms = 1000;
+      cat_queue qn = qview("liked", 42, "The Next Song", true, true, false, true);
+      lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL); lv_arc_set_value(now_ring, 950); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
+      CHECK(spotify_scrubbing() && lv_obj_get_style_arc_width(now_ring, LV_PART_INDICATOR) == 8, "P2-1: scrubbing, thick ring");
+      qpoll(&next_track, &qn, false);
+      CHECK(!spotify_scrubbing() && lv_obj_get_style_arc_width(now_ring, LV_PART_INDICATOR) == 4 && lv_obj_get_style_arc_width(now_ring, LV_PART_MAIN) == 4
+            && lv_obj_get_style_bg_opa(now_ring, LV_PART_KNOB) == LV_OPA_TRANSP, "P2-1: another track under the finger ends the scrub, ring restored");
+      before = sent_count; lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL); lv_obj_send_event(now_ring, LV_EVENT_RELEASED, NULL);
+      CHECK(count_sent(CAT_SEEK, before) == 0, "P2-1: the release after a track change seeks nothing");
+      /* the same between two polls: the event itself sees the new generation */
+      qpoll(&play, &qp, false);
+      lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL); client.state.playback.generation = 42;
+      lv_arc_set_value(now_ring, 900); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
+      before = sent_count; lv_obj_send_event(now_ring, LV_EVENT_RELEASED, NULL);
+      CHECK(!spotify_scrubbing() && count_sent(CAT_SEEK, before) == 0 && lv_obj_get_style_arc_width(now_ring, LV_PART_INDICATOR) == 4,
+            "P2-1: a generation change seen by the drag itself cancels the scrub");
+      qpoll(&play, &qp, false);
+      /* the length becomes unknown mid-scrub: the ring hides and is left thin, without a knob */
+      cat_state lost = play; lost.playback.has_duration = false; cat_queue qnd = qp; qnd.has_duration = false;
+      lv_obj_send_event(now_ring, LV_EVENT_PRESSED, NULL); lv_arc_set_value(now_ring, 300); lv_obj_send_event(now_ring, LV_EVENT_VALUE_CHANGED, NULL);
+      qpoll(&lost, &qnd, false);
+      CHECK(!spotify_scrubbing() && !shown(now_ring) && lv_obj_get_style_arc_width(now_ring, LV_PART_INDICATOR) == 4
+            && lv_obj_get_style_bg_opa(now_ring, LV_PART_KNOB) == LV_OPA_TRANSP, "P2-1: an unknown length ends the scrub and restores the ring");
+      before = sent_count; lv_obj_send_event(now_ring, LV_EVENT_RELEASED, NULL);
+      CHECK(count_sent(CAT_SEEK, before) == 0, "P2-1: no seek without a length");
+      qpoll(&play, &qp, false);
+      CHECK(shown(now_ring) && !strcmp(text(now_time), "1:23 / 3:45"), "P2-1: the ring returns with native's numbers (%s)", text(now_time)); }
     /* lyrics (v8.3): the microphone opens them; native's lines, the sung one centred and bright, the credit shown */
     CHECK(shown(lyrics_button), "v8.3: a lyrics button beside the title");
     while(cat_busy(&client)) { if(client.command == CAT_QUEUE_STATUS) { fake_queue = qp; respond(1, true, false, NULL, NULL); } else respond(1, true, false, NULL, &play); }

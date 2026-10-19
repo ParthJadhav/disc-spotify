@@ -533,6 +533,21 @@ static bool ring_travelled(lv_point_t from,lv_point_t to) {
 static lv_point_t scrub_from;
 static bool scrub_moved;
 static int32_t scrub_restore;
+/* the playback a scrub started on, and its length: a scrub never seeks another track (an auto-advance under the finger)
+ * nor maps the finger onto another length */
+static uint64_t scrub_generation, scrub_length;
+/* every way a scrub ends: the ring back to its thin, knobless look; restore puts the arc back where the finger found it */
+static void scrub_end(bool restore) {
+    scrubbing=false;
+    lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,4,LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);
+    if(restore) lv_arc_set_value(now_ring,scrub_restore);
+}
+/* the scrub still belongs to what is playing: same playback generation, same known length */
+static bool scrub_current(uint64_t *length) {
+    uint64_t at;
+    return progress_numbers(&at,length)&&client.state.playback.generation==scrub_generation&&*length==scrub_length;
+}
 static void ring_scrub(lv_event_t *event) {
     lv_event_code_t code=lv_event_get_code(event);uint64_t at,length;
     if(code==LV_EVENT_HIT_TEST) {
@@ -546,6 +561,7 @@ static void ring_scrub(lv_event_t *event) {
         scrub_restore=lv_arc_get_value(now_ring);
         scrub_moved=!indev;   /* no pointer to measure (synthetic events): every press counts as a drag */
         if(indev) lv_indev_get_point(indev,&scrub_from);
+        progress_numbers(&at,&scrub_length);scrub_generation=client.state.playback.generation;
         scrubbing=true;lv_obj_set_style_arc_width(now_ring,8,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,8,LV_PART_MAIN);
         lv_obj_set_style_bg_opa(now_ring,LV_OPA_COVER,LV_PART_KNOB);
         return;
@@ -555,7 +571,8 @@ static void ring_scrub(lv_event_t *event) {
         lv_point_t p;lv_indev_get_point(indev,&p);
         scrub_moved=ring_travelled(scrub_from,p);
     }
-    if(!progress_numbers(&at,&length)) { scrubbing=false;render();return; }
+    /* the track moved on (or its position/length became unknown) under the finger: cancel, nothing is sought */
+    if(!scrub_current(&length)) { scrub_end(true);render();return; }
     uint64_t target=(uint64_t)lv_arc_get_value(now_ring)*length/1000u;
     if(code==LV_EVENT_VALUE_CHANGED&&!scrub_moved) { lv_arc_set_value(now_ring,scrub_restore);return; }   /* not a drag yet */
     if(code==LV_EVENT_VALUE_CHANGED) {   /* preview only: the time follows the finger */
@@ -563,11 +580,8 @@ static void ring_scrub(lv_event_t *event) {
         snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);return;
     }
     if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST) {
-        scrubbing=false;
-        lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,4,LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);
-        if(!scrub_moved) lv_arc_set_value(now_ring,scrub_restore);   /* a tap on the rim: nothing moves */
-        else if(code==LV_EVENT_RELEASED&&can_seek()) {
+        scrub_end(!scrub_moved);   /* a tap on the rim: nothing moves */
+        if(scrub_moved&&code==LV_EVENT_RELEASED&&can_seek()) {
             if(target>=length) target=length-1;
             seek_target_ms=target;seek_hold_until=sp_now_ms()+4000;seek_generation=client.state.playback.generation;
             begin(CAT_SEEK,NULL,(uint32_t)target,client.state.playback.generation,0);

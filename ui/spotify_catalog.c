@@ -220,6 +220,8 @@ static char held_title[129], held_artist[97];
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
+static void scrub_end(bool restore);          /* commands.c: the ring back to its resting look */
+static bool scrub_current(uint64_t *length);  /* commands.c: the scrub still belongs to what plays */
 static uint64_t seek_target_ms, seek_hold_until, seek_generation;   /* Now Playing's last named track, kept across a step */
 static bool user_scroll;
 /* Wi-Fi: Spotify streams over it, so the sign-in and not-responding screens say so when wlan0 has no IPv4 address.
