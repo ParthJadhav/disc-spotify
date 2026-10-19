@@ -109,9 +109,17 @@ For each, it gives the words, the escalation, the actions and the reference code
 - Then "Starting SpotiDisc" with its reason.
 - From 12 s, "SpotiDisc isn't responding". It shows a real countdown to the next check, and offers Restart SpotiDisc
   (green, y 214) and Try now (outline, y 272), with the code at y 318.
-- Then STUCK, which offers Restart DISC.
+- Then STUCK, which offers Restart DISC. A service that keeps respawning (v8.8 process uptime) goes there as soon as
+  the 2 s hold ends: "SpotiDisc keeps stopping", Code S-17.
 
 "Spotify" is never used for a local fault.
+
+**Native's reasons (v8.8).** A native that lists `status_detail` is asked for diagnostics on each STATUS
+(`"detail":1`). The sign-in recovery screen then names how Spotify failed: "Spotify asked DISC to wait" (N-02),
+"Spotify is having trouble" (N-03), "Spotify connection lost" (N-04), or "Can't reach Spotify" (N-01). Now Playing says
+"DISC's audio stopped. Try again" when the DISC's own audio failed, "This track isn't available" (with Back only), and a
+short reason while a track is restored ("Spotify is having trouble..."). Its state line is 272 px wide (x 44) so that
+the longest of these fits whole at every font size.
 
 ## Lists
 

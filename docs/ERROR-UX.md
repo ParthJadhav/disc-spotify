@@ -48,13 +48,15 @@ Every layer follows the same clock. The thresholds are in `ui/spotify/trouble.h`
 | CONNECTING | 2-12 s, or from the start with no last screen, or while uptime < 90 s (boot), or for 20 s after a Restart SpotiDisc | "Starting SpotiDisc" plus the reason: "One moment...", "DISC is still starting up.", "It restarted. Connecting...", "This is taking longer than usual..." | Try now, once it has lasted 12 s |
 | FAILED | 12 s, or at once after three unreadable replies (S-14) | An honest title, the cause, a real countdown "Checking again in 5 s" (the poll slows to every 5 s), and the code | Restart SpotiDisc (green), Try now |
 | RESTARTING | While the Restart SpotiDisc child runs. The check is every second on screen, every 5 s hidden or with the panel off | "Restarting SpotiDisc", "This can take a minute.", "N s so far" | Try now |
-| STUCK | 3 min; a restart that failed, ran past 120 s, or finished without the service coming back within 20 s; or a setup fault (S-16) that outlasted boot and 12 s | What fixes it: "Restart DISC to fix this.", the countdown that keeps going, and the code | Restart DISC (green); Restart SpotiDisc if not yet tried this time (never for S-16), else Try now |
+| STUCK | 3 min; a restart that failed, ran past 120 s, or finished without the service coming back within 20 s; a setup fault (S-16) that outlasted boot and 12 s; or, right after GRACE, a crash loop (S-17, below) | What fixes it: "Restart DISC to fix this.", the countdown that keeps going, and the code | Restart DISC (green); Restart SpotiDisc if not yet tried this time (never for S-16 or S-17), else Try now |
 
 A restart that finishes OK always gets its 20 s of CONNECTING, even when it ends past the 3 min mark. The screen only
 redraws when its visible text changes: CONNECTING shows no number, so it does not redraw between checks.
 
 The sign-in recovery screens (W, T, N) always show their actions. Their code appears once the same cause has lasted
-15 s. The clock screen escalates its words at 60 s.
+15 s, or once native has failed 3 attempts in this recovery (v8.8 `recovery.attempts`). The clock screen escalates its
+words at 60 s or 4 attempts; "Can't reach Spotify" for a DNS or connection failure at 2 min or 6 attempts. A native
+that does not count attempts escalates on time alone, as before.
 
 ## Inventory, by layer
 
@@ -78,6 +80,7 @@ Client-side fences are not link failures and never start the clock: `stale_selec
 | S-13 | `catalog_restarted` | A new socket inode: the service restarted (usually a one-poll miss, then the new INFO) | same as S-10 |
 | S-14 | `invalid_response` ×3 in a row | A reply this UI cannot parse: a UI/native version mismatch or a bug, **not** a network problem | "SpotiDisc hit a problem / It got a reply it can't read." (FAILED at once) |
 | S-15 | `socket_failed`, `request_failed`, `response_incomplete`, `response_too_large` | The connection broke mid-exchange | same as S-10 |
+| S-17 | — (v8.8 `info.uptime_ms`) | A crash loop: two unexpected respawns of the service whose starts are within 2 min (below). Its supervisor already restarts it, so neither waiting nor Restart SpotiDisc helps | "SpotiDisc keeps stopping / Restart DISC to fix this." (STUCK right after GRACE, even during boot) |
 | S-16 | `invalid_socket_path`, `private_socket_required` | This DISC's socket setup or a UI bug (the incident's class). The service may be playing fine, so Restart SpotiDisc is never offered | "SpotiDisc hit a problem / Restart DISC to fix this." (STUCK once it outlasts boot and 12 s: on a first boot after a flash, S99 creates `/usr/data/disc-spotify` while the UI already looks for it, and that ENOENT reads as `private_socket_required`) |
 | S-19 | anything else, or an empty code | Unknown link failure | same as S-10 |
 | S-20 | — | Restart SpotiDisc still running after 120 s | "Restart is taking too long" |
@@ -101,6 +104,20 @@ drives both. A check in flight says "Checking now...". A good reply ends it all,
 
 **The Wi-Fi state is irrelevant here.** The screen never offers Wi-Fi for a local failure.
 
+**Crash loops (v8.8).** Native lists `process_uptime:1` in its v8 INFO. Discovery then asks a third INFO,
+`{"v":8,"command":"info","detail":1}`, in the same exchange, and its reply carries `uptime_ms` (process uptime on
+`CLOCK_MONOTONIC`, the UI's own clock). Each discovery implies when the process started: `now - uptime_ms`
+(`trouble_process_seen`).
+
+- A start more than 3 s later than the one known is a new process. A session epoch rebinds the socket (a new instance,
+  S-13) but keeps the start: it is not a respawn.
+- The first process to start within 120 s after a Restart SpotiDisc is the one the user asked for. It resets the count.
+- Two unexpected respawns whose starts are within 2 min are a crash loop. While the service answers between crashes
+  nothing shows; the next failure goes STUCK with S-17 as soon as GRACE ends.
+- The suspicion ends once the process has been up for 2 min with a good exchange (`trouble_process_alive`).
+- A native without `process_uptime`, or one whose detail INFO is unreadable (discovery then stops at the plain v8 INFO
+  for this UI's lifetime), gives no uptime: the stages are as before.
+
 **Elsewhere.**
 
 - Home's stock card shows "Reconnecting..." during GRACE and CONNECTING, "SpotiDisc isn't responding" from FAILED on,
@@ -119,7 +136,7 @@ drives both. A check in flight says "Checking now...". A good reply ends it all,
 | Code | Signal | Screen | Actions |
 |---|---|---|---|
 | W-01 | Recovering, no link | "DISC isn't on Wi-Fi / Connect to Wi-Fi to listen. Your sign-in is saved."; during boot (uptime < 90 s): "Connecting to Wi-Fi / DISC is still starting up." | Wi-Fi (opens Wi-Fi settings), Sign out |
-| W-02 | Recovering, link but `waiting_for_network` | "Waiting for the internet / DISC is on Wi-Fi, but the internet isn't reachable yet." | Try again (`recovery_retry`), Sign out |
+| W-02 | Recovering, link but `waiting_for_network`, or v8.8 `recovery.reason` `no_network` | "Waiting for the internet / DISC is on Wi-Fi, but the internet isn't reachable yet." | Try again (`recovery_retry`), Sign out |
 | — | Signed out, no link | "Connect DISC to Wi-Fi / Spotify streams over Wi-Fi." | Wi-Fi settings |
 | — | A list failed to load and there is no link | Card: "DISC isn't on Wi-Fi. Connect to load this list." | Wi-Fi settings (Try again again once the link is back) |
 | — | A track is being restored across a drop and there is no link | Now Playing and the pill: "Waiting for Wi-Fi..." (else "Reconnecting...") | Play/Pause edit the intent, Stop |
@@ -128,28 +145,43 @@ drives both. A check in flight says "Checking now...". A good reply ends it all,
 
 ### T: the DISC's clock (no RTC)
 
-**Signal (UI-side, today):** the wall clock reads before 2025-01-01 (`TROUBLE_CLOCK_FLOOR`; an unset DISC reads
-2020-03-01) while native recovers with a link and a route. TLS cannot succeed until NTP sets the clock, about 25 s after
-Wi-Fi.
+**Signals:** v8.8 `recovery.reason` `clock` (native's own view: before the build epoch, or a certificate-time
+failure); and the UI's own check, kept as the fallback: the wall clock reads before 2025-01-01 (`TROUBLE_CLOCK_FLOOR`;
+an unset DISC reads 2020-03-01) while native recovers with a link and a route. TLS cannot succeed until NTP sets the
+clock, about 25 s after Wi-Fi.
 
 | Code | Screen | Actions |
 |---|---|---|
-| T-01 | "Setting the clock / DISC needs the right time to reach Spotify. One moment..."; after 60 s: "DISC's clock isn't set / It sets itself online. Check that Wi-Fi reaches the internet." | Try again, Sign out |
+| T-01 | "Setting the clock / DISC needs the right time to reach Spotify. One moment..."; after 60 s or 4 failed attempts: "DISC's clock isn't set / It sets itself online. Check that Wi-Fi reaches the internet." | Try again, Sign out |
 
 **Automatic.** ntpd sets the clock. Native's backoff wakes on a clock step of more than 30 s (v8.6).
 
 ### N: Spotify's servers (reached from the DISC)
 
-**Signal:** native recovering, `retry_in_ms > 0`, with a link, a route and a set clock.
+**Signal:** native recovering with a link, a route and a set clock. A v8.8 native says why its last attempt failed
+(`recovery.reason`, in a STATUS that opted in with `"detail":1`); an older one only that it is backing off
+(`retry_in_ms > 0`).
 
-| Code | Screen | Actions |
-|---|---|---|
-| N-01 | "Can't reach Spotify / Your sign-in is saved. Trying again in N s" (native's real `retry_in_ms`) | Try again (`recovery_retry`, disabled while an attempt runs), Sign out |
-| — | Attempt running (`retry_in_ms` 0) or a legacy native: "Connecting to Spotify / Signing in with the sign-in saved on this DISC..." (legacy: "Using the sign-in saved on this DISC", no promise it cannot show) | Try again (v8.6) or Sign out alone |
+| Code | Reason | Screen | Actions |
+|---|---|---|---|
+| N-01 | `dns`, `unreachable`; or `unknown` / no reason with a backoff | "Can't reach Spotify / Your sign-in is saved. Trying again in N s". For `dns` or `unreachable` after 2 min or 6 attempts: "Is this Wi-Fi online? / Trying again in N s" | Try again (`recovery_retry`, disabled while an attempt runs), Sign out |
+| N-02 | `rate_limited` | "Spotify asked DISC to wait / Your sign-in is saved. Trying again in N s" | Try again, held until Spotify's requested wait is over; Sign out |
+| N-03 | `server_error` (5xx or a malformed reply) | "Spotify is having trouble / It isn't your DISC or Wi-Fi. Trying again in N s" | Try again, Sign out |
+| N-04 | `session_lost` | "Spotify connection lost / Your sign-in is saved. Trying again in N s" | Try again, Sign out |
+| — | No reason, attempt running (`retry_in_ms` 0) or a legacy native | "Connecting to Spotify / Signing in with the sign-in saved on this DISC..." (legacy: "Using the sign-in saved on this DISC", no promise it cannot show) | Try again (v8.6) or Sign out alone |
 
-Today the UI cannot tell these apart: 429 rate limiting, 5xx, DNS, TLS, or the session dropping and recovering. Native
-retries them all on one backoff with full jitter (v8.7), and the screen says "Can't reach Spotify" for all of them. The
-native follow-up below fixes this.
+- **The countdown** is native's real `retry_in_ms`. With a reason, an attempt running now (`retry_in_ms` 0) keeps the
+  cause on the glass and says "Trying again now...", so the screen does not flash "Connecting to Spotify" between
+  attempts. `unknown` behaves as a native that does not say.
+- **N-02 and `retry_after_ms`.** It is the capped Retry-After floor native already applies to its backoff, not a timer
+  of its own. When the UI first sees a rate limit (a new reason, or another failed attempt) it starts Spotify's wait from
+  that moment, capped by native's own countdown (`trouble_wait_seen`). While native reports no countdown (as in native's
+  fixture: `retry_in_ms` 0, `retry_after_ms` 3000) the screen counts down what is left of that wait. Until it is over,
+  Try again is held, because cutting the backoff short would only be refused again.
+- **The UI's own checks stay the fallback** beneath native's reason, deepest layer first: no Wi-Fi link is W-01, no
+  route (`waiting_for_network` or `no_network`) W-02, and a 2020 wall clock (or `clock`) T-01, whatever else native says.
+- **Other replies.** A reply that could not opt in (Try again's `recovery_retry`, a control) keeps the last opted-in
+  cause while it shows the same recovery (same catalog generation and phase). Any STATUS is the truth.
 
 ### A: the account and the saved sign-in
 
@@ -175,14 +207,39 @@ is Restart DISC.
 
 ### P: playback (inline, no screen)
 
-These keep their existing surfaces:
+A v8.8 native says which part failed (`playback.failure`, in a STATUS that opted in with `"detail":1`). Now Playing's
+state line (or its title, for a track this UI did not name), Home's card, the list card and the mini-player say so:
 
-- Now Playing: "Couldn't play this track", with Try again while its row is current, else Back.
+| Code | `playback.failure` | Now Playing | With Back only | Mini-player |
+|---|---|---|---|---|
+| P-04 | `helper`, `sink` (the DISC's own audio) | "DISC's audio stopped. Try again" | "DISC's audio stopped" | "Audio failed" |
+| P-02 | `unavailable` | "This track isn't available" (Back only: trying again cannot help) | same | "Unavailable" |
+| P-01 | `network` | "Couldn't load this track" | same | "Couldn't play" |
+| P-01 | `decoder`, `unknown`, or none reported (an older native) | "Couldn't play this track" | same | "Couldn't play" |
+| P-03 | — | A refused control (`playback_state`, `playback_busy`, `stale_playback`): toasts only | | |
+
+Now Playing offers Try again while the failed track's row is current, else Back. Without Try again on the glass, the
+words do not ask for it. A control's reply (no opt-in) keeps the last reported failure for the same playback generation.
+
+The other surfaces are unchanged:
+
 - Toasts: "This song isn't available", "Skipped an unavailable song", "Couldn't pause. Try again".
 - The busy refusals: "SpotiDisc is busy. Try again" and "Stop the current track first".
 
-Codes for logs: P-01 `playback_failed`, P-02 `track_unavailable`, P-03 a refused control (`playback_state`,
-`playback_busy`, `stale_playback`), P-04 audio helper failure (inside `playback_failed` today; see the native spec).
+**A track being restored** across a lost session (`reconnecting`) says why it waits in Now Playing's state line, from
+v8.8 `state.reconnecting_reason`. No Wi-Fi link comes first, as on the recovery screen:
+
+| Reason | Words |
+|---|---|
+| (no Wi-Fi link) | "Waiting for Wi-Fi..." |
+| `no_network` | "Waiting for the internet..." |
+| `clock` | "Setting the clock..." |
+| `dns`, `unreachable` | "Trying to reach Spotify..." |
+| `rate_limited` | "Spotify asked to wait..." |
+| `server_error` | "Spotify is having trouble..." |
+| `session_lost`, `unknown`, none | "Reconnecting..." |
+
+The mini-player keeps "Reconnecting..." (its 126 px).
 
 ### L: catalog loads (inline)
 
@@ -282,40 +339,50 @@ for c in $("$s" capabilities 2>/dev/null); do [ "$c" = restart ] && exec "$s" re
   - restart reaping;
   - Try now, Restart SpotiDisc and Restart DISC.
 - **Copy.** Every misattributed "Spotify" is fixed in `spotify_catalog.c`, `ownership.c`, `queue.c` and `lyrics.c`.
+- **v8.8 diagnostics.** `trouble.c` maps native's reasons to the recovery causes and codes (N-02..N-04), escalates on
+  attempts (`trouble_escalated`), keeps Spotify's requested wait (`trouble_wait_*`), detects crash loops
+  (`trouble_process_*`, S-17), and names playback failures and restore reasons (`trouble_playback_*`,
+  `trouble_reconnecting_words`).
 - **Tests.**
   - `ui/tests/spotify/trouble_test.c` (`make trouble`) covers every code's layer, the stage machine on a fake clock, the
-    recovery and account codes, and the real child against a fixture init script.
+    recovery and account codes, the real child against a fixture init script, and (`diagnostics()`) every v8.8 mapping:
+    reasons to codes with the UI's own checks first, escalation by attempts, the rate-limit wait, the playback and
+    restore words, and crash loops.
   - `geometry_test.c` `error_ux_flows()` adds scenes E1-E14 at all three font sizes, each audited against the round
     glass and checked for Back plus an action. It also covers the reworked A1, A5 and A10-A18 scenes.
+    `diagnostic_flows()` adds E15-E25: the N-02, N-03, N-04, N-01 (by attempts, then lasting), W-02 and T-01 recovery
+    screens from native's reasons; the S-17 crash loop; Now Playing's helper, unavailable and unnamed failures, its
+    restore reasons (every one checked to fit), and the mini-player.
 
-## Follow-up: native protocol (v8.8 proposal, for the native owner)
+## Native v8.8: the diagnostics the UI uses
 
-All of this is additive. Advertise it in INFO capabilities so an older UI keeps working. The UI keeps its own clock and
-Wi-Fi checks as the fallback.
+Native v8.8 (native/CONTRACT-v8.md, "v8.8") implements the proposal this page made, except `started_at_boot`: native
+cannot know rcS provenance, so the UI detects respawns from `uptime_ms` alone (S-17 above).
 
-1. **`recovery.reason`** (capability `recovery_reason:1`). It goes beside `waiting_for_network` and `retry_in_ms`, only
-   while `phase:"recovering"`:
-   - `"no_network"`: no usable route or operstate (as `waiting_for_network` today);
-   - `"clock"`: the wall clock is not trusted yet (TLS validity, or a time before the build date), as native sees it;
-   - `"dns"`: resolution failed;
-   - `"unreachable"`: TCP or TLS connect failed or timed out;
-   - `"rate_limited"`: the final HTTP 429; add `retry_after_ms`;
-   - `"server_error"`: 5xx or a malformed reply;
-   - `"session_lost"`: the AP session dropped and is re-authenticating;
-   - `"unknown"`.
+**Discovery and opt-in** (`ui/catalog_ipc.c`), following the v8.7 `auth_reason` rules:
 
-   With it, the UI maps `clock` to T-01, `dns`/`unreachable` to N-01, `rate_limited` to N-02 ("Spotify asked DISC to
-   wait. Trying again in N s"), `server_error` to N-03 ("Spotify is having trouble"), and `session_lost` to N-04.
-2. **`recovery.attempts`** (u32): failed attempts in this recovery. This lets the UI escalate on attempts as well as on
-   time.
-3. **`state.reconnecting_reason`**: the same enum, for a track being restored. The UI can then say why in Now Playing.
-4. **`playback.failure`** (optional, with `failed`): `"helper"` (the audio helper died or refused), `"decoder"`,
-   `"sink"`, `"network"`, `"unavailable"` or `"unknown"`. The UI maps these to P-01..P-04 and can say "DISC's audio
-   stopped. Try again" for a helper failure, instead of "Couldn't play this track".
-5. **`info.uptime_ms`** and **`info.started_at_boot:bool`**. These let the UI tell a fresh respawn apart (crash
-   counting: a respawn within N s of the last one is a crash loop, so suggest Restart DISC at once).
-6. **CONTRACT-v8.md, "v8.7 UI side", Fallback.** "If native refuses, the screen says 'Turn DISC off and on again'" is
-   superseded. The UI now offers Restart SpotiDisc (this page). Please update that line when the contract is next bumped.
+- Only a v8 INFO lists `status_detail`, `recovery_reason`, `reconnecting_reason`, `playback_failure` and
+  `process_uptime` (level 1). They are known keys; any other unknown key or level is still refused.
+- Discovery is v7 INFO, then (a v8 native) v8 INFO, then (it listed `status_detail` and `process_uptime`) one
+  `{"v":8,"command":"info","detail":1}`, all in one `cat_step` exchange. Only that third reply may carry `uptime_ms`.
+  An unreadable reply to it fails this discovery and sets `info_no_detail`: later discoveries stop at the plain v8
+  INFO, and STATUS never asks for detail. A transport miss fails the INFO; detail is tried again next time.
+- STATUS adds `"detail":1` only to a pinned v8 native that listed `status_detail` (and not `info_no_detail`),
+  independently of `"auth_reason":1`: `{"v":8,"command":"status","auth_reason":1,"detail":1}`. Never on another command.
+- The diagnostic fields are accepted only in the reply to the request that opted in, each only from a native that
+  listed its capability, and only where native puts it: `recovery.reason` with `attempts` (and `retry_after_ms` exactly
+  for `rate_limited`), `state.reconnecting_reason` only beside `reconnecting:true`, `playback.failure` only with
+  `failed:true`. Anywhere else they are refused, as before.
+- An older native (v8.7, v8.6, legacy v7) never sees `detail` and its replies parse exactly as before.
+
+**Tests.** `diagnostic_status_test` reads every fixture in `native/service/tests/fixtures`: the 14 default replies parse
+plain whether or not the client opted in; the 14 detail replies are refused without the opt-in and parse with it to
+exactly the reason, attempts, `retry_after_ms` or failure they name; and each detail reply equals its default one plus
+the diagnostic fields. `catalog_parse_test` `v88_cases` covers the INFO flags, the three-step discovery over a socket,
+the requests and every refused shape.
+
+**CONTRACT-v8.md, "v8.7 UI side", Fallback.** "Restart Spotify sends `recovery_retry`" still names the old button. The
+UI calls it Restart sign-in. Please update that line when the contract is next bumped.
 
 ## Follow-up: firmware (for the firmware owner)
 

@@ -114,6 +114,8 @@ void screen_back(void) { screen_backs++; }
 static uint64_t fake_now = 1000000;
 static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8, fake_filter, fake_recovery_retry, fake_auth_recovery; static unsigned fake_page;
 static cat_queue fake_queue;   /* the scripted queue_status view (instance filled from the pinned native unless set) */
+/* v8.8: a native that lists the diagnostics; fake_uptime > 0: its detail INFO reports this process uptime */
+static bool fake_detail; static uint64_t fake_uptime;
 uint64_t sp_now_ms(void) { return fake_now; }
 
 /* ---------------- the cat_* seam: records commands, replies with scripted state ---------------- */
@@ -196,7 +198,9 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; c->filter_capable = fake_filter; c->recovery_retry_capable = fake_recovery_retry; c->auth_recovery_capable = fake_auth_recovery; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; c->filter_capable = fake_filter; c->recovery_retry_capable = fake_recovery_retry; c->auth_recovery_capable = fake_auth_recovery; memset(&c->queue, 0, sizeof c->queue);
+            c->status_detail_capable = c->recovery_reason_capable = c->reconnecting_reason_capable = c->playback_failure_capable = c->process_uptime_capable = fake_detail;
+            c->has_uptime = fake_detail && fake_uptime; c->uptime_ms = fake_uptime; snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -205,7 +209,9 @@ int cat_step(cat_client *c, uint64_t now) {
             snprintf(c->pairing.instance, sizeof c->pairing.instance, "%s", c->native_instance);
             snprintf(c->pairing.user_code, sizeof c->pairing.user_code, "SYNTH-CODE"); c->pairing.remaining_ms = 200000;
         } else c->state = reply.state;
-    } else if(reply.result < 0) { snprintf(c->error, sizeof c->error, "%s", reply.error); c->native_pinned = c->art_capable = c->queue_capable = c->recovery_retry_capable = c->auth_recovery_capable = false; memset(&c->queue, 0, sizeof c->queue); }   /* catalog_ipc.c fail() */
+    } else if(reply.result < 0) { snprintf(c->error, sizeof c->error, "%s", reply.error); c->native_pinned = c->art_capable = c->queue_capable = c->recovery_retry_capable = c->auth_recovery_capable = false;
+        c->status_detail_capable = c->recovery_reason_capable = c->reconnecting_reason_capable = c->playback_failure_capable = c->process_uptime_capable = c->has_uptime = false;
+        memset(&c->queue, 0, sizeof c->queue); }   /* catalog_ipc.c fail() */
     return reply.result;
 }
 int cat_parse(cat_client *c, const char *json, size_t length) { (void)c; (void)json; (void)length; return -1; }
@@ -2899,6 +2905,147 @@ static void error_ux_flows(void) {
     CHECK(!shown(trouble_code), "premium: no code");
     fake_v8 = false; fake_page = 0; fake_auth_recovery = false; repin(&in); view = VIEW_HOME; render();
 }
+
+/* ---------------- v8.8 diagnostics (docs/ERROR-UX.md): native's reasons on the recovery screen, escalation on attempts,
+ * Spotify's requested wait, Now Playing's failures and restore reasons, and a crash loop. Every scene at all three font
+ * sizes against the round glass: titles and hints fit, Back plus an enabled action. ---------------- */
+static void recovery_scene(const char *name, const char *title, const char *hint, const char *code) {
+    scene(name);
+    CHECK(shown(auth_panel) && !strcmp(text(auth_title), title), "%s: title \"%s\"", name, text(auth_title));
+    CHECK(!hint || !strcmp(text(auth_hint), hint), "%s: hint \"%s\"", name, text(auth_hint));
+    char want[24]; if(code) snprintf(want, sizeof want, "Code %s", code);
+    CHECK(code ? shown(trouble_code) && !strcmp(text(trouble_code), want) : !shown(trouble_code), "%s: code \"%s\"", name, shown(trouble_code) ? text(trouble_code) : "-");
+    CHECK(shown(recovery_signout) && !lv_obj_has_state(recovery_signout, LV_STATE_DISABLED), "%s: Sign out", name);
+    way_out(name);
+}
+static void reason(cat_state *r, const char *why, uint32_t attempts, uint32_t retry_in_ms) {
+    snprintf(r->recovery.reason, sizeof r->recovery.reason, "%s", why); r->recovery.has_attempts = true; r->recovery.attempts = attempts;
+    r->recovery.retry_in_ms = retry_in_ms; r->recovery.has_retry_after = false; r->recovery.retry_after_ms = 0;
+}
+static bool now_state_fits(void) { return shown(now_state) && label_fits(now_state); }
+static void diagnostic_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_queue_cap = false; fake_v8 = true; fake_page = 20; fake_filter = false; fake_recovery_retry = true; fake_auth_recovery = true; fake_detail = true; fake_uptime = 0;
+    sp_test_wifi = true; sp_test_uptime = 1000; sp_test_wall = 1790000000;
+    memset(&native_process, 0, sizeof native_process); memset(&rate_wait, 0, sizeof rate_wait);
+    cat_state r = base_state(); r.grant_present = false; r.busy = true; snprintf(r.phase, sizeof r.phase, "recovering");
+    snprintf(r.authorization.phase, sizeof r.authorization.phase, "idle"); playback(&r, "idle", 0, false); r.recovery.present = true;
+
+    /* N-02, the native fixture: Spotify asked to wait 3 s, native's countdown says nothing; the code at once (3 attempts) */
+    reason(&r, "rate_limited", 3, 0); r.recovery.has_retry_after = true; r.recovery.retry_after_ms = 3000; repin(&r);
+    recovery_scene("E15-recovery-rate-limited", "Spotify asked DISC to wait", "Your sign-in is saved.\nTrying again in 3 s", "N-02");
+    CHECK(shown(recovery_retry) && lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "rate limited: Try again held while Spotify asked to wait");
+    status(&r); status(&r); CHECK(!strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again in 2 s"), "the wait counts down: %s", text(auth_hint));
+    status(&r); status(&r); status(&r);
+    CHECK(!strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again now..."), "the wait is over, native's attempt runs: %s", text(auth_hint));
+    /* another 429 while native sleeps 4 s: native's countdown shows, Try again waits out Spotify's 3 s */
+    reason(&r, "rate_limited", 4, 4000); r.recovery.has_retry_after = true; r.recovery.retry_after_ms = 3000; status(&r);
+    recovery_scene("E15b-recovery-rate-limited-backoff", "Spotify asked DISC to wait", "Your sign-in is saved.\nTrying again in 4 s", "N-02");
+    CHECK(lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "rate limited, backing off: Try again still held");
+    for(int i = 0; i < 6; i++) { r.recovery.retry_in_ms -= r.recovery.retry_in_ms > 600 ? 600 : r.recovery.retry_in_ms - 1; status(&r); }
+    CHECK(!lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "Spotify's wait over: Try again (%u ms left)", (unsigned)r.recovery.retry_in_ms);
+    /* N-03: Spotify's own trouble, said as such */
+    reason(&r, "server_error", 1, 8000); status(&r);
+    recovery_scene("E16-recovery-server-error", "Spotify is having trouble", "It isn't your DISC or Wi-Fi.\nTrying again in 8 s", NULL);
+    CHECK(!lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "server error: Try again");
+    /* N-04: the session dropped, an attempt running now: the cause stays, no promise of a countdown */
+    reason(&r, "session_lost", 0, 0); status(&r);
+    recovery_scene("E17-recovery-session-lost", "Spotify connection lost", "Your sign-in is saved.\nTrying again now...", NULL);
+    /* N-01: DNS; the code once 3 attempts failed (well before 15 s); after 6, the words ask about this Wi-Fi */
+    reason(&r, "dns", 2, 4000); status(&r);
+    CHECK(!strcmp(text(auth_title), "Can't reach Spotify") && !shown(trouble_code), "dns, 2 attempts: N-01, no code yet");
+    reason(&r, "dns", 3, 4000); status(&r);
+    recovery_scene("E18-recovery-dns-attempts", "Can't reach Spotify", "Your sign-in is saved.\nTrying again in 4 s", "N-01");
+    reason(&r, "unreachable", 6, 16000); status(&r);
+    recovery_scene("E18b-recovery-unreachable-lasting", "Can't reach Spotify", "Is this Wi-Fi online?\nTrying again in 16 s", "N-01");
+    reason(&r, "unknown", 7, 16000); status(&r);
+    CHECK(!strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again in 16 s"), "unknown: the plain N-01 words (%s)", text(auth_hint));
+    reason(&r, "unknown", 7, 0); status(&r);
+    CHECK(!strcmp(text(auth_title), "Connecting to Spotify"), "unknown, an attempt running: connecting (%s)", text(auth_title));
+    /* W-02 from native's reason alone (the route went, the hint's flag not yet); the UI's own Wi-Fi check stays first */
+    reason(&r, "no_network", 1, 2000); status(&r);
+    recovery_scene("E19-recovery-no-network", "Waiting for the internet", NULL, NULL);
+    sp_test_wifi = false; status(&r);
+    CHECK(!strcmp(text(auth_title), "DISC isn't on Wi-Fi") && shown(recovery_wifi), "no_network without a Wi-Fi link: W-01 (%s)", text(auth_title));
+    sp_test_wifi = true;
+    /* T-01 from native's reason while the UI's clock looks set; its stronger words after 4 attempts */
+    reason(&r, "clock", 1, 2000); status(&r);
+    CHECK(!strcmp(text(auth_title), "Setting the clock"), "clock reason: T-01 (%s)", text(auth_title));
+    reason(&r, "clock", 4, 2000); status(&r);
+    recovery_scene("E19b-recovery-clock-attempts", "DISC's clock isn't set", NULL, "T-01");
+    /* an older native (no reason): exactly the v8.7 screens */
+    r.recovery.reason[0] = 0; r.recovery.has_attempts = false; r.recovery.attempts = 0; r.recovery.retry_in_ms = 8000; status(&r);
+    CHECK(!strcmp(text(auth_title), "Can't reach Spotify") && !strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again in 8 s") && !shown(trouble_code),
+          "no reason: as before (%s)", text(auth_hint));
+
+    /* Now Playing: which part failed. The DISC's own audio is not the track's fault */
+    cat_state in = base_state(); repin(&in);
+    open_liked(); click(rows[2]);
+    cat_state queued = liked; queued.load_queued = true; respond(1, true, true, NULL, &queued);
+    cat_state failed = liked; playback(&failed, "failed", 7, false); failed.playback.failed = true; snprintf(failed.playback.failure, sizeof failed.playback.failure, "helper");
+    view = VIEW_PLAYING; status(&failed);
+    scene("E21-np-audio-stopped");
+    CHECK(now_known && !strncmp(text(now_title), "Synthetic Track 3", 17) && !strcmp(text(now_state), "DISC's audio stopped. Try again") && now_state_fits(),
+          "helper: the DISC's audio, not the track (%s)", text(now_state));
+    CHECK(shown(now_retry) && !shown(now_back), "helper: Try again, the row is still there");
+    snprintf(failed.playback.failure, sizeof failed.playback.failure, "unavailable"); status(&failed);
+    scene("E22-np-unavailable");
+    CHECK(!strcmp(text(now_state), "This track isn't available") && now_state_fits() && !shown(now_retry) && shown(now_back), "unavailable: said, Back only (%s)", text(now_state));
+    snprintf(failed.playback.failure, sizeof failed.playback.failure, "network"); status(&failed);
+    CHECK(!strcmp(text(now_state), "Couldn't load this track") && now_state_fits() && shown(now_retry), "network: %s", text(now_state));
+    { cat_state gone = failed; gone.generation++; snprintf(gone.playback.failure, sizeof gone.playback.failure, "helper"); status(&gone);
+      CHECK(shown(now_back) && !shown(now_retry) && !strcmp(text(now_state), "DISC's audio stopped"), "helper, its row gone: Back, and no \"Try again\" in the words (%s)", text(now_state)); }
+    snprintf(failed.playback.failure, sizeof failed.playback.failure, "sink"); status(&failed);
+    view = VIEW_LIST; render(); scene("E25-pill-audio-failed");
+    CHECK(shown(pill) && !strcmp(text(pill_text), "Audio failed")
+          && lv_text_get_width(text(pill_text), (uint32_t)strlen(text(pill_text)), lv_obj_get_style_text_font(pill_text, 0), 0) <= lv_obj_get_width(pill_text),
+          "the mini-player: \"%s\" fits", text(pill_text));
+    view = VIEW_PLAYING; forget_now(); status(&failed);
+    scene("E23-np-audio-stopped-unnamed");
+    CHECK(!strcmp(text(now_title), "DISC's audio stopped") && shown(now_back) && !shown(now_retry), "unnamed helper failure: the title says it, Back to list (%s)", text(now_title));
+    failed.playback.failure[0] = 0; status(&failed);
+    CHECK(!strcmp(text(now_title), "Couldn't play this track"), "no failure reported: as before (%s)", text(now_title));
+    status(&in); view = VIEW_HOME; render();
+
+    /* Now Playing while native restores a track: the short reason */
+    cat_state rec = base_state(); rec.reconnecting = true; rec.grant_present = false; rec.busy = true;
+    snprintf(rec.phase, sizeof rec.phase, "recovering"); snprintf(rec.authorization.phase, sizeof rec.authorization.phase, "idle"); playback(&rec, "paused", 4, false);
+    static const struct { const char *why, *words; } restore[] = {
+        { "server_error", "Spotify is having trouble..." }, { "no_network", "Waiting for the internet..." }, { "dns", "Trying to reach Spotify..." },
+        { "rate_limited", "Spotify asked to wait..." }, { "clock", "Setting the clock..." }, { "session_lost", "Reconnecting..." } };
+    view = VIEW_PLAYING;
+    for(unsigned i = 0; i < sizeof restore / sizeof *restore; i++) {
+        snprintf(rec.reconnecting_reason, sizeof rec.reconnecting_reason, "%s", restore[i].why); status(&rec); render();
+        if(!i) scene("E24-np-reconnecting-server");
+        CHECK(shown(now_panel) && !strcmp(text(now_state), restore[i].words) && now_state_fits(), "restoring, %s: \"%s\" fits", restore[i].why, text(now_state));
+    }
+    sp_test_wifi = false; status(&rec); CHECK(!strcmp(text(now_state), "Waiting for Wi-Fi..."), "restoring without a Wi-Fi link: Wi-Fi first (%s)", text(now_state));
+    sp_test_wifi = true; status(&in); view = VIEW_HOME; render();
+
+    /* a crash loop (v8.8 uptime): the supervisor keeps respawning the service; Restart DISC, at once */
+    fake_uptime = 600000; repin(&in);
+    CHECK(native_process.known && !native_process.respawns, "crash loop: the first uptime is the baseline");
+    fake_uptime = 1200; repin(&in);
+    CHECK(native_process.respawns == 1 && !trouble_crash_loop(&native_process) && shown(home), "one respawn: a crash, the service answers again");
+    fake_now += 20000; fake_uptime = 900; repin(&in);
+    CHECK(trouble_crash_loop(&native_process) && shown(home) && !shown(auth_panel), "a second respawn 20 s later: a loop, nothing on the glass while it answers");
+    fail_poll("catalog_unavailable"); uint64_t since = link_trouble.since; render();
+    CHECK(shown(home) && !shown(auth_panel), "crash loop: a brief miss is still held");
+    fail_until("catalog_unavailable", since, TROUBLE_GRACE_MS);
+    service_screen("E20-service-crash-loop", PRODUCT_NAME " keeps stopping", NULL, "Restart DISC", "Try now", "S-17");
+    CHECK(!strncmp(text(auth_hint), "Restart DISC to fix this.\n", 26), "crash loop: what fixes it (%s)", text(auth_hint));
+    int discs = sp_test_disc_restarts; click(trouble_primary); CHECK(sp_test_disc_restarts == discs + 1, "crash loop: Restart DISC");
+    /* the same process answers for 2 min: the loop is over */
+    fake_now += poll_gap(600); tick(NULL); fake_uptime = (uint64_t)((int64_t)fake_now - native_process.start); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &in);
+    CHECK(shown(home) && native_process.respawns == 2, "back: the same process, still counted");
+    while((int64_t)fake_now - native_process.start < (int64_t)TROUBLE_CRASH_WINDOW_MS) status(&in);
+    CHECK(!trouble_crash_loop(&native_process), "up for 2 min: no longer a crash loop");
+    fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, TROUBLE_GRACE_MS + 100);
+    CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME), "a later miss: connecting as usual (%s)", text(auth_title));
+    fake_uptime = 0; reset_service(&in);
+    fake_detail = false; fake_v8 = false; fake_page = 0; fake_recovery_retry = false; fake_auth_recovery = false;
+    memset(&native_process, 0, sizeof native_process); repin(&in); view = VIEW_HOME; render();
+}
 /* ---------------- Back from an album (ui-review P2-4): the list where the user left it, never Home while it loads ---------------- */
 static void back_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
@@ -3177,6 +3324,7 @@ static void pass(void) {
     toast_flows();
     back_flows();
     error_ux_flows();
+    diagnostic_flows();
     lv_anim_delete_all(); perf_flows();
 }
 

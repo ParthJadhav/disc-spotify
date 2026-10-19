@@ -37,7 +37,8 @@ static bool list_card(const char **text,card_action *action) {
     if(retained_window()) return false;                     /* rows stay, the error sits above them */
     /* a load that failed while DISC has no Wi-Fi link: that is the cause, and Wi-Fi settings the way on */
     if(s->error[0]) {
-        *text=message(s->error);
+        /* a failed track says which part failed when native does (v8.8 playback.failure) */
+        *text=!strcmp(s->error,"playback_failed")?trouble_playback_words(s->playback.failure):message(s->error);
         if(strcmp(s->error,"playback_failed")&&strcmp(s->error,"library_limit")) *action=CARD_RETRY;
         if(*action==CARD_RETRY&&!wifi_link()) { *text="DISC isn't on Wi-Fi.\nConnect to load this list.";*action=CARD_WIFI; }
         return true;
@@ -295,7 +296,7 @@ static void render_home(bool home_view,bool showable) {
     enabled(card_toggle,paused?can_control(CAT_RESUME):can_control(CAT_PAUSE));
     if(showable) {
         bool active=playback_active(&s->playback)&&!playback_failed();
-        label_text(card_title,named()?named_title():playback_failed()?"Couldn't play this track":active?"Playing on DISC":playback_text());
+        label_text(card_title,named()?named_title():playback_failed()?trouble_playback_words(s->playback.failure):active?"Playing on DISC":playback_text());
         label_text(card_artist,named()?(sw.active||!active?playback_text():named_artist()):active?"Track details unavailable":"");
     }
     const char *note="Pick a song to start";
@@ -378,6 +379,10 @@ static void render_playing(bool np) {
     style_color(now_ring,LV_STYLE_ARC_COLOR,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);style_num(now_ring,LV_STYLE_ARC_OPA,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);
     if(!np) return;
     bool failed=playback_failed()&&!s->reconnecting, active=playback_active(p)&&!failed;
+    /* a failed track offers Try again when its row is still on the current page, else the way back to the list; a track
+     * Spotify does not offer (v8.8 "unavailable") only the way back: trying again cannot help. Without Try again on the
+     * glass the words do not ask for it. */
+    bool retry=failed&&strcmp(p->failure,"unavailable")&&retry_index()>=0;
     /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
      * screen until native names the next one, instead of flashing a generic title and source */
     const cat_queue *qv=queue_view();
@@ -386,9 +391,10 @@ static void render_playing(bool np) {
         snprintf(held_title,sizeof held_title,"%s",named_title());snprintf(held_artist,sizeof held_artist,"%s",named_artist());
     } else if(!moving) held_title[0]=held_artist[0]=0;
     bool hold=!named()&&moving&&held_title[0];
-    label_text(now_title,named()?named_title():hold?held_title:s->reconnecting?"":failed?"Couldn't play this track":active?"Playing on DISC":playback_text());
+    label_text(now_title,named()?named_title():hold?held_title:s->reconnecting?"":failed?trouble_playback_title(p->failure):active?"Playing on DISC":playback_text());
     label_text(now_artist,named()?named_artist():hold?held_artist:active?"Track details unavailable":"");
     const char *state=s->reconnecting||named()||active?playback_text():"";
+    if(failed&&!retry&&named()) state=trouble_playback_title(p->failure);
     const cat_queue *q=queue_view();
     if(queue_wait!=CAT_STATUS||(q&&q->pending)) state=queue_wait==CAT_QUEUE_PREVIOUS?"Going back...":"Skipping...";
     else if(q&&q->error[0]&&(!strcmp(state,"Playing")||!strcmp(state,"Paused")||!strcmp(state,"Stopped")||!strcmp(state,"Track ended")||!state[0]))
@@ -424,8 +430,6 @@ static void render_playing(bool np) {
     bool scrolls=lv_text_get_width(tt,(uint32_t)strlen(tt),lv_obj_get_style_text_font(now_title,0),0)>lv_obj_get_width(now_title);
     hidden(title_fade_l,!scrolls||full);hidden(title_fade_r,!scrolls||full);   /* black fades would read as bars over art */
     hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
-    /* a failed track offers Try again when its row is still on the current page, else the way back to the list */
-    bool retry=failed&&retry_index()>=0;
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
     hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
@@ -474,12 +478,13 @@ static void render_service(trouble_stage stage,uint64_t now,const char **title,c
         b=TROUBLE_ACT_RETRY;
     } else if(stage==TROUBLE_STUCK) {
         bool failed=!strcmp(ref,"S-21")||!strcmp(ref,"S-22");
-        *title=failed?"Couldn't restart " PRODUCT_NAME:!strcmp(ref,"S-20")?"Restart is taking too long"
+        *title=failed?"Couldn't restart " PRODUCT_NAME:!strcmp(ref,"S-20")?"Restart is taking too long":!strcmp(ref,"S-17")?PRODUCT_NAME " keeps stopping"
             :!strcmp(ref,"S-16")||!strcmp(ref,"S-14")?PRODUCT_NAME " hit a problem":PRODUCT_NAME " isn't responding";
         if(restart_job.pid) snprintf(text,sizeof text,"Restart DISC to fix this.\n%u s so far",(unsigned)second);
         else snprintf(text,sizeof text,"Restart DISC to fix this.\n%s",again);
-        /* S-16 is this UI's own socket setup: the service may be playing fine and restarting it cannot help */
-        a=TROUBLE_ACT_DISC;b=service&&!tried&&!restart_job.pid&&strcmp(ref,"S-16")&&trouble_restart_ready(&restart_job,now)?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;
+        /* S-16 is this UI's own socket setup: the service may be playing fine and restarting it cannot help. S-17: its
+         * supervisor already restarts it over and over (v8.8 uptime); another restart would not either */
+        a=TROUBLE_ACT_DISC;b=service&&!tried&&!restart_job.pid&&strcmp(ref,"S-16")&&strcmp(ref,"S-17")&&trouble_restart_ready(&restart_job,now)?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;
         *code=ref;
     } else if(stage==TROUBLE_FAILED) {
         bool unreadable=!strcmp(ref,"S-14");
@@ -512,10 +517,19 @@ static uint64_t cause_since;
 static void render_recovery(bool restoring,bool link,uint64_t now,const char **title,const char **hint,const char **code) {
     const cat_recovery *r=&client.state.recovery;static char text[80];
     static bool retry_known;if(valid) retry_known=client.recovery_retry_capable;
-    recovery_cause cause=trouble_recovery_cause(link,r->present,r->waiting_for_network,r->retry_in_ms,trouble_clock_set(wall_s()));
+    /* v8.8 (an opted-in STATUS): why native's last attempt failed, and how many have failed in this recovery */
+    const char *reason=r->present?r->reason:"";uint32_t attempts=r->present&&r->has_attempts?r->attempts:0;
+    recovery_cause cause=trouble_recovery_cause(link,r->present,r->waiting_for_network,r->retry_in_ms,trouble_clock_set(wall_s()),reason);
     if(cause!=shown_cause||!cause_since) { shown_cause=cause;cause_since=now?now:1; }
     uint64_t lasted=now-cause_since;
-    *code=lasted>=TROUBLE_RECOVERY_CODE_MS?trouble_recovery_ref(cause):NULL;
+    /* the code once the cause has lasted, or once native has failed a few attempts on it */
+    *code=trouble_escalated(lasted,attempts,TROUBLE_RECOVERY_CODE_MS,TROUBLE_RECOVERY_CODE_ATTEMPTS)?trouble_recovery_ref(cause):NULL;
+    /* the next attempt: native's real countdown; after a rate limit, what is left of Spotify's requested wait while native's
+     * says nothing; an attempt running now says so */
+    if(r->present) trouble_wait_seen(&rate_wait,reason,attempts,r->has_retry_after,r->retry_after_ms,r->retry_in_ms,now);
+    uint32_t wait=cause==RECOVERY_RATE_LIMITED?trouble_wait_left(&rate_wait,r->retry_in_ms,now):r->retry_in_ms;
+    char again[40];
+    if(wait) snprintf(again,sizeof again,"Trying again in %u s",(unsigned)((wait+999)/1000)); else snprintf(again,sizeof again,"Trying again now...");
     switch(cause) {
     case RECOVERY_WIFI:
         if(booting()) { *title="Connecting to Wi-Fi";*hint="DISC is still starting up.\nYour sign-in is saved."; }
@@ -523,12 +537,24 @@ static void render_recovery(bool restoring,bool link,uint64_t now,const char **t
         break;
     case RECOVERY_INTERNET: *title="Waiting for the internet";*hint="DISC is on Wi-Fi, but the\ninternet isn't reachable yet.";break;
     case RECOVERY_CLOCK:
-        if(lasted>=60000) { *title="DISC's clock isn't set";*hint="It sets itself online. Check\nthat Wi-Fi reaches the internet."; }
+        if(trouble_escalated(lasted,attempts,TROUBLE_CLOCK_WORDS_MS,TROUBLE_CLOCK_WORDS_ATTEMPTS)) { *title="DISC's clock isn't set";*hint="It sets itself online. Check\nthat Wi-Fi reaches the internet."; }
         else { *title="Setting the clock";*hint="DISC needs the right time\nto reach Spotify. One moment..."; }
         break;
-    case RECOVERY_SPOTIFY:
+    case RECOVERY_SPOTIFY: {   /* N-01: DNS or the connection failed (or a native that does not say) */
+        bool reach=!strcmp(reason,"dns")||!strcmp(reason,"unreachable");
         *title="Can't reach Spotify";
-        snprintf(text,sizeof text,"Your sign-in is saved.\nTrying again in %u s",(unsigned)((r->retry_in_ms+999)/1000));*hint=text;
+        snprintf(text,sizeof text,"%s\n%s",reach&&trouble_escalated(lasted,attempts,TROUBLE_REACH_WORDS_MS,TROUBLE_REACH_WORDS_ATTEMPTS)?"Is this Wi-Fi online?":"Your sign-in is saved.",again);
+        *hint=text;
+        break;
+    }
+    case RECOVERY_RATE_LIMITED:   /* N-02: Spotify answered 429 */
+        *title="Spotify asked DISC to wait";snprintf(text,sizeof text,"Your sign-in is saved.\n%s",again);*hint=text;
+        break;
+    case RECOVERY_SPOTIFY_TROUBLE:   /* N-03: 5xx or a malformed reply: not this DISC's fault */
+        *title="Spotify is having trouble";snprintf(text,sizeof text,"It isn't your DISC or Wi-Fi.\n%s",again);*hint=text;
+        break;
+    case RECOVERY_SESSION_LOST:   /* N-04: the session dropped; native signs in again */
+        *title="Spotify connection lost";snprintf(text,sizeof text,"Your sign-in is saved.\n%s",again);*hint=text;
         break;
     default:
         *title="Connecting to Spotify";
@@ -585,7 +611,7 @@ static void render(void) {
     style_num(recovery_signout,LV_STYLE_X,left?RECOVERY_RIGHT_X:RECOVERY_ALONE_X,0);
     enabled(recovery_stop,can_control(CAT_STOP));enabled(recovery_signout,can_logout());enabled(recovery_retry,can_recovery_retry());
     if(!offline) { hidden(trouble_primary,true);hidden(trouble_secondary,true);trouble_actions[0]=trouble_actions[1]=TROUBLE_ACT_NONE; }
-    if(!recovery) cause_since=0;
+    if(!recovery) { cause_since=0;rate_wait.active=false; }   /* a later recovery's rate limit is a new one */
     const char *code=NULL;
     if(auth||offline) {
         const char *title="Restoring Spotify", *hint="Opening the sign-in saved\non this DISC";
@@ -696,7 +722,7 @@ static void render(void) {
     lv_obj_set_width(pill_text,s->reconnecting?126:102);
     align_at(pill_text,LV_ALIGN_LEFT_MID,s->reconnecting?12:36,0);
     text_align(pill_text,s->reconnecting?LV_TEXT_ALIGN_CENTER:LV_TEXT_ALIGN_LEFT);
-    label_text(pill_text,s->reconnecting?"Reconnecting...":sw.active?"Switching...":playback_failed()?"Couldn't play":named()?named_title():playback_text());
+    label_text(pill_text,s->reconnecting?"Reconnecting...":sw.active?"Switching...":playback_failed()?trouble_playback_short(s->playback.failure):named()?named_title():playback_text());
     text_color(pill_text,s->reconnecting?SP_GREEN:playback_failed()?SP_DANGER:SP_TEXT);
     text_color(pill_note,playback_failed()?SP_DANGER:SP_GREEN);
 

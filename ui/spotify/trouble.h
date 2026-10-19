@@ -7,8 +7,9 @@
  *   S  the SpotiDisc player service on this DISC (the catalog socket): the cat_client error codes
  *   W  the DISC's Wi-Fi: no link (wlan0 has no IPv4 address), or a link without a usable route
  *   T  the DISC's clock (no RTC): TLS fails until NTP has set it
- *   N  Spotify's servers, as seen from native's sign-in recovery
+ *   N  Spotify's servers, as seen from native's sign-in recovery (v8.8 recovery.reason says which way they failed)
  *   A  the Spotify account and the saved sign-in (v8.7 auth_recovery reasons, vault states)
+ *   P  playback (inline: v8.8 playback.failure says which part failed)
  * Reference codes ("S-12") name the cause for support; the table is in docs/ERROR-UX.md. */
 #ifndef DISC_SPOTIFY_TROUBLE_H
 #define DISC_SPOTIFY_TROUBLE_H
@@ -25,6 +26,15 @@
 #define TROUBLE_PROTOCOL_FAILURES 3u    /* unreadable replies in a row: a mismatch or a bug, not a network problem */
 #define TROUBLE_RETRY_MS 5000u          /* the automatic check while the failure is shown (with a countdown) */
 #define TROUBLE_RECOVERY_CODE_MS 15000u /* a sign-in recovery shows its reference code after this long */
+#define TROUBLE_RECOVERY_CODE_ATTEMPTS 3u   /* ... or once native has failed this many attempts (v8.8 recovery.attempts) */
+#define TROUBLE_CLOCK_WORDS_MS 60000u       /* the clock screen says what to check after this long */
+#define TROUBLE_CLOCK_WORDS_ATTEMPTS 4u     /* ... or this many failed attempts */
+#define TROUBLE_REACH_WORDS_MS 120000u      /* "Can't reach Spotify" asks whether this Wi-Fi is online after this long */
+#define TROUBLE_REACH_WORDS_ATTEMPTS 6u     /* ... or this many failed attempts */
+/* crash-loop detection (v8.8 info.uptime_ms): the process start each detail INFO implies, on the UI's own monotonic clock */
+#define TROUBLE_RESPAWN_SLACK_MS 3000u      /* a later start than this is a new process (the exchange and the tick add jitter) */
+#define TROUBLE_CRASH_WINDOW_MS 120000u     /* two unexpected respawns this close together: a crash loop; and a process that
+                                             * has answered for this long ends the suspicion */
 #define TROUBLE_CLOCK_FLOOR 1735689600  /* 2025-01-01T00:00:00Z: an earlier wall clock has not been set (no RTC) */
 
 typedef enum { TROUBLE_NONE, TROUBLE_GRACE, TROUBLE_CONNECTING, TROUBLE_FAILED, TROUBLE_RESTARTING, TROUBLE_STUCK } trouble_stage;
@@ -35,6 +45,7 @@ typedef struct {
     unsigned failures;           /* failures since then */
     unsigned protocol_failures;  /* unreadable replies in a row */
     bool restarted;              /* the player restarted (a new socket) during this failure */
+    bool crash_loop;             /* the screen's verdict (trouble_crash_loop): the process keeps respawning */
     char error[48];              /* the latest failure's code */
 } trouble_link;
 
@@ -52,8 +63,22 @@ typedef struct {
     unsigned attempts;
 } trouble_restart;
 
-/* the cause native's sign-in recovery is waiting on (v8.6 recovery{waiting_for_network,retry_in_ms}) */
-typedef enum { RECOVERY_WIFI, RECOVERY_INTERNET, RECOVERY_CLOCK, RECOVERY_SPOTIFY, RECOVERY_SIGNING_IN } recovery_cause;
+/* the cause native's sign-in recovery is waiting on (v8.6 recovery{waiting_for_network,retry_in_ms}; v8.8 reason).
+ * RECOVERY_SPOTIFY is "Can't reach Spotify" (dns, unreachable, or a backoff a legacy native does not explain);
+ * RATE_LIMITED, SPOTIFY_TROUBLE (server_error) and SESSION_LOST only from a v8.8 reason. */
+typedef enum { RECOVERY_WIFI, RECOVERY_INTERNET, RECOVERY_CLOCK, RECOVERY_SPOTIFY, RECOVERY_SIGNING_IN,
+               RECOVERY_RATE_LIMITED, RECOVERY_SPOTIFY_TROUBLE, RECOVERY_SESSION_LOST } recovery_cause;
+/* Spotify's requested wait after a rate limit (retry_after_ms), from when this UI first saw it: a new limit is a new
+ * reason or a new failed attempt. Native's backoff already honours it; the screen counts it down when native's own
+ * countdown says nothing (0) and holds Try again until it is over. */
+typedef struct { bool active; uint32_t attempts; uint64_t until; } trouble_wait;
+/* the native process as the detail INFOs show it (trouble_process_seen) */
+typedef struct {
+    bool known;
+    int64_t start;               /* its start, on the UI's monotonic clock (now - uptime_ms) */
+    int64_t respawn[2];          /* the starts of the last two unexpected respawns, newest first */
+    unsigned respawns;           /* how many of them are recorded (0..2) */
+} trouble_process;
 
 bool trouble_link_code(const char *error);
 void trouble_link_failed(trouble_link *t, const char *error, uint64_t now);
@@ -69,7 +94,20 @@ int trouble_restart_begin(trouble_restart *r, uint64_t now);
 bool trouble_restart_poll(trouble_restart *r, uint64_t now);
 
 bool trouble_clock_set(int64_t wall_seconds);
-recovery_cause trouble_recovery_cause(bool link, bool reported, bool waiting_for_network, uint32_t retry_in_ms, bool clock_set);
+recovery_cause trouble_recovery_cause(bool link, bool reported, bool waiting_for_network, uint32_t retry_in_ms, bool clock_set, const char *reason);
 const char *trouble_recovery_ref(recovery_cause cause);
+bool trouble_escalated(uint64_t lasted, uint32_t attempts, uint64_t after_ms, uint32_t after_attempts);
+void trouble_wait_seen(trouble_wait *w, const char *reason, uint32_t attempts, bool has_retry_after, uint32_t retry_after_ms, uint32_t retry_in_ms, uint64_t now);
+uint32_t trouble_wait_left(const trouble_wait *w, uint32_t retry_in_ms, uint64_t now);
+
+void trouble_process_seen(trouble_process *p, uint64_t uptime_ms, uint64_t now, uint64_t restarted_at);
+void trouble_process_alive(trouble_process *p, uint64_t now);
+bool trouble_crash_loop(const trouble_process *p);
+
+const char *trouble_playback_ref(const char *failure);
+const char *trouble_playback_words(const char *failure);
+const char *trouble_playback_title(const char *failure);
+const char *trouble_playback_short(const char *failure);
+const char *trouble_reconnecting_words(const char *reason, bool link);
 const char *trouble_account_ref(const char *error, const char *phase, const char *auth_phase);
 #endif

@@ -188,7 +188,11 @@ static void tick(lv_timer_t *unused) {
         /* a parsed reply proves the link to the service, except INFO's: every failure unpins, so a native that answers
          * INFO but not STATUS (a version mismatch, S-14; a hung actor, S-12) would otherwise clear its own failure on
          * every cycle. Any failed exchange is a link failure (trouble.h). */
-        if(result<0) trouble_link_failed(&link_trouble,client.error,now); else if(command!=CAT_INFO) trouble_link_ok(&link_trouble);
+        if(result<0) trouble_link_failed(&link_trouble,client.error,now);
+        else if(command!=CAT_INFO) { trouble_link_ok(&link_trouble);trouble_process_alive(&native_process,now); }
+        /* v8.8: the detail INFO's process uptime says whether this is the process seen before, a respawn, or the one a
+         * Restart SpotiDisc asked for (trouble_process_seen) */
+        if(result>0&&command==CAT_INFO&&client.has_uptime) trouble_process_seen(&native_process,client.uptime_ms,now,restart_job.started);
         if(result<0) ownership_step(result,now);
         if(command==CAT_INFO) {
             if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel(PRODUCT_NAME " restarted. Try again");
