@@ -623,8 +623,8 @@ static bool vault_trouble(void) {
     return !s->grant_present&&!s->busy&&!s->reconnecting&&(!strcmp(s->error,"vault_failed")||!strcmp(s->error,"vault_unconfirmed")
         ||!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed"));
 }
-/* native admits Authorize (erase, then pair) and Logout (erase) on a refused or unsaved sign-in: always after a refusal
- * reason (only an auth_recovery native sends one), for the vault states only when INFO advertised auth_recovery */
+/* native admits Authorize (erase, then pair) and Logout (erase) on a refused or unsaved sign-in: after a refusal reason
+ * (only an opted-in STATUS to an auth_recovery native carries one), and in the vault states when INFO advertised it */
 static bool erasable(void) {
     return refusal()||(client.auth_recovery_capable&&vault_trouble());
 }

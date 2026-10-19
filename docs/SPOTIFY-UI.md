@@ -61,7 +61,8 @@ Every signed-out screen has an action. The layout is the same throughout:
 A pill grows to fit its words ("Use another account") and is never narrower than 160 px. A two-line title moves the
 hint down one line. Without Wi-Fi, the Wi-Fi button comes first.
 
-v8.7 native stays up after it refuses the saved sign-in, and STATUS says why:
+v8.7 native stays up after it refuses the saved sign-in. A UI that knows `auth_recovery` opts in on each STATUS
+(`"auth_reason":1`), and STATUS then says why:
 
 | Reason | Title | Buttons |
 |---|---|---|
@@ -78,7 +79,8 @@ v8.7 native stays up after it refuses the saved sign-in, and STATUS says why:
 When INFO advertises `auth_recovery:1`, "Couldn't save your sign-in" and "Sign-in may not be saved" offer Sign in and
 Sign out the same way. The UI discovers the flag with a second, v8 INFO, sent only to a native that the v7 INFO showed
 to be v8 (native/CONTRACT-v8.md, "v8.7 UI side"). An older native keeps Restart Spotify, which sends `recovery_retry`
-or Authorize. If native refuses it, the screen says to turn DISC off and on again.
+or Authorize. If native refuses it, the screen says to turn DISC off and on again. Without the opt-in, a refused saved
+sign-in reads as plainly signed out ("Listen on DISC", Sign in).
 
 During a brief poll miss, the screen keeps its words and its buttons, disabled.
 

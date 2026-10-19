@@ -917,18 +917,31 @@ reply pins a v8 native (`page` > 5, the same test that already moves every other
 only source of `auth_recovery`; the client stays busy with the one INFO command until it arrives. `auth_recovery:1` is
 a known capability key. Any other unknown key, or another level, is still refused. If the v8 INFO gets a reply that
 does not parse (for example `unsupported_version`), that discovery fails like any bad INFO and later discoveries stay
-v7 (`info_v7_only`). The UI then runs without `auth_recovery`, as described under fallback below. A transport miss on
+v7 (`info_v7_only`). The UI then runs without `auth_recovery` and never opts in, as described under fallback below. A transport miss on
 the second connection fails the INFO; v8 is tried again next time.
 
-**STATUS.** `phase:"signed_out"` with `error` set to `credentials_refused`, `premium_required`, `client_banned`,
-`authentication_failed` or `logout_failed` is accepted only when the following also hold:
+**STATUS opt-in (native round 2).** By default, native shows a refused saved login as a plain signed-out state:
+`phase:"signed_out"`, `error:null`, and `authorization.phase:"idle"` when the id is 0. It also presents
+`logout_failed` in a shape a v8.6 UI parses (`phase:"error"`). A UI that knows `auth_recovery` adds `"auth_reason":1`
+to a v8 **STATUS** request, and to no other command: `{"v":8,"command":"status","auth_reason":1}`. Only that STATUS
+reports `error` as `credentials_refused`, `premium_required`, `client_banned` or `authentication_failed` (or
+`logout_failed`) while `phase:"signed_out"`. The UI never sends the key without the capability, because an older native
+may refuse an unknown request key; it sends plain `status` instead (v7 or v8, as before). Native round 2 is not on this
+branch yet: the UI side and its fixtures follow this specification. The round-1 native here advertises
+`auth_recovery` but may refuse the `auth_reason` key, and it sends reasons without the opt-in. The two must ship
+together.
+
+**Parser rules.** A reason in `signed_out` is accepted only in the reply to an opted-in STATUS (`status_auth_reason`),
+and only with all of the following:
 
 - no grant, not busy, no load queued;
 - no rows, offset, query, paging or library.
 
-The attempt phase may be `"error"` with `authorization.id` 0, because native does not reset it after a saved-login
-refusal. Other errors in `signed_out` are still refused. `logout_failed` in `phase:"error"` already parsed. Accepting
-these values is not gated on the capability: they form a closed set, and an older native never sends them.
+The attempt phase may then be `"error"` with id 0 as well as `"idle"`. Without the opt-in, any non-null error in
+`signed_out` is refused exactly as before. Other commands' replies (Authorize, Logout and so on) cannot opt in, so they
+show the refused state plain. While such a reply shows the same state (same catalog generation, still signed out and
+idle), the client keeps the last opted-in reason, so a refused tap does not flash the plain sign-in screen. Any other
+state drops it, and the next opted-in STATUS is the truth.
 
 **Actions.**
 
@@ -947,4 +960,4 @@ reply itself.
 
 **Fallback.** Without `auth_recovery` (a v8.6 or older native, or `info_v7_only`), the vault states keep the previous
 screen. Restart Spotify sends `recovery_retry` (v8.6) or Authorize. If native refuses, the screen says "Turn DISC off
-and on again". A refusal reason alone proves a v8.7 native, so those screens work even if the capability was missed.
+and on again". It never opts in, so a refused saved login shows the plain "Listen on DISC" screen with Sign in.

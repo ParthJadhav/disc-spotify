@@ -128,6 +128,9 @@ typedef struct {
      * lists it, so a v7 INFO that pins a v8 native (page > 5) is followed, inside the same cat_step exchange, by one v8
      * INFO on a new connection. A v8 INFO answered with anything unparsable sets info_v7_only: discovery stays v7. */
     bool auth_recovery_capable, info_v7_only;
+    /* the STATUS in flight opted in with "auth_reason":1 (sent only with auth_recovery, v8, STATUS only): only its reply
+     * may carry a refusal reason in a signed-out state */
+    bool status_auth_reason;
     char path[128];   /* the socket of the INFO in flight, for that follow-up */
     cat_lyrics lyrics;
     uint64_t lyrics_generation; uint32_t lyrics_offset;

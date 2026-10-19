@@ -2497,12 +2497,11 @@ static void auth_recovery_flows(void) {
     CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(wifi_button) && !shown(sign_in) && one_action(), "premium without Wi-Fi: Wi-Fi first");
     status(&banned); CHECK(shown(wifi_button) && !shown(erase_signin) && !shown(erase_signout), "banned without Wi-Fi: Wi-Fi first");
     sp_test_wifi = true;
-    /* an older native (no auth_recovery): the vault states keep Restart Spotify; a refusal reason still says why */
+    /* an older native (no auth_recovery, so no opted-in reasons): the vault states keep Restart Spotify */
     fake_auth_recovery = false; repin(&vault);
     CHECK(!client.auth_recovery_capable && shown(restart_button) && !shown(erase_signin) && strstr(text(auth_hint), "Restart Spotify"), "legacy vault: Restart Spotify");
     before = sent_count; click(restart_button); CHECK(sent[before] == CAT_RECOVERY_RETRY, "legacy vault: the v8.6 restart");
     respond(1, false, false, "not_recovering", &vault);
-    status(&banned); CHECK(shown(erase_signin) && shown(erase_signout) && !shown(restart_button), "a refusal reason alone admits the erase screen");
     fake_recovery_retry = false; fake_v8 = false; fake_page = 0;
     cat_state in = base_state(); repin(&in);
 }

@@ -398,10 +398,12 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     } else if(s.authorization.phone_url[0]||s.authorization.remaining_ms) return -1;
     if(s.authorization.cancelable&&(!s.authorization.id||
         (strcmp(s.authorization.phase,"requesting_code")&&strcmp(s.authorization.phase,"awaiting_user")&&strcmp(s.authorization.phase,"authenticating")))) return -1;
-    /* v8.7: a refused saved sign-in leaves native up, signed out, idle, without a grant, with the reason in error (and
-     * logout_failed when erasing it failed). Native sets the attempt phase "error" there even with no attempt (id 0). */
+    /* v8.7: a refused saved sign-in leaves native up, signed out, idle, without a grant. Only a STATUS that opted in
+     * ("auth_reason":1) sees the reason in error there (or logout_failed when erasing it failed), possibly with the attempt
+     * phase "error" and no attempt (id 0); every other reply shows a plain signed-out state. */
     static const char *const refusals[]={"credentials_refused","premium_required","client_banned","authentication_failed","logout_failed"};
-    bool refused=!strcmp(s.phase,"signed_out")&&member(s.error,refusals,sizeof refusals/sizeof refusals[0]);
+    bool opted=c->command==CAT_STATUS&&c->status_auth_reason;
+    bool refused=opted&&!strcmp(s.phase,"signed_out")&&member(s.error,refusals,sizeof refusals/sizeof refusals[0]);
     if(!s.authorization.id&&strcmp(s.authorization.phase,"idle")&&strcmp(s.authorization.phase,"complete")
        &&!(refused&&!strcmp(s.authorization.phase,"error"))) return -1;
     static const char *const phases[]={"idle","searching","library_loading","loading","signing_out","ready","load_queued","signed_out","error","signed_in","restoring","recovering","playback_complete","requesting_code","awaiting_user","authenticating","saving","canceled","expired","denied","save_unconfirmed"};
@@ -485,6 +487,12 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     if(s.recovery.present&&(strcmp(s.phase,"recovering")||s.grant_present)) return -1;
     if(!strcmp(s.phase,"recovering")&&(s.grant_present||s.error[0]||s.count||s.has_more||s.load_queued||lib->present||strcmp(s.authorization.phase,"idle"))) return -1;
     if(art_at>=0&&(!c->art_capable||art_manifest(js,tk,nt,v[art_at],&s))) return -1;
+    /* A reply that could not opt in (Authorize, Logout, any other command) shows the refused state as plain signed out:
+     * while it is the same state (same catalog generation, still signed out and idle) the last opted-in reason stands,
+     * so a refused tap does not flash the plain sign-in screen until the next STATUS. */
+    if(!opted&&!s.error[0]&&!strcmp(s.phase,"signed_out")&&!s.grant_present&&!s.busy&&s.generation==c->state.generation
+       &&!strcmp(c->state.phase,"signed_out")&&member(c->state.error,refusals,sizeof refusals/sizeof refusals[0]))
+        snprintf(s.error,sizeof s.error,"%s",c->state.error);
     if(!awaiting) cat_clear_pairing(c);
     if(c->lyrics.present&&(!s.grant_present||s.playback.generation!=c->lyrics.generation)) memset(&c->lyrics,0,sizeof c->lyrics);
     c->state=s; c->ok=ok; c->accepted=accepted; snprintf(c->error,sizeof c->error,"%s",error); return 0;
@@ -544,7 +552,11 @@ int cat_begin(cat_client *c,const char *path,cat_command command,const char *que
             snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"saved_tracks\",\"offset\":%u}\n",offset);
     } else if(command==CAT_INFO) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"info\"}\n");
     else if(command==CAT_CANCEL_AUTH) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"cancel_authorization\",\"generation\":%" PRIu64 "}\n",generation);
+    /* v8.7: a STATUS to a native that advertised auth_recovery opts in to the signed-out refusal reasons */
+    else if(command==CAT_STATUS&&c->native_pinned&&c->auth_recovery_capable&&c->page_size>CAT_LEGACY_PAGE)
+        n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"status\",\"auth_reason\":1}\n");
     else n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\"}\n",command==CAT_STATUS?"status":command==CAT_AUTHORIZE?"authorize":"logout");
+    c->status_auth_reason=command==CAT_STATUS&&n>0&&strstr(c->request,"\"auth_reason\":1")!=NULL;
     if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
     return connect_request(c,path,command,n,now);
 }
