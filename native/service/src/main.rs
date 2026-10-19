@@ -37,17 +37,59 @@ struct Failure {
     phase: &'static str,
     kind: i32,
     saved_auth_retry: bool,
+    auth_reason: Option<&'static str>,
+    retry_after: Duration,
 }
 impl Failure {
     fn new(phase: &'static str, kind: i32) -> Self {
-        Self { phase, kind, saved_auth_retry: kind==4 && matches!(phase,"client_token"|"access_point"|"login5"|"enrollment_auth") }
+        Self { phase, kind, saved_auth_retry: matches!(kind,4|14) && Self::auth_phase(phase),
+            auth_reason: if matches!(kind,7|16)&&Self::auth_phase(phase){Some("credentials_refused")}else{None}, retry_after: Duration::ZERO }
     }
     fn core(phase: &'static str, error: librespot_core::Error) -> Self {
+        use librespot_core::{ApAuthenticationError as AuthenticationError, http_client::HttpClientError};
+        use librespot_protocol::keyexchange::ErrorCode;
         let kind=error.kind as i32;
-        let refusal=error.error.downcast_ref::<librespot_core::http_client::HttpClientError>()
-            .is_some_and(|cause|matches!(cause,librespot_core::http_client::HttpClientError::StatusCode(code) if code.as_u16()==451));
-        Self {phase,kind,saved_auth_retry: !refusal && matches!(kind,4|14)
-            && matches!(phase,"client_token"|"access_point"|"login5"|"enrollment_auth")}
+        let mut transient=matches!(kind,4|14);
+        let mut refusal=false;
+        let mut auth_reason=None;
+        let mut retry_after=Duration::ZERO;
+        let mut cause:Option<&(dyn std::error::Error+'static)>=Some(error.error.as_ref());
+        while let Some(current)=cause {
+            if let Some(http)=current.downcast_ref::<HttpClientError>() {
+                match http {
+                    HttpClientError::StatusCode(code)=>{
+                        transient=code.is_server_error() || code.as_u16()==429 || matches!(code.as_u16(),408);
+                        auth_reason=match code.as_u16() {401|403=>Some("credentials_refused"),402=>Some("premium_required"),451=>Some("authentication_failed"),_=>None};
+                        refusal=auth_reason.is_some();
+                    },
+                    HttpClientError::RateLimited { retry_after:wait }=>{transient=true;retry_after=*wait;},
+                }
+            }
+            if let Some(AuthenticationError::LoginFailed(code))=current.downcast_ref::<AuthenticationError>() {
+                auth_reason=Some(match code {
+                    ErrorCode::PremiumAccountRequired=>"premium_required",
+                    ErrorCode::ApplicationBanned=>"client_banned",
+                    _=>"credentials_refused",
+                });
+                refusal=true;
+                if matches!(code,ErrorCode::TryAnotherAP) {refusal=false;transient=true;auth_reason=None;}
+            }
+            if let Some(io)=current.downcast_ref::<std::io::Error>() {
+                transient |= matches!(io.kind(),std::io::ErrorKind::ConnectionReset|std::io::ErrorKind::ConnectionAborted
+                    |std::io::ErrorKind::UnexpectedEof|std::io::ErrorKind::TimedOut|std::io::ErrorKind::BrokenPipe
+                    |std::io::ErrorKind::NotConnected|std::io::ErrorKind::ConnectionRefused)
+                    || matches!(io.raw_os_error(),Some(libc::ENETUNREACH|libc::EHOSTUNREACH));
+            }
+            if let Some(http)=current.downcast_ref::<hyper::Error>() {
+                transient |= http.is_incomplete_message() || http.is_closed() || http.is_timeout() || http.is_body_write_aborted();
+            }
+            cause=current.source();
+        }
+        if auth_reason.is_none() && matches!(kind,7|16) {auth_reason=Some("credentials_refused");}
+        Self {phase,kind,saved_auth_retry:!refusal && transient && Self::auth_phase(phase),auth_reason,retry_after}
+    }
+    fn auth_phase(phase:&str)->bool {
+        matches!(phase,"client_token"|"access_point"|"login5"|"enrollment_auth"|"cold_resume"|"session_recovery")
     }
 }
 
@@ -1061,3 +1103,7 @@ async fn async_dispatch() {
     // memory/sockets/unlinked scratch files; root independently verifies terminal exit and cleanup.
     std::process::exit(if success { 0 } else { 1 });
 }
+
+#[cfg(test)]
+#[path="resilience_tests.rs"]
+mod resilience_tests;

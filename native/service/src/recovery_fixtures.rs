@@ -133,11 +133,21 @@ pub(super) async fn checks()->Result<Value> {
         // before post-join assertions reconcile their returned observations.
         let service=run_persistent(counts.clone(),Some(fixture.clone()));tokio::pin!(service);
         let driver=async {
-            if matches!(case,"credential_refusal"|"uncertain_commit"|"accept_owned_fs") {return Ok::<_,Failure>(json!({"case":case,"failure_expected":true}));}
-            if case=="helper_refusal" {
+            if matches!(case,"uncertain_commit"|"accept_owned_fs") {return Ok::<_,Failure>(json!({"case":case,"failure_expected":true}));}
+            if case=="credential_refusal" {
+                let status=wait_state("signed_out").await?;check(status["state"]["error"]=="credentials_refused",&mut checks)?;
+                let current=info().await?;check(control("logout",&current,0).await?["accepted"]==true,&mut checks)?;
                 let deadline=Instant::now()+Duration::from_secs(3);
-                while fixture.lock().unwrap_or_else(|e|e.into_inner()).sessions==0 {if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;}
-                return Ok(json!({"case":case,"helper_ack_refusal_expected":true}));
+                while fs::read_dir(crate::service_config::vault_dir()).map_err(|_|fail())?.next().is_some() {
+                    if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                return Ok(json!({"case":case,"signed_out_recovery":true,"logout_erased":true}));
+            }
+            if case=="helper_refusal" {
+                let deadline=Instant::now()+Duration::from_secs(5);
+                while fixture.lock().unwrap_or_else(|e|e.into_inner()).sessions<2 {if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;}
+                let status=wait_state("signed_in").await?;check(status["state"]["playback"]["failed"]==true,&mut checks)?;
+                return Ok(json!({"case":case,"helper_ack_refusal_contained":true}));
             }
             if case=="startup_network" {
                 wait_state("recovering").await?;
@@ -218,7 +228,7 @@ pub(super) async fn checks()->Result<Value> {
             Ok(json!({"case":case,"actual_ipc":true,"synthetic_session_invalidation":case!="startup_network","no_replay":true}))
         };
         tokio::pin!(driver);
-        if matches!(case,"credential_refusal"|"helper_refusal"|"uncertain_commit"|"accept_owned_fs"|"signal_erase"|"logout_before_signal"|"logout_during_signal") {
+        if matches!(case,"uncertain_commit"|"accept_owned_fs"|"signal_erase"|"logout_before_signal"|"logout_during_signal") {
             let (driver_result,service_result)=tokio::join!(&mut driver,tokio::time::timeout(Duration::from_secs(8),&mut service));
             (driver_result,service_result.map_err(|_|fail())?)
         } else {
@@ -227,15 +237,13 @@ pub(super) async fn checks()->Result<Value> {
         }
         };
         let metadata=driver_result?;
-        if case=="credential_refusal" {check(service_result.as_ref().is_err_and(|e|e.kind==16),&mut checks)?;}
-        else if case=="uncertain_commit" {check(service_result.as_ref().is_err_and(|e|e.phase=="enrollment_vault"&&e.kind==13),&mut checks)?;}
+        if case=="uncertain_commit" {check(service_result.as_ref().is_err_and(|e|e.phase=="enrollment_vault"&&e.kind==13),&mut checks)?;}
         else if case=="accept_owned_fs" {
             check(service_result.as_ref().is_err_and(|e|e.phase=="enrollment"&&e.kind==13),&mut checks)?;
             let f=fixture.lock().unwrap_or_else(|e|e.into_inner());check(f.fs_started&&f.fs_finished&&f.attempts==1,&mut checks)?;
         }
-        else if case=="helper_refusal" {check(service_result.is_err(),&mut checks)?;}
         else {service_result?;}
-        if matches!(case,"credential_refusal"|"helper_refusal"|"uncertain_commit") {
+        if matches!(case,"credential_refusal"|"uncertain_commit") {
             check(fixture.lock().unwrap_or_else(|e|e.into_inner()).attempts==1,&mut checks)?;
         }
         if let Some(helper)=helper.as_mut() {
@@ -257,13 +265,13 @@ pub(super) async fn checks()->Result<Value> {
                 check(fs::read_dir(crate::service_config::vault_dir()).map_err(|_|fail())?.next().is_none(),&mut checks)?;
             } else {check(Some(fingerprint()?)==f.shutdown_vault,&mut checks)?;}
         }
-        if !matches!(case,"logout_cutover"|"logout_backoff"|"signal_erase"|"logout_before_signal") {erase_generated()?;}
+        if !matches!(case,"credential_refusal"|"logout_cutover"|"logout_backoff"|"signal_erase"|"logout_before_signal") {erase_generated()?;}
         check(!crate::service_config::catalog_socket().exists(),&mut checks)?;
         cases.push(metadata);
     }
     let legal=Failure::core("login5",librespot_core::http_client::HttpClientError::StatusCode(hyper::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS).into());
     check(legal.kind==14&&!epoch_recovery::retryable(&legal),&mut checks)?;
     check(!epoch_recovery::retryable(&Failure::new("audio_key",14)),&mut checks)?;
-    check(epoch_recovery::next_delay(Duration::from_secs(16))==Duration::from_secs(30),&mut checks)?;
+    check(epoch_recovery::next_delay(Duration::from_secs(16)).0==Duration::from_secs(30),&mut checks)?;
     Ok(json!({"event":"resident_session_recovery_fixture_summary","success":true,"fixture_only":true,"production_recovery_path_exercised":true,"case_count":cases.len(),"cases":cases,"checks":checks,"actual_session_constructors":true,"actual_native_owner_join":true,"actual_helper_data_stop_ack":true,"native_authentication_qualified":false,"decoded_pcm_qualified":false,"wifi_reconnection_qualified":false,"hardware_actions":0,"credential_bytes_exposed":false,"pcm_files":false}))
 }

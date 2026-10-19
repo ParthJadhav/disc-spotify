@@ -92,5 +92,15 @@ $(OUT)/theme_pass_test: $(HERE)/theme_pass_test.c $(OVL)/spotify_catalog.c $(PAR
 # Static: every local/output/source entry point gates on Spotify ownership before its first stock side effect.
 gates:
 	python3 -I -B $(HERE)/gate_order_test.py $(OVL) $(UP) $(HERE)/fixtures/r3-main.c
-all: run guard metadata volume parser worker artdec theme gates
+all: run guard metadata volume parser auth-status worker artdec theme gates
 .PHONY: all run guard parser worker artdec theme gates
+
+# Shared native serialization fixtures through the unchanged shipping C parser.
+auth-status: $(OUT)/auth_status_test
+	$(OUT)/auth_status_test $(UI)/../native/service/tests/fixtures/refused-status-default.json $(UI)/../native/service/tests/fixtures/logout-failed-status-default.json
+
+$(OUT)/auth_status_test: $(HERE)/auth_status_test.c $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
+	@mkdir -p $(OUT)
+	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function -I$(OVL) -I$(UI) -o $@ $<
+
+.PHONY: auth-status

@@ -152,6 +152,8 @@ struct State {
     next_attempt: u64,
     #[serde(skip)]
     enrollment_allowed: bool,
+    #[serde(skip)]
+    refused_grant: bool,
 }
 impl State {
     fn new(instance: String, generation: u64) -> Self {
@@ -199,6 +201,7 @@ impl State {
             generation_exhausted: false,
             next_attempt: 0,
             enrollment_allowed: false,
+            refused_grant: false,
         }
     }
     fn clear(&mut self) {
@@ -404,11 +407,16 @@ struct Request {
     mode: Option<queue_actor::model::Repeat>,
     #[serde(default, deserialize_with = "non_null")]
     position_ms: Option<u32>,
+    #[serde(default, deserialize_with = "non_null")]
+    auth_reason: Option<u8>,
 }
 impl Request {
     fn validate(&self) -> std::result::Result<(), &'static str> {
         if !matches!(self.v,7|8) {
             return Err("unsupported_version");
+        }
+        if self.auth_reason.is_some() && (self.v!=8 || self.command!=Command::Status || self.auth_reason!=Some(1)) {
+            return Err("invalid_parameters");
         }
         if self.command!=Command::Seek && self.position_ms.is_some(){return Err("invalid_parameters");}
         if self.command != Command::LibraryFilter && self.root.is_some() {return Err("invalid_parameters");}
@@ -677,6 +685,16 @@ struct StatusSnapshot {
 struct StatusReply {
     v: u8, ok: bool, accepted: bool, error: Option<&'static str>, state: StatusSnapshot,
 }
+// Reason-bearing signed-out replies require explicit v8 STATUS opt-in.
+fn signed_out_wire(state:&State, auth_reason:bool)->(Authorization,Option<&'static str>) {
+    let mut authorization=state.authorization.clone();
+    let mut error=state.error;
+    if state.phase=="signed_out" {
+        if authorization.id==0 {authorization.phase="idle";}
+        if !auth_reason {error=None;}
+    }
+    (authorization,error)
+}
 fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusReply {
     let snapshot = {
         let mut state=shared.lock().unwrap_or_else(|e|e.into_inner());
@@ -684,9 +702,10 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusR
         let mut count=counts.lock().unwrap_or_else(|e|e.into_inner());
         count.checks=if crate::service_config::persistent(){count.checks.saturating_add(1)}else{count.checks.saturating_add(1).min(MAX_JOBS)};
         let art=artwork_snapshot(&mut state);
+        let (authorization,error)=signed_out_wire(&state,request.v==8 && request.auth_reason==Some(1) && request.validate().is_ok());
         StatusSnapshot {
             grant_present: state.grant_present,
-            authorization: state.authorization.clone(),
+            authorization,
             phase: state.phase,
             busy: state.busy,
             generation: state.generation,
@@ -694,7 +713,7 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusR
             offset: state.offset,
             tracks: state.tracks.clone(),
             has_more: state.has_more,
-            error: state.error,
+            error,
             load_queued: state.load_queued,
             paging_qualified: state.paging_qualified,
             native_next_link_body_validated: state.native_next_link_body_validated,
@@ -712,6 +731,8 @@ fn reply(state: &mut State, result: std::result::Result<bool, &'static str>) -> 
     state.refresh();
     let art=artwork_manifest(state);
     let mut value=json!({"v":7,"ok":result.is_ok(),"accepted":result.as_ref().is_ok_and(|v|*v),"error":result.err(),"state":state});
+    let (authorization,error)=signed_out_wire(state,false);
+    value["state"]["authorization"]=json!(authorization);value["state"]["error"]=json!(error);
     if let Some(art)=art {value["state"]["art"]=art;} value
 }
 // Opt-in v7 framing, completion schema1. No account, track or private native ID
@@ -814,6 +835,7 @@ fn dispatch(
     cancel: &watch::Sender<Option<u64>>,
     counts: &Counters,
 ) -> Value {
+    if request.command==Command::Status {return serde_json::to_value(status_reply(request,state,counts)).expect("status serialization");}
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     state.refresh();
     let valid = request.validate();
@@ -853,6 +875,7 @@ fn dispatch(
             info["capabilities"]["recent"]=1.into();
             info["capabilities"]["filter"]=1.into();
             if state.recovery_context.is_some() {info["capabilities"]["recovery_retry"]=1.into();}
+            if request.v==8 {info["capabilities"]["auth_recovery"]=1.into();}
             if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
             if state.artwork.enabled {info["capabilities"]["art"]=1.into();}
             if state.queue.enabled {
@@ -977,7 +1000,7 @@ fn dispatch(
             if request.generation != Some(state.playback.generation) {
                 return Err("stale_playback");
             }
-            if !state.grant_present {
+            if !state.grant_present && !(request.command==Command::Logout && state.refused_grant) {
                 return Err(if state.enrollment_allowed {
                     "setup_required"
                 } else {
@@ -1405,7 +1428,6 @@ fn open_store() -> std::result::Result<(Vault, Option<Payload>), VaultError> {
     if !info.is_dir() || info.uid() != unsafe { libc::geteuid() } || info.mode() & 0o7777 != 0o700 {
         return Err(VaultError::Permissions);
     }
-    store_entries(&directory)?;
     let vault = Vault::open(crate::service_config::vault_dir())?;
     let current = fs::symlink_metadata(crate::service_config::vault_dir())
         .map_err(|_| VaultError::Directory)?;
@@ -2014,10 +2036,16 @@ async fn worker_cycle(
                 match auth {
                     Err(error) if context.is_some() && epoch_recovery::retryable(&error) => {
                         context.as_ref().unwrap().mark_retry();
+                        context.as_ref().unwrap().retry_after(error.retry_after);
                         epoch_recovery::recovering(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
                         retry_payload=Some(original); return Ok(());
                     }
-                    Err(error) if context.is_some() => return Err(error),
+                    Err(error) if context.is_some() => {
+                        let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+                        status.clear();status.auth_phase("error",false);status.phase="signed_out";
+                        status.grant_present=false;status.enrollment_allowed=true;status.refused_grant=true;
+                        status.error=Some(error.auth_reason.unwrap_or("authentication_failed"));
+                    },
                     Ok(auth)
                         if auth.payload.native_username == original.native_username
                             && auth.payload.device_id == original.device_id
@@ -2087,8 +2115,8 @@ async fn worker_cycle(
         _ => recovery(&state, &counts, "restore_failed"),
     }
     }
-    if context.as_ref().is_some_and(|c|c.fixture.as_ref().is_some_and(|f|
-        !f.lock().unwrap_or_else(|e|e.into_inner()).skip_player)) {
+    if context.as_ref().is_some_and(|c|c.resume.lock().unwrap_or_else(|e|e.into_inner()).failed.is_none()
+        && c.fixture.as_ref().is_some_and(|f|!f.lock().unwrap_or_else(|e|e.into_inner()).skip_player)) {
         if let Some(session)=owner.as_ref().and_then(|o|o.auth.session.as_ref()) {
             let fixture_state=context.as_ref().unwrap().fixture.as_ref().unwrap();
             let (helper,start)={let mut f=fixture_state.lock().unwrap_or_else(|e|e.into_inner());let start=f.start_pcm;f.start_pcm=false;(f.helper_path.clone(),start)};
@@ -2246,7 +2274,7 @@ async fn worker_cycle(
                     if context.as_ref().is_some_and(|c|c.observe_invalid(&state)) { break; }
                     let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
                     if matches!(status.work, WorkKind::Select | WorkKind::Catalog) {
-                        if !matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_) | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { return Err(Failure::new("resident_playback",13)); }
+                        if !matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_) | Job::Save { .. } | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { return Err(Failure::new("resident_playback",13)); }
                     }
                     status.control_queued=false;status.work=WorkKind::Logout;status.busy=true;status.queue.disarm();
                     status.clear();status.phase="signing_out";Job::Logout
@@ -2278,10 +2306,15 @@ async fn worker_cycle(
         };
         if let Job::Authorize(id) = job {
             // Logout consumed its owner; re-acquire/validate empty storage before a fresh grant.
+            let mut erased=false;
             if store.is_none() {
-                let opened = owned_fs(open_store).await?;
+                let erase=state.lock().unwrap_or_else(|e|e.into_inner()).refused_grant;
+                let opened = owned_fs(move||{
+                    if erase {Vault::erase(crate::service_config::vault_dir())?;}
+                    open_store()
+                }).await?;
                 match opened.value {
-                    Ok((vault, None)) if !opened.uncertain => store = Some(vault),
+                    Ok((vault, None)) if !opened.uncertain => {store=Some(vault);erased=erase;},
                     _ => {
                         recovery(&state, &counts, "restore_failed");
                         continue;
@@ -2294,10 +2327,15 @@ async fn worker_cycle(
             let vault = store
                 .take()
                 .ok_or_else(|| Failure::new("enrollment_vault", 13))?;
-            let validated = owned_fs(move || validated_empty(vault)).await?;
+            let erase=!erased && state.lock().unwrap_or_else(|e|e.into_inner()).refused_grant;
+            let validated = owned_fs(move || {
+                if erase {vault.remove()?;return open_store().map(|(vault,_)|vault);}
+                validated_empty(vault)
+            }).await?;
             match validated.value {
                 Ok(vault) if !validated.uncertain => {
                     store = Some(vault);
+                    state.lock().unwrap_or_else(|e|e.into_inner()).refused_grant=false;
                     if let Some(context)=&context { context.explicit_authorize(); }
                 },
                 _ => {
@@ -2308,7 +2346,10 @@ async fn worker_cycle(
             if *stopping.borrow() {
                 break;
             }
-            let result = attempt(fixture, scenario, id, &state, &counts, &stopping, &control).await;
+            let attempt_fixture=fixture;
+            #[cfg(test)]
+            let attempt_fixture=attempt_fixture || context.as_ref().is_some_and(|c|c.fixture.is_some());
+            let result = attempt(attempt_fixture, scenario, id, &state, &counts, &stopping, &control).await;
             if *stopping.borrow() {
                 break;
             }
@@ -2643,7 +2684,12 @@ async fn worker_cycle(
                     status.active_session=None;status.lyrics.reset();status.artwork.reset();status.queue.session_reset();status.recent.clear();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
                 artwork_join(&state).await;
                 if let Some(retained) = player.as_mut() {
-                    retained.close().await?;
+                    let closed=retained.close().await;
+                    #[cfg(test)]
+                    if context.as_ref().is_some_and(|c|c.fixture.as_ref().is_some_and(|f|std::mem::take(&mut f.lock().unwrap().logout_close_timeout))) {
+                        return Err(Failure::new("playback_cleanup",4));
+                    }
+                    closed?;
                     let view = retained.handle().snapshot()?;
                     if !view.join_complete || view.sink_running { return Err(Failure::new("resident_playback", 13)); }
                     record_playback(&counts, &view);
@@ -2658,8 +2704,11 @@ async fn worker_cycle(
                     drop(auth);
                     store = Some(vault);
                 }
+                let fail_erase=false;
+                #[cfg(test)]
+                let fail_erase=context.as_ref().is_some_and(|c|c.fixture.as_ref().is_some_and(|f|std::mem::take(&mut f.lock().unwrap().erase_failure)));
                 if let Some(vault) = store.take() {
-                    let erased = owned_fs(move || vault.remove()).await?;
+                    let erased = owned_fs(move || if fail_erase {Err(VaultError::Sync)}else{vault.remove()}).await?;
                     if erased.value.is_ok() && !erased.uncertain {
                         logout_erased=true;
                         Ok(None)
@@ -2667,7 +2716,9 @@ async fn worker_cycle(
                         Err(Failure::new("enrollment_vault", 13))
                     }
                 } else {
-                    Err(Failure::new("enrollment_vault", 13))
+                    let erased=owned_fs(move||if fail_erase {Err(VaultError::Sync)}else{Vault::erase(crate::service_config::vault_dir())}).await?;
+                    if erased.value.is_ok() && !erased.uncertain {logout_erased=true;Ok(None)}
+                    else {Err(Failure::new("enrollment_vault",13))}
                 }
                 }.await
             }
@@ -2726,6 +2777,7 @@ async fn worker_cycle(
                         status.auth_phase("idle", false);
                         status.phase = "signed_out";
                         status.enrollment_allowed = true;
+                        status.refused_grant=false;
                         counts.logout_completed = true;
                         if let Some(context)=&context {context.reset_after_logout();}
                         budget = None;
@@ -2737,6 +2789,17 @@ async fn worker_cycle(
                 if matches!(job,Job::Seek | Job::Select(_,_) | Job::Pause | Job::Resume | Job::Stop) {
                     playback_failure_diagnostic(&error);status.playback_failed();
                     counts.lock().unwrap_or_else(|e|e.into_inner()).failed=true;
+                    continue;
+                }
+                if matches!(job,Job::Logout) {
+                    // A close deadline transfers unfinished cleanup to the reaper.
+                    // Keep the vault available for an erase/re-pair retry.
+                    drop(player.take());drop(fixture_session.take());
+                    if let Some(Owner{auth,vault})=owner.take(){drop(auth);store=Some(vault);}
+                    status.clear();status.auth_phase("error",false);status.phase="signed_out";
+                    status.grant_present=false;status.enrollment_allowed=true;status.refused_grant=true;
+                    status.error=Some("logout_failed");status.playback_handle=None;status.control_queued=false;
+                    if let Some(c)=&context {c.reset_after_logout();}
                     continue;
                 }
                 drop(pager.take());
@@ -2781,9 +2844,13 @@ async fn worker_cycle(
         state.lock().unwrap_or_else(|e|e.into_inner()).control_queued=false;
     }
     let cleanup = if let Some(player) = player.as_mut() {
-        let output_failed=player.output_failed()?;
+        let output_failed=player.output_failed().unwrap_or(true);
         let joined = if invalidated { player.close_invalidated().await } else { player.close().await };
-        if invalidated && output_failed { return Err(Failure::new("session_recovery_helper",13)); }
+        #[cfg(test)]
+        let joined=if invalidated && context.as_ref().is_some_and(|c|c.fixture.as_ref().is_some_and(|f|f.lock().unwrap().close_timeout)) {
+            Err(Failure::new("playback_cleanup",4))
+        }else{joined};
+
         let observed = match player.handle().snapshot() {
             Ok(view) => {
                 if !invalidated { record_playback(&counts, &view); }
@@ -2804,7 +2871,14 @@ async fn worker_cycle(
                 Err(error)
             }
         };
-        joined.and(observed)
+        let outcome=joined.and(observed);
+        if invalidated && (output_failed || outcome.is_err()) {
+            let c=context.as_ref().unwrap();
+            let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+            c.fail_resume(&mut status);status.playback_handle=None;
+            playback_failure_diagnostic(&Failure::new("session_recovery_helper",13));
+            Ok(())
+        } else {outcome}
     } else {
         Ok(())
     };
@@ -2830,12 +2904,20 @@ async fn worker_cycle(
                     if let Some(f)=&fixture {f.lock().unwrap_or_else(|e|e.into_inner()).erase_finished=true;}
                     result
                 }).await?;
-                if erased.uncertain || erased.value.is_err() {return Err(Failure::new("enrollment_vault",13));}
+                if erased.uncertain || erased.value.is_err() {
+                    context.reset_after_logout();
+                    recovery(&state,&counts,"restore_failed");
+                    {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+                        status.phase="signed_out";status.error=Some("logout_failed");}
+
+                    if *context.global_stop.borrow(){return Err(Failure::new("enrollment_vault",13));}
+                    return Ok(true);
+                }
                 }
                 {
                     let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
                     status.playback_handle=None;status.clear();status.grant_present=false;
-                    status.authorization.id=0;status.auth_phase("idle",false);status.phase="signed_out";status.enrollment_allowed=true;
+                    status.authorization.id=0;status.auth_phase("idle",false);status.phase="signed_out";status.enrollment_allowed=true;status.refused_grant=false;
                 }
                 counts.lock().unwrap_or_else(|e|e.into_inner()).logout_completed=true;
                 context.reset_after_logout();
@@ -2857,6 +2939,13 @@ async fn worker_cycle(
     drop(owner);drop(store);
     result.map(|_|false)
 }
+fn transient_accept(error:&std::io::Error)->bool {
+    matches!(error.raw_os_error(),Some(libc::EMFILE|libc::ENOMEM|libc::ENOBUFS|libc::ECONNABORTED|libc::EINTR))
+        || error.kind()==std::io::ErrorKind::Interrupted
+}
+fn accept_diagnostic(error:&std::io::Error) {
+    eprintln!("{{\"event\":\"disc_accept_retry_v1\",\"errno\":{}}}",error.raw_os_error().unwrap_or(0));
+}
 fn playback_failure_diagnostic(error:&Failure) {
     if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()!=Some(std::ffi::OsStr::new("1")){return;}
     use std::io::Write;
@@ -2866,7 +2955,8 @@ fn recovery(state: &Shared, counts: &Counters, reason: &'static str) {
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     state.clear();
     state.grant_present = false;
-    state.enrollment_allowed = false;
+    state.enrollment_allowed = true;
+    state.refused_grant=true;
     state.auth_phase(
         if reason == "save_unconfirmed" {
             "save_unconfirmed"
@@ -3045,7 +3135,9 @@ async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
             _=&mut interrupt=>break (None,false),signal=&mut terminate=>break (signal.err().map(Err),false),_=&mut lifetime=>break (None,false),result=&mut work=>break (Some(result),true),
             _=handlers.join_next(),if !handlers.is_empty()=>{},
             accepted=socket.listener.accept()=>{
-                let(stream,_)=match accepted{Ok(value)=>value,Err(_)=>break (Some(Err(Failure::new("enrollment",13))),false)};
+                let(stream,_)=match accepted{Ok(value)=>value,
+                    Err(error) if transient_accept(&error)=>{accept_diagnostic(&error);tokio::time::sleep(Duration::from_millis(100)).await;continue;},
+                    Err(_)=>break (Some(Err(Failure::new("enrollment",13))),false)};
                 if handlers.len()<4{let s=state.clone();let j=sender.clone();let c=cancel.clone();let n=counts.clone();let p=control_sender.clone();handlers.spawn(async move{handle(stream,s,j,p,c,n).await;});}
             },
         }
@@ -3932,13 +4024,14 @@ async fn run_persistent(counts: Counters, fixture: Option<Arc<Mutex<epoch_recove
     audio_result
 }
 async fn supervise_epochs(counts: Counters, fixture: Option<Arc<Mutex<epoch_recovery::Fixture>>>, stopped: watch::Receiver<bool>) -> Result<()> {
-    let mut held=None;let mut delay=Duration::ZERO;let mut carried_logout=false;let mut observed=None;
+    let mut held=None;let mut delay=Duration::ZERO;let mut ceiling=Duration::ZERO;let mut retry_floor=Duration::ZERO;let mut carried_logout=false;let mut observed=None;
     let resume=Arc::new(Mutex::new(epoch_recovery::ResumeState::default()));
     loop {
         if *stopped.borrow(){return Ok(());}
         let (local_stop,local_stopped)=watch::channel(false);
         let mut context=epoch_recovery::Context::new(held.take(),delay,fixture.clone(),stopped.clone(),local_stop);
         context.resume=resume.clone();
+        context.min_delay=retry_floor;
         if let Some(observed)=observed {context.inherit(observed);}
         let context=Arc::new(context);
         if carried_logout {context.request_logout();}
@@ -3961,9 +4054,12 @@ async fn supervise_epochs(counts: Counters, fixture: Option<Arc<Mutex<epoch_reco
         if matches!(outcome,EpochOutcome::Shutdown){return Ok(());}
         held=Some(context.take_held().ok_or_else(||Failure::new("session_recovery_handoff",13))?);
         carried_logout=context.logout();
-        let resuming=context.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.as_ref().is_some_and(|s|s.attempts>0);
-        delay=if context.authenticated() || context.expedited() {Duration::from_secs(1)}
-            else if context.retry()||resuming {epoch_recovery::next_delay(delay)}else{Duration::from_secs(1)};
+        let previous=if context.authenticated() || context.expedited() {Duration::ZERO}else{ceiling};
+        let (next,wait)=epoch_recovery::next_delay(previous);
+        ceiling=next;
+        delay=if fixture.is_some(){next}else{wait};
+        retry_floor=context.retry_floor();
+        delay=delay.max(retry_floor);
         observed=Some(context.observed());
     }
 }
@@ -4002,6 +4098,7 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
         println!("{}",json!({"event":"resident_service_ready","persistent":true,"simulation_discard":crate::service_config::settings().is_some_and(|s|s.discard_audio),"socket_ready":true,"lifetime_bounded":false}));
     }); }
     let mut transport_failure=None;let mut accepting=true;
+    let mut accept_after=Instant::now();
     let result=loop {
         tokio::select! {biased;
             _=global.wait_for(|v|*v),if !stop_seen=>{
@@ -4022,18 +4119,22 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
                 break result;
             },
             _=handlers.join_next(),if !handlers.is_empty()=>{},
+            _=tokio::time::sleep_until(accept_after),if Instant::now()<accept_after=>{},
             accepted=async {
                 tokio::select! {biased;
-                    _=context.fixture_accept_error()=>Err(std::io::Error::from(std::io::ErrorKind::Other)),
+                    error=context.fixture_accept_error()=>Err(error),
                     accepted=socket.listener.accept()=>accepted,
                 }
-            },if accepting=>{
+            },if accepting && Instant::now()>=accept_after=>{
                 match accepted {
                     Ok((stream,_)) if handlers.len()<4 => {
                         let(s,j,p,c,n)=(state.clone(),sender.clone(),control_sender.clone(),cancel.clone(),counts.clone());
                         handlers.spawn(async move{handle(stream,s,j,p,c,n).await;});
                     }
                     Ok(_) => {},
+                    Err(error) if transient_accept(&error)=>{
+                        accept_diagnostic(&error);accept_after=Instant::now()+Duration::from_millis(100);
+                    },
                     Err(_) => {
                         transport_failure=Some(Failure::new("enrollment",13));accepting=false;
                         context.request_stop();
@@ -4250,6 +4351,45 @@ mod performance_tests {
         }
     }
     #[test]
+    fn auth_reason_is_v8_status_only_and_explicit() {
+        for value in [json!(0),json!(2),json!(null),json!(true),json!("1"),json!(1.0)] {
+            let request=serde_json::from_value::<Request>(json!({"v":8,"command":"status","auth_reason":value}));
+            assert!(request.is_err() || request.unwrap().validate().is_err());
+        }
+        for (v,command) in [(7,"status"),(8,"info"),(8,"completion"),(8,"logout"),(8,"authorize")] {
+            assert!(serde_json::from_value::<Request>(json!({"v":v,"command":command,"auth_reason":1})).unwrap().validate().is_err());
+        }
+        assert!(matches!(parse_incoming(br#"{"v":8,"command":"status","auth_reason":1,"auth_reason":1}"#).unwrap(),Incoming::Invalid(_)));
+    }
+    #[test]
+    fn signed_out_status_matches_shared_ui_fixtures() {
+        let shared=Arc::new(Mutex::new(State::new("a".repeat(32),7)));
+        let counts=Arc::new(Mutex::new(Stats::default()));
+        for (reason,plain,opt_in) in [
+            ("credentials_refused",include_str!("../tests/fixtures/refused-status-default.json"),include_str!("../tests/fixtures/refused-status-opt-in.json")),
+            ("logout_failed",include_str!("../tests/fixtures/logout-failed-status-default.json"),include_str!("../tests/fixtures/logout-failed-status-opt-in.json")),
+        ] {
+            {let mut s=shared.lock().unwrap();s.auth_phase("error",false);s.phase="signed_out";s.error=Some(reason);}
+            for (opt,fixture) in [(false,plain),(true,opt_in)] {
+                let mut request=json!({"v":8,"command":"status"});if opt {request["auth_reason"]=json!(1);}
+                let wire=serde_json::to_value(status_reply(serde_json::from_value(request).unwrap(),&shared,&counts)).unwrap();
+                assert_eq!(wire,serde_json::from_str::<Value>(fixture).unwrap());
+            }
+            let mutation=reply(&mut shared.lock().unwrap(),Ok(false));assert!(mutation["state"]["error"].is_null());
+            let request=serde_json::from_value(json!({"v":7,"command":"status"})).unwrap();
+            assert!(status_reply(request,&shared,&counts).state.error.is_none());
+        }
+        for reason in ["premium_required","client_banned","authentication_failed"] {
+            {let mut s=shared.lock().unwrap();s.error=Some(reason);s.authorization.id=5;}
+            for opt in [false,true] {
+                let mut request=json!({"v":8,"command":"status"});if opt {request["auth_reason"]=json!(1);}
+                let wire=status_reply(serde_json::from_value(request).unwrap(),&shared,&counts);
+                assert_eq!(wire.state.error,if opt{Some(reason)}else{None});
+                assert_eq!(wire.state.authorization.phase,"error");
+            }
+        }
+    }
+    #[test]
     #[ignore = "host microbenchmark; run with --ignored --nocapture"]
     fn status_poll_cost() {
         use std::hint::black_box;
@@ -4312,3 +4452,7 @@ mod spin_tests {
         player.close().await.ok().unwrap();session.shutdown();
     }
 }
+
+#[cfg(test)]
+#[path="resilience_actor_tests.rs"]
+mod resilience_actor_tests;

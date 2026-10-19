@@ -49,7 +49,8 @@ impl From<Login5Error> for Error {
             Login5Error::NoStoredCredentials | Login5Error::OnlyForMobile => {
                 Error::unavailable(err)
             }
-            Login5Error::RetriesFailed(_) | Login5Error::FaultyRequest(_) => {
+            Login5Error::RetriesFailed(_) => Error::unavailable(err),
+            Login5Error::FaultyRequest(_) => {
                 Error::failed_precondition(err)
             }
             Login5Error::CodeChallenge => Error::unimplemented(err),
@@ -107,7 +108,7 @@ impl Login5Manager {
             if message.has_error() {
                 eprintln!("{{\"event\":\"receiver_auth_diagnostic\",\"phase\":\"login5_response\",\"kind\":{}}}", message.error() as i32);
                 match message.error() {
-                    LoginError::TIMEOUT | LoginError::TOO_MANY_ATTEMPTS => {
+                    LoginError::TIMEOUT | LoginError::TOO_MANY_ATTEMPTS | LoginError::TRY_AGAIN_LATER => {
                         sleep(LOGIN_TIMEOUT).await
                     }
                     others => return Err(Login5Error::FaultyRequest(others).into()),

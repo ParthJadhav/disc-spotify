@@ -15,7 +15,9 @@ struct Intent {
     retry: bool,
     // This epoch's backoff ended early (network, clock or recovery_retry): the next delay restarts at 1 s.
     expedited: bool,
-    authenticated: bool,
+    authenticated: Option<tokio::time::Instant>,
+    invalidated_at: Option<tokio::time::Instant>,
+    retry_after: Duration,
     held: Option<Held>,
 }
 #[derive(Default)]
@@ -64,6 +66,14 @@ pub(super) struct Fixture {
     pub attempts: u32,
     pub transient_failures: u32,
     pub refuse: bool,
+    #[cfg(test)]
+    pub close_timeout:bool,
+    #[cfg(test)]
+    pub logout_close_timeout:bool,
+    #[cfg(test)]
+    pub erase_failure:bool,
+    #[cfg(test)]
+    pub accept_errors:std::collections::VecDeque<i32>,
     pub sessions: u32,
     pub joins: u32,
     pub joined_samples: Option<u64>,
@@ -116,6 +126,7 @@ pub(super) struct Context {
     pub local_stop: watch::Sender<bool>,
     wake: watch::Sender<u64>,
     pub delay: Duration,
+    pub min_delay: Duration,
     pub fixture: Option<Arc<Mutex<Fixture>>>,
     pub continuation: bool,
     expedite: Notify,
@@ -135,7 +146,7 @@ impl Context {
     pub fn new(held: Option<Held>, delay: Duration, fixture: Option<Arc<Mutex<Fixture>>>, global_stop: watch::Receiver<bool>, local_stop: watch::Sender<bool>) -> Self {
         let continuation = held.is_some();
         let (wake, _) = watch::channel(0);
-        Self { resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, fixture, continuation,
+        Self { resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, min_delay:Duration::ZERO, fixture, continuation,
             expedite:Notify::new(), backoff_until:Mutex::new(None), offline:AtomicBool::new(false), skew:Mutex::new(0) }
             .sampled()
     }
@@ -176,8 +187,11 @@ impl Context {
             state.playback_failed();state.reconnecting=false;resume.failed=Some(state.playback);
         }
     }
-    pub fn authenticated(&self)->bool {self.intent.lock().unwrap_or_else(|e|e.into_inner()).authenticated}
-    pub fn mark_authenticated(&self) {self.intent.lock().unwrap_or_else(|e|e.into_inner()).authenticated=true;}
+    pub fn authenticated(&self)->bool {
+        let i=self.intent.lock().unwrap_or_else(|e|e.into_inner());
+        i.authenticated.is_some_and(|at|i.invalidated_at.unwrap_or_else(tokio::time::Instant::now).saturating_duration_since(at)>=Duration::from_secs(60))
+    }
+    pub fn mark_authenticated(&self) {self.intent.lock().unwrap_or_else(|e|e.into_inner()).authenticated=Some(tokio::time::Instant::now());}
     pub fn restore_failed(&self) {
         if let Some(saved)=&mut self.resume.lock().unwrap_or_else(|e|e.into_inner()).saved {saved.play_sent=false;}
     }
@@ -269,10 +283,12 @@ impl Context {
             drop(f);self.wake.send_modify(|v|*v=v.saturating_add(1));
         }
     }
-    pub async fn fixture_accept_error(&self) {
+    pub async fn fixture_accept_error(&self)->std::io::Error {
         let mut wake=self.wake.subscribe();
         loop {
-            if self.fixture.as_ref().is_some_and(|f|{let f=f.lock().unwrap_or_else(|e|e.into_inner());f.accept_error&&f.fs_started&&!f.fs_finished}) {return;}
+            #[cfg(test)]
+            if let Some(errno)=self.fixture.as_ref().and_then(|f|f.lock().unwrap().accept_errors.pop_front()) {return std::io::Error::from_raw_os_error(errno);}
+            if self.fixture.as_ref().is_some_and(|f|{let f=f.lock().unwrap_or_else(|e|e.into_inner());f.accept_error&&f.fs_started&&!f.fs_finished}) {return std::io::ErrorKind::Other.into();}
             if wake.changed().await.is_err(){std::future::pending::<()>().await;}
         }
     }
@@ -280,11 +296,13 @@ impl Context {
     pub fn handoff(&self, held: Held) { self.intent.lock().unwrap_or_else(|e|e.into_inner()).held=Some(held); }
     pub fn retry(&self) -> bool { self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry }
     pub fn mark_retry(&self) { self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry=true; }
+    pub fn retry_after(&self,delay:Duration) {self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry_after=delay.min(Duration::from_secs(30));}
+    pub fn retry_floor(&self)->Duration {self.intent.lock().unwrap_or_else(|e|e.into_inner()).retry_after}
     pub fn reset_after_logout(&self) {
         *self.intent.lock().unwrap_or_else(|e|e.into_inner())=Intent::default();
         if !*self.global_stop.borrow() { self.local_stop.send_replace(false); }
     }
-    pub fn explicit_authorize(&self) { self.intent.lock().unwrap_or_else(|e|e.into_inner()).logout=false; }
+    pub fn explicit_authorize(&self) { self.request_stop();self.intent.lock().unwrap_or_else(|e|e.into_inner()).logout=false; }
     pub fn observe_invalid(&self, state: &Shared) -> bool {
         let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
         if s.mutations_closed {return false;}
@@ -292,7 +310,7 @@ impl Context {
         if !s.active_session.as_ref().is_some_and(|session|session.is_invalid()) {return false;}
         // The same lock fences accepted commands. Intentional cleanup takes the
         // active marker under this lock before it shuts down/drops a Session.
-        self.intent.lock().unwrap_or_else(|e|e.into_inner()).positive_invalid=true;
+        {let mut i=self.intent.lock().unwrap_or_else(|e|e.into_inner());i.positive_invalid=true;i.invalidated_at=Some(tokio::time::Instant::now());}
         {
             let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());
             if resume.saved.is_none() && !resume.canceled {
@@ -332,11 +350,17 @@ impl Context {
             #[cfg(test)]
             f.backoff_delays.push(self.delay);
         }
-        *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner())=Some(tokio::time::Instant::now()+self.delay);
+        let start=tokio::time::Instant::now();
+        *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner())=Some(start+self.delay);
         let result=tokio::select! { biased;
             _=self.interrupted()=>Err(Failure::new("session_recovery",1)),
             _=tokio::time::sleep(self.delay)=>Ok(()),
-            _=self.woken()=>{self.intent.lock().unwrap_or_else(|e|e.into_inner()).expedited=true;Ok(())},
+            _=async {
+                self.woken().await;
+                // Network/user wakes can shorten exponential backoff, but may
+                // not bypass a provider's capped Retry-After minimum.
+                tokio::time::sleep_until(start+self.min_delay).await;
+            }=>{self.intent.lock().unwrap_or_else(|e|e.into_inner()).expedited=true;Ok(())},
         };
         *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner())=None;
         result
@@ -423,7 +447,7 @@ pub(super) fn recovering(s: &mut State) {
     s.phase="recovering";s.error=None;s.busy=true;s.work=WorkKind::Recovery;
 }
 pub(super) fn retryable(error: &Failure) -> bool {
-    error.saved_auth_retry && matches!(error.kind,4|14) && matches!(error.phase,"client_token"|"access_point"|"login5"|"enrollment_auth")
+    error.saved_auth_retry
 }
 pub(super) fn restore_retryable(error:&Failure)->bool {
     matches!(error.phase,"scratch_memory"|"metadata"|"audio_key"|"audio_file"|"playback"|"track_prepare"|"resident_playback"|"session_recovery")
@@ -447,8 +471,11 @@ pub(super) fn network_usable(table:&str,mut operstate:impl FnMut(&str)->Option<S
         name && operstate(iface).is_none_or(|state|matches!(state.trim(),"up"|"unknown"))
     })
 }
-pub(super) fn next_delay(previous: Duration) -> Duration {
-    if previous.is_zero() {Duration::from_secs(1)}else{previous.saturating_mul(2).min(Duration::from_secs(30))}
+pub(super) fn next_delay(previous: Duration) -> (Duration,Duration) {
+    use rand::Rng;
+    let ceiling=if previous.is_zero() {Duration::from_secs(1)}else{previous.saturating_mul(2).min(Duration::from_secs(30))};
+    let delay=Duration::from_millis(rand::rng().random_range(0..=ceiling.as_millis() as u64));
+    (ceiling,delay)
 }
 
 #[cfg(test)]
@@ -739,7 +766,9 @@ mod wifi_resume_tests {
                 if selected {state.load_queued=true;state.work=WorkKind::Select;}
             }
             session.shutdown();assert!(c.observe_invalid(&s));assert_eq!(c.resume_pending(),resumes);
-            player.close_invalidated().await.ok().unwrap();
+            // A terminal output fence is not a qualified invalidation STOP.
+            assert!(player.close_invalidated().await.is_err());
+            player.retire_playback().await.ok().unwrap();
         }
     }
     #[test]
@@ -807,7 +836,7 @@ mod wifi_resume_tests {
             let mut service=Box::pin(super::super::supervise_epochs(counts,Some(f.clone()),global));
             let mut driver=Box::pin(async {
                 async fn until(mut predicate:impl FnMut()->bool) {
-                    let end=tokio::time::Instant::now()+Duration::from_secs(25);
+                    let end=tokio::time::Instant::now()+Duration::from_secs(75);
                     while !predicate() {assert!(tokio::time::Instant::now()<end,"fixture timed out");tokio::time::sleep(Duration::from_millis(5)).await;}
                 }
                 let current=||f.lock().unwrap().epoch_states.last().cloned();
@@ -855,7 +884,12 @@ mod wifi_resume_tests {
                     assert_eq!(queue_actor::resume_uri(&s.queue),Some(if ended {NEXT}else{"spotify:track:0000000000000000000001"}));
                     assert_eq!(s.playback.position_ms,if case.starts_with("unpause_") {1200}else if ended {0}else{12345});
                 }
-                if case=="auth_refusal" {return;}
+                if case=="auth_refusal" {
+                    until(||current().is_some_and(|s|s.lock().unwrap().phase=="signed_out")).await;
+                    let latest=current().unwrap();let s=latest.lock().unwrap();
+                    assert_eq!(s.error,Some("credentials_refused"));assert!(s.enrollment_allowed);assert!(!s.busy);drop(s);
+                    assert!(!current_resume_pending(&f));return;
+                }
                 if matches!(case,"wake"|"retry_now") {
                     // attempt 1 was the initial sign-in; 2 and 3 are failed recoveries
                     until(||f.lock().unwrap().attempts>=3).await;
@@ -958,10 +992,10 @@ mod wifi_resume_tests {
                 assert_eq!(fixture.restore_calls,match case {"stop_offline"|"expiry_auth"=>0,"exhausted"|"aborted_exhausted"=>3,"invalid"|"network"|"metadata_aborted"|"audio_key_aborted"|"audio_file_aborted"|"scratch_memory"|"offline"=>2,"invalid_many"=>5,"unpause_timeout_late"=>2,_=>1});
                 if matches!(case,"metadata"|"track_unavailable") {assert_eq!(fixture.attempts,2);}
                 if matches!(case,"exhausted"|"aborted_exhausted") {assert_eq!(fixture.attempts,4);}
-                if case=="offline" {assert_eq!(fixture.backoff_delays,vec![1,2,4,8,1].into_iter().map(Duration::from_secs).collect::<Vec<_>>());}
+                if case=="offline" {assert_eq!(fixture.backoff_delays,vec![1,2,4,8,16].into_iter().map(Duration::from_secs).collect::<Vec<_>>());}
                 // A wake ends the 4 s backoff early and restarts the next one at the minimum (not 8 s).
                 if matches!(case,"wake"|"retry_now") {assert_eq!(fixture.backoff_delays,vec![1,2,4,1].into_iter().map(Duration::from_secs).collect::<Vec<_>>(),"{case}");}
-                if case=="invalid_many" {assert!(fixture.backoff_delays.iter().all(|d|*d==Duration::from_secs(1)));}
+                if case=="invalid_many" {assert!(fixture.backoff_delays==vec![1,2,4,8,16].into_iter().map(Duration::from_secs).collect::<Vec<_>>());}
                 drop(fixture);
                 if case=="retry_now" {
                     let id=latest.lock().unwrap().instance.clone();
@@ -990,10 +1024,7 @@ mod wifi_resume_tests {
                 _=&mut driver=>{},
                 result=&mut service=>panic!("{case}: service exited early, phase={:?}",result.err().map(|e|e.phase)),
             }
-            if case=="auth_refusal" {
-                let result=service.await;assert!(result.is_err_and(|e|e.kind==16));
-                assert!(!current_resume_pending(&f));
-            } else {global_tx.send_replace(true);assert!(tokio::time::timeout(Duration::from_secs(5),service).await.expect("epoch shutdown timed out").is_ok(),"{case}");}
+            global_tx.send_replace(true);assert!(tokio::time::timeout(Duration::from_secs(5),service).await.expect("epoch shutdown timed out").is_ok(),"{case}");
             f.lock().unwrap().epoch_states.clear();
         }
         std::fs::remove_dir_all(root).unwrap();
@@ -1198,4 +1229,53 @@ mod boot_recovery_tests {
         let(out,_g)=context(&f,30);out.request_logout();assert!(out.backoff().await.is_err());assert!(!out.expedited());
         let(stopping,global)=context(&f,30);global.send_replace(true);assert!(stopping.backoff().await.is_err());
     }
+}
+
+#[cfg(test)]
+mod resilience_backoff_tests {
+    use super::*;
+    #[test]
+    fn full_jitter_stays_within_a_growing_capped_ceiling() {
+        let mut previous=Duration::ZERO;
+        for expected in [1,2,4,8,16,30,30] {
+            let(ceiling,delay)=next_delay(previous);assert_eq!(ceiling,Duration::from_secs(expected));assert!(delay<=ceiling);previous=ceiling;
+        }
+        let samples:std::collections::HashSet<_>=(0..64).map(|_|next_delay(Duration::from_secs(30)).1).collect();assert!(samples.len()>1);
+    }
+    #[tokio::test(start_paused=true)]
+    async fn backoff_resets_only_after_sixty_healthy_seconds() {
+        let(_tx,stop)=watch::channel(false);let(local,_)=watch::channel(false);
+        let c=Context::new(None,Duration::ZERO,None,stop,local);c.mark_authenticated();
+        tokio::time::advance(Duration::from_secs(59)).await;assert!(!c.authenticated());
+        tokio::time::advance(Duration::from_secs(1)).await;assert!(c.authenticated());
+        c.retry_after(Duration::from_secs(999));assert_eq!(c.retry_floor(),Duration::from_secs(30));
+        let(_tx,stop)=watch::channel(false);let(local,_)=watch::channel(false);
+        let c=Context::new(None,Duration::ZERO,None,stop,local);c.mark_authenticated();
+        tokio::time::advance(Duration::from_secs(59)).await;
+        let mut state=State::new("a".repeat(32),1);
+        let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);session.shutdown();state.active_session=Some(session);
+        assert!(c.observe_invalid(&Arc::new(Mutex::new(state))));
+        tokio::time::advance(Duration::from_secs(15)).await;assert!(!c.authenticated());
+    }
+    #[tokio::test(start_paused=true)]
+    async fn retry_after_minimum_survives_an_early_user_wake() {
+        let(_tx,stop)=watch::channel(false);let(local,_)=watch::channel(false);
+        let fixture=Arc::new(Mutex::new(Fixture::default()));
+        let mut c=Context::new(None,Duration::from_secs(30),Some(fixture),stop,local);c.min_delay=Duration::from_secs(10);
+        let start=tokio::time::Instant::now();let wait=c.backoff();tokio::pin!(wait);
+        tokio::select!{_=&mut wait=>panic!("backoff returned early"),_=tokio::time::sleep(Duration::from_millis(1))=>{}}
+        assert!(c.retry_now());
+        tokio::select!{_=&mut wait=>panic!("Retry-After was bypassed"),_=tokio::time::sleep(Duration::from_secs(9))=>{}}
+        assert!(wait.await.is_ok());assert_eq!(start.elapsed(),Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn re_pairing_discards_failed_playback_from_the_refused_session() {
+        let(_tx,stop)=watch::channel(false);let(local,_)=watch::channel(false);
+        let c=Context::new(None,Duration::ZERO,None,stop,local);
+        c.resume.lock().unwrap().failed=Some(super::super::PlaybackView{phase:"failed",failed:true,..Default::default()});
+        c.explicit_authorize();let resume=c.resume.lock().unwrap();
+        assert!(resume.canceled && resume.failed.is_none() && resume.saved.is_none());
+    }
+
 }

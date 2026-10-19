@@ -880,3 +880,43 @@ failed playback, never the previous track or its queue. A next track that needs 
 Liked block from the in-memory scan) the boundary moves to that track before it is prepared. Only a page that was never
 supplied (end of the cached window, radio, during the outage) cannot continue offline:
 the next epoch shows failed playback instead of a silent idle. No protocol fields change.
+
+## v8.7 native resilience (2026-10-19)
+
+Saved-login refusal keeps the resident service and catalog socket alive. Refused
+login and failed Logout both retain `phase:"signed_out"`, `grant_present:false`
+and `busy:false`. By default, v7 and v8 STATUS expose the plain signed-out
+shape: `state.error:null`; when `authorization.id == 0`, its phase is `"idle"`.
+This includes `logout_failed` (erase or playback cleanup failure), so existing
+strict UI parsers can keep polling and offer Authorize or Logout. No new state
+keys are added. Mutation replies also use this compatible signed-out shape.
+
+INFO requested with v8 advertises `capabilities.auth_recovery:1`; v7 INFO omits
+it. A client that understands this capability may opt in on each v8 STATUS
+request with `{"v":8,"command":"status","auth_reason":1}`. Only this request
+exposes a non-null `state.error` while `phase:"signed_out"`: `credentials_refused`
+(including revoked credentials and HTTP 401/403), `premium_required`,
+`client_banned`, `authentication_failed` (other nonretryable authentication
+failures), or `logout_failed`. Authorization ID zero still has phase `"idle"`.
+The key is optional, accepts only integer 1, and is rejected on v7 or any command
+other than STATUS (including INFO); null, booleans and other values are invalid.
+Opt-in does not persist across requests and does not change other error states.
+
+Logout erases the saved vault; Authorize also erases a refused or unreadable
+vault before starting a new pairing attempt. Neither requires a service restart.
+Erase failure allows another Logout/Authorize attempt. Erase pins and locks the
+private directory and unlinks only `credentials.vault`, `key.bin` and generated
+`.vault-` temporary names (32 lowercase hex digits), without reading or decoding
+them, following symlinks or recursing into directories. Other entries survive.
+
+Transient DNS/connection/EOF/incomplete-response failures, timeouts, HTTP 429
+and 5xx retry without abandoning the grant. Backoff uses full jitter from zero
+to an exponential ceiling (1 s doubling to 30 s). Only a session healthy for
+at least 60 s resets that ceiling; network/clock/user early wakes retain the
+v8.6 reset policy. Retry-After is honored up to 10 s per HTTP retry, at most two
+HTTP retries per request; the final 429 carries the capped minimum into saved
+authentication backoff. Helper failures fence playback while auth/catalog and
+Logout remain available. A timed-out Player join is owned by a reaper thread;
+STATUS must not claim a completed join before it is observed. At most three
+Player owners (including joins still outstanding) may exist; additional playback
+is refused as failed playback until cleanup releases an owner slot.

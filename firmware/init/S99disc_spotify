@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stock rcS/rcK dispatch; no supervisor or automatic restart.
+# Stock rcS/rcK dispatch with a private native respawn parent.
 # STOP_OBSERVED means PID retirement, not a waitpid/exit-status or audio verdict.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 LC_ALL=C
@@ -28,6 +28,8 @@ OWNER=$RUN/native.owner
 LOCK=$RUN/control.lock
 LOG=$RUN/native.log
 PIPE=$RUN/native.output
+WATCH=$RUN/native.watch
+STOP=$RUN/native.stop
 
 # S97 publishes a root-owned, boot-local selection only after set verification.
 # Use the concrete version path (not the mutable active record) for BOTH start
@@ -117,10 +119,47 @@ owned() {
     [ "$("$BB" cat "$OWNER")" = "$SNAPSHOT" ] || return 1
     OWN_START=$STARTTIME
 }
+# Health belongs to the first launch, never a replacement from the supervisor.
+trial_healthy() {
+    trial_owner=$1
+    owned && [ "$SNAPSHOT" = "$trial_owner" ]
+}
+# A reused PID retires our old child but never authorizes signaling the new one.
+retired() {
+    owned; state=$?
+    [ "$state" = 2 ] && return 0
+    [ "$state" = 1 ] || return 1
+    private_file "$OWNER" && read_pid || return 1
+    record=$("$BB" cat "$OWNER") || return 1
+    set -- $record
+    [ "$#" -eq 3 ] && [ "$1" = "$PID" ] || return 1
+    retired_start=$2
+    case "$retired_start" in ''|*[!0-9]*) return 1;; esac
+    process_start && [ "$STARTTIME" != "$retired_start" ]
+}
+control_lock() {
+    count=0
+    while ! mkdir -m 700 "$LOCK" 2>/dev/null; do
+        [ "$count" -lt 10 ] || return 1
+        "$BB" sleep 1 || return 1
+        count=$((count + 1))
+    done
+}
 remove_records() {
     # Only these checked private records; never sockets, vault or scratch.
     private_file "$PIDFILE" && private_file "$OWNER" || return 1
     "$BB" rm "$PIDFILE" "$OWNER"
+}
+# The watcher never signals a PID from this record. Start-time equality only
+# prevents duplicate parents while the native is absent during backoff.
+watch_alive() {
+    private_file "$WATCH" || return 1
+    watch_record=$("$BB" cat "$WATCH") || return 1
+    set -- $watch_record
+    [ "$#" -eq 2 ] || return 1
+    PID=$1; watch_start=$2
+    case "$PID:$watch_start" in *[!0-9:]*|:*) return 1;; esac
+    process_start && [ "$STARTTIME" = "$watch_start" ]
 }
 queue_exists() {
     [ ! -L "$1" ] && [ -f "$1" ] &&
@@ -163,9 +202,39 @@ if [ "$1" = start ]; then
     [ "$runtime_fs" = tmpfs ] || fail RUNTIME_TMPFS_REQUIRED
 fi
 private_dir "$RUN" || fail RUNTIME_REFUSED
-mkdir -m 700 "$LOCK" 2>/dev/null || fail CONTROL_BUSY
+# Publish stop before waiting: the respawn parent must see it while holding lock.
+if [ "$1" = stop ]; then
+    [ ! -L "$STOP" ] && { [ ! -e "$STOP" ] || private_file "$STOP"; } || fail STOP_RECORD_REFUSED
+    : > "$STOP" || fail STOP_RECORD_REFUSED
+fi
+control_lock || fail CONTROL_BUSY
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 trap 'exit 1' HUP INT TERM
+# stop can finish while the native is absent but the watcher is still leaving
+# its sleep. Retire that stop-marked parent before admitting a fresh start.
+if [ "$1" = start ] && { [ -e "$STOP" ] || [ -L "$STOP" ]; }; then
+    private_file "$STOP" || fail STOP_RECORD_REFUSED
+    count=0
+    while watch_alive; do
+        [ "$count" -lt 20 ] || fail WATCH_STOP_PENDING
+        "$BB" sleep 1 || fail WAIT_FAILED
+        count=$((count + 1))
+    done
+fi
+if [ "$1" = stop ]; then
+    :
+elif watch_alive; then
+    say ALREADY_RUNNING; exit 0
+else
+    if [ -e "$WATCH" ] || [ -L "$WATCH" ]; then
+        private_file "$WATCH" || fail WATCH_RECORD_REFUSED
+        "$BB" rm "$WATCH" || fail WATCH_RECORD_REFUSED
+    fi
+    if [ -e "$STOP" ] || [ -L "$STOP" ]; then
+        private_file "$STOP" || fail STOP_RECORD_REFUSED
+        "$BB" rm "$STOP" || fail STOP_RECORD_REFUSED
+    fi
+fi
 
 if [ -e "$OWNER" ] || [ -L "$OWNER" ]; then
     owned; state=$?
@@ -227,7 +296,7 @@ done
 # Runtime-only logs contain native/helper public events, never the login vault.
 # A FIFO reader caps every line and truncates before 64 KiB. Unlike rotating a
 # file descriptor under the daemon this stays bounded for the whole run.
-# The reader retires at writer EOF; ordinary stop only signals the owned native.
+# The reader stays attached across respawns and retires when the parent exits.
 [ ! -e "$PIPE" ] && [ ! -L "$PIPE" ] || fail LOG_PIPE_REFUSED
 [ ! -L "$LOG" ] && { [ ! -e "$LOG" ] || private_file "$LOG"; } || fail LOG_FILE_REFUSED
 : > "$LOG" || fail LOG_FILE_REFUSED
@@ -243,24 +312,81 @@ bounded_log() {
         _bytes=$(( _bytes + ${#_line} + 1 ))
     done
 }
-bounded_log < "$PIPE" &
-# Without -b start-stop-daemon execs the native in this background process;
-# -m records that same PID, and stdout/stderr remain attached to the logger.
-"$SSD" -S -m -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" -- \
-    --resident-service --scratch-dir "$RUN/scratch" --manage-audio-helper --audio-helper "$HELPER" > "$PIPE" 2>&1 &
+bounded_log < "$PIPE" >/dev/null 2>&1 &
+supervise() (
+    # The caller owns the initial control lock; later launches acquire it here.
+    trap - EXIT HUP INT TERM
+    first=1
+    delay=1
+    while [ ! -e "$STOP" ]; do
+        if [ "$first" = 0 ]; then
+            [ ! -e "$STOP" ] || break
+            while ! mkdir -m 700 "$LOCK" 2>/dev/null; do
+                [ ! -e "$STOP" ] || exit 0
+                "$BB" sleep 1 || exit 1
+            done
+            if [ -e "$STOP" ]; then rmdir "$LOCK"; break; fi
+            if [ -e "$OWNER" ]; then
+                retired && remove_records || { rmdir "$LOCK"; exit 1; }
+            elif [ -e "$PIDFILE" ]; then
+                read_pid && [ ! -d "$PROC/$PID" ] && "$BB" rm "$PIDFILE" || { rmdir "$LOCK"; exit 1; }
+            fi
+        fi
+        started=0
+        read -r uptime rest < "$PROC/uptime" && started=${uptime%%.*}
+        "$SSD" -S -m -u "$ROOT_UID" -x "$DAEMON" -p "$PIDFILE" -- \
+            --resident-service --scratch-dir "$RUN/scratch" --manage-audio-helper --audio-helper "$HELPER" &
+        native_pid=$!
+        count=0
+        # Once launched, publish custody even if stop arrives in this window.
+        while [ "$count" -lt 5 ]; do
+            if read_pid && snapshot; then
+                (set -C; printf '%s\n' "$SNAPSHOT" > "$OWNER") || break
+                if [ "$first" = 1 ] && [ -n "$APP_DIR" ]; then
+                    first_owner=$SNAPSHOT
+                    ( "$BB" sleep 30
+                      trial_healthy "$first_owner" && /opt/diskos/bin/disc-update healthy
+                    ) >/dev/null 2>&1 &
+                fi
+                break
+            fi
+            "$BB" sleep 1 || break
+            count=$((count + 1))
+        done
+        [ "$first" = 1 ] || rmdir "$LOCK"
+        first=0
+        wait "$native_pid"
+        result=$?
+        [ ! -e "$STOP" ] || break
+        # Even exit 0 is unexpected unless init stop published the stop marker.
+        say "NATIVE_EXIT_$result"
+        now=0
+        read -r uptime rest < "$PROC/uptime" && now=${uptime%%.*}
+        if [ "$started" -gt 0 ] && [ $((now - started)) -ge 60 ]; then delay=1; fi
+        next=$((delay * 2))
+        [ "$next" -le 30 ] || next=30
+        # Sleep the current ceiling before growing it for the next exit.
+        remaining=$delay
+        while [ "$remaining" -gt 0 ] && [ ! -e "$STOP" ]; do
+            "$BB" sleep 1 || exit 1
+            remaining=$((remaining - 1))
+        done
+        delay=$next
+    done
+)
+supervise > "$PIPE" 2>&1 < /dev/null &
+watch_pid=$!
+PID=$watch_pid
+if process_start; then
+    (set -C; printf '%s %s\n' "$watch_pid" "$STARTTIME" > "$WATCH") || fail WATCH_PUBLICATION_FAILED
+else
+    fail WATCH_PUBLICATION_FAILED
+fi
 
 count=0
 while [ "$count" -lt 5 ]; do
-    if read_pid && snapshot; then
-        (set -C; printf '%s\n' "$SNAPSHOT" > "$OWNER") || fail OWNER_PUBLICATION_FAILED
+    if owned; then
         "$BB" rm "$PIPE" || fail LOG_PIPE_CLEANUP_FAILED
-        # A delayed startup check confirms this owned native and all three
-        # selected executable inodes (UI/native/helper). No playback claim.
-        if [ -n "$APP_DIR" ]; then
-            ( "$BB" sleep 30
-              owned && /opt/diskos/bin/disc-update healthy
-            ) >/dev/null 2>&1 &
-        fi
         say STARTED_OWNED_ONLY; exit 0
     fi
     "$BB" sleep 1 || fail WAIT_FAILED
