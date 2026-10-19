@@ -2528,6 +2528,61 @@ static void toast_flows(void) {
     playback(&play, "stopped", 91, false); cat_queue none = qview("none", 0, NULL, false, false, false, false); qpoll(&play, &none, false);
     forget_now(); view = VIEW_HOME; render(); fake_queue_cap = fake_v8 = false; fake_page = 0;
 }
+/* ---------------- Back from an album (ui-review P2-4): the list where the user left it, never Home while it loads ---------------- */
+static void back_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_queue_cap = false; fake_v8 = true; fake_page = 20; fake_filter = false; fake_recovery_retry = false;
+    cat_state home_state = base_state(); repin(&home_state);
+    int before = sent_count; click(home_albums); CHECK(sent[before] == CAT_LIBRARY_ALBUMS, "back: Albums");
+    cat_state loading = admitted(&home_state); respond(1, true, true, NULL, &loading);
+    cat_state root = loading; with_library(&root, "albums", "Albums", 20, 0, true, false); status(&root);
+    lv_obj_update_layout(screen); lv_obj_scroll_to_view(rows[11], LV_ANIM_OFF); lv_obj_update_layout(screen);
+    int32_t y = lv_obj_get_scroll_y(list);
+    CHECK(y > 200 && fully_visible(rows[11]), "back: scrolled down to album 12 (%d)", (int)y);
+    /* open album 12, then Back: native's parent window comes back where the user left it */
+    before = sent_count; click(rows[11]); CHECK(sent[before] == CAT_LIBRARY_OPEN && sent_index[before] == 11, "back: album 12 opens");
+    cat_state opening = admitted(&root); respond(1, true, true, NULL, &opening);
+    cat_state album = opening; with_library(&album, "album", "Synthetic Album 12", 8, 0, false, true); status(&album);
+    CHECK(shown(list_head) && lv_obj_get_scroll_y(list) == 0, "back: the album opens at its top");
+    before = sent_count; spotify_catalog_back(); CHECK(sent[before] == CAT_LIBRARY_BACK && view == VIEW_LIST, "back: Back sends library_back");
+    cat_state going = admitted(&album); respond(1, true, true, NULL, &going);
+    root = going; with_library(&root, "albums", "Albums", 20, 0, true, false); status(&root); lv_obj_update_layout(screen);
+    scene("B9-back-restores-scroll");
+    CHECK(lv_obj_get_scroll_y(list) == y && fully_visible(rows[11]), "back: the albums list is where the user left it (%d, was %d)", (int)lv_obj_get_scroll_y(list), (int)y);
+    /* Back while the album is still opening: no jump to Home; once it opens, one Back takes the list back up */
+    before = sent_count; click(rows[11]); opening = admitted(&root); respond(1, true, true, NULL, &opening);
+    CHECK(!strcmp(text(state_label), "Opening album..."), "back: opening");
+    int backs = count_sent(CAT_LIBRARY_BACK, before); spotify_catalog_back();
+    scene("B10-back-while-opening");
+    CHECK(view == VIEW_LIST && back_pending.active && !strcmp(text(state_label), "Going back...") && fully_visible(state_label) && count_sent(CAT_LIBRARY_BACK, before) == backs,
+          "back while opening: stays in the list, says it is going back (in view), waits");
+    album = opening; with_library(&album, "album", "Synthetic Album 12", 8, 0, false, true);
+    before = sent_count; status(&album);
+    CHECK(count_sent(CAT_LIBRARY_BACK, before) == 1 && !back_pending.active && view == VIEW_LIST, "back while opening: the album arrived, Back goes up once");
+    going = admitted(&album); respond(1, true, true, NULL, &going);
+    root = going; with_library(&root, "albums", "Albums", 20, 0, true, false); status(&root); lv_obj_update_layout(screen);
+    CHECK(lv_obj_get_scroll_y(list) == y && !shown(list_head), "back while opening: back on the albums, where the user was (%d)", (int)lv_obj_get_scroll_y(list));
+    /* the open fails: the parent stays, nothing more is sent */
+    before = sent_count; click(rows[11]); opening = admitted(&root); respond(1, true, true, NULL, &opening);
+    spotify_catalog_back(); cat_state failed = library_failed(&opening, "library_unavailable"); status(&failed); status(&failed);
+    CHECK(view == VIEW_LIST && !back_pending.active && count_sent(CAT_LIBRARY_BACK, before) == 0, "back while opening, the open fails: stays on the albums");
+    root = failed; with_library(&root, "albums", "Albums", 20, 0, true, false); status(&root);
+    /* inside an album while a request is in flight: Back waits for it, then goes up (not Home) */
+    click(rows[3]); opening = admitted(&root); respond(1, true, true, NULL, &opening);
+    album = opening; with_library(&album, "album", "Synthetic Album 4", 8, 0, false, true); playback(&album, "playing", 5, true); status(&album);
+    before = sent_count; CHECK(spotify_transport(SPOTIFY_TOGGLE) == 1 && cat_busy(&client) && client.command == CAT_PAUSE, "back: a Pause in flight (Home's toggle)");
+    spotify_catalog_back(); CHECK(view == VIEW_LIST && back_pending.active && count_sent(CAT_LIBRARY_BACK, before) == 0, "back while a request is in flight: waits");
+    playback(&album, "paused", 5, false); respond(1, true, true, NULL, &album);
+    CHECK(count_sent(CAT_LIBRARY_BACK, before) == 1 && !back_pending.active, "back: the Pause settled, Back goes up");
+    going = admitted(&album); respond(1, true, true, NULL, &going); root = going; with_library(&root, "albums", "Albums", 20, 0, true, false); status(&root);
+    /* a second Back while waiting is the way out: Home */
+    click(rows[5]); opening = admitted(&root); respond(1, true, true, NULL, &opening);
+    spotify_catalog_back(); CHECK(back_pending.active && view == VIEW_LIST, "back: waiting");
+    spotify_catalog_back(); CHECK(!back_pending.active && view == VIEW_HOME, "back: a second Back while waiting goes Home");
+    album = opening; with_library(&album, "album", "Synthetic Album 6", 8, 0, false, true); before = sent_count; status(&album);
+    CHECK(count_sent(CAT_LIBRARY_BACK, before) == 0 && view == VIEW_HOME, "back: nothing is sent once the user left");
+    fake_v8 = false; fake_page = 0; cat_state idle = base_state(); repin(&idle); view = VIEW_HOME; render();
+}
 /* ---------------- repaint and wakeup budget (device: mq_ui 8.6% of a core, ~88 wakeups/s while a song plays) ----------
  * Every pixel LVGL is asked to redraw goes through the display's INVALIDATE_AREA event: the union of those areas over one
  * poll is what the panel repaints for it. An idle poll (nothing changed but the clock) must repaint next to nothing, and
@@ -2746,6 +2801,7 @@ static void pass(void) {
     wake_flows();
     refusal_copy_flows();
     toast_flows();
+    back_flows();
     lv_anim_delete_all(); perf_flows();
 }
 

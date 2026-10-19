@@ -249,6 +249,17 @@ static bool wifi_link(void) {
 }
 #endif   /* the current list scroll began under a finger */
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
+/* Back returns to where the user was: each level opened from a list (an album, a playlist, an artist, a category) keeps
+ * the parent's scroll position, restored when native's Back window arrives. open_scroll is the position at the tap,
+ * pushed once the opened level arrives; restore_scroll is the one native's Back window will get. */
+#define BACK_LEVELS 8
+static int32_t back_scroll[BACK_LEVELS], open_scroll, restore_scroll=-1;
+static unsigned back_levels;
+static bool open_pending;
+static void forget_levels(void) { back_levels=0;open_pending=false;restore_scroll=-1; }
+/* Back pressed while the list could not go back yet (an album still opening, a request or control in flight): it goes
+ * one level up once the list settles, never straight to Home. after_open: the level being opened, from generation. */
+static struct { bool active, after_open; uint64_t generation, deadline; } back_pending;
 /* a long-pressed row's title scrolls (an endless LVGL animation) only while its list shows: back to dots */
 static void peek_stop(void) {
     if(peek>=0&&peek<CAT_PAGE_MAX&&titles[peek]&&lv_obj_is_valid(titles[peek])) {
@@ -714,7 +725,7 @@ void spotify_catalog_visibility(bool value) {
     if(!value) {
         keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);hide_page();forget_code_attempt();
         if(cat_busy(&client)&&client.command==CAT_PAIRING) cat_cancel(&client);
-        toast_hide(NULL);lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
+        back_pending.active=false;toast_hide(NULL);lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
     }
     /* Shown (opened, or woken from panel-off): the last valid state stays on the glass while the status loop, which kept
      * polling while hidden, asks again at once. Nothing resets to "Connecting to Spotify": only a miss that lasts the

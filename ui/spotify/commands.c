@@ -110,6 +110,7 @@ static bool switch_step(cat_command command,int result,bool stop_settled) {
     return false;
 }
 static void library_action(cat_command command,unsigned index);
+static bool back_step(void);
 static void search_begin(void);
 static void filter_begin(void);
 /* once per opened list and native instance, only when the screen shows nothing for it and nothing is pending */
@@ -285,7 +286,7 @@ static void tick(lv_timer_t *unused) {
             return;
         }
         if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline&&now>=code_retry_at) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
-        else if(visible) reload_once();
+        else if(visible&&!back_step()) reload_once();
         /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native;
          * with the panel off only while Spotify holds the audio (its verdict and hand-off read the view) */
         if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||setting||control)
@@ -295,7 +296,7 @@ static void tick(lv_timer_t *unused) {
     else if(shown_code[0]&&countdown_second(now)!=countdown_shown) render();
 }
 static void open_list(list_root kind) {
-    cancel_switch(NULL);list_serial++;
+    cancel_switch(NULL);list_serial++;forget_levels();back_pending.active=false;
     root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek_stop();
     filtering=false;filter_query[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
@@ -308,7 +309,7 @@ static void filter_begin(void) {
 }
 /* the same list, re-opened on other content (the matches, or the full list again): nothing of the old window shows */
 static void filter_reopen(void) {
-    cancel_switch(NULL);list_serial++;clear_page();list_refusal[0]=0;
+    cancel_switch(NULL);list_serial++;clear_page();list_refusal[0]=0;forget_levels();back_pending.active=false;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
 }
 static void on_filter(const char *value) {
@@ -338,6 +339,10 @@ static void search_begin(void) {
 }
 static void library_action(cat_command command,unsigned index) {
     const cat_state *s=&client.state;
+    /* the levels Back walks: an Open remembers the position it was tapped at, Back takes the parent's back */
+    if(command==CAT_LIBRARY_OPEN) { if(page_current()) open_scroll=lv_obj_get_scroll_y(list);open_pending=true;restore_scroll=-1; }
+    else if(command==CAT_LIBRARY_BACK) { open_pending=false;if(restore_scroll<0&&back_levels) restore_scroll=back_scroll[--back_levels]; }
+    else { open_pending=false;restore_scroll=-1; }
     last_library=command;last_library_index=index;
     begin(command,NULL,0,s->generation,index);
 }
@@ -390,6 +395,21 @@ static void browse(lv_event_t *event) {
     open_list(kind);
     if(kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
     else library_action(kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS,0);
+}
+/* a Back the list could not take yet: once it settles, up one level (or, if the level never opened, stay on the parent) */
+static bool back_step(void) {
+    if(!back_pending.active) return false;
+    const cat_state *s=&client.state;const cat_library *l=library();
+    if(view!=VIEW_LIST||!library_root()||sp_now_ms()>=back_pending.deadline) { back_pending.active=false;render();return false; }
+    if(!can_act()||list_loading()) return true;   /* still busy: wait */
+    if(s->error[0]||list_refusal[0]||!page_current()||!family_ok()||!l->present) {   /* the open failed: the parent stays */
+        if(s->error[0]||list_refusal[0]) { back_pending.active=false;render(); }
+        return back_pending.active;
+    }
+    back_pending.active=false;
+    if(back_pending.after_open&&s->generation==back_pending.generation) { render();return false; }   /* nothing opened */
+    if(l->can_back) { library_action(CAT_LIBRARY_BACK,0);return true; }
+    render();return false;
 }
 static void library_retry(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
@@ -659,11 +679,24 @@ bool spotify_catalog_back(void) {
     if(view==VIEW_LIST) {
         cancel_switch(NULL);
         const cat_library *l=library();
+        if(back_pending.active) back_pending.active=false;   /* a second Back while waiting: Home */
         /* from the matches of a search inside the list, Back returns to the full list (v8.5) */
-        if(filtering&&filter_window()&&can_act()&&page_current()) { filter_clear();render();return true; }
+        else if(filtering&&filter_window()&&can_act()&&page_current()) { filter_clear();render();return true; }
         /* inside an album or playlist, Back restores the parent window (native: no network request) */
-        if(library_root()&&family_ok()&&l->present&&l->can_back&&can_act()&&page_current()) { library_action(CAT_LIBRARY_BACK,0);return true; }
-        view=VIEW_HOME;peek_stop();lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;
+        else if(library_root()&&family_ok()&&l->present&&l->can_back&&can_act()&&page_current()) { library_action(CAT_LIBRARY_BACK,0);return true; }
+        else if(library_root()) {
+            /* not yet: an album still opening, or inside one while a request or control is in flight. Back waits for the
+             * list to settle and then goes up one level (back_step), instead of dropping to Home */
+            bool opening=last_library==CAT_LIBRARY_OPEN&&(list_loading()||(cat_busy(&client)&&client.command==CAT_LIBRARY_OPEN));
+            bool inside=family_ok()&&l->present&&l->can_back;
+            if(opening||inside) {
+                /* the parent's window is the one last laid out: anything newer, settled without an error, is the opened level */
+                back_pending.active=true;back_pending.after_open=opening;back_pending.generation=rendered_generation;
+                back_pending.deadline=sp_now_ms()+10000;
+                render();return true;
+            }
+        }
+        view=VIEW_HOME;peek_stop();forget_levels();lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);render();return true;
     }
     return false;
 }

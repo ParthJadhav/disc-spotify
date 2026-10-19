@@ -29,6 +29,7 @@ static char reloaded_instance[33];
 static bool list_card(const char **text,card_action *action) {
     const cat_state *s=&client.state;const cat_library *l=library();*action=CARD_NONE;nothing_loaded=false;
     if(!valid) { *text=cat_busy(&client)?"Connecting to Spotify...":"Spotify isn't responding.\nRetrying automatically";return true; }
+    if(back_pending.active) { *text="Going back...";return true; }   /* Back waits for the list to settle, then goes up */
     if(list_loading()) { *text=loading_text();return true; }
     if(s->busy&&!strcmp(s->phase,"signing_out")) { *text="Signing out...";return true; }
     if(retained_window()) return false;                     /* rows stay, the error sits above them */
@@ -108,9 +109,15 @@ static void render_rows(bool listing) {
         long_mode(subtitles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
     }
 }
-/* continuity across windows: forward lands on the first new row (past the header and Previous), back on the last */
+/* continuity across windows: forward lands on the first new row (past the header and Previous), back on the last; native's
+ * Back window where the user left it */
 static int scroll_after_page;
+static int32_t scroll_restore_y=-1;
 static void place_after_page(unsigned count) {
+    if(scroll_restore_y>=0&&count) {
+        lv_obj_update_layout(list);lv_obj_scroll_to_y(list,scroll_restore_y,LV_ANIM_OFF);
+        scroll_restore_y=-1;scroll_after_page=0;return;
+    }
     if(!scroll_after_page||!count) return;
     lv_obj_update_layout(list);
     if(scroll_after_page>0) lv_obj_scroll_to_y(list,lv_obj_get_y(rows[0])-4,LV_ANIM_OFF);
@@ -191,7 +198,14 @@ static void render_list(bool in_list) {
     if(valid&&page_visible&&(!rendered||rendered_generation!=s->generation)) {
         memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);peek_stop();
         lv_obj_scroll_to_y(list,0,LV_ANIM_OFF); rendered_generation=s->generation; rendered=true;
-        scroll_after_page=page_direction;page_direction=0;
+        scroll_after_page=page_direction;page_direction=0;scroll_restore_y=-1;
+        /* an opened level arrived: remember where its parent was; native's Back window: go back there */
+        if(open_pending&&!s->error[0]&&l->present&&l->can_back&&last_library==CAT_LIBRARY_OPEN) {
+            if(back_levels==BACK_LEVELS) { memmove(back_scroll,back_scroll+1,sizeof back_scroll-sizeof *back_scroll);back_levels--; }
+            back_scroll[back_levels++]=open_scroll;
+        }
+        open_pending=false;
+        if(restore_scroll>=0&&!s->error[0]&&containers()&&last_library==CAT_LIBRARY_BACK) { scroll_restore_y=restore_scroll;restore_scroll=-1; }
     }
     /* the white query pill heads the search root; inside a category/artist/album the list title names it instead */
     bool search=in_list&&root_kind==ROOT_SEARCH&&(!search_lib||!l->present||!family_ok()||!strcmp(l->view,"search"));
@@ -204,6 +218,9 @@ static void render_list(bool in_list) {
     const char *card_text=NULL;card_action action=CARD_NONE;
     bool card=in_list&&list_card(&card_text,&action);
     hidden(state_card,!card);
+    /* the card replaces the rows: it shows at the top, never off-screen below where the rows were scrolled (the parent's
+     * position is kept for Back in back_scroll) */
+    if(card&&lv_obj_get_scroll_y(list)) lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
     if(card) {
         label_text(state_label,card_text);
         bool trouble=!valid||(client.state.error[0]&&strcmp(client.state.error,"library_limit"))||list_refusal[0];   /* an error, not an answer */
