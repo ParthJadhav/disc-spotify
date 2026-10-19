@@ -117,8 +117,10 @@ def shipping_components(root):
                         (str(manifest['update_base_epoch']) + '\n').encode(), 0o644)
         print('Combined signed app updates: ON (read-only public keys: ' + ', '.join(manifest['update_public_keys']) + ')')
         fs.replace_file(b'opt/disc-spotify-resident/manifest.json', encoded(manifest), 0o644)
+        # product name as in installer/product.py (the recipe also runs standalone inside the image builder)
         fs.replace_file(b'opt/disc-spotify-resident/README.txt',
-                        b'DISC Spotify: unofficial; Spotify Premium required.\n'
+                        b'SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium.\n'
+                        b'Not affiliated with or endorsed by Spotify or FiiO.\n'
                         b'Source and licenses accompany the component release. No FiiO redistribution.\n'
                         b'Pair through spotify.com/pair. Restore using diskOS restore-stock.\n', 0o644)
         return result
