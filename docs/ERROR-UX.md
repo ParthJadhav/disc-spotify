@@ -47,8 +47,11 @@ Every layer follows the same clock. The thresholds are in `ui/spotify/trouble.h`
 | GRACE | 0-2 s after the first failure, if a good screen was ever shown | The last good screen stays. Its actions are disabled. No error, and no flash on wake | None new |
 | CONNECTING | 2-12 s, or from the start with no last screen, or while uptime < 90 s (boot), or for 20 s after a Restart SpotiDisc | "Starting SpotiDisc" plus the reason: "One moment...", "DISC is still starting up.", "It restarted. Connecting...", "This is taking longer than usual..." | Try now, once it has lasted 12 s |
 | FAILED | 12 s, or at once after three unreadable replies (S-14) | An honest title, the cause, a real countdown "Checking again in 5 s" (the poll slows to every 5 s), and the code | Restart SpotiDisc (green), Try now |
-| RESTARTING | While the Restart SpotiDisc child runs | "Restarting SpotiDisc", "This can take a minute.", "N s so far" | Try now |
-| STUCK | 3 min; a restart that failed, ran past 90 s, or finished without the service coming back within 20 s; or a setup fault (S-16) | What fixes it: "Restart DISC to fix this.", the countdown that keeps going, and the code | Restart DISC (green); Restart SpotiDisc if not yet tried this time, else Try now |
+| RESTARTING | While the Restart SpotiDisc child runs. The check is every second on screen, every 5 s hidden or with the panel off | "Restarting SpotiDisc", "This can take a minute.", "N s so far" | Try now |
+| STUCK | 3 min; a restart that failed, ran past 120 s, or finished without the service coming back within 20 s; or a setup fault (S-16) that outlasted boot and 12 s | What fixes it: "Restart DISC to fix this.", the countdown that keeps going, and the code | Restart DISC (green); Restart SpotiDisc if not yet tried this time (never for S-16), else Try now |
+
+A restart that finishes OK always gets its 20 s of CONNECTING, even when it ends past the 3 min mark. The screen only
+redraws when its visible text changes: CONNECTING shows no number, so it does not redraw between checks.
 
 The sign-in recovery screens (W, T, N) always show their actions. Their code appears once the same cause has lasted
 15 s. The clock screen escalates its words at 60 s.
@@ -60,7 +63,9 @@ Codes are in the last column. Each row lists the signal that identifies the fail
 ### S: the SpotiDisc player service (local link)
 
 **Signal:** a `cat_client` exchange fails (`cat_step` < 0, or `cat_begin_*` refuses before sending). `client.error` holds
-the code from `catalog_ipc.c fail()`. Any parsed reply, even a refusal, proves the link (`trouble_link_ok`).
+the code from `catalog_ipc.c fail()`. Any parsed reply proves the link (`trouble_link_ok`), even a refusal, with one
+exception: INFO. Every failure unpins the client, so each check after one is INFO then STATUS. A native that answers
+INFO but not STATUS (a version mismatch, or a hung actor) must not clear its own failure on every cycle.
 
 Client-side fences are not link failures and never start the clock: `stale_selection`, `invalid_query`, `not_recovering`,
 `*_identity_required`, `invalid_command`, `pagination_unqualified`.
@@ -73,9 +78,9 @@ Client-side fences are not link failures and never start the clock: `stale_selec
 | S-13 | `catalog_restarted` | A new socket inode: the service restarted (usually a one-poll miss, then the new INFO) | same as S-10 |
 | S-14 | `invalid_response` ×3 in a row | A reply this UI cannot parse: a UI/native version mismatch or a bug, **not** a network problem | "SpotiDisc hit a problem / It got a reply it can't read." (FAILED at once) |
 | S-15 | `socket_failed`, `request_failed`, `response_incomplete`, `response_too_large` | The connection broke mid-exchange | same as S-10 |
-| S-16 | `invalid_socket_path`, `private_socket_required` | This DISC's socket setup or a UI bug (the incident's class): waiting cannot fix it | "SpotiDisc hit a problem / Restart DISC to fix this." (STUCK at once) |
+| S-16 | `invalid_socket_path`, `private_socket_required` | This DISC's socket setup or a UI bug (the incident's class). The service may be playing fine, so Restart SpotiDisc is never offered | "SpotiDisc hit a problem / Restart DISC to fix this." (STUCK once it outlasts boot and 12 s: on a first boot after a flash, S99 creates `/usr/data/disc-spotify` while the UI already looks for it, and that ENOENT reads as `private_socket_required`) |
 | S-19 | anything else, or an empty code | Unknown link failure | same as S-10 |
-| S-20 | — | Restart SpotiDisc still running after 90 s | "Restart is taking too long" |
+| S-20 | — | Restart SpotiDisc still running after 120 s | "Restart is taking too long" |
 | S-21 | — | The restart's script exited non-zero | "Couldn't restart SpotiDisc" |
 | S-22 | — | The restart could not start (no executable `/etc/init.d/S99disc_spotify`, or fork failed) | "Couldn't restart SpotiDisc" |
 
@@ -212,10 +217,14 @@ Codes for logs: P-01 `playback_failed`, P-02 `track_unavailable`, P-03 a refused
 - `start` waits up to 20 s for a stop-marked parent to retire, up to 20 s for the stock queues, and up to 5 s for
   custody.
 
-The UI runs as root. It runs exactly these two verbs, in one detached child (`trouble_spawn` in `ui/spotify/trouble.c`):
+The UI runs as root. It runs these verbs in one detached child (`trouble_spawn` in `ui/spotify/trouble.c`). The
+decision is made in the child: if `S99disc_spotify capabilities` lists `restart` (the planned atomic verb), the child
+runs that. Today's script answers `capabilities` with its usage error, so the child runs `stop` then `start`:
 
 ```
-/bin/sh -c '/etc/init.d/S99disc_spotify stop; exec /etc/init.d/S99disc_spotify start'
+s=/etc/init.d/S99disc_spotify
+for c in $("$s" capabilities 2>/dev/null); do [ "$c" = restart ] && exec "$s" restart; done
+"$s" stop; exec "$s" start
 ```
 
 **Safety properties:**
@@ -225,16 +234,20 @@ The UI runs as root. It runs exactly these two verbs, in one detached child (`tr
 - **Inherits nothing.**
   - The fork happens with every signal blocked.
   - The child resets every disposition to default, empties its mask and calls `setsid`.
-  - Its stdio goes to `/dev/null`, and every other descriptor up to `RLIMIT_NOFILE` (capped at 65,536) is closed before
-    `execve`.
+  - Its stdio goes to `/dev/null`, every other descriptor up to `RLIMIT_NOFILE` (capped at 65,536) is closed, and it
+    changes to `/` (so it keeps no SD directory busy) before `execve`.
   - So the service it starts inherits nothing of the UI: no framebuffer, input, sockets or SD files.
   - The host test proves the descriptors, the environment, the session and the order (stop, then start) against a
     fixture script.
 - **Never blocks the UI thread.** Only the fork runs there, as for the art decoder and Settings' `sync`. The status timer
   reaps the child with `waitpid(WNOHANG)`, every second while it runs.
 - **Never killed.** SIGKILL would skip the script's EXIT trap and leave `/run/disc-spotify/control.lock` behind, so every
-  later start would fail until a reboot. A restart past 90 s is reported (S-20, with Restart DISC offered) and still
-  reaped when it ends.
+  later start would fail until a reboot. The script's worst case is about 85 s: `stop` takes up to 30 s (lock 10 s plus
+  the TERM wait of 20 s), and `start` up to about 55 s (lock 10, parent retirement 20, stock queues 20, custody 5). A
+  restart past 120 s is reported (S-20, with Restart DISC offered) and still reaped when it ends.
+- **Not lost to a theme reload.** `ui_theme_reload()` re-execs the UI, which would leave the child unreaped, reset the
+  rate limit and let a second restart overlap the first (stranding the stop marker). It refuses while the child runs:
+  "SpotiDisc is restarting - try again in a minute".
 - **Rate-limited.** One at a time, and at most one start a minute (`RESTART_MIN_GAP_MS`). A failed spawn counts too.
 - **Offered only where it helps:**
   - the FAILED service screen;
@@ -312,8 +325,8 @@ Wi-Fi checks as the fallback.
      (`snapshot`: exe -ef, argv and start time) and only for this verb: a hung service is exactly what a user restart is
      for.
    - Print one status line and exit 0 only once the new owner is recorded.
-   - The UI would then run `restart` instead of `stop; start`. It can detect the verb with a `S99disc_spotify capabilities`
-     line, or by a version file next to the script.
+   - The UI already switches to it: it runs `restart` as soon as `S99disc_spotify capabilities` prints `restart` among
+     whitespace-separated words, and exits without side effects.
 2. **Keep the stop marker from stranding the service.** Today, if `stop` returns `STOP_PENDING`, the marker stays. When
    the hung native exits later, the supervisor stands down, and nothing starts it again until the next boot. `restart`
    (above) must clear the marker on the KILL path. A plain `start` after `STOP_PENDING` should keep waiting for the

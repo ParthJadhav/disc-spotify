@@ -301,6 +301,9 @@ static void disc_restart(void) { settings_restart_prompt("Restarts DISC. Your Sp
 /* the link to the player service and the one Restart SpotiDisc child (trouble.h) */
 static trouble_link link_trouble;
 static trouble_restart restart_job;
+/* main.c: a theme reload re-execs the UI and would lose the child (a zombie, the rate limit reset, a second overlapping
+ * restart that strands S99's stop marker): it waits while one runs */
+bool spotify_service_restarting(void) { return restart_job.pid!=0; }
 static bool booting(void) { return uptime_s()<TROUBLE_BOOT_S; }
 static trouble_stage service_stage(uint64_t now) {
     if(!restart_job.pid&&!link_trouble.since) return TROUBLE_NONE;

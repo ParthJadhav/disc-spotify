@@ -154,7 +154,7 @@ static bool signed_out_idle(void) {
 static uint32_t poll_interval(void) {
     /* Restart SpotiDisc in flight: look for the new service every second. A failure on the glass (FAILED, STUCK): check
      * every TROUBLE_RETRY_MS, the countdown it shows; a dead socket is never hammered at the settling pace. */
-    if(restart_job.pid) return 1000u;
+    if(restart_job.pid) return !visible||screen_off?5000u:1000u;   /* hidden or panel off: the battery's 5 s */
     if(!valid&&link_trouble.since) { trouble_stage st=service_stage(sp_now_ms());if(st==TROUBLE_FAILED||st==TROUBLE_STUCK) return TROUBLE_RETRY_MS; }
     if(settling()) return POLL_SETTLE;
     if(!visible||screen_off||signed_out_idle()) return 5000u;
@@ -164,7 +164,7 @@ static uint32_t poll_interval(void) {
 static uint32_t tick_period(void) {
     uint32_t period=poll_interval();
     /* a countdown or a restart's progress on the glass is redrawn each second; a restart is reaped each second */
-    if((restart_job.pid||(visible&&!valid&&link_trouble.since))&&period>1000u) period=1000u;
+    if(visible&&!screen_off&&(restart_job.pid||(!valid&&link_trouble.since))&&period>1000u) period=1000u;
     return rel.active||lp.active?(period<100u?period:100u):period;
 }
 
@@ -185,8 +185,10 @@ static void tick(lv_timer_t *unused) {
         cat_command was_queue_wait=queue_wait,was_setting=setting_wait;
         if(command==CAT_QUEUE_STATUS) queue_before=client.queue;
         int result=cat_step(&client,now);if(!result) return;
-        /* any answer at all proves the link to the service; any failed exchange is a link failure (trouble.h) */
-        if(result>0) trouble_link_ok(&link_trouble); else trouble_link_failed(&link_trouble,client.error,now);
+        /* a parsed reply proves the link to the service, except INFO's: every failure unpins, so a native that answers
+         * INFO but not STATUS (a version mismatch, S-14; a hung actor, S-12) would otherwise clear its own failure on
+         * every cycle. Any failed exchange is a link failure (trouble.h). */
+        if(result<0) trouble_link_failed(&link_trouble,client.error,now); else if(command!=CAT_INFO) trouble_link_ok(&link_trouble);
         if(result<0) ownership_step(result,now);
         if(command==CAT_INFO) {
             if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel(PRODUCT_NAME " restarted. Try again");

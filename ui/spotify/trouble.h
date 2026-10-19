@@ -41,7 +41,9 @@ typedef struct {
 /* "Restart SpotiDisc": one detached child that runs the init script's stop then start (trouble.c) */
 typedef enum { RESTART_NONE, RESTART_OK, RESTART_FAILED, RESTART_SPAWN_FAILED } restart_outcome;
 #define RESTART_MIN_GAP_MS 60000u   /* at most one restart a minute */
-#define RESTART_OVERDUE_MS 90000u   /* stop (<=30 s) and start (<=45 s) normally finish well inside this */
+/* worst cases of S99disc_spotify: stop = control lock 10 s + TERM wait 20 s; start = lock 10 s + a stop-marked parent's
+ * retirement 20 s + stock queues 20 s + custody 5 s, about 55 s. Together about 85 s; reported overdue after 120 s. */
+#define RESTART_OVERDUE_MS 120000u
 typedef struct {
     pid_t pid;                   /* the running child, 0 = none */
     uint64_t started, finished;  /* when the last restart began / ended */

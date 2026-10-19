@@ -14,6 +14,7 @@ void spotify_catalog_dimmed(bool dimmed);
 bool spotify_catalog_back(void);
 /* true while a finger is scrubbing the Now Playing ring: main.c's nav gestures leave that touch alone */
 bool spotify_scrubbing(void);
+bool spotify_service_restarting(void);   /* Restart SpotiDisc's child is running (main.c holds a theme reload) */
 
 /* ---- shared playback ownership (the one catalog client keeps polling while the screen is hidden) ----
  * spotify_owns_audio: native Spotify holds the audio path (loading/playing/paused, sink running, a Select,

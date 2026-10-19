@@ -2764,6 +2764,31 @@ static void error_ux_flows(void) {
     sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
     if(cat_busy(&client)) respond(1, true, false, NULL, &in); render();
     CHECK(shown(home) && !restart_job.pid, "overdue restart ended, the service answers: Home");
+    /* review 2: a restart that ends OK after the 3 min mark gets its 20 s, at the restart pace, never straight to STUCK */
+    fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, 175000);
+    click(trouble_primary); CHECK(restart_job.pid, "a late restart");
+    fail_until("catalog_unavailable", since, 185000);
+    sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
+    render();
+    CHECK(fake_now - since >= TROUBLE_STUCK_MS && !strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !strcmp(text(auth_hint), "It restarted. Connecting...")
+          && poll_interval() == 500, "restart OK past 3 min: connecting at the usual pace (%s, %u ms)", text(auth_title), (unsigned)poll_interval());
+    reset_service(&in);
+    /* review 4: hidden or with the panel off, a running restart keeps the 5 s battery cadence */
+    fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, TROUBLE_CONNECT_MS);
+    click(trouble_primary); CHECK(restart_job.pid && poll_interval() == 1000, "restarting on screen: every second");
+    CHECK(spotify_service_restarting(), "review 5: main.c's theme reload can see the restart");
+    spotify_catalog_visibility(false); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
+    CHECK(poll_interval() == 5000 && tick_period() == 5000, "restarting while hidden: 5 s (%u, %u)", (unsigned)poll_interval(), (unsigned)tick_period());
+    spotify_catalog_screen_off(true); CHECK(poll_interval() == 5000, "restarting, panel off: 5 s");
+    spotify_catalog_screen_off(false); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
+    spotify_catalog_visibility(true); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
+    sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
+    if(cat_busy(&client)) respond(1, true, false, NULL, &in); render();
+    CHECK(!spotify_service_restarting() && shown(home), "restart over: Home");
+    /* nit: CONNECTING shows no number, so a tick between checks redraws nothing */
+    fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, 3000);
+    { int r0 = render_calls; fake_now += 100; tick(NULL); CHECK(!cat_busy(&client) && render_calls == r0, "connecting: no redraw between checks (%d)", render_calls - r0); }
+    reset_service(&in);
     /* stuck by time (3 min), never restarted: Restart DISC, and Restart SpotiDisc still on offer */
     fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, TROUBLE_STUCK_MS);
     service_screen("E5-service-stuck", PRODUCT_NAME " isn't responding", NULL, "Restart DISC", "Restart " PRODUCT_NAME, "S-12");
@@ -2773,9 +2798,38 @@ static void error_ux_flows(void) {
     service_screen("E6-service-unreadable", PRODUCT_NAME " hit a problem", NULL, "Restart " PRODUCT_NAME, "Try now", "S-14");
     CHECK(!strncmp(text(auth_hint), "It got a reply it can't read.\n", 30), "unreadable: %s", text(auth_hint));
     reset_service(&in);
-    /* this DISC's socket setup: waiting cannot fix it */
-    fail_poll("private_socket_required");
-    service_screen("E7-service-setup", PRODUCT_NAME " hit a problem", NULL, "Restart DISC", "Restart " PRODUCT_NAME, "S-16");
+    /* this DISC's socket setup (review 3): a brief one, or one during boot, is "Starting SpotiDisc"; past 12 s it is S-16,
+     * and Restart SpotiDisc is never offered for it (the UI's own fault: the service may be playing fine) */
+    fail_poll("private_socket_required"); since = link_trouble.since; fail_until("private_socket_required", since, 3000);
+    CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !shown(trouble_code), "setup, 3 s: still connecting (%s)", text(auth_title));
+    fail_until("private_socket_required", since, TROUBLE_CONNECT_MS);
+    service_screen("E7-service-setup", PRODUCT_NAME " hit a problem", NULL, "Restart DISC", "Try now", "S-16");
+    reset_service(&in);
+    sp_test_uptime = 20; fail_poll("private_socket_required"); since = link_trouble.since; fail_until("private_socket_required", since, 30000);
+    CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !strcmp(text(auth_hint), "DISC is still starting up.\nThis can take a minute.") && !shown(trouble_code),
+          "first boot after a flash, S99 still creating its directory: starting, no S-16 (%s)", text(auth_title));
+    sp_test_uptime = 1000; reset_service(&in);
+    /* review 1: a native that answers INFO but not STATUS. Every failure unpins, so each check is INFO (OK) then STATUS
+     * (fails): INFO's answer must not clear the failure, or the screen sits on "Starting SpotiDisc" for ever */
+    for(int i = 0; i < 3; i++) {
+        fake_now += poll_gap(600); tick(NULL); if(!cat_busy(&client)) { fake_now += poll_gap(600); tick(NULL); }
+        CHECK(cat_busy(&client) && client.command == (i ? CAT_INFO : CAT_STATUS), "mismatch: STATUS, then INFO each time");
+        if(client.command == CAT_INFO) { respond(1, true, false, NULL, NULL); CHECK(cat_busy(&client) && client.command == CAT_STATUS, "mismatch: then STATUS"); }
+        respond(-1, false, false, "invalid_response", NULL);
+    }
+    CHECK(link_trouble.protocol_failures == 3, "mismatch: three unreadable STATUS replies in a row, INFO's answers in between (%u)", link_trouble.protocol_failures);
+    service_screen("E6b-service-mismatch-info-ok", PRODUCT_NAME " hit a problem", NULL, "Restart " PRODUCT_NAME, "Try now", "S-14");
+    reset_service(&in);
+    since = 0;
+    for(int i = 0; i < 40 && (!since || fake_now - since < TROUBLE_CONNECT_MS); i++) {
+        fake_now += poll_gap(600); tick(NULL); if(!cat_busy(&client)) { fake_now += poll_gap(600); tick(NULL); }
+        if(cat_busy(&client) && client.command == CAT_INFO) respond(1, true, false, NULL, NULL);
+        CHECK(cat_busy(&client) && client.command == CAT_STATUS, "hung: STATUS goes out"); respond(-1, false, false, "request_timeout", NULL);
+        if(!since) since = link_trouble.since;
+    }
+    render();
+    CHECK(link_trouble.since == since && !strcmp(text(auth_title), PRODUCT_NAME " isn't responding") && !strcmp(text(trouble_code), "Code S-12"),
+          "INFO answers, STATUS hangs: S-12 after 12 s (%s, %s)", text(auth_title), text(trouble_code));
     reset_service(&in);
     /* no init script (a development run): Try now, and Restart DISC */
     sp_test_restart_script = false; fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, TROUBLE_CONNECT_MS);

@@ -63,9 +63,13 @@ static void escalation(void) {
     CHECK(trouble_link_definite(&t) && at(&t, t0 + 700, true, false) == TROUBLE_FAILED && !strcmp(trouble_stage_ref(&t, &idle_restart, TROUBLE_FAILED), "S-14"),
           "three unreadable replies: failed at once, S-14");
     trouble_link_ok(&t);
-    /* this DISC's socket setup: waiting cannot fix it */
+    /* this DISC's socket setup: waiting cannot fix it, but only once it outlasts boot and the connecting stage (review 3b:
+     * on a first boot after a flash S99 creates /usr/data/disc-spotify while the UI already looks, ENOENT = S-16) */
     trouble_link_failed(&t, "private_socket_required", t0);
-    CHECK(trouble_link_definite(&t) && at(&t, t0, true, false) == TROUBLE_STUCK && !strcmp(trouble_stage_ref(&t, &idle_restart, TROUBLE_STUCK), "S-16"), "setup: stuck at once, S-16");
+    CHECK(at(&t, t0, true, false) == TROUBLE_GRACE && at(&t, t0 + TROUBLE_GRACE_MS, true, false) == TROUBLE_CONNECTING, "setup: a brief one is a miss");
+    CHECK(at(&t, t0 + 60000, true, true) == TROUBLE_CONNECTING, "setup during boot: connecting, never S-16 yet");
+    CHECK(at(&t, t0 + TROUBLE_CONNECT_MS, true, false) == TROUBLE_STUCK && !strcmp(trouble_stage_ref(&t, &idle_restart, TROUBLE_STUCK), "S-16"),
+          "setup past 12 s, not booting: stuck, S-16");
     trouble_link_ok(&t);
     trouble_link_failed(&t, "catalog_restarted", t0);
     CHECK(t.restarted, "a new socket is remembered as a restart");
@@ -77,6 +81,12 @@ static void escalation(void) {
     CHECK(trouble_service_stage(&t, &r, t0 + 30000, true, false) == TROUBLE_RESTARTING, "restart running: restarting");
     CHECK(trouble_service_stage(&t, &r, r.started + RESTART_OVERDUE_MS, true, false) == TROUBLE_STUCK
           && !strcmp(trouble_stage_ref(&t, &r, TROUBLE_STUCK), "S-20"), "restart overdue: stuck, S-20");
+    /* review 2: a restart that ends OK after the 3 min mark still gets its 20 s to bring the service back */
+    { trouble_restart late = {0}; late.started = t0 + 170000; late.finished = t0 + 185000; late.outcome = RESTART_OK;
+      CHECK(trouble_service_stage(&t, &late, t0 + 186000, true, false) == TROUBLE_CONNECTING
+            && trouble_service_stage(&t, &late, late.finished + TROUBLE_AFTER_RESTART_MS - 1, true, false) == TROUBLE_CONNECTING,
+            "restart OK at 185 s: connecting, not straight back to stuck");
+      CHECK(trouble_service_stage(&t, &late, late.finished + TROUBLE_AFTER_RESTART_MS, true, false) == TROUBLE_STUCK, "and stuck 20 s after it, if still nothing"); }
     r.pid = 0; r.finished = t0 + 40000; r.outcome = RESTART_OK;
     CHECK(trouble_service_stage(&t, &r, t0 + 45000, true, false) == TROUBLE_CONNECTING, "restart done: the new service is starting");
     CHECK(trouble_service_stage(&t, &r, r.finished + TROUBLE_AFTER_RESTART_MS, true, false) == TROUBLE_STUCK
@@ -141,7 +151,9 @@ static void restart_child(void) {
         "#!/bin/sh\n"
         "dir=${0%/*}\n"
         "echo \"$1\" >> \"$dir/calls\"\n"
-        "[ \"$1\" = start ] || exit 0\n"
+        "if [ \"$1\" = capabilities ]; then [ \"$(cat \"$dir/mode\")\" = caps ] && echo 'start stop restart'; exit 2; fi\n"
+        "[ \"$1\" = start ] || [ \"$1\" = restart ] || exit 0\n"
+        "pwd > \"$dir/cwd\"\n"
         "env > \"$dir/env\"\n"
         "for fd in 3 4 5 6 7 8 9; do if { true >&$fd; } 2>/dev/null; then echo \"open $fd\"; fi; done > \"$dir/fds\"\n"
         "mode=$(cat \"$dir/mode\")\n"
@@ -165,7 +177,9 @@ static void restart_child(void) {
     CHECK(trouble_restart_begin(&r, now) == -1, "one at a time");
     CHECK(wait_end(&r, &now, 5000) && r.outcome == RESTART_OK && !r.pid && r.finished, "it ends, reaped without blocking: OK");
     char text[4096];
-    read_file("calls", text, sizeof text); CHECK(!strcmp(text, "stop\nstart\n"), "the init script's stop, then its start (%s)", text);
+    read_file("calls", text, sizeof text);
+    CHECK(!strcmp(text, "capabilities\nstop\nstart\n"), "today's script: asked for its capabilities, then stop, then start (%s)", text);
+    read_file("cwd", text, sizeof text); CHECK(!strcmp(text, "/\n"), "the child runs in / (%s)", text);
     read_file("env", text, sizeof text);
     CHECK(strstr(text, "PATH=/usr/sbin:/usr/bin:/sbin:/bin") && !strstr(text, "TROUBLE_UI_SECRET") && !strstr(text, "HOME="), "a minimal environment, nothing of the UI's");
     read_file("fds", text, sizeof text); CHECK(text[0] == 0, "no descriptor of the UI is inherited (%s)", text);
@@ -173,6 +187,10 @@ static void restart_child(void) {
           "at most one a minute");
     CHECK(trouble_restart_begin(&r, r.started + 1000) == -1, "a second restart within the minute is refused");
 
+    /* a script that lists the atomic restart verb gets that instead (the seam for the planned S99 `restart`) */
+    now = r.started + RESTART_MIN_GAP_MS; put("mode", "caps"); forget("calls");
+    CHECK(trouble_restart_begin(&r, now) == 0 && wait_end(&r, &now, 5000) && r.outcome == RESTART_OK, "caps: the restart ends OK");
+    read_file("calls", text, sizeof text); CHECK(!strcmp(text, "capabilities\nrestart\n"), "caps: `restart`, never stop then start (%s)", text);
     /* the script fails: the outcome says so */
     now = r.started + RESTART_MIN_GAP_MS; put("mode", "fail");
     CHECK(trouble_restart_begin(&r, now) == 0 && wait_end(&r, &now, 5000) && r.outcome == RESTART_FAILED && WIFEXITED(r.status) && WEXITSTATUS(r.status) == 3,

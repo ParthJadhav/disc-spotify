@@ -96,6 +96,8 @@ gates:
 # script in a private stage directory: a fake clock, no device, socket or network.
 trouble: $(OUT)/trouble_test
 	$(OUT)/trouble_test $(abspath $(OUT))/trouble-stage
+	@awk '/^int ui_theme_reload\(/{on=1} on&&/execv\(/{exit} on' $(OVL)/main.c | grep -q 'if(spotify_service_restarting())' \
+	  && echo "theme reload holds while Restart SpotiDisc runs: PASS" || { echo "FAIL: ui_theme_reload does not wait for Restart SpotiDisc"; exit 1; }
 
 $(OUT)/trouble_test: $(HERE)/trouble_test.c $(UI)/spotify/trouble.c $(UI)/spotify/trouble.h
 	@mkdir -p $(OUT)/trouble-stage && chmod 700 $(OUT)/trouble-stage

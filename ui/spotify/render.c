@@ -448,6 +448,8 @@ static uint64_t trouble_shown=UINT64_MAX;
 static uint64_t trouble_second(uint64_t now) {
     if(restart_job.pid) return now>=restart_job.started?(now-restart_job.started)/1000:0;
     if(valid||!link_trouble.since) return UINT64_MAX;
+    trouble_stage stage=service_stage(now);
+    if(stage!=TROUBLE_FAILED&&stage!=TROUBLE_STUCK) return UINT64_MAX;   /* GRACE and CONNECTING show no number */
     if(cat_busy(&client)) return UINT64_MAX-1;   /* "Checking now..." */
     uint64_t due=last_poll+poll_interval();
     return due>now?(due-now+999)/1000:1;
@@ -476,7 +478,8 @@ static void render_service(trouble_stage stage,uint64_t now,const char **title,c
             :!strcmp(ref,"S-16")||!strcmp(ref,"S-14")?PRODUCT_NAME " hit a problem":PRODUCT_NAME " isn't responding";
         if(restart_job.pid) snprintf(text,sizeof text,"Restart DISC to fix this.\n%u s so far",(unsigned)second);
         else snprintf(text,sizeof text,"Restart DISC to fix this.\n%s",again);
-        a=TROUBLE_ACT_DISC;b=service&&!tried&&!restart_job.pid&&trouble_restart_ready(&restart_job,now)?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;
+        /* S-16 is this UI's own socket setup: the service may be playing fine and restarting it cannot help */
+        a=TROUBLE_ACT_DISC;b=service&&!tried&&!restart_job.pid&&strcmp(ref,"S-16")&&trouble_restart_ready(&restart_job,now)?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;
         *code=ref;
     } else if(stage==TROUBLE_FAILED) {
         bool unreadable=!strcmp(ref,"S-14");

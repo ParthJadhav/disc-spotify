@@ -43,7 +43,8 @@ void trouble_link_failed(trouble_link *t, const char *error, uint64_t now) {
     snprintf(t->error, sizeof t->error, "%s", error);
 }
 void trouble_link_ok(trouble_link *t) { memset(t, 0, sizeof *t); }
-/* waiting cannot fix it: this DISC's socket setup (S-16), or replies that keep being unreadable (S-14) */
+/* waiting will not fix it: this DISC's socket setup (S-16, once past boot and the connecting stage), or replies that
+ * keep being unreadable (S-14) */
 bool trouble_link_definite(const trouble_link *t) {
     if(!t->since) return false;
     const char *r = link_ref(t->error);
@@ -53,17 +54,19 @@ trouble_stage trouble_service_stage(const trouble_link *t, const trouble_restart
     if(r->pid) return now - r->started >= RESTART_OVERDUE_MS ? TROUBLE_STUCK : TROUBLE_RESTARTING;
     if(!t->since) return TROUBLE_NONE;
     uint64_t elapsed = now >= t->since ? now - t->since : 0;
-    /* a restart that ended during this failure and did not bring the service back */
+    /* a restart that ended during this failure: failed, it is stuck; succeeded, the new service gets
+     * TROUBLE_AFTER_RESTART_MS to answer, however long the failure had lasted before (it may have ended past 3 min) */
     bool after_restart = r->finished && r->finished >= t->since;
     if(after_restart && (r->outcome == RESTART_FAILED || r->outcome == RESTART_SPAWN_FAILED)) return TROUBLE_STUCK;
-    if(after_restart && r->outcome == RESTART_OK && now - r->finished >= TROUBLE_AFTER_RESTART_MS) return TROUBLE_STUCK;
-    const char *ref = link_ref(t->error);
-    if(ref && !strcmp(ref, "S-16")) return TROUBLE_STUCK;
+    if(after_restart && r->outcome == RESTART_OK) return now - r->finished < TROUBLE_AFTER_RESTART_MS ? TROUBLE_CONNECTING : TROUBLE_STUCK;
     if(elapsed >= TROUBLE_STUCK_MS) return TROUBLE_STUCK;
     if(t->protocol_failures >= TROUBLE_PROTOCOL_FAILURES) return TROUBLE_FAILED;
-    if(after_restart && r->outcome == RESTART_OK) return TROUBLE_CONNECTING;   /* the new service is starting up */
     if(ever_valid && elapsed < TROUBLE_GRACE_MS) return TROUBLE_GRACE;
     if(booting || elapsed < TROUBLE_CONNECT_MS) return TROUBLE_CONNECTING;
+    /* S-16 only once it has outlasted the boot and the connecting stage: on a first boot after a flash, S99 creates
+     * /usr/data/disc-spotify while the UI already looks for it (ENOENT reads as private_socket_required) */
+    const char *ref = link_ref(t->error);
+    if(ref && !strcmp(ref, "S-16")) return TROUBLE_STUCK;
     return TROUBLE_FAILED;
 }
 /* the code a screen in this stage shows: the restart's own outcome when that is what failed, else the link's cause */
@@ -93,7 +96,11 @@ const char *trouble_stage_ref(const trouble_link *t, const trouble_restart *r, t
 #ifndef TROUBLE_RESTART_SCRIPT
 #define TROUBLE_RESTART_SCRIPT "/etc/init.d/S99disc_spotify"
 #endif
-#define TROUBLE_RESTART_COMMAND TROUBLE_RESTART_SCRIPT " stop; exec " TROUBLE_RESTART_SCRIPT " start"
+/* A script that lists "restart" under `capabilities` (the planned atomic verb: one control-lock hold, KILL after the
+ * TERM wait) gets that; today's script answers `capabilities` with its usage error and no side effect, and gets stop
+ * then start. The whole decision runs in the detached child. */
+#define TROUBLE_RESTART_COMMAND "s='" TROUBLE_RESTART_SCRIPT "'; for c in $(\"$s\" capabilities 2>/dev/null); do " \
+    "[ \"$c\" = restart ] && exec \"$s\" restart; done; \"$s\" stop; exec \"$s\" start"
 #ifdef TROUBLE_FAKE_SPAWN
 pid_t trouble_spawn(void);                  /* host tests script these two */
 int trouble_reap(pid_t pid, int *status);   /* 0 = still running, pid = ended (status set), -1 = not ours */
@@ -117,6 +124,7 @@ static pid_t trouble_spawn(void) {
         if(null < 0) _exit(126);
         dup2(null, 0); dup2(null, 1); dup2(null, 2);
         for(int fd = 3; fd < max_fd; fd++) close(fd);
+        if(chdir("/")) _exit(126);   /* hold no directory of the UI's (an SD mount) busy */
         execve("/bin/sh", argv, envp);
         _exit(127);
     }
