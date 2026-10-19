@@ -181,7 +181,7 @@ static void restart_child(void) {
     CHECK(!strcmp(text, "capabilities\nstop\nstart\n"), "today's script: asked for its capabilities, then stop, then start (%s)", text);
     read_file("cwd", text, sizeof text); CHECK(!strcmp(text, "/\n"), "the child runs in / (%s)", text);
     read_file("env", text, sizeof text);
-    CHECK(strstr(text, "PATH=/usr/sbin:/usr/bin:/sbin:/bin") && !strstr(text, "TROUBLE_UI_SECRET") && !strstr(text, "HOME="), "a minimal environment, nothing of the UI's");
+    CHECK(strstr(text, "PATH=/usr/sbin:/usr/bin:/sbin:/bin") && strstr(text, "DISC_SPOTIFY_START=ui") && !strstr(text, "TROUBLE_UI_SECRET") && !strstr(text, "HOME="), "a minimal environment, nothing of the UI's");
     read_file("fds", text, sizeof text); CHECK(text[0] == 0, "no descriptor of the UI is inherited (%s)", text);
     CHECK(!trouble_restart_ready(&r, now) && !trouble_restart_ready(&r, r.started + RESTART_MIN_GAP_MS - 1) && trouble_restart_ready(&r, r.started + RESTART_MIN_GAP_MS),
           "at most one a minute");

@@ -108,7 +108,8 @@ int trouble_reap(pid_t pid, int *status);   /* 0 = still running, pid = ended (s
 static pid_t trouble_spawn(void) {
     if(access(TROUBLE_RESTART_SCRIPT, X_OK)) return -1;
     static char *const argv[] = { "sh", "-c", TROUBLE_RESTART_COMMAND, NULL };
-    static char *const envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
+    /* DISC_SPOTIFY_START=ui: a user restart does not re-arm an update's 30 s boot health trial (S99) */
+    static char *const envp[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "DISC_SPOTIFY_START=ui", NULL };
     /* everything the child needs is computed before fork: after it, only async-signal-safe calls */
     struct rlimit limit; int max_fd = 1024;
     if(!getrlimit(RLIMIT_NOFILE, &limit)) max_fd = limit.rlim_cur == RLIM_INFINITY || limit.rlim_cur > 65536 ? 65536 : (int)limit.rlim_cur;
