@@ -3362,6 +3362,7 @@ int main(int argc, char **argv){
          * so the loop wakes ~5x/s (touch poll) instead of ~33x/s. Derived from
          * bl_state each iteration so every wake path is covered. */
         spotify_screen_sleep(bl_state == 2);
+        spotify_catalog_dimmed(bl_state >= 1);   /* dimmed: no marquee or caret keeps this loop at 5 ms */
         polls_set_paused(bl_state == 2);
         g_screen_off = (bl_state == 2);   /* publish for the slow polls (skip the hcitool spawn while off) */
         g_bl_idle = (bl_state >= 1);   /* prewarm worker reads this: only work while dimmed/off */

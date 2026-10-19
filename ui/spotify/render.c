@@ -335,7 +335,7 @@ static void render_playing(bool np) {
     hidden(now_panel,!np);
     /* the title marquee is an endless LVGL animation, and any running animation keeps main.c at 5 ms sleeps: it runs only
      * while Now Playing is on the glass */
-    long_mode(now_title,np?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+    long_mode(now_title,np&&!dimmed?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);   /* dimmed: nobody reads it */
     /* Settings' full-circle look: the darkened 360 px decode behind everything. Until it arrives (or if it failed) the
      * square cover shows: the 148 px one stretched 2.4x over the glass was a full-screen transform on every repaint */
     art_entry *backdrop=np&&album_art==ART_CIRCLE?art_find_now_side(360):NULL;
@@ -399,8 +399,9 @@ static void render_playing(bool np) {
     hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
+static unsigned render_calls;   /* every render() (host tests count them per poll) */
 static void render(void) {
-    const cat_state *s=&client.state;
+    const cat_state *s=&client.state;render_calls++;
     uint64_t now=sp_now_ms();
     if(valid) { ever_valid=true;invalid_since=0; } else if(!invalid_since) invalid_since=now?now:1;
     /* a brief poll miss keeps the last screen (actions disabled); a lasting one says so */
@@ -426,7 +427,8 @@ static void render(void) {
      * Wi-Fi while the link is down. A native without recovery_retry keeps Sign out alone. */
     const cat_playback *rp=&s->playback;
     bool restoring=recovery&&(s->reconnecting||rp->sink_running||rp->load_pending||!strcmp(rp->phase,"loading")||!strcmp(rp->phase,"playing")||!strcmp(rp->phase,"paused"));
-    bool no_link=!wifi_link(), left=restoring||(recovery&&(no_link||retry_seen));
+    /* the Wi-Fi link (getifaddrs) is read only while a screen that talks about it is up */
+    bool link=!(auth||offline||recovery)||wifi_link(), no_link=!link, left=restoring||(recovery&&(no_link||retry_seen));
     hidden(playback_label,!restoring);hidden(recovery_stop,!restoring);hidden(recovery_signout,!recovery);
     hidden(recovery_wifi,!recovery||restoring||!no_link);hidden(recovery_retry,!recovery||restoring||no_link||!retry_seen);
     style_num(recovery_signout,LV_STYLE_X,left?RECOVERY_RIGHT_X:RECOVERY_ALONE_X,0);
@@ -470,15 +472,15 @@ static void render(void) {
             hint=restart_refused?"Spotify couldn't restart.\nTurn DISC off and on again.":"Restart Spotify to check\nthe sign-in on this DISC";
         }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
-        if(!wifi_link()&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
-        else if(!wifi_link()&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
+        if(no_link&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
+        else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
         label_text(auth_title,title);label_text(auth_hint,hint);
     }
     bool display_code=visible&&auth&&awaiting_code()&&shown_code[0]&&code_deadline>now;
     if(!display_code&&shown_code[0]) clear_code();
     hidden(auth_code_box,!display_code);hidden(auth_time,!display_code);
     if(display_code) {
-        uint64_t seconds=(code_deadline-now)/1000;char remaining[48];
+        uint64_t seconds=countdown_second(now);char remaining[48];countdown_shown=seconds;
         snprintf(remaining,sizeof remaining,"Expires in %u:%02u",(unsigned)(seconds/60),(unsigned)(seconds%60));label_text(auth_time,remaining);
         /* shown the way people type it: no scheme, no www. (the native URL is unchanged on the wire) */
         const char *url=client.state.authorization.phone_url;
@@ -486,7 +488,7 @@ static void render(void) {
         if(!strncmp(url,"www.",4)) url+=4;
         label_text(auth_hint,url);
     }
-    bool no_wifi=(auth||offline)&&!recovery&&!wifi_link()&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
+    bool no_wifi=(auth||offline)&&!recovery&&no_link&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
     hidden(wifi_button,!no_wifi);
     hidden(sign_in,!auth||!can_enroll()||no_wifi);enabled(sign_in,can_enroll());
     label_text(sign_in_label,!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");

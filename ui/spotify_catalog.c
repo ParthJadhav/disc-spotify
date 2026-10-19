@@ -166,6 +166,9 @@ static bool code_fetched;
  * a Try again; code_failures counts the failed fetches of this attempt, code_retry_at is when the next one goes out */
 static unsigned code_failures;
 static uint64_t code_retry_at;
+/* the second the pair code's countdown shows: it is redrawn when that changes, not on every tick */
+static uint64_t countdown_shown;
+static uint64_t countdown_second(uint64_t now) { return code_deadline>now?(code_deadline-now)/1000:0; }
 /* Restart Spotify on a signed-out error was refused by native: it cannot restart from here (the screen says so) */
 static bool restart_refused, restart_sent;
 static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index);
@@ -185,6 +188,7 @@ static void keyboard_forget(void);
 static char query[97];
 static uint64_t last_poll, rendered_generation, invalid_since;
 static bool visible, valid, rendered, ever_valid;
+static bool dimmed;   /* main.c: the panel is dimmed or off */
 static bool page_visible;
 static spotify_view view=VIEW_HOME, playing_return=VIEW_HOME;
 static uint64_t open_grace;       /* Now Playing was opened before its state arrived: keep it until this deadline */
@@ -716,6 +720,12 @@ void spotify_catalog_visibility(bool value) {
      * polling while hidden, asks again at once. Nothing resets to "Connecting to Spotify": only a miss that lasts the
      * same 2 s as any other (render) shows the connecting screen. */
     else { keep_spotify_styles(lv_obj_get_parent(panel)); lv_obj_remove_flag(panel,LV_OBJ_FLAG_HIDDEN); last_poll=sp_now_ms(); begin(CAT_STATUS,NULL,0,0,0); }
+    render();
+}
+void spotify_catalog_dimmed(bool value) {
+    if(!panel||dimmed==value) return;
+    dimmed=value;
+    if(value) { peek_stop();kb_caret_stop(); } else if(spotify_keyboard_active()) kb_caret_restart();
     render();
 }
 /* main.c's panel state, every loop (spotify.c): with the panel off the status loop slows to 5 s (Home, Quick Settings

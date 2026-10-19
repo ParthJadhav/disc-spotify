@@ -266,8 +266,12 @@ static void respond(int result, bool ok, bool accepted, const char *error, const
     snprintf(reply.error, sizeof reply.error, "%s", error ? error : ""); if(state) reply.state = *state;
     tick(NULL);
 }
-static void status(const cat_state *s) {   /* the next 500 ms poll, answered */
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, s);
+/* time to the next poll: at least the given gap (the fixtures' 500 ms / 1 s rhythm), longer where the screen polls slowly
+ * (hidden, panel off, signed out: 5 s) */
+static uint32_t poll_interval(void);
+static uint64_t poll_gap(uint64_t at_least) { uint64_t i = poll_interval() + 100; return i > at_least ? i : at_least; }
+static void status(const cat_state *s) {   /* the next poll, answered */
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, s);
 }
 static int count_sent(cat_command command, int from) { int n = 0; for(int i = from; i < sent_count; i++) if(sent[i] == command) n++; return n; }
 
@@ -416,7 +420,7 @@ static void sign_in_flows(void) {
     respond(-1, false, false, NULL, NULL);                       /* no native yet */
     scene("A5-not-responding");
     CHECK(!strcmp(text(auth_title), "Spotify isn't responding") && !strcmp(text(auth_hint), "Retrying automatically"), "explicit unavailable state");
-    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "retries INFO on its own");
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "retries INFO on its own");
     respond(1, true, false, NULL, NULL);
     CHECK(sent[sent_count - 1] == CAT_STATUS, "status after INFO");
 
@@ -748,10 +752,10 @@ static void switch_flows(void) {
         if(m == 5) { fake_now += 16000; tick(NULL); }
         if(m == 6) { cat_state other = stopped; snprintf(other.tracks[2].uri, sizeof other.tracks[2].uri, "spotify:track:%022u", 999u); status(&other); }
         if(m == 7) { spotify_catalog_visibility(false); spotify_catalog_visibility(true); respond(1, true, false, NULL, NULL); }
-        if(m == 9) { fake_now += 600; tick(NULL); respond(-1, false, false, NULL, NULL); }
+        if(m == 9) { fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, NULL, NULL); }
         if(m == 10) { cat_state bad = liked; playback(&bad, "failed", 4, false); bad.playback.failed = true; status(&bad); }
         CHECK(!sw.active, "%s: switch canceled", cases[k].name);
-        if(m == 0 || m == 9) { fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); }   /* re-pin after a lost reply */
+        if(m == 0 || m == 9) { fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); }   /* re-pin after a lost reply */
         status(&stopped); status(&stopped);
         CHECK(count_sent(CAT_SELECT, before) == 0, "%s: no Select is chained", cases[k].name);
         CHECK(view != VIEW_PLAYING || !now_known, "%s: nothing named as playing", cases[k].name);
@@ -1138,7 +1142,7 @@ static void reload_flows(void) {
 
 /* ---------------- r4: global controls, Home metadata, local hand-off, failed retry ---------------- */
 static int count_timers(void) { int n = 0; for(lv_timer_t *t = lv_timer_get_next(NULL); t; t = lv_timer_get_next(t)) n += ((lv_timer_t *)t)->timer_cb == tick; return n; }
-static void hstatus(const cat_state *s) { fake_now += 1100; tick(NULL); respond(1, true, false, NULL, s); }   /* hidden: 1 s polls */
+static void hstatus(const cat_state *s) { fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, s); }   /* hidden: 5 s polls */
 static void hidden_reset(void) {
     spotify_catalog_visibility(false); ran_count = 0;
     memset(&rel, 0, sizeof rel); memset(&lp, 0, sizeof lp); control_wait = CAT_STATUS; forget_now();
@@ -1154,8 +1158,9 @@ static void global_flows(void) {
     hidden_reset();
     /* hidden: the loop keeps polling, slower; no pair-code fetch */
     int before = sent_count; for(int i = 0; i < 3; i++) hstatus(&idle);
-    CHECK(count_sent(CAT_STATUS, before) == 3 && count_timers() == 1, "hidden screen keeps one 1 s status loop");
+    CHECK(count_sent(CAT_STATUS, before) == 3 && count_timers() == 1 && poll_interval() == 5000, "hidden screen keeps one 5 s status loop");
     fake_now += 500; tick(NULL); CHECK(!cat_busy(&client), "no 500 ms poll while hidden");
+    fake_now += 1100; tick(NULL); CHECK(!cat_busy(&client), "no 1 s poll while hidden (P2-6)");
     /* ordinary local: Spotify idle -> stock transport and an immediate local play */
     CHECK(!spotify_owns_audio() && !spotify_home_source() && spotify_transport(SPOTIFY_TOGGLE) == SPOTIFY_TRANSPORT_LOCAL, "idle Spotify leaves the stock transport");
     lh_intent direct = { .kind = LH_LIST, .list_type = 1, .pos = 3 };
@@ -1240,17 +1245,17 @@ static void global_flows(void) {
     /* ambiguous: a lost poll */
     hidden_reset(); hstatus(&play);
     lh_gate(&c); respond(1, true, true, NULL, &play);
-    fake_now += 1100; tick(NULL); respond(-1, false, false, "request_timeout", NULL); hstatus(&stopped);
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "request_timeout", NULL); hstatus(&stopped);
     CHECK(ran_count == 0 && !lh_pending(), "a lost poll cancels");
     /* changed instance */
     hidden_reset(); hstatus(&play);
     lh_gate(&c); respond(1, true, true, NULL, &play);
-    fake_now += 1100; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL);
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL);
     snprintf(fake_instance, sizeof fake_instance, "fedcba9876543210fedcba9876543210");
-    fake_now += 1100; tick(NULL); respond(1, true, false, NULL, NULL); hstatus(&stopped);
+    fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL); hstatus(&stopped);
     CHECK(ran_count == 0 && !lh_pending(), "a restarted native cancels");
     snprintf(fake_instance, sizeof fake_instance, "0123456789abcdef0123456789abcdef");
-    fake_now += 1100; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += 1100; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);
     /* deadline */
     hidden_reset(); hstatus(&play);
     lh_gate(&c); respond(1, true, true, NULL, &play);
@@ -1266,17 +1271,17 @@ static void global_flows(void) {
 
     /* unreachable native: refuse, never fall back to stock */
     hidden_reset(); hstatus(&play);
-    fake_now += 1100; tick(NULL); respond(-1, false, false, "request_timeout", NULL);
-    for(int i = 0; i < 5; i++) { fake_now += 1100; tick(NULL); respond(-1, false, false, "request_timeout", NULL); }
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "request_timeout", NULL);
+    for(int i = 0; i < 5; i++) { fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "request_timeout", NULL); }
     CHECK(spotify_owns_audio() && spotify_transport(SPOTIFY_TOGGLE) == -1 && !strcmp(home_np.artist, "Spotify isn't responding"), "hung native: still owned, refused, said");
     lh_intent d = { .kind = LH_LIST, .list_type = 1, .pos = 1 }; t0 = toasts;
     CHECK(lh_gate(&d) == 0 && !lh_pending() && toasts > t0, "local play refused while native is unreachable");
     /* review: an absent/refused socket for well past 3 s proves nothing about the old Player: still held */
-    for(int i = 0; i < 8; i++) { fake_now += 1100; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL); }
+    for(int i = 0; i < 8; i++) { fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL); }
     t0 = toasts;
     CHECK(spotify_owns_audio() && lh_gate(&d) == 0 && !lh_pending() && toasts > t0 && spotify_transport(SPOTIFY_TOGGLE) == -1,
           "observed playing, then catalog_unavailable for 8.8 s: local and stock fallback stay refused");
-    fake_now += 1100; tick(NULL); respond(1, true, false, NULL, NULL);   /* INFO: same native answers again */
+    fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);   /* INFO: same native answers again */
     hstatus(&idle);
     CHECK(!spotify_owns_audio() && lh_gate(&d) == 1, "a valid idle status from native releases; local plays directly");
     /* a failed Player is held (its flags may be stale), refused truthfully, never handed to local */
@@ -1284,15 +1289,15 @@ static void global_flows(void) {
     hstatus(&broke);
     CHECK(spotify_owns_audio() && lh_gate(&d) == 0 && !lh_pending() && !strcmp(last_toast, "Playback failed; retry Spotify"), "failed native: local refused with the truthful message");
     CHECK(spotify_transport(SPOTIFY_TOGGLE) == -1 && !strcmp(last_toast, "Playback failed; retry Spotify"), "failed native: Home toggle refused");
-    for(int i = 0; i < 5; i++) { fake_now += 1100; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL); }
+    for(int i = 0; i < 5; i++) { fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL); }
     CHECK(spotify_owns_audio(), "failed then unreachable: still held");
-    fake_now += 1100; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);
     snprintf(fake_instance, sizeof fake_instance, "fedcba9876543210fedcba9876543210");   /* a new native, idle */
-    fake_now += 1100; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += 1100; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);
     hstatus(&idle);
     CHECK(!spotify_owns_audio() && lh_gate(&d) == 1, "a new idle native releases");
     snprintf(fake_instance, sizeof fake_instance, "0123456789abcdef0123456789abcdef");
-    fake_now += 1100; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += 1100; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);
     hstatus(&idle);
 
     /* natural end: released for local, Home keeps Spotify's stopped state until a local play */
@@ -1374,17 +1379,17 @@ static void global_flows(void) {
 
     /* review P2: a cover failure must not suppress a different native's cover with the same counters */
     fake_art = true; snprintf(fake_instance, sizeof fake_instance, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
     cat_state cover = idle; playback(&cover, "playing", 30, true); with_art(&cover, 6, 0x500, -1, 30, 0xabc);
     status(&cover); playing_return = VIEW_LIST; view = VIEW_PLAYING; render();
     CHECK(art_job.active && art_job.now, "cover asked");
     answer(SPOTIFY_ART_FAILED, 148, NULL); status(&cover);
     CHECK(!art_job.active, "failed cover not retried");
-    fake_now += 600; tick(NULL); respond(-1, false, false, "request_timeout", NULL); fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "request_timeout", NULL); fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
     status(&cover); view = VIEW_PLAYING; render();
     CHECK(!art_job.active, "same instance re-pinned after a hiccup: still not retried");
     snprintf(fake_instance, sizeof fake_instance, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
     cat_state restarted = cover; art_id(restarted.art.now.image_id, 0xdef);   /* same epoch and playback generation, other handle */
     status(&restarted); view = VIEW_PLAYING; render();
     CHECK(art_job.active && art_job.now && !strcmp(art_job.image_id, restarted.art.now.image_id), "a restarted native's cover is asked for despite equal counters (job %d now %d np %d usable %d failed %d valid %d inst %s)", art_job.active, art_job.now, art_np, art_usable(), art_now_ref() ? art_failed_match(true, art_now_ref()) : -1, valid, client.native_instance);
@@ -1395,7 +1400,7 @@ static void global_flows(void) {
         CHECK(!art_failed_match(true, &restarted.art.now), "a failure recorded for another instance never matches");
     }
     snprintf(fake_instance, sizeof fake_instance, "0123456789abcdef0123456789abcdef"); fake_art = false;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
     status(&idle); view = VIEW_HOME; render();
 }
 /* ---------------- one full pass at a font size ---------------- */
@@ -1408,7 +1413,7 @@ static cat_queue qview(const char *kind, uint64_t generation, const char *title,
 }
 /* one poll: STATUS answered, then the chained queue_status answered with q */
 static void qpoll(const cat_state *s, const cat_queue *q, bool hidden_poll) {
-    fake_now += hidden_poll ? 1100 : 600; tick(NULL); respond(1, true, false, NULL, s);
+    fake_now += poll_gap(hidden_poll ? 1100 : 600); tick(NULL); respond(1, true, false, NULL, s);
     CHECK(cat_busy(&client) && client.command == CAT_QUEUE_STATUS, "queue_status chained after STATUS");
     fake_queue = *q; respond(1, true, false, NULL, NULL);
 }
@@ -1461,8 +1466,8 @@ static void v8_flows(void) {
     cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); status(&idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
     fake_queue_cap = true; fake_v8 = true; fake_page = 20;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "v8: re-INFO"); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "v8: re-INFO"); respond(1, true, false, NULL, NULL);
     CHECK(client.page_size == 20 && page_rows() == 20 && client.position_capable, "v8: 20-row windows and position advertised");
     cat_state w1 = base_state(); with_tracks(&w1, 20, 0, true, NULL);
     respond(1, true, false, NULL, &w1); fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL);
@@ -1661,8 +1666,8 @@ static void v8_flows(void) {
     CHECK(setting_wait == CAT_STATUS && !strcmp(text(now_state), "Couldn't update Liked Songs"), "v8: a failed save settles and says so (%s)", text(now_state));
     /* an album header: cover (context art), Play = row 1, Shuffle = a row + one shuffle-on for the new playback */
     view = VIEW_LIST; root_kind = ROOT_ALBUMS; fake_art = true; owned_serial = list_serial;   /* as if this list had loaded it */
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
     cat_state alb = base_state(); with_library(&alb, "album", "Fixture Album", 5, 0, false, true);
     alb.art.present = true; alb.art.epoch = 9; alb.art.has_context = true; alb.art.context.large = true;
     snprintf(alb.art.context.image_id, sizeof alb.art.context.image_id, "%s", "c0ffee00c0ffee00c0ffee00c0ffee00");
@@ -1703,8 +1708,8 @@ static void v8_flows(void) {
     CHECK(!shown(now_ring) && !shown(now_time), "v8: no progress while the old title is held");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
     CHECK(client.page_size == 5 && !client.position_capable, "legacy native restored");
 }
@@ -1725,8 +1730,8 @@ static void v82_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
     cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); vstatus(&idle);
     fake_queue_cap = true; fake_v8 = true; fake_page = 20;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&idle);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&idle);
     CHECK(client.search_categories_capable, "v8.2: categorized search advertised");
     int before = sent_count; on_query("doors");
     CHECK(sent[before] == CAT_SEARCH_CATEGORIES && !strcmp(sent_query, "doors") && search_lib && root_kind == ROOT_SEARCH,
@@ -1800,8 +1805,8 @@ static void v82_flows(void) {
     CHECK(!shown(rows[0]) && shown(state_card) && !strcmp(text(state_label), "Couldn't load your library"), "#46: saved Albums never shows a search category");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
     status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_settings) == 143, "legacy: no Recently played, Account centred");
 }
@@ -1822,8 +1827,8 @@ static void filter_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
     cat_state idle = base_state(); with_tracks(&idle, 5, 0, true, NULL); vstatus(&idle);
     fake_queue_cap = true; fake_v8 = true; fake_page = 20; fake_filter = true;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&idle);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&idle);
     CHECK(client.filter_capable, "v8.5: filter advertised");
     /* Playlists: "< Playlists" with "Search playlists" under it */
     int before = sent_count; click(home_playlists);
@@ -1908,13 +1913,13 @@ static void filter_flows(void) {
     CHECK(shown(rows[0]) && !strncmp(text(titles[0]), "Synthetic Track 1 ", 18) && !strcmp(text(filter_text), "Search liked songs"), "v8.5: the full Liked Songs again");
     /* a native without filter: no pill at all */
     fake_filter = false;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&liked20); render();
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&liked20); render();
     CHECK(!client.filter_capable && !shown(filter_row), "v8.5: no search pill unless native advertises filter");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false; keyboard_forget();
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
     status(&idle); view = VIEW_HOME; render();
 }
@@ -1951,8 +1956,8 @@ static void queue_flows(void) {
     CHECK(!cat_busy(&client) && !queue_view(), "legacy native: no queue_status");
     /* the queue-capable native: re-INFO */
     fake_queue_cap = true;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO"); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO"); respond(1, true, false, NULL, NULL);
     CHECK(client.queue_capable && sent[sent_count - 1] == CAT_STATUS, "capability pinned, STATUS follows");
     respond(1, true, false, NULL, &idle); fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL);
     CHECK(queue_view() && !queue_now() && !spotify_owns_audio(), "empty queue: idle, nothing held");
@@ -2032,9 +2037,9 @@ static void queue_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); view = VIEW_PLAYING; memset(&client.queue, 0, sizeof client.queue);   /* no earlier view */
     qpoll(&ended, &armed, false);
     CHECK(owner_seen && spotify_owns_audio(), "queue-armed ownership is retained from the queue read itself");
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
     CHECK(!valid && spotify_owns_audio() && spotify_home_source(), "a failed exchange after it keeps Spotify's ownership");
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);   /* re-INFO */
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);   /* re-INFO */
     respond(1, true, false, NULL, &ended); fake_queue = armed; respond(1, true, false, NULL, NULL);
     /* ROOT delta 2: a provider failure for the same generation settles at once, shows the error, never retries */
     cat_state still = idle; playback(&still, "playing", 23, true);
@@ -2089,7 +2094,7 @@ static void queue_flows(void) {
     CHECK(lh_gate(&lost) == 0 && lh_pending(), "intent kept");
     respond(1, true, true, NULL, &ended); respond(-1, false, false, "catalog_unavailable", NULL);
     CHECK(!lh_pending() && ran_count == ran && spotify_owns_audio(), "lost queue read: no release, intent dropped, still Spotify's");
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &ended); fake_queue = refill; respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &ended); fake_queue = refill; respond(1, true, false, NULL, NULL);
     /* D: a queue that never disarms: the 15 s release deadline drops the intent and keeps ownership */
     lh_intent stuck = { .kind = LH_LIST, .list_type = 1, .pos = 1 }; ran = ran_count;
     CHECK(lh_gate(&stuck) == 0 && lh_pending(), "intent kept");
@@ -2104,7 +2109,7 @@ static void queue_flows(void) {
     CHECK(lh_gate(&first) == 0 && lh_pending(), "intent kept");
     respond(1, true, true, NULL, &ended); respond(-1, false, false, "catalog_unavailable", NULL);
     CHECK(!lh_pending() && !client.queue_capable && !queue_view(), "lost read: intent dropped, view and capability cleared");
-    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO"); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO"); respond(1, true, false, NULL, NULL);
     respond(1, true, false, NULL, &ended);
     CHECK(valid && cat_busy(&client) && client.command == CAT_QUEUE_STATUS && !queue_view(), "re-pinned, stopped STATUS valid, fresh queue read in flight");
     CHECK(spotify_owns_audio() && owner_seen, "INFO->STATUS gap: still Spotify's (no fresh disarm proof)");
@@ -2117,12 +2122,12 @@ static void queue_flows(void) {
     CHECK(ran_count == ran + 1 && !lh_pending() && !spotify_owns_audio() && !queue_hold_latch, "fresh disarmed view: released once");
     /* G: compatibility: a re-pin to a native WITHOUT queue support ends the latch; a stopped STATUS is free */
     qpoll(&ended, &refill, false); CHECK(queue_hold_latch, "armed again");
-    fake_queue_cap = false; fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &ended);
+    fake_queue_cap = false; fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &ended);
     lh_intent legacy = { .kind = LH_LIST, .list_type = 1, .pos = 1 };
     CHECK(!queue_hold_latch && !spotify_owns_audio() && lh_gate(&legacy) == 1, "legacy native: no latch, stopped is free, local goes straight through");
-    fake_queue_cap = true; fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &ended); fake_queue = disarmed; respond(1, true, false, NULL, NULL);
+    fake_queue_cap = true; fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &ended); fake_queue = disarmed; respond(1, true, false, NULL, NULL);
     /* E: the view before the Stop already looks disarmed: still only a view read AFTER the ACK may release */
     cat_state pz = idle; playback(&pz, "paused", 23, false);
     qpoll(&pz, &disarmed, false);
@@ -2136,8 +2141,8 @@ static void queue_flows(void) {
     cat_state failed = play2; failed.playback.failed = true; qpoll(&failed, &q2, false); view = VIEW_PLAYING; render();
     CHECK(!queue_now() && !shown(prev_button) && !shown(next_button) && shown(now_back), "failed: no queue controls, Back to list");
     /* the legacy layout returns with a legacy native */
-    fake_queue_cap = false; fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
+    fake_queue_cap = false; fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
     view = VIEW_PLAYING; scene("Q3-legacy-playing");
     CHECK(!client.queue_capable && !shown(prev_button) && !shown(next_button) && lv_obj_get_x(stop_button) == 88, "legacy native: Stop and list as before");
     view = VIEW_HOME; hidden_reset(); spotify_catalog_visibility(true);
@@ -2157,8 +2162,8 @@ static void queue_flows(void) {
 }
 /* re-pin a native (a failed exchange, then INFO) and answer its first STATUS */
 static void repin(const cat_state *s) {
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO"); respond(1, true, false, NULL, NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO"); respond(1, true, false, NULL, NULL);
     CHECK(sent[sent_count - 1] == CAT_STATUS, "STATUS after INFO"); respond(1, true, false, NULL, s);
 }
 static void pill_inside(const char *name, lv_obj_t *o) {
@@ -2216,7 +2221,7 @@ static void boot_recovery_flows(void) {
           "socket rebind: the recovery screen is held, its actions disabled");
     t0 = toasts; begin(CAT_RECOVERY_RETRY, NULL, 0, 0, 0);
     CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Still connecting to Spotify..."), "a refused request while connecting: %s", last_toast);
-    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO after the rebind"); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &r);
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "re-INFO after the rebind"); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &r);
     CHECK(shown(recovery_retry) && !lv_obj_has_state(recovery_retry, LV_STATE_DISABLED), "new instance: Try again again");
     /* a native without recovery_retry: no Try again, no meaningless Stop; Sign out alone, centred */
     fake_recovery_retry = false; r.recovery.present = false; repin(&r);
@@ -2327,14 +2332,15 @@ static void signin_error_flows(void) {
           "pair failed: said on the screen with Try again and Cancel, no toast (%s)", text(auth_hint));
     { lv_area_t r, c; lv_obj_get_coords(pair_retry, &r); lv_obj_get_coords(cancel_auth, &c); pill_inside("pair Try again", pair_retry);
       CHECK(r.y2 + 16 < c.y1 && 180 - r.x1 == r.x2 + 1 - 180, "pair Try again sits centred above Cancel, apart"); }
-    before = sent_count; status(&pair); status(&pair);
+    CHECK(poll_interval() == 1000, "pair: STATUS every second while a code is awaited (%u)", (unsigned)poll_interval());
+    before = sent_count; status(&pair);
     CHECK(count_sent(CAT_PAIRING, before) == 0, "pair: no refetch before the backoff");
-    fake_now += 1000; status(&pair);
+    status(&pair);
     CHECK(count_sent(CAT_PAIRING, before) == 1 && cat_busy(&client) && client.command == CAT_PAIRING, "pair: fetched again by itself after 2 s");
     render(); CHECK(!strcmp(text(auth_hint), "Trying again...") && lv_obj_has_state(pair_retry, LV_STATE_DISABLED), "pair: in flight, Try again waits");
     respond(-1, false, false, "request_timeout", NULL);   /* no answer: a re-pin of the same native keeps the backoff */
     render(); CHECK(shown(pair_retry) && !strcmp(text(auth_title), "Couldn't get a sign-in code"), "pair: a lost answer keeps the error through the miss");
-    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "pair: re-INFO"); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &pair);
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "pair: re-INFO"); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &pair);
     before = sent_count; status(&pair); status(&pair);
     CHECK(count_sent(CAT_PAIRING, before) == 0 && strstr(text(auth_hint), "Trying again in"), "pair: the 4 s backoff holds across the re-pin (%s)", text(auth_hint));
     /* Try again fetches now */
@@ -2343,6 +2349,11 @@ static void signin_error_flows(void) {
     respond(1, true, false, NULL, NULL);
     CHECK(shown(auth_code_box) && !strcmp(text(auth_code), "SYNTH-CODE") && !shown(pair_retry) && !strcmp(text(auth_hint), "spotify.com/pair"),
           "pair: the code and its link show, Try again gone");
+    /* P2-6: the countdown redraws once a second, not every 100 ms */
+    status(&pair);
+    { unsigned r0 = render_calls; for(int i = 0; i < 9; i++) { fake_now += 100; tick(NULL); }
+      CHECK(tick_period() == 1000 && render_calls - r0 <= 1 && !cat_busy(&client), "pair: the countdown renders at 1 Hz (%u renders in 0.9 s, tick %u ms)",
+            render_calls - r0, (unsigned)tick_period()); }
     /* no Wi-Fi while the fetch fails: says so */
     clear_code(); code_failures = 1; code_retry_at = fake_now + 3000; sp_test_wifi = false; render();
     CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(pair_retry), "pair failed without Wi-Fi: says Wi-Fi, keeps Try again");
@@ -2352,6 +2363,7 @@ static void signin_error_flows(void) {
     cat_state expired = signed_out_state("expired", "expired", NULL, 9); status(&expired);
     scene("A19-code-expired");
     CHECK(shown(sign_in) && !strcmp(text(sign_in_label), "Get a new code") && one_action(), "expired: Get a new code (%s)", text(sign_in_label));
+    CHECK(poll_interval() == 5000, "P2-6: signed out with nothing under way, STATUS every 5 s (%u)", (unsigned)poll_interval());
     cat_state denied = signed_out_state("denied", "denied", NULL, 9); status(&denied);
     CHECK(shown(sign_in) && !strcmp(text(sign_in_label), "Sign in") && one_action(), "declined: Sign in");
     cat_state failed = signed_out_state("error", "error", "authorization_failed", 9); status(&failed);
@@ -2417,7 +2429,7 @@ static void wake_flows(void) {
     cat_state many = play; with_tracks(&many, 5, 0, true, NULL); many.playback = play.playback;
     view = VIEW_HOME; render(); click(home_liked); respond(1, true, true, NULL, &many); status(&many); lv_obj_update_layout(screen);
     lv_obj_scroll_to_y(list, 120, LV_ANIM_OFF); int32_t y = lv_obj_get_scroll_y(list);
-    spotify_catalog_visibility(false); fake_now += 1100; tick(NULL); respond(1, true, false, NULL, &many);
+    spotify_catalog_visibility(false); fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, &many);
     spotify_catalog_visibility(true); respond(1, true, false, NULL, &many); render(); lv_obj_update_layout(screen);
     CHECK(y > 0 && lv_obj_get_scroll_y(list) == y && shown(rows[0]), "wake: the list keeps its scroll position (%d, was %d)", (int)lv_obj_get_scroll_y(list), (int)y);
     /* the STATUS after waking is lost: the last screen holds for 2 s (actions off), then says it is reconnecting */
@@ -2426,7 +2438,7 @@ static void wake_flows(void) {
     CHECK(shown(now_panel) && view == VIEW_PLAYING && !shown(auth_panel) && lv_obj_has_state(pause_button, LV_STATE_DISABLED), "wake miss: held, actions off");
     fake_now += 2100; render();
     CHECK(shown(auth_panel) && !shown(now_panel), "wake miss: after 2 s the connecting screen");
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
     CHECK(shown(now_panel) && view == VIEW_PLAYING, "wake miss: back on Now Playing once native answers");
     playback(&play, "stopped", 71, false); forget_now(); status(&play); view = VIEW_HOME; render();
 }
@@ -2458,7 +2470,7 @@ static void refusal_copy_flows(void) {
     CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Nothing is playing"), "refused Pause: %s", last_toast);
     status(&play); t0 = toasts; click(pause_button); respond(-1, false, false, "request_timeout", NULL);
     CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Spotify didn't answer. Try again"), "unanswered Pause: %s", last_toast);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
     playback(&play, "stopped", 81, false); forget_now(); status(&play); view = VIEW_HOME; render();
 }
 /* ---------------- Spotify's toast (ui-review P2-3): above the controls, never over play/pause, the transport or a mini-player ---------------- */
@@ -2543,8 +2555,8 @@ static long idle_polls(cat_state *s, const cat_queue *q, int n, uint64_t step) {
 static void perf_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME; album_art = ART_SQUARE;
     fake_queue_cap = true; fake_v8 = true; fake_page = 20; fake_art = true;
-    fake_now += 600; tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
-    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL);   /* INFO: a v8 native with the queue and artwork */
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);   /* INFO: a v8 native with the queue and artwork */
     cat_state idle = base_state(); with_tracks(&idle, 20, 0, true, NULL); with_art(&idle, 9, 0x900, -1, 0, 0);
     respond(1, true, false, NULL, &idle);
     cat_queue none = qview("none", 0, NULL, false, false, false, false); fake_queue = none; respond(1, true, false, NULL, NULL);
@@ -2602,6 +2614,27 @@ static void perf_flows(void) {
     view = VIEW_LIST; render(); lv_obj_send_event(rows[1], LV_EVENT_LONG_PRESSED, NULL); spotify_catalog_visibility(false);
     CHECK(lv_anim_count_running() == 0 && lv_label_get_long_mode(titles[1]) == LV_LABEL_LONG_DOT, "perf: hiding the screen stops the row marquee");
     spotify_catalog_visibility(true); qpoll(&play, &q, false); view = VIEW_HOME; render();
+    /* P2-5: a dimmed panel animates nothing endlessly: the marquee and a row peek stop, the caret is a timer that pauses */
+    view = VIEW_PLAYING; render(); CHECK(lv_anim_get(now_title, NULL) != NULL, "dim: the marquee runs while lit");
+    spotify_catalog_dimmed(true);
+    CHECK(lv_anim_count_running() == 0 && lv_label_get_long_mode(now_title) == LV_LABEL_LONG_DOT, "dim: no animation runs while dimmed (%u)", (unsigned)lv_anim_count_running());
+    qpoll(&play, &q, false); CHECK(lv_anim_count_running() == 0, "dim: a poll does not restart it");
+    spotify_catalog_dimmed(false); CHECK(lv_anim_get(now_title, NULL) != NULL, "dim: lit again, the marquee comes back");
+    view = VIEW_LIST; render(); lv_obj_send_event(rows[1], LV_EVENT_LONG_PRESSED, NULL); spotify_catalog_dimmed(true);
+    CHECK(lv_anim_count_running() == 0 && peek < 0, "dim: a row peek stops"); spotify_catalog_dimmed(false);
+    view = VIEW_HOME; render(); click(home_search);
+    CHECK(spotify_keyboard_active() && lv_anim_count_running() == 0 && kb_caret_timer && !kb_caret_timer->paused, "keyboard: the caret blinks on a timer, not an animation");
+    spotify_catalog_dimmed(true); CHECK(kb_caret_timer->paused, "dim: the caret stops");
+    spotify_catalog_dimmed(false); CHECK(!kb_caret_timer->paused, "lit: the caret blinks again");
+    keyboard_close(); CHECK(kb_caret_timer->paused, "the keyboard closed: the caret timer pauses");
+    /* P2-6: one render per idle poll (STATUS; its unchanged queue view and the requests going out render nothing) */
+    view = VIEW_PLAYING; render(); qpoll(&play, &q, false);
+    { unsigned r0 = render_calls; play.playback.position_ms += 600; qpoll(&play, &q, false);
+      CHECK(render_calls - r0 == 1, "P2-6: one render per idle poll (%u)", render_calls - r0);
+      cat_queue q2 = q; snprintf(q2.title, sizeof q2.title, "Another Title"); r0 = render_calls; qpoll(&play, &q2, false);
+      CHECK(render_calls - r0 == 2 && !strcmp(text(now_title), "Another Title"), "P2-6: a changed queue view renders (%u)", render_calls - r0);
+      qpoll(&play, &q, false); }
+    view = VIEW_HOME; render();
 
     /* the status cadence: 500 ms at rest, POLL_SETTLE while an accepted request settles in native */
     view = VIEW_LIST; root_kind = ROOT_LIKED; render(); qpoll(&idle, &none, false); render();
@@ -2652,7 +2685,7 @@ static void perf_flows(void) {
     fake_now += 300; spotify_catalog_screen_off(false);
     CHECK(cat_busy(&client) && client.command == CAT_STATUS, "wake: a STATUS at once");
     respond(1, true, false, NULL, &stopped); if(cat_busy(&client)) { fake_queue = none; respond(1, true, false, NULL, NULL); }
-    CHECK(timer->period == 1000, "wake, hidden: back to 1 s (%u ms)", (unsigned)timer->period);
+    CHECK(timer->period == 5000, "wake, hidden: 5 s (%u ms)", (unsigned)timer->period);
     spotify_catalog_visibility(true); qpoll(&idle, &none, false); view = VIEW_HOME; render();
     fake_queue_cap = fake_v8 = fake_art = false; fake_page = 0; lv_anim_delete_all();
 }

@@ -47,14 +47,18 @@ static void kb_trimmed(char *out,size_t size) {
     snprintf(out,size,"%s",from);
     size_t n=strlen(out);while(n&&out[n-1]==' ') out[--n]=0;
 }
-/* a steady 530 ms blink that restarts visible on every keystroke */
-static void kb_caret_blink(void *object,int32_t value) { lv_obj_set_style_opa(object,(lv_opa_t)value,0); }
+/* a steady 530 ms blink that restarts visible on every keystroke. An lv_timer, not an endless LVGL animation: a running
+ * animation holds main.c's loop at 5 ms sleeps; the timer wakes it twice a second. It stops while the screen is dimmed. */
+static lv_timer_t *kb_caret_timer;
+static void kb_caret_tick(lv_timer_t *unused) {
+    (void)unused;
+    if(kb_caret) lv_obj_set_style_opa(kb_caret,lv_obj_get_style_opa(kb_caret,0)==LV_OPA_COVER?LV_OPA_TRANSP:LV_OPA_COVER,0);
+}
+static void kb_caret_stop(void) { if(kb_caret_timer) lv_timer_pause(kb_caret_timer); }
 static void kb_caret_restart(void) {
-    lv_anim_delete(kb_caret,kb_caret_blink);lv_obj_set_style_opa(kb_caret,LV_OPA_COVER,0);
-    lv_anim_t a;lv_anim_init(&a);lv_anim_set_var(&a,kb_caret);lv_anim_set_exec_cb(&a,kb_caret_blink);
-    lv_anim_set_values(&a,LV_OPA_COVER,LV_OPA_TRANSP);lv_anim_set_path_cb(&a,lv_anim_path_step);
-    lv_anim_set_duration(&a,530);lv_anim_set_playback_duration(&a,530);lv_anim_set_repeat_count(&a,LV_ANIM_REPEAT_INFINITE);
-    lv_anim_start(&a);
+    lv_obj_set_style_opa(kb_caret,LV_OPA_COVER,0);
+    if(!kb_caret_timer) kb_caret_timer=lv_timer_create(kb_caret_tick,530,NULL);
+    lv_timer_reset(kb_caret_timer);lv_timer_resume(kb_caret_timer);
 }
 /* The field keeps the end of a long query in view: whole characters drop off the front behind "...". */
 static void kb_show_text(void) {
@@ -140,7 +144,7 @@ static void kb_flip(lv_event_t *event) {
     kb_symbol_page=!kb_symbol_page;kb_relabel();
 }
 static void keyboard_hide(void) {
-    lv_anim_delete(kb_caret,kb_caret_blink);hidden(kb_panel,true);
+    kb_caret_stop();hidden(kb_panel,true);
     memset(kb_value,0,sizeof kb_value);kb_symbol_page=false;
 }
 /* close first, then hand the one query (NULL: nothing) to the catalog */

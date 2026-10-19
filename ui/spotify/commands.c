@@ -43,7 +43,9 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         if(command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE) setting_wait=CAT_STATUS;
         if(!poll_command(command)&&command!=CAT_PAIRING) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify...":"Spotify unavailable. Try again");
     } else lv_timer_set_period(timer,20);
-    render();
+    /* a read-only poll that went out changes nothing on the glass (its reply renders); anything else, or a failure, does */
+    bool quiet=command==CAT_STATUS||command==CAT_QUEUE_STATUS||command==CAT_INFO||command==CAT_LYRICS;
+    if(started||!valid||!quiet) render();
 }
 /* one next/previous, fenced by instance and the current playback generation; settled by native's own views */
 static bool queue_send(cat_command command) {
@@ -135,12 +137,25 @@ static bool settling(void) {
     return setting_wait!=CAT_STATUS||sw.active||(cat_busy(&client)&&client.command==CAT_SELECT)
         ||(valid&&!s->reconnecting&&!recovering()&&sp_now_ms()<settle_until&&(s->busy||s->load_queued||p->load_pending||p->control_pending||!strcmp(p->phase,"loading")||(q&&q->pending)));
 }
-static uint32_t poll_interval(void) { return settling()?POLL_SETTLE:visible?500u:screen_off?5000u:1000u; }
-/* the timer between requests: the poll cadence, or 100 ms while a pair code counts down or local playback is watched */
+/* signed out with nothing under way (no sign-in, recovery or restore): the screen waits for a tap, native for nothing */
+static bool signed_out_idle(void) {
+    const cat_state *s=&client.state;const char *a=s->authorization.phase;
+    return valid&&!s->grant_present&&!s->reconnecting&&!s->busy&&!recovering()&&!awaiting_code()&&strcmp(s->phase,"restoring")
+        &&strcmp(a,"requesting_code")&&strcmp(a,"authenticating")&&strcmp(a,"saving")&&!logout_pending;
+}
+/* 500 ms only while the screen is on the glass with something to follow; hidden (Home and Quick Settings still read it,
+ * their own controls settle fast), panel off or signed out, every 5 s; a pair code counting down, every second */
+static uint32_t poll_interval(void) {
+    if(settling()) return POLL_SETTLE;
+    if(!visible||screen_off||signed_out_idle()) return 5000u;
+    return awaiting_code()?1000u:500u;
+}
+/* the timer between requests: the poll cadence, or 100 ms while local playback is watched */
 static uint32_t tick_period(void) {
     uint32_t period=poll_interval();
-    return (awaiting_code()&&visible)||rel.active||lp.active?(period<100u?period:100u):period;
+    return rel.active||lp.active?(period<100u?period:100u):period;
 }
+
 static void tick(lv_timer_t *unused) {
     (void)unused;uint64_t now=sp_now_ms();
     if(art_job.active) { art_collect();if(!art_job.active) render(); }
@@ -150,7 +165,12 @@ static void tick(lv_timer_t *unused) {
     if(shown_code[0]&&now>=code_deadline) { clear_code();render(); }
     if(cat_busy(&client)) {
         bool was_recovering=recovering();
-        cat_command command=client.command;int result=cat_step(&client,now);if(!result) return;
+        cat_command command=client.command;
+        /* what a queue read could change on the glass, to skip the render of an unchanged one */
+        static cat_queue queue_before;bool was_valid=valid,was_rel=rel.active,was_owner=owner_seen,was_home=home_spotify,was_latch=queue_hold_latch;
+        cat_command was_queue_wait=queue_wait,was_setting=setting_wait;
+        if(command==CAT_QUEUE_STATUS) queue_before=client.queue;
+        int result=cat_step(&client,now);if(!result) return;
         if(result<0) ownership_step(result,now);
         if(command==CAT_INFO) {
             if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel("Spotify restarted. Try again");
@@ -176,7 +196,11 @@ static void tick(lv_timer_t *unused) {
             if(result>0) skip_notice();
             if(result>0&&!cat_busy(&client)) lyrics_request(now);
             if(result>0&&!cat_busy(&client)) shuffle_after_step(now);
-            lv_timer_set_period(timer,tick_period());render();return;
+            lv_timer_set_period(timer,tick_period());
+            /* the STATUS before it already rendered: an identical view (the usual poll) repaints and re-lays out nothing */
+            if(result<0||valid!=was_valid||memcmp(&queue_before,&client.queue,sizeof queue_before)||rel.active!=was_rel||owner_seen!=was_owner
+               ||home_spotify!=was_home||queue_hold_latch!=was_latch||queue_wait!=was_queue_wait||setting_wait!=was_setting) render();
+            return;
         }
         if(command==CAT_LYRICS) {   /* a read-only side view, like queue_status */
             if(result<0) valid=false;
@@ -268,7 +292,7 @@ static void tick(lv_timer_t *unused) {
            &&(!screen_off||spotify_owns_audio())) begin(CAT_QUEUE_STATUS,NULL,0,0,0);
         if(!cat_busy(&client)) lyrics_request(now);
     } else if(now-last_poll>=poll_interval()) { last_poll=now;begin(CAT_STATUS,NULL,0,0,0); }
-    else if(shown_code[0]) render();
+    else if(shown_code[0]&&countdown_second(now)!=countdown_shown) render();
 }
 static void open_list(list_root kind) {
     cancel_switch(NULL);list_serial++;
