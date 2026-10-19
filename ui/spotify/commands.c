@@ -370,6 +370,10 @@ static void open_account(lv_event_t *event) {
     if(!clicked(event)||!can_logout()) return;
     sheet=SHEET_ACCOUNT;render();
 }
+static void open_about(lv_event_t *event) {
+    if(!clicked(event)) return;
+    sheet=SHEET_ABOUT;render();
+}
 static void ask_logout(lv_event_t *event) {
     if(!clicked(event)||!can_logout()) return;
     sheet=SHEET_CONFIRM;render();

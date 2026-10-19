@@ -43,6 +43,6 @@ bool ui_local_audio_playing(void);
 int ui_local_pause(void);
 bool ui_spotify_source_ok(void);
 void ui_stock_now_playing_resync(void);   /* Home returns to the stock player: push its metadata again */   /* DISC is on the local source with no source/output switch in flight */
-/* the Apps launcher's Spotify tile with the official icon (apps.c) */
+/* the Apps launcher's SpotiDisc tile: its mark and PRODUCT_NAME (apps.c) */
 lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *action);
 #endif

@@ -94,7 +94,7 @@ void apps_reload(void){
     make_tile(LFM_ICON, TF(ICON_28), "Last.fm", lastfm_row_cb, NULL, "apps.cb");
     /* homebrew apps from /usr/data/apps */
     for(int i=0;i<g_napps;i++) make_tile(LV_SYMBOL_FILE, TF(ICON_28), g_apps[i].name, app_row_cb, (void*)(uintptr_t)i, "apps.cb");
-    spotify_launcher_tile(g_list, spotify_row_cb, "apps.spotify");   /* the official Spotify icon (spotify_catalog.c) */
+    spotify_launcher_tile(g_list, spotify_row_cb, "apps.spotify");   /* the SpotiDisc tile (spotify/build.c) */
     /* built-in: Settings */
     make_tile(LV_SYMBOL_SETTINGS, TF(ICON_28), "Settings", settings_row_cb, NULL, "apps.cb");
 }

@@ -109,7 +109,7 @@ int spotify_transport(int which) {
     const cat_playback *p=&client.state.playback;
     cat_command command=!strcmp(p->phase,"paused")?CAT_RESUME:CAT_PAUSE;
     if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return -1; }
-    if(!spotify_owns_audio()) { ui_toast("Choose a song in Spotify");return -1; }
+    if(!spotify_owns_audio()) { ui_toast("Choose a song in " PRODUCT_NAME);return -1; }
     if(!can_control(command)) { ui_toast(control_wait!=CAT_STATUS||p->control_pending?"Please wait":"Spotify is starting");return -1; }
     control_wait=command;control_generation=p->generation;control_deadline=sp_now_ms()+15000;
     begin(command,NULL,0,control_generation,0);

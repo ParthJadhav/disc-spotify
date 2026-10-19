@@ -18,7 +18,7 @@ LVGL_OBJS := $(patsubst $(UI)/%.c,$(OUT)/obj/%.o,$(LVGL_SRCS))
 run: $(OUT)/geometry_test
 	cd $(OUT) && ./geometry_test
 
-$(OUT)/geometry_test: $(HERE)/geometry_test.c $(PARTS) $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/spotify_keyboard.c $(OVL)/spotify_keyboard.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS)
+$(OUT)/geometry_test: $(HERE)/geometry_test.c $(PARTS) $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/product.h $(OVL)/spotify_keyboard.c $(OVL)/spotify_keyboard.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS)
 	@$(CC) $(CFLAGS) -o $@ $(HERE)/geometry_test.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm
 
 $(OUT)/obj/%.o: $(UI)/%.c $(HERE)/lv_conf.h
