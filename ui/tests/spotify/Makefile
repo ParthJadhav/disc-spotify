@@ -115,7 +115,8 @@ $(OUT)/auth_status_test: $(HERE)/auth_status_test.c $(OVL)/catalog_ipc.c $(OVL)/
 
 .PHONY: auth-status
 
-# Default v8.8 serialization must remain readable by today's strict C parser.
+# The native v8.8 fixtures, read from native/service/tests/fixtures: default replies parse plain, detail replies only in
+# reply to a STATUS that opted in ("detail":1), carrying exactly what they name.
 diagnostic-status: $(OUT)/diagnostic_status_test
 	$(OUT)/diagnostic_status_test $(UI)/../native/service/tests/fixtures
 

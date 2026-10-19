@@ -822,7 +822,149 @@ static void auth_recovery_cases(void) {
     close(p1);
     close(listener); rmdir(dir); listener = -1;
 }
+
+/* v8.8 opt-in diagnostics (CONTRACT-v8.md "v8.8"): the five capabilities of a v8 INFO, "detail":1 on STATUS and on a third
+ * INFO, and the fields only an opted-in reply carries. native enrollment.rs StatusSnapshot order: playback{...,failure},
+ * reconnecting_reason, reconnecting, recovery{waiting_for_network,retry_in_ms,reason,attempts,retry_after_ms}. */
+#define CAPS_88 CAPS_87 ",\"wifi_resume\":1,\"auth_recovery\":1,\"status_detail\":1,\"recovery_reason\":1,\"reconnecting_reason\":1,\"playback_failure\":1,\"process_uptime\":1"
+/* the native fixtures recovery-rate_limited-detail.json and playback-helper-detail.json, byte for byte once minified
+ * (diagnostic_status_test reads every one of them from native/service/tests/fixtures) */
+static const char *FIXTURE_RATE_LIMITED = "{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"state\":{\"grant_present\":false,\"authorization\":{\"id\":0,\"phase\":\"idle\",\"phone_url\":\"\",\"remaining_ms\":0,\"cancelable\":false,\"step\":\"playback\"},\"phase\":\"recovering\",\"busy\":true,\"generation\":7,\"query\":\"\",\"offset\":0,\"tracks\":[],\"has_more\":false,\"error\":null,\"load_queued\":false,\"paging_qualified\":false,\"native_next_link_body_validated\":false,\"playback\":{\"phase\":\"idle\",\"generation\":0,\"pcm_samples\":0,\"position_ms\":0,\"duration_ms\":null,\"pcm_nonzero\":0,\"sink_running\":false,\"failed\":false,\"control_pending\":false,\"load_pending\":false,\"join_complete\":false},\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":0,\"reason\":\"rate_limited\",\"attempts\":3,\"retry_after_ms\":3000}}}";
+static const char *FIXTURE_HELPER = "{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"state\":{\"grant_present\":true,\"authorization\":{\"id\":0,\"phase\":\"idle\",\"phone_url\":\"\",\"remaining_ms\":0,\"cancelable\":false,\"step\":\"playback\"},\"phase\":\"ready\",\"busy\":false,\"generation\":7,\"query\":\"\",\"offset\":0,\"tracks\":[],\"has_more\":false,\"error\":null,\"load_queued\":false,\"paging_qualified\":false,\"native_next_link_body_validated\":false,\"playback\":{\"phase\":\"failed\",\"generation\":0,\"pcm_samples\":0,\"position_ms\":0,\"duration_ms\":null,\"pcm_nonzero\":0,\"sink_running\":false,\"failed\":true,\"control_pending\":false,\"load_pending\":false,\"join_complete\":false,\"failure\":\"helper\"}}}";
+#define DIAG(grant, phase, busy, play_phase, generation, failed, play_extra, extra) "{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"state\":{\"grant_present\":" grant \
+    ",\"authorization\":{\"id\":0,\"phase\":\"idle\",\"phone_url\":\"\",\"remaining_ms\":0,\"cancelable\":false,\"step\":\"playback\"},\"phase\":\"" phase "\",\"busy\":" busy \
+    ",\"generation\":7,\"query\":\"\",\"offset\":0,\"tracks\":[],\"has_more\":false,\"error\":null,\"load_queued\":false,\"paging_qualified\":false," \
+    "\"native_next_link_body_validated\":false,\"playback\":{\"phase\":\"" play_phase "\",\"generation\":" generation ",\"pcm_samples\":0,\"position_ms\":0," \
+    "\"duration_ms\":null,\"pcm_nonzero\":0,\"sink_running\":false,\"failed\":" failed ",\"control_pending\":false,\"load_pending\":false,\"join_complete\":false" play_extra "}" extra "}}"
+#define REC(hint) DIAG("false", "recovering", "true", "idle", "0", "false", "", ",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":4000" hint "}")
+#define RESTORE(extra) DIAG("false", "recovering", "true", "paused", "4", "false", "", extra ",\"reconnecting\":true,\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":0}")
+#define FAILED(failure) DIAG("true", "ready", "false", "failed", "5", "true", failure, "")
+static void v88_cases(void) {
+    cat_client c; cat_init(&c);
+    /* INFO: the five flags, at level 1 only, never anything unknown beside them; uptime only in a detail INFO's reply */
+    CHECK(parse_raw(&c, CAT_INFO, INFO_87(CAPS_88 "}")) == 0 && c.status_detail_capable && c.recovery_reason_capable && c.reconnecting_reason_capable
+          && c.playback_failure_capable && c.process_uptime_capable && c.auth_recovery_capable && !c.has_uptime, "v8.8 INFO: every diagnostic capability");
+    CHECK(parse_raw(&c, CAT_INFO, INFO_87(CAPS_87 ",\"auth_recovery\":1}")) == 0 && !c.status_detail_capable && !c.process_uptime_capable && !c.recovery_reason_capable,
+          "a v8.7 native: none of them");
+    const char *bad_info[] = { INFO_87(CAPS_87 ",\"status_detail\":2}"), INFO_87(CAPS_87 ",\"process_uptime\":true}"), INFO_87(CAPS_88 ",\"detail\":1}"),
+        INFO_87(CAPS_88 ",\"status_detail\":1}"), INFO_87(CAPS_88 ",\"started_at_boot\":1}"), INFO_87(CAPS_88 "},\"uptime_ms\":5000") };
+    for(unsigned i = 0; i < sizeof bad_info / sizeof *bad_info; i++) { cat_client d; cat_init(&d); CHECK(parse_raw(&d, CAT_INFO, bad_info[i]) < 0 && !d.native_pinned, "v8.8 INFO shape %u refused", i); }
+    { cat_client d; cat_init(&d); d.info_detail = true;
+      CHECK(parse_raw(&d, CAT_INFO, INFO_87(CAPS_88 "},\"uptime_ms\":5000")) == 0 && d.has_uptime && d.uptime_ms == 5000, "detail INFO: uptime_ms %llu", (unsigned long long)d.uptime_ms);
+      CHECK(parse_raw(&d, CAT_INFO, INFO_87(CAPS_88 "}")) == 0 && !d.has_uptime, "detail INFO without uptime: pinned, no uptime");
+      CHECK(parse_raw(&d, CAT_INFO, INFO_87(CAPS_87 ",\"status_detail\":1}" ",\"uptime_ms\":5000")) < 0, "uptime without process_uptime refused");
+      const char *bad_uptime[] = { INFO_87(CAPS_88 "},\"uptime_ms\":-1"), INFO_87(CAPS_88 "},\"uptime_ms\":\"5\""), INFO_87(CAPS_88 "},\"uptime_ms\":null"),
+          INFO_87(CAPS_88 "},\"uptime_ms\":1,\"uptime_ms\":1"), INFO_87(CAPS_88 "},\"uptime_ms\":1,\"started_at_boot\":true") };
+      for(unsigned i = 0; i < sizeof bad_uptime / sizeof *bad_uptime; i++) CHECK(parse_raw(&d, CAT_INFO, bad_uptime[i]) < 0, "uptime shape %u refused", i); }
+    /* STATUS, opted in: each reason with its attempts, retry_after_ms exactly for rate_limited */
+    cat_init(&c); parse_raw(&c, CAT_INFO, INFO_87(CAPS_88 "}")); c.status_detail = true;
+    CHECK(parse_raw(&c, CAT_STATUS, FIXTURE_RATE_LIMITED) == 0 && !strcmp(c.state.recovery.reason, "rate_limited") && c.state.recovery.attempts == 3
+          && c.state.recovery.has_retry_after && c.state.recovery.retry_after_ms == 3000, "the native rate_limited fixture");
+    CHECK(parse_raw(&c, CAT_STATUS, REC(",\"reason\":\"dns\",\"attempts\":2")) == 0 && !strcmp(c.state.recovery.reason, "dns") && c.state.recovery.attempts == 2
+          && c.state.recovery.retry_in_ms == 4000 && !c.state.recovery.has_retry_after, "dns, 2 attempts");
+    CHECK(parse_raw(&c, CAT_STATUS, REC("")) == 0 && c.state.recovery.present && !c.state.recovery.reason[0] && !c.state.recovery.has_attempts, "opted in, a plain hint: no reason");
+    const char *bad_rec[] = { REC(",\"reason\":\"rate_limited\",\"attempts\":1"), REC(",\"reason\":\"dns\",\"attempts\":1,\"retry_after_ms\":1000"),
+        REC(",\"reason\":\"dns\""), REC(",\"attempts\":1"), REC(",\"reason\":\"tls\",\"attempts\":1"), REC(",\"reason\":null,\"attempts\":1"),
+        REC(",\"reason\":\"rate_limited\",\"attempts\":1,\"retry_after_ms\":60001"), REC(",\"reason\":\"dns\",\"attempts\":-1"),
+        REC(",\"reason\":\"dns\",\"attempts\":1,\"x\":1"), REC(",\"reason\":\"dns\",\"reason\":\"dns\""), REC(",\"retry_after_ms\":1000") };
+    for(unsigned i = 0; i < sizeof bad_rec / sizeof *bad_rec; i++) CHECK(parse_raw(&c, CAT_STATUS, bad_rec[i]) < 0, "recovery detail shape %u refused", i);
+    /* reconnecting_reason: only beside reconnecting:true */
+    CHECK(parse_raw(&c, CAT_STATUS, RESTORE(",\"reconnecting_reason\":\"session_lost\"")) == 0 && c.state.reconnecting && !strcmp(c.state.reconnecting_reason, "session_lost"),
+          "a track restoring after a lost session");
+    CHECK(parse_raw(&c, CAT_STATUS, RESTORE("")) == 0 && !c.state.reconnecting_reason[0], "restoring, no reason reported");
+    CHECK(parse_raw(&c, CAT_STATUS, REC(",\"reason\":\"dns\",\"attempts\":2")) == 0, "a plain recovery");
+    CHECK(parse_raw(&c, CAT_STATUS, DIAG("false", "recovering", "true", "idle", "0", "false", "", ",\"reconnecting_reason\":\"dns\",\"recovery\":{\"waiting_for_network\":false,\"retry_in_ms\":0}")) < 0,
+          "reconnecting_reason without reconnecting refused");
+    CHECK(parse_raw(&c, CAT_STATUS, RESTORE(",\"reconnecting_reason\":\"wifi\"")) < 0, "an unknown reconnecting reason refused");
+    /* playback.failure: only with failed, one of six */
+    CHECK(parse_raw(&c, CAT_STATUS, FIXTURE_HELPER) == 0 && c.state.playback.failed && !strcmp(c.state.playback.failure, "helper"), "the native helper fixture");
+    CHECK(parse_raw(&c, CAT_STATUS, FAILED(",\"failure\":\"unavailable\"")) == 0 && !strcmp(c.state.playback.failure, "unavailable"), "unavailable");
+    CHECK(parse_raw(&c, CAT_STATUS, FAILED("")) == 0 && !c.state.playback.failure[0], "failed, no failure reported");
+    const char *bad_play[] = { FAILED(",\"failure\":\"speaker\""), FAILED(",\"failure\":null"), FAILED(",\"failure\":\"helper\",\"failure\":\"helper\""),
+        DIAG("true", "ready", "false", "idle", "5", "false", ",\"failure\":\"helper\"", "") };
+    for(unsigned i = 0; i < sizeof bad_play / sizeof *bad_play; i++) CHECK(parse_raw(&c, CAT_STATUS, bad_play[i]) < 0, "playback failure shape %u refused", i);
+    /* without the opt-in (an older UI path, a mutation reply) every diagnostic field is refused; so from a native that did
+     * not list the field's own capability */
+    { cat_client d = c; d.status_detail = false;
+      CHECK(parse_raw(&d, CAT_STATUS, FIXTURE_RATE_LIMITED) < 0 && parse_raw(&d, CAT_STATUS, FIXTURE_HELPER) < 0
+            && parse_raw(&d, CAT_STATUS, RESTORE(",\"reconnecting_reason\":\"dns\"")) < 0, "not opted in: refused"); }
+    { cat_client d = c; CHECK(parse_raw(&d, CAT_RECOVERY_RETRY, FIXTURE_RATE_LIMITED) < 0, "a mutation reply cannot carry them"); }
+    { cat_client d = c; d.recovery_reason_capable = false; CHECK(parse_raw(&d, CAT_STATUS, FIXTURE_RATE_LIMITED) < 0, "recovery reason not listed: refused"); }
+    { cat_client d = c; d.playback_failure_capable = false; CHECK(parse_raw(&d, CAT_STATUS, FIXTURE_HELPER) < 0, "playback failure not listed: refused"); }
+    { cat_client d = c; d.reconnecting_reason_capable = false; CHECK(parse_raw(&d, CAT_STATUS, RESTORE(",\"reconnecting_reason\":\"dns\"")) < 0, "reconnecting reason not listed: refused"); }
+    /* a reply that cannot opt in keeps the last opted-in cause while it shows the same recovery, restore or failure; any
+     * STATUS is the truth */
+    CHECK(parse_raw(&c, CAT_STATUS, REC(",\"reason\":\"server_error\",\"attempts\":4")) == 0, "server_error");
+    CHECK(parse_raw(&c, CAT_RECOVERY_RETRY, REC("")) == 0 && !strcmp(c.state.recovery.reason, "server_error") && c.state.recovery.attempts == 4,
+          "Try again's plain reply keeps the cause (%s)", c.state.recovery.reason);
+    { cat_client d = c; d.status_detail = false; CHECK(parse_raw(&d, CAT_STATUS, REC("")) == 0 && !d.state.recovery.reason[0], "a plain STATUS drops it"); }
+    CHECK(parse_raw(&c, CAT_STATUS, FAILED(",\"failure\":\"sink\"")) == 0 && parse_raw(&c, CAT_STOP, FAILED("")) == 0 && !strcmp(c.state.playback.failure, "sink"),
+          "a control's reply keeps the failure");
+    CHECK(parse_raw(&c, CAT_STOP, DIAG("true", "ready", "false", "failed", "6", "true", "", "")) == 0 && !c.state.playback.failure[0], "another playback drops it");
+    /* the STATUS request: "detail":1 only to a native that listed status_detail, beside auth_reason or alone */
+    serve(); struct stat st; stat(path, &st);
+    cat_init(&c); parse_raw(&c, CAT_INFO, INFO_87(CAPS_88 "}")); c.native_inode = (uint64_t)st.st_ino; c.native_device = (uint64_t)st.st_dev;
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":8,\"command\":\"status\",\"auth_reason\":1,\"detail\":1}\n")
+          && c.status_detail && c.status_auth_reason, "opted-in STATUS: %s", c.request);
+    cat_cancel(&c);
+    CHECK(cat_begin(&c, path, CAT_SAVED_TRACKS, NULL, 0, 0, 0, 1000) == 0 && !strstr(c.request, "detail") && !c.status_detail, "never on other commands");
+    cat_cancel(&c);
+    c.auth_recovery_capable = false;
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":8,\"command\":\"status\",\"detail\":1}\n") && c.status_detail && !c.status_auth_reason,
+          "detail without auth_reason: %s", c.request);
+    cat_cancel(&c);
+    c.info_no_detail = true; c.auth_recovery_capable = true;
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":8,\"command\":\"status\",\"auth_reason\":1}\n") && !c.status_detail,
+          "a native whose detail INFO failed: no detail (%s)", c.request);
+    cat_cancel(&c);
+    cat_init(&c); parse_raw(&c, CAT_INFO, INFO_87(CAPS_87 ",\"auth_recovery\":1}")); c.native_inode = (uint64_t)st.st_ino; c.native_device = (uint64_t)st.st_dev;
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":8,\"command\":\"status\",\"auth_reason\":1}\n") && !c.status_detail,
+          "a v8.7 native: exactly as before (%s)", c.request);
+    cat_cancel(&c);
+    close(listener); unlink(path); rmdir(dir);
+    /* discovery: v7 INFO, v8 INFO, then (status_detail and process_uptime listed) one "detail":1 INFO, in one exchange */
+    serve(); signal(SIGPIPE, SIG_IGN);
+    char got[256]; int p1, p2, p3;
+    cat_init(&c); CHECK(cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 1000) == 0, "INFO");
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); CHECK(info_step(&c, 1001) == 0 && cat_busy(&c), "v7 answered: on to v8");
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}")); CHECK(!strcmp(got, "{\"v\":8,\"command\":\"info\"}\n"), "plain v8 INFO: %s", got);
+    CHECK(info_step(&c, 1002) == 0 && cat_busy(&c) && c.command == CAT_INFO && c.status_detail_capable && !c.has_uptime, "v8 answered with the flags: on to detail");
+    info_peer(&p3, got, sizeof got, INFO_87(CAPS_88 "},\"uptime_ms\":42000"));
+    CHECK(!strcmp(got, "{\"v\":8,\"command\":\"info\",\"detail\":1}\n"), "then the detail INFO: %s", got);
+    CHECK(info_step(&c, 1003) == 1 && !cat_busy(&c) && c.native_pinned && c.has_uptime && c.uptime_ms == 42000 && c.status_detail_capable && c.auth_recovery_capable,
+          "detail INFO: pinned with the process uptime");
+    close(p1); close(p2); close(p3);
+    /* a native that lists status_detail but not process_uptime: no third INFO */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 2000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_87 ",\"status_detail\":1}")); CHECK(info_step(&c, 2001) == 0, "asked as v8");
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_87 ",\"status_detail\":1}"));
+    CHECK(info_step(&c, 2002) == 1 && c.native_pinned && c.status_detail_capable && !c.has_uptime, "no process_uptime: two INFOs only");
+    close(p1); close(p2);
+    /* a refused detail INFO: this discovery fails, later ones stop at the plain v8 INFO and STATUS asks for no detail */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 3000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 3001);
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 3002);
+    info_peer(&p3, got, sizeof got, "{\"v\":7,\"ok\":false,\"accepted\":false,\"error\":\"invalid_request\",\"info\":null}");
+    CHECK(info_step(&c, 3003) < 0 && !c.native_pinned && c.info_no_detail && !c.info_v7_only && !c.status_detail_capable, "a refused detail INFO: not pinned, no detail from now on");
+    close(p1); close(p2); close(p3);
+    cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 4000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 4001);
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}"));
+    CHECK(info_step(&c, 4002) == 1 && c.native_pinned && c.status_detail_capable && !c.has_uptime, "then plain v8 discovery, pinned");
+    close(p1); close(p2);
+    struct stat st2; stat(path, &st2); c.native_inode = (uint64_t)st2.st_ino; c.native_device = (uint64_t)st2.st_dev;
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 4100) == 0 && !strstr(c.request, "detail"), "and STATUS without detail: %s", c.request);
+    cat_cancel(&c); close(accept(listener, NULL, NULL));   /* that STATUS's connection, never answered */
+    /* the detail connection breaks: the INFO fails like any other, detail tried again next time */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 5000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_88 "}")); info_step(&c, 5001);
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_88 "}")); unlink(path);
+    CHECK(info_step(&c, 5002) < 0 && !c.native_pinned && !c.info_no_detail && !c.has_uptime, "detail INFO unreachable: INFO failed, detail still tried next time");
+    close(p1); close(p2);
+    close(listener); rmdir(dir); listener = -1;
+}
 int main(void) {
+    v88_cases();
     auth_recovery_cases();
     recovery_retry_cases();
     wifi_resume_cases();

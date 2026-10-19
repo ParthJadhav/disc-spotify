@@ -69,13 +69,22 @@ typedef struct {
 } cat_authorization;
 typedef struct {
     char phase[9];
+    /* v8.8 diagnostic STATUS only (playback_failure:1, "detail":1): why a failed playback failed, "" when not reported:
+     * helper, decoder, sink, network, unavailable or unknown */
+    char failure[12];
     uint64_t generation, pcm_samples, pcm_nonzero, position_ms, duration_ms;
     bool has_position, has_duration;
     bool sink_running, failed, control_pending, join_complete, load_pending;
 } cat_playback;
 /* Optional state.recovery while native signs in from the saved grant (recovery_retry:1): the network has no default
- * route yet, and the remaining backoff (0 while an attempt runs). */
-typedef struct { bool present, waiting_for_network; uint32_t retry_in_ms; } cat_recovery;
+ * route yet, and the remaining backoff (0 while an attempt runs). A v8.8 diagnostic STATUS (recovery_reason:1,
+ * "detail":1) adds the cause, the failed attempts since recovery began and, only for rate_limited, Spotify's requested
+ * wait (the capped Retry-After floor native already applies to its backoff, not a timer of its own). */
+typedef struct {
+    bool present, waiting_for_network, has_attempts, has_retry_after;
+    uint32_t retry_in_ms, attempts, retry_after_ms;
+    char reason[16];   /* "" (not reported), no_network, clock, dns, unreachable, rate_limited, server_error, session_lost, unknown */
+} cat_recovery;
 typedef struct {
     char phase[25], query[97], error[48];
     uint64_t generation;
@@ -89,6 +98,8 @@ typedef struct {
     cat_library library;
     cat_art art;
     cat_recovery recovery;
+    /* v8.8 diagnostic STATUS only (reconnecting_reason:1): why a track being restored waits, the recovery reason enum */
+    char reconnecting_reason[16];
 } cat_state;
 typedef struct {
     char instance[33], verification_uri[257], user_code[33];
@@ -131,6 +142,19 @@ typedef struct {
     /* the STATUS in flight opted in with "auth_reason":1 (sent only with auth_recovery, v8, STATUS only): only its reply
      * may carry a refusal reason in a signed-out state */
     bool status_auth_reason;
+    /* v8.8 diagnostics, listed only by a v8 INFO. status_detail lets a v8 STATUS or INFO opt in with "detail":1
+     * (independently of auth_reason); the other four name what the opted-in replies may carry. */
+    bool status_detail_capable, recovery_reason_capable, reconnecting_reason_capable, playback_failure_capable, process_uptime_capable;
+    /* the STATUS in flight opted in with "detail":1 (only its reply may carry recovery.reason, attempts, retry_after_ms,
+     * reconnecting_reason, playback.failure); the INFO in flight is the "detail":1 one (only its reply carries uptime_ms) */
+    bool status_detail, info_detail;
+    /* a "detail":1 INFO was answered with anything unparsable: this native's diagnostics are not used (discovery stays
+     * plain v8, STATUS never opts in to detail). Like info_v7_only, it outlives a failure. */
+    bool info_no_detail;
+    /* the native process's monotonic uptime from the last detail INFO (process_uptime:1); has_uptime only right after a
+     * successful discovery that asked for it */
+    bool has_uptime;
+    uint64_t uptime_ms;
     char path[128];   /* the socket of the INFO in flight, for that follow-up */
     cat_lyrics lyrics;
     uint64_t lyrics_generation; uint32_t lyrics_offset;

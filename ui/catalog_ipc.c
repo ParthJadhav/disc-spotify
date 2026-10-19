@@ -41,7 +41,7 @@ bool cat_library_is_container(const cat_library *l) {
 }
 bool cat_busy(const cat_client *c) { return c->fd>=0; }
 static int fail(cat_client *c,const char *error) {
-    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=c->auth_recovery_capable=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=c->auth_recovery_capable=false;c->status_detail_capable=c->recovery_reason_capable=c->reconnecting_reason_capable=c->playback_failure_capable=c->process_uptime_capable=c->has_uptime=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
     snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
 }
 static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
@@ -268,17 +268,20 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     if(c->command==CAT_INFO) {
         static const char *const roots[]={"v","ok","accepted","error","info"};
         /* legacy native: exactly four fields; a capable native adds "capabilities" with "art":1 and/or "queue":1 */
-        static const char *const names[]={"client_id","pairing_url","backend","instance_id","capabilities"};
-        /* auth_recovery (v8.7) is listed only by a v8 INFO; any other key is still refused */
-        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent","lyrics","wifi_resume","filter","recovery_retry","auth_recovery"};
-        enum { CAPABILITIES=sizeof capability_names/sizeof *capability_names };
-        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[CAPABILITIES]; uint32_t levels[CAPABILITIES]={0};
+        /* uptime_ms (v8.8 process_uptime) only in the reply to a "detail":1 INFO, beside the capabilities */
+        static const char *const names[]={"client_id","pairing_url","backend","instance_id","capabilities","uptime_ms"};
+        /* auth_recovery (v8.7) and the v8.8 diagnostics are listed only by a v8 INFO; any other key is still refused */
+        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent","lyrics","wifi_resume","filter","recovery_retry","auth_recovery",
+            "status_detail","recovery_reason","reconnecting_reason","playback_failure","process_uptime"};
+        enum { CAPABILITIES=sizeof capability_names/sizeof *capability_names, PROCESS_UPTIME=19 };
+        jsmn_parser parser; jsmntok_t tk[96]; int root[5],values[6],cap[CAPABILITIES]; uint32_t levels[CAPABILITIES]={0};
         if(!length||length>=sizeof c->response) return -1;
-        jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,64);
+        jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,96);
         if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
-        int info_fields=root[4]<nt&&tk[root[4]].type==JSMN_OBJECT&&tk[root[4]].size==5?5:4;
+        bool uptime=c->info_detail&&has_key(js,tk,nt,root[4],"uptime_ms");
+        int info_fields=uptime?6:root[4]<nt&&tk[root[4]].type==JSMN_OBJECT&&tk[root[4]].size==5?5:4;
         if(fields(js,tk,nt,root[4],names,info_fields,values)) return -1;
-        if(info_fields==5) {
+        if(info_fields>=5) {
             int object=values[4],count=object<nt&&tk[object].type==JSMN_OBJECT?tk[object].size:0;
             const char *wanted[CAPABILITIES];int which[CAPABILITIES],n=0;
             for(int i=0;i<CAPABILITIES;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
@@ -296,12 +299,17 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
             ||text(js,&tk[values[1]],url,sizeof url)||strcmp(url,"https://accounts.spotify.com/pair")
             ||text(js,&tk[values[2]],backend,sizeof backend)||strcmp(backend,"native")
             ||text(js,&tk[values[3]],instance,sizeof instance)||!instance_id(instance)) return -1;
+        uint64_t uptime_ms=0;
+        if(uptime&&(!levels[PROCESS_UPTIME]||number64(js,&tk[values[5]],&uptime_ms))) return -1;
         snprintf(c->native_client_id,sizeof c->native_client_id,"%s",id);
         snprintf(c->native_instance,sizeof c->native_instance,"%s",instance);cat_clear_pairing(c);
         c->native_inode=c->observed_inode;c->native_device=c->observed_device;
         c->native_pinned=true;c->art_capable=levels[0];c->queue_capable=levels[1];
         c->page_size=levels[2]?levels[2]:CAT_LEGACY_PAGE;c->position_capable=levels[3];
-        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];c->lyrics_capable=levels[10];c->wifi_resume_capable=levels[11];c->filter_capable=levels[12];c->recovery_retry_capable=levels[13];c->auth_recovery_capable=levels[14];memset(&c->lyrics,0,sizeof c->lyrics);memset(&c->queue,0,sizeof c->queue);
+        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];c->lyrics_capable=levels[10];c->wifi_resume_capable=levels[11];c->filter_capable=levels[12];c->recovery_retry_capable=levels[13];c->auth_recovery_capable=levels[14];
+        c->status_detail_capable=levels[15];c->recovery_reason_capable=levels[16];c->reconnecting_reason_capable=levels[17];c->playback_failure_capable=levels[18];c->process_uptime_capable=levels[PROCESS_UPTIME];
+        c->has_uptime=uptime;c->uptime_ms=uptime_ms;
+        memset(&c->lyrics,0,sizeof c->lyrics);memset(&c->queue,0,sizeof c->queue);
         c->ok=true;c->accepted=false;c->error[0]=0;return 0;
     }
     if(c->command==CAT_PAIRING) {
@@ -336,16 +344,17 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     static const char *const base[14]={"phase","busy","generation","query","offset","tracks","has_more","error","load_queued","grant_present","authorization","paging_qualified","playback","native_next_link_body_validated"};
     static const char *const auth_fields[]={"id","phase","phone_url","remaining_ms","cancelable","step"};
     static const char *const tracks[]={"uri","title","artist"};
-    jsmn_parser parser; jsmntok_t tk[640]; int root[5], v[18], a[6];
+    jsmn_parser parser; jsmntok_t tk[640]; int root[5], v[20], a[6];
     if(!length||length>=sizeof c->response) return -1;
     jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,640);
     if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
-    const char *states[18]; int state_fields=14, library_at=-1, art_at=-1, reconnect_at=-1, recovery_at=-1;
+    const char *states[20]; int state_fields=14, library_at=-1, art_at=-1, reconnect_at=-1, recovery_at=-1, reason_at=-1;
     memcpy(states,base,sizeof base);
     if(has_key(js,tk,nt,root[4],"library")) { library_at=state_fields;states[state_fields++]="library"; }
     if(has_key(js,tk,nt,root[4],"art")) { art_at=state_fields;states[state_fields++]="art"; }
     if(has_key(js,tk,nt,root[4],"reconnecting")) { reconnect_at=state_fields;states[state_fields++]="reconnecting"; }
     if(has_key(js,tk,nt,root[4],"recovery")) { recovery_at=state_fields;states[state_fields++]="recovery"; }
+    if(has_key(js,tk,nt,root[4],"reconnecting_reason")) { reason_at=state_fields;states[state_fields++]="reconnecting_reason"; }
     if(fields(js,tk,nt,root[4],states,state_fields,v)||fields(js,tk,nt,v[10],auth_fields,6,a)) return -1;
     uint32_t version; bool ok,accepted; char error[48]; cat_state s={0};
     if(number(js,&tk[root[0]],&version)||(version!=7&&version!=8)||boolean(js,&tk[root[1]],&ok)||boolean(js,&tk[root[2]],&accepted)
@@ -362,18 +371,37 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
        ||boolean(js,&tk[v[11]],&s.paging_qualified)
        ||boolean(js,&tk[v[13]],&s.native_next_link_body_validated)||!c->page_size||c->page_size>CAT_PAGE_MAX||s.offset%c->page_size) return -1;
     if(reconnect_at>=0&&(!c->wifi_resume_capable||boolean(js,&tk[v[reconnect_at]],&s.reconnecting))) return -1;
+    /* v8.8: the diagnostic fields appear only in the reply to a STATUS that opted in ("detail":1), each only from a native
+     * that listed it, and only where native puts it. Without the opt-in every one of them is refused, as before. */
+    static const char *const reasons[]={"no_network","clock","dns","unreachable","rate_limited","server_error","session_lost","unknown"};
+    bool detail=c->command==CAT_STATUS&&c->status_detail;
+    if(reason_at>=0&&(!detail||!c->reconnecting_reason_capable||!s.reconnecting
+       ||text(js,&tk[v[reason_at]],s.reconnecting_reason,sizeof s.reconnecting_reason)||!member(s.reconnecting_reason,reasons,8))) return -1;
     if(recovery_at>=0) {
-        static const char *const recovery_fields[]={"waiting_for_network","retry_in_ms"}; int r[2];
-        if(!c->recovery_retry_capable||fields(js,tk,nt,v[recovery_at],recovery_fields,2,r)
+        /* the v8.6 hint, or with the opt-in the diagnostic one: reason and attempts, and retry_after_ms exactly for rate_limited */
+        static const char *const recovery_fields[]={"waiting_for_network","retry_in_ms","reason","attempts","retry_after_ms"}; int r[5];
+        int hint=v[recovery_at];
+        bool after=has_key(js,tk,nt,hint,"retry_after_ms"), reasoned=after||has_key(js,tk,nt,hint,"reason")||has_key(js,tk,nt,hint,"attempts");
+        if(!c->recovery_retry_capable||fields(js,tk,nt,hint,recovery_fields,reasoned?(after?5:4):2,r)
            ||boolean(js,&tk[r[0]],&s.recovery.waiting_for_network)||number(js,&tk[r[1]],&s.recovery.retry_in_ms)||s.recovery.retry_in_ms>60000) return -1;
+        if(reasoned) {
+            if(!detail||!c->recovery_reason_capable||text(js,&tk[r[2]],s.recovery.reason,sizeof s.recovery.reason)||!member(s.recovery.reason,reasons,8)
+               ||number(js,&tk[r[3]],&s.recovery.attempts)||after!=!strcmp(s.recovery.reason,"rate_limited")) return -1;
+            if(after&&(number(js,&tk[r[4]],&s.recovery.retry_after_ms)||s.recovery.retry_after_ms>60000)) return -1;
+            s.recovery.has_attempts=true;s.recovery.has_retry_after=after;
+        }
         s.recovery.present=true;
     }
-    static const char *const playback_fields[]={"phase","generation","pcm_samples","pcm_nonzero","sink_running","failed","control_pending","join_complete","load_pending","position_ms","duration_ms"};
+    const char *playback_fields[12]={"phase","generation","pcm_samples","pcm_nonzero","sink_running","failed","control_pending","join_complete","load_pending","position_ms","duration_ms"};
     static const char *const playback_phases[]={"idle","loading","playing","paused","stopped","ended","failed","closed"};
-    int p[11];cat_playback *play=&s.playback;
+    static const char *const failures[]={"helper","decoder","sink","network","unavailable","unknown"};
+    int p[12];cat_playback *play=&s.playback;
     bool position=has_key(js,tk,nt,v[12],"position_ms")||has_key(js,tk,nt,v[12],"duration_ms");
     if(c->position_capable&&!position) return -1;
-    if(fields(js,tk,nt,v[12],playback_fields,position?11:9,p)
+    /* v8.8 playback.failure: after the position fields (or the nine legacy ones), only with the opt-in and a failure */
+    int playback_count=position?11:9, failure_at=-1;
+    if(has_key(js,tk,nt,v[12],"failure")) { failure_at=playback_count;playback_fields[playback_count++]="failure"; }
+    if(fields(js,tk,nt,v[12],playback_fields,playback_count,p)
        ||text(js,&tk[p[0]],play->phase,sizeof play->phase)
        ||!member(play->phase,playback_phases,sizeof playback_phases/sizeof playback_phases[0])
        ||number64(js,&tk[p[1]],&play->generation)||number64(js,&tk[p[2]],&play->pcm_samples)
@@ -388,6 +416,8 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         else play->has_duration=true;
         if((play->has_duration&&play->position_ms>play->duration_ms)||(!play->generation&&(play->position_ms||play->has_duration))) return -1;
     }
+    if(failure_at>=0&&(!detail||!c->playback_failure_capable||!play->failed
+       ||text(js,&tk[p[failure_at]],play->failure,sizeof play->failure)||!member(play->failure,failures,6))) return -1;
     static const char *const auth_phases[]={"idle","requesting_code","awaiting_user","authenticating","saving","complete","canceled","expired","denied","error","save_unconfirmed"};
     if(strcmp(s.authorization.step,"playback")||!member(s.authorization.phase,auth_phases,sizeof auth_phases/sizeof auth_phases[0])) return -1;
     bool awaiting=!strcmp(s.authorization.phase,"awaiting_user");
@@ -493,6 +523,22 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     if(!opted&&!s.error[0]&&!strcmp(s.phase,"signed_out")&&!s.grant_present&&!s.busy&&s.generation==c->state.generation
        &&!strcmp(c->state.phase,"signed_out")&&member(c->state.error,refusals,sizeof refusals/sizeof refusals[0]))
         snprintf(s.error,sizeof s.error,"%s",c->state.error);
+    /* the same for the v8.8 diagnostics: a reply that did not opt in (a mutation, Try again's recovery_retry) keeps the
+     * last opted-in cause while it describes the same thing, so the screen does not flash a vaguer one until the next
+     * STATUS: the same recovery (catalog generation, still recovering), the same restore, the same failed playback. Any
+     * STATUS, opted in or not, is the truth. */
+    if(c->command!=CAT_STATUS) {
+        const cat_state *o=&c->state;
+        if(s.recovery.present&&o->recovery.present&&o->recovery.reason[0]&&s.generation==o->generation&&!strcmp(s.phase,o->phase)) {
+            snprintf(s.recovery.reason,sizeof s.recovery.reason,"%s",o->recovery.reason);
+            s.recovery.has_attempts=o->recovery.has_attempts;s.recovery.attempts=o->recovery.attempts;
+            s.recovery.has_retry_after=o->recovery.has_retry_after;s.recovery.retry_after_ms=o->recovery.retry_after_ms;
+        }
+        if(s.reconnecting&&o->reconnecting&&o->reconnecting_reason[0]&&s.playback.generation==o->playback.generation)
+            snprintf(s.reconnecting_reason,sizeof s.reconnecting_reason,"%s",o->reconnecting_reason);
+        if(s.playback.failed&&o->playback.failed&&o->playback.failure[0]&&s.playback.generation==o->playback.generation)
+            snprintf(s.playback.failure,sizeof s.playback.failure,"%s",o->playback.failure);
+    }
     if(!awaiting) cat_clear_pairing(c);
     if(c->lyrics.present&&(!s.grant_present||s.playback.generation!=c->lyrics.generation)) memset(&c->lyrics,0,sizeof c->lyrics);
     c->state=s; c->ok=ok; c->accepted=accepted; snprintf(c->error,sizeof c->error,"%s",error); return 0;
@@ -552,11 +598,15 @@ int cat_begin(cat_client *c,const char *path,cat_command command,const char *que
             snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"saved_tracks\",\"offset\":%u}\n",offset);
     } else if(command==CAT_INFO) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"info\"}\n");
     else if(command==CAT_CANCEL_AUTH) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"cancel_authorization\",\"generation\":%" PRIu64 "}\n",generation);
-    /* v8.7: a STATUS to a native that advertised auth_recovery opts in to the signed-out refusal reasons */
-    else if(command==CAT_STATUS&&c->native_pinned&&c->auth_recovery_capable&&c->page_size>CAT_LEGACY_PAGE)
-        n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"status\",\"auth_reason\":1}\n");
+    /* v8.7: a STATUS to a native that advertised auth_recovery opts in to the signed-out refusal reasons; v8.8: one that
+     * advertised status_detail (and answered its detail INFO) opts in to the diagnostics. The two are independent. */
+    else if(command==CAT_STATUS&&c->native_pinned&&c->page_size>CAT_LEGACY_PAGE&&(c->auth_recovery_capable||(c->status_detail_capable&&!c->info_no_detail)))
+        n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"status\"%s%s}\n",c->auth_recovery_capable?",\"auth_reason\":1":"",
+            c->status_detail_capable&&!c->info_no_detail?",\"detail\":1":"");
     else n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\"}\n",command==CAT_STATUS?"status":command==CAT_AUTHORIZE?"authorize":"logout");
     c->status_auth_reason=command==CAT_STATUS&&n>0&&strstr(c->request,"\"auth_reason\":1")!=NULL;
+    c->status_detail=command==CAT_STATUS&&n>0&&strstr(c->request,"\"detail\":1")!=NULL;
+    c->info_detail=false;
     if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
     return connect_request(c,path,command,n,now);
 }
@@ -777,8 +827,10 @@ int cat_step(cat_client *c,uint64_t now) {
     if(length+1!=c->received) return fail(c,"invalid_response");
     bool info_v8=c->command==CAT_INFO&&c->request[5]=='8';
     if(cat_parse(c,c->response,length)) {
-        /* a definite answer that is not a v8 INFO: later discovery stays v7 (this attempt fails like any bad INFO) */
-        if(info_v8) c->info_v7_only=true;
+        /* a definite answer that is not a v8 INFO: later discovery stays v7 (this attempt fails like any bad INFO); one that
+         * is not a detail INFO: later discovery stops at the plain v8 INFO, and STATUS never asks for detail */
+        if(c->command==CAT_INFO&&c->info_detail) c->info_no_detail=true;
+        else if(info_v8) c->info_v7_only=true;
         return fail(c,"invalid_response");
     }
     /* v7 INFO pinned a v8 native: ask once more as v8, the only INFO that lists auth_recovery. Its reply replaces this
@@ -786,6 +838,15 @@ int cat_step(cat_client *c,uint64_t now) {
     if(c->command==CAT_INFO&&!info_v8&&!c->info_v7_only&&c->page_size>CAT_LEGACY_PAGE) {
         finish(c);c->request[5]='8';
         return connect_request(c,c->path,CAT_INFO,(int)c->request_len,now)?-1:0;
+    }
+    /* v8.8: a v8 INFO that lists status_detail and process_uptime: ask once more with "detail":1, the only INFO that
+     * carries the process uptime. Its reply replaces this one; the client stays busy with the same INFO until it arrives. */
+    if(c->command==CAT_INFO&&info_v8&&!c->info_detail&&!c->info_no_detail&&c->status_detail_capable&&c->process_uptime_capable) {
+        finish(c);
+        int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"info\",\"detail\":1}\n");
+        if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
+        c->info_detail=true;
+        return connect_request(c,c->path,CAT_INFO,n,now)?-1:0;
     }
     finish(c); return 1;
 }
