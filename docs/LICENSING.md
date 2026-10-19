@@ -21,7 +21,7 @@ combined with these **on the user's computer**.
 | LVGL 9.2 (+ TJpgDec, qrcodegen inside LVGL) | `ui/lvgl/` | MIT; TJpgDec BSD-style (ChaN); qrcodegen MIT | None | n/a (inside GPL UI) | Keep copyright/licence texts |
 | SQLite, md5, jsmn, stb_image, musl | `ui/` | Public domain / public domain / MIT / MIT-or-PD / MIT | None | n/a | Keep notices (jsmn, musl, stb) |
 | Fonts (Montserrat, Source Han Sans, IBM Plex, Doto, Inter, DSEG, JetBrains Mono, Space Grotesk, Nunito, Courier Prime, Rubik Glitch, Noto Sans) | `ui/font_*.c`, `ui/licenses/` | **SIL OFL-1.1** | Font-only | n/a | Include OFL text + copyright. Do not sell fonts by themselves. Do not use Reserved Font Names ("Plex", "DSEG", ...) for modified/subset versions (diskOS already renamed them). |
-| Font Awesome Free glyphs (LVGL symbols) | `ui/font_icons_*.c`, LVGL | OFL-1.1 (font) + **CC-BY-4.0** (icons) | None | n/a | Attribution required. **`ui/licenses/` is missing CC-BY-4.0.** |
+| Font Awesome Free glyphs (LVGL symbols) | `ui/font_icons_*.c`, LVGL | OFL-1.1 (font) + **CC-BY-4.0** (icons) | None | n/a | Attribution required. `ui/licenses/CC-BY-4.0.txt` and Font Awesome attribution now accompany the OFL font notices. |
 | Spotify logo (`ui/spotify_brand_icon.h`), Spotify Green styling | `ui/spotify/` | **Spotify trademark/copyright. Not ours to license.** | n/a | n/a | No licence exists for an unofficial client (see section 3). Do not present it as GPL. Remove it or get permission. |
 | Native player service `disc-resident-service`, `disc-trust` | `native/service`, `native/third_party/disc-trust` | MIT (sole author: Parth Jadhav, per git history) | None | **Yes**, for future versions. Copyright holder can relicense. No copyleft dependency forces it open (scan below). | Keep MIT/Apache/Unicode/BSD/Zlib notices. Publish source of MPL-2.0 files. |
 | librespot 0.8.0 (audio, core, metadata, oauth, playback, protocol), patched | `native/third_party/librespot` | **MIT** | None | Yes (modifications may be closed) | Keep MIT notice. Legal risk here is Spotify's, not the licence's (section 3). |
@@ -119,8 +119,11 @@ bundle. The `license` field is self-declared, and C code vendored by `-sys` crat
 ### 2.3 LVGL, SQLite, jsmn, md5, stb_image, musl
 
 - Permissive or public domain. Keep the licence texts in the source and in an on-device / About-screen notice.
-- **Gap:** `ui/licenses/` has LVGL and the fonts but **lacks** MIT-JSMN, MIT-musl, MIT-qrcodegen
-  (`LV_USE_QRCODE 1`), TJpgDec (`LV_USE_TJPGD 1`) and CC-BY-4.0. Copy them from `diskos/licenses/`.
+- `ui/licenses/` now includes MIT-JSMN, MIT-musl, MIT-qrcodegen
+  (`LV_USE_QRCODE 1`), LICENSE-TJpgDec (`LV_USE_TJPGD 1`) and CC-BY-4.0.
+  `THIRD-PARTY.txt` binds them to the vendored headers/font-generation inputs.
+  musl itself is fetched by the pinned toolchain; its full v1.2.6 COPYRIGHT
+  (including individual credits and additional terms) is retained.
 
 ### 2.4 Fonts (OFL-1.1) and Font Awesome
 
@@ -427,15 +430,15 @@ Blocking for any public release:
      tag, publicly (the repo is currently **private**: a private link does not satisfy §6).
    - Ship source in or next to every download.
    - Add an on-device "Licenses / About" screen with the GPL notice and the source URL.
-6. [ ] **Complete `ui/licenses/`:** add MIT-JSMN, MIT-musl, MIT-qrcodegen, TJpgDec and CC-BY-4.0 (Font Awesome), plus
-   a SQLite/md5/stb_image note (copy from `diskos/licenses/`).
+6. [ ] **Complete `ui/licenses/`:** MIT-JSMN, full musl COPYRIGHT, MIT-qrcodegen, TJpgDec and CC-BY-4.0
+   (Font Awesome) plus source/attribution notes are now included. A SQLite/md5/stb_image note remains to be checked.
 7. [ ] **Native/helper notice bundle:** generate with `cargo about` / `cargo deny`. Include librespot MIT, OpenSSL
    Apache-2.0, Unicode-3.0, BSD-3, Zlib, BSL-1.0, MPL-2.0 and the libdbus COPYING (helper). Record the
    `priority-queue` MPL election.
 8. [ ] **MPL source:** publish `native/third_party/symphonia-format-ogg` (and note upstream Symphonia sources).
 9. [ ] **Choose and record licences explicitly:**
    - Add SPDX headers to `firmware/`, `installer/` and `native/service` files.
-   - Fix the `LICENSE` holder typo ("disc-spoti contributors").
+   - The root `LICENSE` holder now correctly reads "disc-spotify contributors".
    - If closing `native/` or relicensing `helper/`, do it *before* the first public release, by the sole author,
      and confirm no third-party GPL code was imported.
 10. [ ] **Installer packaging:** keep verifying that zips contain no FiiO zip, rootfs, image, keys or credentials.

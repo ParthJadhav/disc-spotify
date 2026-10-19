@@ -1,6 +1,10 @@
 """No USB: external install/restore boundaries are mocked in every test."""
 import importlib.util
 import json
+import os
+import subprocess
+import base64
+import zipfile
 from pathlib import Path
 import sys
 import tarfile
@@ -18,6 +22,21 @@ recipe = cli.recipe
 
 
 class Installer(unittest.TestCase):
+    def setUp(self):
+        self.trust = tempfile.TemporaryDirectory()
+        self.addCleanup(self.trust.cleanup)
+        self.public = Path(self.trust.name) / 'release.pem'
+        # P-256 generator point: public test fixture, no private signing key.
+        point = bytes.fromhex('3059301306072a8648ce3d020106082a8648ce3d03010703420004'
+            '6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296'
+            '4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5')
+        self.public.write_bytes(b'-----BEGIN PUBLIC KEY-----\n' + base64.encodebytes(point)
+                                + b'-----END PUBLIC KEY-----\n')
+        env = patch.dict(os.environ, {'DISC_UPDATE_PUBLIC_KEY': str(self.public), 'DISC_BASE_EPOCH': '1',
+                                    'DISC_DEV_KEY': '0', 'DISC_DEV_SSH': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
     def make_components(self, root):
         for destination, source in recipe.COMPONENTS.items():
             path = root / source
@@ -88,9 +107,9 @@ class Installer(unittest.TestCase):
                     for destination, info in manifest['components'].items():
                         self.assertEqual(recipe.sha256(output / destination), info['sha256'])
                     self.assertEqual(json.loads((output / 'opt/disc-spotify-resident/manifest.json').read_text()), manifest)
-                    self.assertEqual((output / 'etc/disc-spotify-update/keys/development.pem').read_bytes(),
-                                     (ROOT / 'firmware/update/keys/development.pem').read_bytes())
-                    self.assertEqual((output / 'etc/disc-spotify-update/base-epoch').read_text(), '0\n')
+                    self.assertEqual((output / 'etc/disc-spotify-update/keys/release.pem').read_bytes(), self.public.read_bytes())
+                    self.assertFalse((output / 'etc/disc-spotify-update/keys/development.pem').exists())
+                    self.assertEqual((output / 'etc/disc-spotify-update/base-epoch').read_text(), '1\n')
                     self.assertEqual(recipe.bundle.data('diskos-artdec'), str(root / 'build/ui/diskos-artdec'))
                     with self.assertRaises(ValueError):
                         recipe.imagebuild.edit_image(fs, 'ui', 'dev', None)
@@ -114,15 +133,22 @@ class Installer(unittest.TestCase):
             stage = Path(temporary) / 'release'
             stage.mkdir()
             manifest = recipe.component_manifest(root)
-            with patch.object(package, 'ROOT', root):
+            (root / 'docs/DEVICE-LOG.md').write_text('private device history')
+            tracked = [p.relative_to(root) for p in root.rglob('*') if p.is_file()]
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
                 package.stage_components(stage, manifest, source)
             self.assertTrue((stage / 'build/updater/disc-update').is_file())
             self.assertEqual((stage / 'firmware/image/mips_elf.py').read_bytes(),
                              (ROOT / 'firmware/image/mips_elf.py').read_bytes())
             self.assertEqual((stage / 'firmware/update/updater.c').read_text(), 'updater source\n')
-            self.assertEqual((stage / 'firmware/update/keys/development.pem').read_bytes(),
-                             (ROOT / 'firmware/update/keys/development.pem').read_bytes())
-            self.assertEqual((stage / 'firmware/update/base-epoch').read_text(), '0\n')
+            self.assertEqual((stage / 'firmware/update/keys/release.pem').read_bytes(), self.public.read_bytes())
+            self.assertFalse((stage / 'firmware/update/keys/development.pem').exists())
+            self.assertFalse((stage / 'docs/DEVICE-LOG.md').exists())
+            self.assertEqual((stage / 'firmware/update/base-epoch').read_text(), '1\n')
+            with patch.dict(os.environ):
+                os.environ.pop('DISC_UPDATE_PUBLIC_KEY', None)
+                os.environ.pop('DISC_BASE_EPOCH', None)
+                self.assertEqual(recipe.component_manifest(stage), manifest)
 
     def test_upstream_install_and_restore_keep_prompts_and_no_overrides(self):
         from diskos_installer import __main__ as upstream
@@ -136,7 +162,7 @@ class Installer(unittest.TestCase):
                 self.assertNotIn('--windows-dev-flash', call.args[0])
 
     def test_build_command_cannot_enter_upstream_usb_flow(self):
-        with patch.object(recipe, 'component_manifest'), patch.object(cli, 'obtain_firmware', return_value=Path('/official.zip')), patch.object(recipe, 'build') as build, patch.object(cli, 'run_diskos', side_effect=AssertionError('USB flow')):
+        with patch.object(recipe, 'component_manifest', return_value={}), patch.object(cli, 'obtain_firmware', return_value=Path('/official.zip')), patch.object(recipe, 'build') as build, patch.object(cli, 'run_diskos', side_effect=AssertionError('USB flow')):
             self.assertEqual(cli.main(['build', '--download']), 0)
             build.assert_called_once()
 
@@ -144,6 +170,177 @@ class Installer(unittest.TestCase):
         from diskos_installer import __main__ as upstream
         with patch.object(upstream, 'main', return_value=0), patch.object(recipe, 'shipping_components', side_effect=AssertionError('components required')):
             self.assertEqual(cli.run_diskos('restore-stock', Path('/official.zip')), 0)
+
+    def test_release_trust_requires_external_key_epoch_and_rejects_renamed_dev_key(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            with patch.dict(os.environ, {'DISC_UPDATE_PUBLIC_KEY': ''}):
+                with self.assertRaisesRegex(ValueError, 'requires DISC_UPDATE_PUBLIC_KEY'):
+                    recipe.component_manifest(root)
+            with patch.dict(os.environ, {'DISC_BASE_EPOCH': '0'}):
+                with self.assertRaisesRegex(ValueError, 'epoch'):
+                    recipe.component_manifest(root)
+            # Renaming/reformatting PEM cannot evade the DER fingerprint gate.
+            self.public.write_bytes((ROOT / 'firmware/update/keys/development.pem').read_bytes().replace(b'\n', b'\r\n'))
+            with self.assertRaisesRegex(ValueError, 'development update key fingerprint'):
+                recipe.component_manifest(root)
+            with patch.dict(os.environ, {'DISC_DEV_KEY': '1', 'DISC_BASE_EPOCH': '0'}):
+                self.assertTrue(recipe.component_manifest(root)['development_update_key'])
+            with patch.dict(os.environ, {'DISC_DEV_KEY': '1', 'DISC_UPDATE_PUBLIC_KEY': '', 'DISC_BASE_EPOCH': '0'}):
+                manifest = recipe.component_manifest(root)
+                self.assertEqual(set(manifest['update_public_keys']), {'development.pem'})
+                self.assertEqual(manifest['update_base_epoch'], 0)
+            with patch.dict(os.environ, {'DISC_DEV_SSH': '1'}):
+                self.assertTrue(recipe.update_trust.development())
+
+    def test_installer_refuses_dev_manifest_or_unlisted_ssh_hook(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'component-manifest.json').write_text('{}')
+            hook = root / 'firmware/init/S98disc_dev_ssh'
+            hook.parent.mkdir(parents=True)
+            hook.write_text('hook')
+            for manifest in ({'development_ssh_at_boot': True}, {}):
+                with self.assertRaisesRegex(ValueError, 'dev-SSH'):
+                    recipe.update_trust.check_development_ssh(root, manifest)
+                with patch.dict(os.environ, {'DISC_DEV_SSH': '1'}):
+                    recipe.update_trust.check_development_ssh(root, manifest)
+            with patch.object(cli, 'ROOT', root), patch.object(recipe, 'component_manifest', return_value={}), patch.object(cli, 'obtain_firmware') as obtain:
+                with self.assertRaisesRegex(ValueError, 'dev-SSH'):
+                    cli.main(['build', '--download'])
+                obtain.assert_not_called()
+
+    def test_source_archive_uses_only_committed_bytes_and_omits_device_log(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            (root / 'docs').mkdir()
+            (root / 'docs/DEVICE-LOG.md').write_text('private')
+            (root / 'tracked').write_text('committed')
+            subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], check=True)
+            (root / 'tracked').write_text('dirty')
+            (root / 'untracked').write_text('scratch')
+            archive = root / 'source.tar.gz'
+            with patch.object(package, 'ROOT', root):
+                self.assertNotIn(Path('untracked'), package.source_files())
+                package.make_source(archive)
+            with tarfile.open(archive) as source:
+                self.assertEqual(source.extractfile('disc-spotify-source/tracked').read(), b'committed')
+                self.assertFalse(any('DEVICE-LOG.md' in n or 'untracked' in n for n in source.getnames()))
+
+    def test_stock_delta_gate_rejects_modes_owners_setuid_and_unexpected_files(self):
+        stock = {'type': 'R', 'mode': '4755', 'uid': 0, 'gid': 0,
+                 'links': ['bin/busybox'], 'xattrs': {}, 'sha256': 'stock', 'bytes': 20}
+        manifest = {'update_public_keys': {'release.pem': 'hash'}}
+        for field, value in [('mode', '0755'), ('uid', 1000), ('gid', 1000), ('sha256', 'modified')]:
+            new = dict(stock, **{field: value})
+            with self.assertRaisesRegex(ValueError, 'unexpected stock'):
+                recipe.validate_stock_deltas([{'path': 'bin/busybox', 'stock': stock, 'image': new}], manifest)
+        owner = dict(stock, type='D', mode='0755', uid=1001, gid=1001, links=['run/dbus'])
+        recipe.validate_stock_deltas([{'path': 'run/dbus', 'stock': owner, 'image': dict(owner, uid=0, gid=0)}], manifest)
+        with self.assertRaises(ValueError):
+            recipe.validate_stock_deltas([{'path': 'run/dbus', 'stock': owner, 'image': dict(owner, uid=0, gid=0, mode='0777')}], manifest)
+        with self.assertRaises(ValueError):
+            recipe.validate_stock_deltas([{'path': 'etc/unexpected', 'stock': None, 'image': stock}], manifest)
+
+    def test_install_build_runs_audit_and_removes_rejected_image(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            output = root / 'image.bin'
+            output.write_bytes(b'rejected')
+            original = recipe.imagebuild.build_image
+            with patch.object(recipe.imagebuild, 'build_image') as build, patch.object(recipe, 'audit', side_effect=ValueError('stock metadata')) as audit:
+                with recipe.shipping_components(root):
+                    with self.assertRaisesRegex(ValueError, 'stock metadata'):
+                        recipe.imagebuild.build_image('stock', 'ui', 'public', output, root)
+                audit.assert_called_once()
+                build.assert_called_once()
+            self.assertFalse(output.exists())
+            self.assertIs(recipe.imagebuild.build_image, original)
+
+    def test_public_trust_validation_needs_no_host_openssl(self):
+        with patch.object(subprocess, 'check_output', side_effect=FileNotFoundError('openssl')):
+            self.assertNotEqual(recipe.update_trust.validate_public(self.public), recipe.update_trust.DEVELOPMENT_FINGERPRINT)
+        self.public.write_text('-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n')
+        with self.assertRaisesRegex(ValueError, 'canonical P-256'):
+            recipe.update_trust.validate_public(self.public)
+
+    def test_release_and_devssh_archives_are_separate_and_private_log_is_absent(self):
+        for dev in (False, True):
+            with self.subTest(dev=dev), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.make_components(root)
+                for directory in ['firmware/image', 'installer', 'docs']:
+                    (root / directory).mkdir(parents=True, exist_ok=True)
+                (root / 'firmware/VERSION').write_text('fixture')
+                for name in ['LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
+                    (root / name).write_text('notice')
+                hook = root / 'firmware/init/S98disc_dev_ssh'
+                hook.write_text('dev hook')
+                subprocess.run(['git', 'init', '-q', str(root)], check=True)
+                subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
+                subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], check=True)
+                (root / 'docs/untracked.txt').write_text('scratch')
+                components = dict(recipe.COMPONENTS)
+                if dev:
+                    components['etc/init.d/S98disc_dev_ssh'] = 'firmware/init/S98disc_dev_ssh'
+                def tools(archive, target):
+                    vendor = target / 'vendor/linux-x86_64'
+                    vendor.mkdir(parents=True)
+                    for name in ['usbboot', 'mksquashfs', 'unsquashfs', 'my_write6_dram.bin', 'disc_spl_lpddr3.bin']:
+                        (vendor / name).write_bytes(b'tool')
+                with patch.dict(os.environ, {'DISC_DEV_SSH': '1' if dev else '0'}), patch.object(recipe, 'DEV_SSH', dev), patch.object(recipe, 'COMPONENTS', components), patch.object(package, 'ROOT', root), patch.object(package, 'download_tools', return_value=Path('unused')), patch.object(package, 'unpack_tools', side_effect=tools), patch.object(sys, 'argv', ['package_release', '--platform', 'linux-x86_64']):
+                    package.main()
+                archives = list((root / 'dist').glob('*.zip'))
+                self.assertEqual(len(archives), 1)
+                self.assertEqual(archives[0].name.endswith('-devssh.zip'), dev)
+                with zipfile.ZipFile(archives[0]) as archive:
+                    names = archive.namelist()
+                    self.assertEqual('disc-spotify/firmware/init/S98disc_dev_ssh' in names, dev)
+                    self.assertFalse(any('DEVICE-LOG' in n or 'untracked.txt' in n for n in names))
+                    manifest = json.loads(archive.read('disc-spotify/component-manifest.json'))
+                    self.assertEqual(manifest.get('development_ssh_at_boot', False), dev)
+                    source_name = next(n for n in names if n.endswith('-source.tar.gz'))
+                    import io
+                    with tarfile.open(fileobj=io.BytesIO(archive.read(source_name))) as source:
+                        self.assertFalse(any('DEVICE-LOG' in n for n in source.getnames()))
+                        self.assertEqual(any('S98disc_dev_ssh' in n for n in source.getnames()), dev)
+
+    def test_docker_recipe_preserves_epoch_default_and_checks_host_key_path(self):
+        # Copy the invocation into an isolated fake project; no Docker/build runs.
+        with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
+            root = Path(temporary)
+            (root / 'scripts').mkdir()
+            script = root / 'scripts/build-image.sh'
+            script.write_bytes((ROOT / 'scripts/build-image.sh').read_bytes())
+            (root / 'scripts/build-updater.sh').write_text('#!/bin/sh\nexit 0\n')
+            (root / 'scripts/build-updater.sh').chmod(0o700)
+            binpath = root / 'bin'
+            binpath.mkdir()
+            docker = binpath / 'docker'
+            log = root / 'docker.log'
+            docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "' + str(log) + '"\n')
+            docker.chmod(0o700)
+            firmware = root / 'official.zip'
+            firmware.write_bytes(b'fixture')
+            env = dict(os.environ, PATH=str(binpath) + os.pathsep + os.environ['PATH'])
+            env.pop('DISC_BASE_EPOCH', None)
+            subprocess.run(['/bin/bash', str(script), str(firmware)], env=env, check=True, capture_output=True)
+            self.assertNotIn('DISC_BASE_EPOCH=', log.read_text())
+            env['DISC_BASE_EPOCH'] = '8'
+            subprocess.run(['/bin/bash', str(script), str(firmware)], env=env, check=True, capture_output=True)
+            self.assertIn('DISC_BASE_EPOCH=8', log.read_text())
+            log.unlink()
+            key = root / 'inside.pem'
+            key.write_bytes(self.public.read_bytes())
+            env['DISC_UPDATE_PUBLIC_KEY'] = str(key)
+            result = subprocess.run(['/bin/bash', str(script), str(firmware)], env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'outside the repository', result.stderr)
+            self.assertFalse(log.exists())
 
     def test_tool_archive_paths_cannot_escape(self):
         for name in ['../bad', '/absolute', 'x/../../bad', 'x\\bad']:

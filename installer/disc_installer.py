@@ -8,6 +8,7 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'firmware/image'))
 import recipe
+from update_trust import check_development_ssh
 from diskos_installer.errors import DiskOSError
 
 
@@ -51,6 +52,7 @@ def run_diskos(command, firmware=None):
     if command == 'install':
         argv += ['--no-ota']
     if command == 'install':
+        check_development_ssh(ROOT, recipe.component_manifest(ROOT))
         with recipe.shipping_components(ROOT):
             return upstream.main(argv)
     return upstream.main(argv)
@@ -67,7 +69,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     # Check the complete released set before firmware extraction or any USB flow.
     if args.command in ('build', 'install'):
-        recipe.component_manifest(ROOT)
+        check_development_ssh(ROOT, recipe.component_manifest(ROOT))
     if args.command == 'setup-driver':
         return run_diskos(args.command)
     firmware = obtain_firmware(args.firmware, args.download, args.cache)

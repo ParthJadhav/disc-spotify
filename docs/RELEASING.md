@@ -1,10 +1,16 @@
 # Releasing firmware and installers
 
-Work from the exact release source revision. Never distribute FiiO's zip,
+Work from the exact release source revision with a clean tracked tree. Never distribute FiiO's zip,
 extracted filesystem, generated image, userdata, vault, or device captures.
 The component tarball contains our binaries, recipe, init scripts, matching
 source and notices. Each host installer zip adds only pinned diskOS host tools,
 licenses and their complete corresponding source.
+
+Release builds require `DISC_UPDATE_PUBLIC_KEY` pointing to a production public
+key outside the checkout and a non-zero `DISC_BASE_EPOCH` (or committed base-epoch).
+The development key fingerprint is refused regardless of filename/PEM formatting.
+Signing an app bundle requires explicit `--key` and `--public-key`; no private
+key is selected implicitly. See [UPDATING.md](UPDATING.md).
 
 ## Build and check
 
@@ -49,7 +55,12 @@ The audit manifest next to the image contains the image hash, compressed
 superblock bytes used, exact 100,663,296-byte padded size, headroom, component
 hashes/version and **every content/type/mode/owner/link/xattr delta against
 stock**, including old/new SHA-256 for regular files. Modification times are
-excluded because repacking changes them. Inspect this list before release.
+excluded because repacking changes them. An explicit allow-list gates additions
+and stock edits; unexpected content, type, permission (including setuid), owner,
+link or xattr deltas fail both build-only and install's image build, before flash
+preflight. Only the named diskOS payload additions, the guarded `bin/rm`, boot
+script content and exact `run/dbus`/`var/www` root-owner normalizations are allowed.
+The boot script must retain its stock metadata. Inspect this list before release.
 A full independent squashfs export reads every regular file; diskOS also
 independently extracts and validates its boot hook, guard, manifest and UI.
 Oversized images are refused, never truncated to fit.
@@ -72,7 +83,11 @@ copying host tools plus their corresponding source and license directories.
 Downloads live in `build/upstream/releases/`. `--cache DIR` selects an existing
 cache; `--platform TAG` limits packaging for a development check. Default
 packaging creates all three installer zips plus source and component tarballs in
-`dist/`, then writes `SHA256SUMS`. No release upload or publication is automatic.
+`dist/`, then writes `SHA256SUMS`. No release upload or publication is automatic. `docs/DEVICE-LOG.md` is excluded
+from installer payloads and their embedded source archives. Development SSH
+requires explicit `DISC_DEV_SSH=1` and installer names ending `-devssh.zip`;
+installer build/install rejects a dev-SSH manifest or hook without that flag.
+Dev-key-only artifacts are separately marked `-devkey`. Never publish either.
 
 - Linux x86-64: diskOS's static squashfs/usbboot tools and NAND writer/SPL.
 - macOS arm64: diskOS's native squashfs/usbboot tools with private dylibs.

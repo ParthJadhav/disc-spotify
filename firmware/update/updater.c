@@ -37,14 +37,19 @@
 #define LINK DISC_ROOT "/tmp/disc-spotify-app"
 #define TRUST DISC_ROOT "/etc/disc-spotify-update"
 #define MAX_PAYLOAD (96U*1024*1024)
-/* Update/recovery safety margin pending #32; native audio scratch is RAM. */
-#define RESERVE (32U*1024*1024)
+/* Additional UBIFS headroom: max(1 MiB, 1/16 of signed peak install bytes). */
+#define MIN_RESERVE (1024U*1024)
 #define COMPAT "disc-spotify-v2-fiio257-mipsel"
 static const char *names[] = {"mq_ui", "disc-resident-service", "disc-audio", "diskos-artdec"};
 struct manifest { char version[33], hash[4][65]; unsigned epoch, base, space, size[4]; };
 struct state { char version[33], previous[33]; unsigned highest, attempts, healthy; };
+#ifdef __APPLE__
+#define st_mtim st_mtimespec
+#define st_ctim st_ctimespec
+#endif
 static int logfd = -1;
 static unsigned base_epoch;
+static int publication_uncertain;
 static void log_event(const char *event) {
     struct stat s;
     if (logfd < 0) return;
@@ -66,24 +71,38 @@ static void directory(const char *p) {
     if (mkdir(p, 0700) && errno != EEXIST) die("DIRECTORY_CREATE_FAILED");
     if (lstat(p, &s) || !S_ISDIR(s.st_mode) || s.st_uid != geteuid() || (s.st_mode & 0077)) die("DIRECTORY_REFUSED");
 }
-static void flush_dir(const char *p) {
+static int sync_dir(const char *p) {
     int fd = open(p, O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
-    if (fd < 0 || fsync(fd)) die("DIRECTORY_SYNC_FAILED");
-    close(fd);
+    if (fd < 0) return 0;
+    int ok = !fsync(fd); if (close(fd)) ok = 0;
+    return ok;
 }
-static void write_all(int fd, const void *buf, size_t n) {
+static void flush_dir(const char *p) { if (!sync_dir(p)) die("DIRECTORY_SYNC_FAILED"); }
+static int write_all(int fd, const void *buf, size_t n) {
     const char *p = buf;
-    while (n) { ssize_t w = write(fd, p, n); if (w <= 0) die("WRITE_FAILED"); p += w; n -= (size_t)w; }
+    while (n) { ssize_t w = write(fd, p, n); if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return 0;
+        p += w; n -= (size_t)w; }
+    return 1;
+}
+static int try_atomic_text(const char *p, const char *text, const char *parent) {
+    char temp[512];
+    if (snprintf(temp, sizeof temp, "%s.new", p) >= (int)sizeof temp) return 0;
+    if (unlink(temp) && errno != ENOENT) return 0;
+    int fd = open(temp, O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW, 0600);
+    if (fd < 0) return 0;
+    int ok = write_all(fd, text, strlen(text)) && !fsync(fd);
+    if (close(fd)) ok = 0;
+    if (ok) ok = !rename(temp, p);
+#if defined(DISC_TEST_STATE_SYNC) || defined(DISC_TEST_STATE_RESTORE)
+    if (ok && !strcmp(p, STATE)) return 0;
+#endif
+    if (ok) ok = sync_dir(parent);
+    if (!ok) unlink(temp);
+    return ok;
 }
 static void atomic_text(const char *p, const char *text, const char *parent) {
-    char temp[512];
-    if (snprintf(temp, sizeof temp, "%s.new", p) >= (int)sizeof temp) die("PATH_REFUSED");
-    if (unlink(temp) && errno != ENOENT) die("TEMP_REFUSED");
-    int fd = open(temp, O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW, 0600);
-    if (fd < 0) die("TEMP_CREATE_FAILED");
-    write_all(fd, text, strlen(text));
-    if (fsync(fd) || close(fd) || rename(temp, p)) die("PUBLICATION_FAILED");
-    flush_dir(parent);
+    if (!try_atomic_text(p, text, parent)) die("PUBLICATION_FAILED");
 }
 static int read_text(const char *p, char *buf, size_t cap) {
     if (!regular(p, (off_t)cap-1)) return 0;
@@ -196,9 +215,19 @@ static void load_state(struct state *s) {
     if(!(v=field(&p,"healthy")) || !number(v,&s->healthy) || s->healthy>1 || *p) die("STATE_REFUSED");
     if(s->highest<base_epoch)s->highest=base_epoch;
 }
-static void save_state(struct state *s) {
+static int try_save_state(struct state *s) {
+#ifdef DISC_TEST_STATE_RESTORE
+    static unsigned writes;
+    if(writes++)return 0;
+#endif
+#ifdef DISC_TEST_STATE_IO
+    (void)s; return 0;
+#endif
     char buf[512]; snprintf(buf,sizeof buf,"version=%s\nprevious=%s\nhighest=%u\nattempts=%u\nhealthy=%u\n",s->version,s->previous,s->highest,s->attempts,s->healthy);
-    atomic_text(STATE,buf,DATA);
+    return try_atomic_text(STATE,buf,DATA);
+}
+static void save_state(struct state *s) {
+    if(!try_save_state(s))die("STATE_PUBLICATION_FAILED");
 }
 static void clean_dir(const char *dir) {
     /* Never recurse or follow a directory supplied by a bundle. */
@@ -206,32 +235,89 @@ static void clean_dir(const char *dir) {
     if(lstat(dir,&st)||!S_ISDIR(st.st_mode)||st.st_uid!=geteuid())return;
     char p[512];for(int i=0;i<6;i++){path(p,sizeof p,dir,i<4?names[i]:(i==4?"manifest":"signature"));unlink(p);} rmdir(dir);
 }
-static void copy_exact(int in, const char *out, unsigned n, mode_t mode) {
-    int fd=open(out,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,mode); if(fd<0) die("STAGE_CREATE_FAILED");
-    char buf[32768];while(n){size_t want=n<sizeof buf?n:sizeof buf;ssize_t got=read(in,buf,want);if(got<=0)die("BUNDLE_TRUNCATED");write_all(fd,buf,(size_t)got);n-=(unsigned)got;}
-    if(fsync(fd)||close(fd)) die("STAGE_SYNC_FAILED");
+static int copy_exact(int in, const char *out, unsigned n, mode_t mode) {
+#ifdef DISC_TEST_STAGE_IO
+    errno=ENOSPC; (void)in; (void)out; (void)n; (void)mode; return 0;
+#endif
+    int fd=open(out,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,mode); if(fd<0) return 0;
+    int ok=1;
+    char buf[32768];
+    while(n){
+        size_t want=n<sizeof buf?n:sizeof buf;ssize_t got=read(in,buf,want);
+        if(got<0 && errno==EINTR)continue;
+        if(got<=0 || !write_all(fd,buf,(size_t)got)){ok=0;break;}
+        n-=(unsigned)got;
+    }
+    if(fsync(fd))ok=0;
+    if(close(fd))ok=0;
+    return ok;
 }
 static unsigned be32(const unsigned char *p) {return (unsigned)p[0]<<24|(unsigned)p[1]<<16|(unsigned)p[2]<<8|p[3];}
+static int same_bytes(int source, const char *file, unsigned n) {
+    struct stat st;
+    if(!regular(file,2047) || stat(file,&st) || st.st_size!=n)return 0;
+    int fd=open(file,O_RDONLY|O_NOFOLLOW); if(fd<0)return 0;
+    unsigned char a[2048],b[2048];
+    ssize_t na=read(source,a,n),nb=read(fd,b,n);close(fd);
+    return na==(ssize_t)n && nb==(ssize_t)n && !memcmp(a,b,n);
+}
+static void cleanup_pending(struct state *s) {
+    /* Also recover a crash/transient unlink failure after the state commit.
+     * Delete only a source whose signed metadata exactly matches our verified
+     * selected set. Rejected/new downloads must remain available for retry. */
+    const char *source=DATA "/updates/pending/disc-spotify-update.dspu";
+    if(!strcmp(s->version,"baseline") || !regular(source,MAX_PAYLOAD+4096))return;
+    char dir[512],file[512];struct manifest m;
+    path(dir,sizeof dir,APP,s->version);
+    if(!bundle_ok(dir,&m))return;
+    int fd=open(source,O_RDONLY|O_NOFOLLOW);if(fd<0)return;
+    unsigned char head[16];int consumed=0;
+    if(read(fd,head,16)==16 && !memcmp(head,"DSPU0001",8)) {
+        unsigned ml=be32(head+8),sl=be32(head+12);
+        if(ml>0 && ml<=2047 && sl>0 && sl<=128) {
+            path(file,sizeof file,dir,"manifest");
+            if(same_bytes(fd,file,ml)) {
+                path(file,sizeof file,dir,"signature");
+                consumed=same_bytes(fd,file,sl);
+            }
+        }
+    }
+    close(fd);
+    if(consumed && (unlink(source) || !sync_dir(DATA "/updates/pending")))log_event("PENDING_CLEANUP_FAILED");
+}
 static int space_ok(uint64_t required) {
     struct statvfs s;if(statvfs(DATA,&s))return 0;
+    uint64_t reserve=required/16; if(reserve<MIN_RESERVE)reserve=MIN_RESERVE;
 #ifdef DISC_TEST_SPACE
-    return (uint64_t)DISC_TEST_SPACE>=required+RESERVE;
+    return (uint64_t)DISC_TEST_SPACE>=required+reserve;
 #else
-    return (uint64_t)s.f_bavail*s.f_frsize>=required+RESERVE;
+    return (uint64_t)s.f_bavail*s.f_frsize>=required+reserve;
 #endif
 }
-static void install(const char *source, struct state *s) {
+static void install(const char *source, struct state *s, const char *slot) {
     /* Source is untrusted removable media. No symlinks/FIFOs/devices, bounded bytes. */
-    if(strcmp(s->version,"baseline") && !s->healthy) return;
+    if(publication_uncertain || (strcmp(s->version,"baseline") && !s->healthy)) return;
     struct stat st;if(lstat(source,&st))return;
     if(!S_ISREG(st.st_mode)||st.st_size<16||st.st_size>MAX_PAYLOAD+4096){log_event("SOURCE_REFUSED");return;}
-    int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return;
+    /* Persist the source identity BEFORE staging. A failed/aborted attempt is
+     * skipped until the sender replaces the file (atomic rename for pending).
+     * No epoch is consumed on rejection; a corrected bundle can be retried. */
+    char attempted[512], identity[256], prior[256];
+    path(attempted,sizeof attempted,DATA,slot);
+    snprintf(identity,sizeof identity,"%llu %llu %llu %lld %ld %lld %ld\n",
+             (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,
+             (unsigned long long)st.st_size,(long long)st.st_mtim.tv_sec,st.st_mtim.tv_nsec,
+             (long long)st.st_ctim.tv_sec,st.st_ctim.tv_nsec);
+    if(read_text(attempted,prior,sizeof prior) && !strcmp(prior,identity))return;
+    if(!try_atomic_text(attempted,identity,DATA)){log_event("ATTEMPT_RECORD_FAILED");return;}
+    int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0){log_event("SOURCE_IO_FAILED");return;}
     struct stat opened;if(fstat(fd,&opened)||opened.st_dev!=st.st_dev||opened.st_ino!=st.st_ino||opened.st_size!=st.st_size){close(fd);return;}
     unsigned char head[16];if(read(fd,head,16)!=16||memcmp(head,"DSPU0001",8)){close(fd);log_event("FORMAT_REJECTED");return;}
     unsigned ml=be32(head+8),sl=be32(head+12);
     if(ml<1||ml>2047||sl<1||sl>128){close(fd);log_event("FORMAT_REJECTED");return;}
-    clean_dir(STAGE);directory(STAGE);
-    copy_exact(fd,STAGE "/manifest",ml,0600);copy_exact(fd,STAGE "/signature",sl,0600);
+    clean_dir(STAGE);
+    if(mkdir(STAGE,0700)){log_event("STAGE_CREATE_FAILED");goto done;}
+    if(!copy_exact(fd,STAGE "/manifest",ml,0600) || !copy_exact(fd,STAGE "/signature",sl,0600))goto io_failed;
     struct manifest m;
     int manifest_status=parse_manifest(STAGE,&m);
     if(!manifest_status||!signature_ok(STAGE)){log_event("AUTH_REJECTED");goto done;}
@@ -241,17 +327,33 @@ static void install(const char *source, struct state *s) {
     uint64_t size=16+ml+sl;for(int i=0;i<4;i++)size+=m.size[i];
     if(size!=(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto done;}
     if(!space_ok(m.space)){log_event("SPACE_REJECTED");goto done;}
-    for(int i=0;i<4;i++){char p[512];path(p,sizeof p,STAGE,names[i]);copy_exact(fd,p,m.size[i],0755);}
+    for(int i=0;i<4;i++){char p[512];path(p,sizeof p,STAGE,names[i]);if(!copy_exact(fd,p,m.size[i],0755))goto io_failed;}
     if(!bundle_ok(STAGE,&m)){log_event("PAYLOAD_REJECTED");goto done;}
     char target[512];path(target,sizeof target,APP,m.version);
     /* A previous interrupted publication may have left an unselected directory. */
     if(!lstat(target,&st)) clean_dir(target);
-    flush_dir(STAGE);
-    if(rename(STAGE,target))die("INSTALL_RENAME_FAILED");
-    flush_dir(APP);
-    strcpy(s->previous,s->version);strcpy(s->version,m.version);s->highest=m.epoch;s->attempts=0;s->healthy=0;
-    save_state(s);log_event("INSTALLED_TRIAL");
-    /* Keep sources untouched: the durable high-water mark prevents replay. */
+    if(!sync_dir(STAGE) || rename(STAGE,target) || !sync_dir(APP))goto io_failed;
+    struct state candidate=*s;
+    strcpy(candidate.previous,s->version);strcpy(candidate.version,m.version);
+    candidate.highest=m.epoch;candidate.attempts=0;candidate.healthy=0;
+    if(!try_save_state(&candidate)) {
+        log_event("STATE_PUBLICATION_FAILED");
+        /* A rename may have happened before a failed directory fsync. Restore
+         * the old state if possible; always retain its verified selection for
+         * this boot. Preserve both complete sets, skip more installs/GC, and
+         * let the next boot resolve the durable atomic record. */
+        publication_uncertain=1;
+        if(!try_save_state(s))log_event("STATE_RESTORE_FAILED");
+        goto done;
+    }
+    *s=candidate;log_event("INSTALLED_TRIAL");
+    /* State is durable before reclaiming the downloaded bundle. SD stays RO. */
+    if(!strcmp(source,DATA "/updates/pending/disc-spotify-update.dspu")) {
+        if(unlink(source) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
+    }
+    goto done;
+io_failed:
+    log_event("STAGING_IO_FAILED");
 done:
     close(fd);clean_dir(STAGE);
 }
@@ -266,10 +368,9 @@ static void select_boot(struct state *s, int publish) {
     }
     if(!publish) return;
     if(strcmp(s->version,"baseline")) {
-        /* Re-arm on EVERY app boot, including previously confirmed versions.
-         * Two consecutive starts without S99 confirmation trigger rollback. */
-        if(s->healthy)s->attempts=0;
-        s->healthy=0;s->attempts++;save_state(s);
+        /* Confirmation is durable. Short later boots cannot demote a known
+         * good set; only an unconfirmed trial consumes the boot budget. */
+        if(!s->healthy){s->attempts++;save_state(s);}
         snprintf(record,sizeof record,"%s\n",s->version);atomic_text(SELECTION,record,DISC_ROOT "/tmp");
     } else {unlink(SELECTION);strcpy(dir,DISC_ROOT "/opt/diskos/bin");}
     snprintf(linktemp,sizeof linktemp,"%s.new",LINK);unlink(linktemp);
@@ -310,7 +411,7 @@ static void gc(struct state *s) {
     while((e=readdir(d))){if(!version_ok(e->d_name)||!strcmp(e->d_name,s->version)||!strcmp(e->d_name,s->previous))continue;
         char dir[512];struct stat st;path(dir,sizeof dir,APP,e->d_name);
         if(!lstat(dir,&st)&&S_ISDIR(st.st_mode))clean_dir(dir);}
-    closedir(d);flush_dir(APP);
+    closedir(d);if(!sync_dir(APP))log_event("GC_SYNC_FAILED");
 }
 /* The stock player/UI mounts music at /tmp/sdcard AFTER S97. At boot only,
  * borrow a READ-ONLY SD view in a private mount namespace. Namespace teardown
@@ -318,8 +419,9 @@ static void gc(struct state *s) {
  * If the kernel lacks mount namespaces the Wi-Fi/pending path still works.
  */
 static void card_update(struct state *s) {
-    install(DISC_ROOT "/tmp/sdcard/disc-spotify-update.dspu",s);
-    install(DISC_ROOT "/mnt/external_sd/disc-spotify-update.dspu",s);
+    install(DISC_ROOT "/tmp/sdcard/disc-spotify-update.dspu",s,"attempted-sdcard");
+    install(DISC_ROOT "/mnt/external_sd/disc-spotify-update.dspu",s,"attempted-external");
+    if (publication_uncertain) return;
     if (DISC_ROOT[0]) return; /* host test root: never probe host block devices */
     #ifdef __linux__
     struct stat st;
@@ -333,7 +435,7 @@ static void card_update(struct state *s) {
        mount("/dev/mmcblk0p1","/tmp/disc-update-media","vfat",flags,NULL)) {
         log_event("SD_READONLY_MOUNT_UNAVAILABLE");return;
     }
-    install("/tmp/disc-update-media/disc-spotify-update.dspu",s);
+    install("/tmp/disc-update-media/disc-spotify-update.dspu",s,"attempted-private-sd");
     if(umount("/tmp/disc-update-media"))log_event("SD_VIEW_RETIRES_ON_EXIT");
     #endif
 }
@@ -356,7 +458,8 @@ int main(int argc,char **argv) {
     unlink(SELECTION);unlink(LINK);clean_dir(STAGE);
     /* Roll back BEFORE accepting another release so a failed trial isn't retained as previous. */
     select_boot(&s,0);
-    install(DATA "/updates/pending/disc-spotify-update.dspu",&s);
-    card_update(&s);
-    select_boot(&s,1);gc(&s);return 0;
+    cleanup_pending(&s);
+    install(DATA "/updates/pending/disc-spotify-update.dspu",&s,"attempted-pending");
+    if(!publication_uncertain)card_update(&s);
+    select_boot(&s,1);if(!publication_uncertain)gc(&s);return 0;
 }

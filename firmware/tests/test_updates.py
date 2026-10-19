@@ -60,13 +60,17 @@ class Updates(unittest.TestCase):
     def tearDown(self):
         self.testdir.cleanup()
 
-    def compile(self, space=None):
+    def compile(self, space=None, stage_fault=False, state_fault=None):
         flags = [os.environ.get('DISC_TEST_CC', 'cc'), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                  '-DDISC_ROOT="' + str(self.root) + '"',
                  '-DOPENSSL="' + os.environ.get('DISC_TEST_OPENSSL', shutil.which('openssl')) + '"',
                  '-DSHA256SUM="' + os.environ.get('DISC_TEST_SHA256SUM', shutil.which('sha256sum')) + '"']
         if space is not None:
             flags.append('-DDISC_TEST_SPACE=' + str(space))
+        if stage_fault:
+            flags.append("-DDISC_TEST_STAGE_IO=1")
+        if state_fault:
+            flags.append("-DDISC_TEST_STATE_" + state_fault + "=1")
         target = self.exe
         qemu = os.environ.get('DISC_TEST_QEMU')
         if qemu:
@@ -81,6 +85,16 @@ class Updates(unittest.TestCase):
         self.source.unlink(missing_ok=True)
         packager.package(self.build, self.source, self.key, self.public, version, epoch)
         return self.source
+
+    def test_signing_cli_has_no_implicit_private_key_and_release_rejects_dev_public(self):
+        result = subprocess.run([sys.executable, str(ROOT / 'firmware/update/package.py'),
+                                 '--version', '1.1', '--epoch', '1'], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('--key', result.stderr)
+        self.assertIn('--public-key', result.stderr)
+        with self.assertRaisesRegex(ValueError, 'development update key fingerprint'):
+            packager.package(self.build, self.source, self.key,
+                             ROOT / 'firmware/update/keys/development.pem', '1.1', 1)
 
     def test_packaging_rejects_wrong_float_abi(self):
         path = self.build / 'helper/disc-audio'
@@ -127,7 +141,7 @@ class Updates(unittest.TestCase):
             self.assertTrue(self.run_update())
             self.fake_healthy()
         self.assertEqual(self.state()['attempts'], '0')
-        self.assertIn('DOWNGRADE_REJECTED', (self.data / 'update.log').read_text())
+        self.assertEqual((self.data / 'update.log').read_text().count('INSTALLED_TRIAL'), 1)
 
     def test_base_image_floor_rejects_older_apps(self):
         (self.root / 'etc/disc-spotify-update/base-epoch').write_text('2\n')
@@ -185,8 +199,8 @@ class Updates(unittest.TestCase):
                 self.assertFalse((self.root / 'tmp/.disc_spotify_selection').exists())
                 self.assertFalse((self.data / 'app/1.1').exists())
 
-    def test_insufficient_space_keeps_32_mib(self):
-        self.compile(space=32 * 1024 * 1024 + 100)
+    def test_insufficient_space_keeps_scaled_reserve(self):
+        self.compile(space=2 * 1024 * 1024)
         self.bundle()
         self.assertEqual(self.run_update(), '')
         self.assertIn('SPACE_REJECTED', (self.data / 'update.log').read_text())
@@ -204,19 +218,132 @@ class Updates(unittest.TestCase):
         self.bundle('1.2', 2)
         self.assertTrue(self.run_update())
 
-    def test_confirmed_version_also_rolls_back_after_later_start_failures(self):
+    def test_confirmed_version_survives_short_boots_without_health_reconfirmation(self):
         self.bundle()
         self.run_update()
         self.fake_healthy()
         self.bundle('1.2', 2)
         self.run_update()
         self.fake_healthy()
-        self.run_update()
-        self.assertEqual(self.state()['attempts'], '1')
-        self.run_update()
-        self.assertEqual(self.state()['attempts'], '2')
-        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        for _ in range(4):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+            self.assertEqual(self.state()['healthy'], '1')
+            self.assertEqual(self.state()['attempts'], '0')
+            self.assertTrue((self.data / 'app/1.2/mq_ui').exists())
         self.assertEqual(self.state()['highest'], '2')
+
+    def test_unconfirmed_trial_rolls_back_to_confirmed_previous(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.run_update()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual(self.state()['healthy'], '1')
+        self.assertEqual(self.state()['highest'], '2')
+        self.assertFalse((self.data / 'app/1.2').exists())
+
+    def test_19_mb_updates_fit_50_mb_then_31_mb_free(self):
+        # Independent payload files rather than a second full bundle copy on userdata.
+        build = self.root / 'large-build'
+        for relative in packager.COMPONENTS.values():
+            path = build / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(hard_elf(4_750_000))
+        self.compile(space=50_000_000)
+        packager.package(build, self.source, self.key, self.public, 'large1', 1)
+        self.assertTrue(self.run_update())
+        self.fake_healthy()
+        self.compile(space=31_000_000)
+        self.source.unlink()
+        packager.package(build, self.source, self.key, self.public, 'large2', 2)
+        self.assertTrue(self.run_update())
+        self.assertEqual(self.state()['previous'], 'large1')
+        self.assertTrue((self.data / 'app/large1').exists())
+
+    def test_staging_io_failure_keeps_current_and_is_not_retried(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.compile(stage_fault=True)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual(self.state()['healthy'], '1')
+        self.assertEqual(self.state()['highest'], '1')
+        self.assertFalse((self.data / 'app/.install').exists())
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual((self.data / 'update.log').read_text().count('STAGING_IO_FAILED'), 1)
+        self.bundle('1.2', 2)  # Sender replaces the file to explicitly retry.
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+
+    def test_state_publication_io_failure_keeps_confirmed_selection(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        for fault in ('IO', 'SYNC'):
+            with self.subTest(fault=fault):
+                self.bundle('1.2', 2)
+                self.compile(state_fault=fault)
+                self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+                self.assertEqual(self.state()['version'], '1.1')
+                self.assertEqual(self.state()['healthy'], '1')
+                self.assertEqual(self.state()['highest'], '1')
+                self.compile()
+                self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.bundle('1.2', 2)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+
+    def test_indeterminate_publication_and_failed_restore_keep_old_boot_pin(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.compile(state_fault='RESTORE')
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        # Candidate rename is visible; its directory fsync and the attempted
+        # restoration failed. Both complete sets survive this boot's GC.
+        self.assertEqual(self.state()['version'], '1.2')
+        self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
+        self.assertTrue((self.data / 'app/1.2/mq_ui').exists())
+        self.assertEqual((self.root / 'tmp/.disc_spotify_selection').read_text(), '1.1\n')
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertEqual(self.state()['attempts'], '1')
+
+    def test_pending_cleanup_recovers_interruption_after_state_commit(self):
+        self.run_update()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        shutil.copy2(self.bundle(), pending)
+        self.source.unlink()
+        saved = pending.read_bytes()
+        self.assertTrue(self.run_update())
+        self.assertFalse(pending.exists())
+        # Reconstruct loss after pointer commit but before unlink, with the
+        # attempted identity matching: ordinary install must skip this file.
+        pending.write_bytes(saved)
+        st = pending.stat()
+        identity = f'{st.st_dev} {st.st_ino} {st.st_size} {st.st_mtime_ns // 10**9} {st.st_mtime_ns % 10**9} {st.st_ctime_ns // 10**9} {st.st_ctime_ns % 10**9}\n'
+        (self.data / 'attempted-pending').write_text(identity)
+        self.assertTrue(self.run_update())
+        self.assertFalse(pending.exists())
+        self.fake_healthy()
+        shutil.copy2(self.bundle('1.2', 2), pending)
+        self.source.unlink()
+        self.compile(stage_fault=True)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertTrue(pending.exists())  # A rejected new download is retained.
+
+    def test_short_metadata_read_keeps_confirmed_selection_and_is_not_retried(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.source.write_bytes(b'DSPU0001' + struct.pack('>II', 2047, 128))
+        for _ in range(3):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual((self.data / 'update.log').read_text().count('STAGING_IO_FAILED'), 1)
 
     def test_previous_good_version_and_corruption_fallback(self):
         self.bundle()
@@ -243,8 +370,11 @@ class Updates(unittest.TestCase):
         self.assertTrue(self.run_update())
         self.assertFalse(stage.exists())
         # Model rename(app/.install, app/version) having persisted but the
-        # active record rename not having happened. Next boot safely retries.
+        # active record rename not having happened. Sender replaces the file
+        # to retry the interrupted attempt; until then baseline stays bootable.
         (self.data / 'active').unlink()
+        self.assertEqual(self.run_update(), '')
+        self.bundle()
         self.assertTrue(self.run_update())
         self.assertEqual(self.state()['version'], '1.1')
 
@@ -253,6 +383,7 @@ class Updates(unittest.TestCase):
         shutil.copy2(self.bundle(), self.data / 'updates/pending/disc-spotify-update.dspu')
         self.source.unlink()
         self.assertTrue(self.run_update())
+        self.assertFalse((self.data / 'updates/pending/disc-spotify-update.dspu').exists())
         # Reject an otherwise authentic bundle if the baked trust root changes.
         (self.root / 'etc/disc-spotify-update/keys/test.pem').unlink()
         self.assertEqual(self.run_update(), '')

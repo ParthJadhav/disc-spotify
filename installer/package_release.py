@@ -15,6 +15,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'firmware/image'))
 import recipe
+from update_trust import check_development_ssh
 
 
 def safe_name(name):
@@ -76,16 +77,22 @@ def download_tools(tag, cache):
 
 
 def source_files():
-    output = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--cached', '--others', '--exclude-standard'])
+    output = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--cached'])
     return sorted({Path(p.decode()) for p in output.split(b'\0') if p})
 
 
 def make_source(destination):
-    with tarfile.open(destination, 'w:gz') as archive:
-        for relative in source_files():
-            path = ROOT / relative
-            if path.is_file():
-                archive.add(path, arcname=str(Path('disc-spotify-source') / relative), recursive=False)
+    # Read committed bytes, including modes/links, rather than the working tree.
+    committed = subprocess.check_output(['git', '-C', str(ROOT), 'archive', 'HEAD'])
+    with tarfile.open(fileobj=io.BytesIO(committed)) as source, tarfile.open(destination, 'w:gz') as archive:
+        for member in source:
+            if (member.name == 'docs/DEVICE-LOG.md'
+                    or (member.name == 'firmware/init/S98disc_dev_ssh'
+                        and not recipe.DEV_SSH)):
+                continue
+            incoming = source.extractfile(member) if member.isfile() else None
+            member.name = 'disc-spotify-source/' + member.name
+            archive.addfile(member, incoming)
 
 
 def stage_components(stage, manifest, source):
@@ -94,15 +101,31 @@ def stage_components(stage, manifest, source):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)
-    for relative in ['firmware/image', 'firmware/update', 'installer']:
-        shutil.copytree(ROOT / relative, stage / relative, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('__pycache__', 'tests'))
+    check_development_ssh(stage, manifest)
+    for relative in source_files():
+        if relative.parts[0] not in {'firmware', 'installer', 'docs'}:
+            continue
+        if relative.parts[0] == 'firmware' and relative.parts[1] not in {'image', 'update'}:
+            continue
+        if 'tests' in relative.parts or relative == Path('docs/DEVICE-LOG.md'):
+            continue
+        if relative.parts[:3] == ('firmware', 'update', 'keys'):
+            continue  # Only the exact selected trust set is delivered below.
+        destination = stage / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / relative, destination)
+    keys = stage / 'firmware/update/keys'
+    keys.mkdir(parents=True, exist_ok=True)
+    for name, path in recipe.update_trust.public_keys(ROOT).items():
+        shutil.copy2(path, keys / name)
+    (stage / 'firmware/update/base-epoch').write_text(str(manifest['update_base_epoch']) + '\n')
     shutil.copy2(ROOT / 'firmware/VERSION', stage / 'firmware/VERSION')
     (stage / 'component-manifest.json').write_bytes(recipe.encoded(manifest))
+    check_development_ssh(stage, manifest)
     for name in ['LICENSE', 'THIRD_PARTY.md']:
         shutil.copy2(ROOT / name, stage / name)
-    shutil.copytree(ROOT / 'docs', stage / 'docs')
     shutil.copy2(source, stage / source.name)
+    (stage / 'SOURCE_COMMIT').write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']))
     (stage / 'README.txt').write_text('DISC Spotify pre-release; unofficial, Spotify Premium required.\n'
         'See docs/INSTALL.md. Python 3.10+ required; Docker is not required.\n'
         'Create a venv, then pip install --require-hashes -r installer/requirements.txt.\n'
@@ -115,17 +138,20 @@ def main():
     parser.add_argument('--cache', type=Path, default=ROOT / 'build/upstream/releases')
     parser.add_argument('--platform', action='append', choices=['linux-x86_64', 'macos-arm64', 'windows-x86_64'])
     args = parser.parse_args()
+    if subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no']):
+        raise ValueError('release packaging requires a clean tracked tree at HEAD')
     manifest = recipe.component_manifest(ROOT)
     out = ROOT / 'dist'
     out.mkdir(exist_ok=True)
     version = recipe.VERSION
-    source = out / f'disc-spotify-{version}-source.tar.gz'
+    suffix = '-devssh' if manifest.get('development_ssh_at_boot') else '-devkey' if manifest.get('development_update_key') else ''
+    source = out / f'disc-spotify-{version}{suffix}-source.tar.gz'
     make_source(source)
     with tempfile.TemporaryDirectory(dir=out, prefix='package-') as temp:
         stage = Path(temp) / 'disc-spotify'
         stage.mkdir()
         stage_components(stage, manifest, source)
-        component = out / f'disc-spotify-{version}-components.tar.gz'
+        component = out / f'disc-spotify-{version}{suffix}-components.tar.gz'
         with tarfile.open(component, 'w:gz') as archive:
             archive.add(stage, arcname='disc-spotify')
         for tag in args.platform or ['linux-x86_64', 'macos-arm64', 'windows-x86_64']:
@@ -141,7 +167,7 @@ def main():
             # Full per-file transport manifest, including native DLLs/dylibs.
             hashes = {str(p.relative_to(hoststage)): recipe.sha256(p) for p in sorted(hoststage.rglob('*')) if p.is_file()}
             (hoststage / 'PACKAGE-SHA256.json').write_bytes(recipe.encoded(hashes))
-            with zipfile.ZipFile(out / f'disc-spotify-{version}-installer-{tag}.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+            with zipfile.ZipFile(out / f'disc-spotify-{version}-installer-{tag}{suffix}.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
                 for path in sorted(hoststage.rglob('*')):
                     if path.is_file():
                         archive.write(path, str(Path('disc-spotify') / path.relative_to(hoststage)))

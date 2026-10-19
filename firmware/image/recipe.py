@@ -16,6 +16,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE / 'upstream'))
 from diskos_installer import bundle, imagebuild
 from mips_elf import check as check_mips_elf
+import update_trust
 
 FIRMWARE_URL = 'https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip'
 FIRMWARE_SHA256 = '2bfad000609440bcbf492468e9e5f8f3d5e0bade797323431a15b5755688bfcf'
@@ -68,19 +69,19 @@ def component_manifest(root):
         files[destination] = {'source': source, 'bytes': path.stat().st_size, 'sha256': sha256(path)}
         if path.name in ('disc-resident-service', 'disc-audio'):
             files[destination]['float'] = mode
-    keys = {p.name: sha256(p) for p in sorted((root / 'firmware/update/keys').glob('*.pem'))
-            if p.is_file() and not p.is_symlink()}
-    if not keys or len(keys) > 8:
-        raise ValueError('one to eight read-only update public keys required')
+    keys = {name: sha256(p) for name, p in update_trust.public_keys(root).items()}
     epoch_file = root / 'firmware/update/base-epoch'
-    epoch = epoch_file.read_text().strip()
+    epoch = os.environ.get('DISC_BASE_EPOCH', epoch_file.read_text().strip())
     if (epoch_file.is_symlink() or not epoch.isascii() or not epoch.isdecimal()
-            or str(int(epoch)) != epoch or int(epoch) > 999999999):
+            or str(int(epoch)) != epoch or int(epoch) > 999999999
+            or (not update_trust.development() and int(epoch) == 0)):
         raise ValueError('invalid base update epoch')
     result = {'version': VERSION, 'components': files, 'update_public_keys': keys,
               'update_base_epoch': int(epoch),
               'diskos_commit': '4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9',
               'firmware_zip_sha256': FIRMWARE_SHA256}
+    if update_trust.development():
+        result['development_update_key'] = True
     if DEV_SSH:
         result['development_ssh_at_boot'] = True
     pin = root / 'component-manifest.json'
@@ -94,6 +95,7 @@ def shipping_components(root):
     """Adapt upstream's shared edit/validate phases; leave all base gates intact."""
     manifest = component_manifest(root)
     original_data, original_edit, original_validate = bundle.data, imagebuild.edit_image, imagebuild.validate_image
+    original_build = imagebuild.build_image
     overrides = {'mq_ui': root / COMPONENTS['opt/diskos/mq_ui'],
                  'diskos-artdec': root / COMPONENTS['opt/diskos/bin/diskos-artdec'],
                  'S97diskos_install': root / COMPONENTS['etc/init.d/S97diskos_install']}
@@ -109,7 +111,7 @@ def shipping_components(root):
             imagebuild._edit_install(fs, str(root / source), destination.encode(), 0o755)
         for name, digest in manifest['update_public_keys'].items():
             fs.replace_file(('etc/disc-spotify-update/keys/' + name).encode(),
-                            (root / 'firmware/update/keys' / name).read_bytes(), 0o644)
+                            update_trust.public_keys(root)[name].read_bytes(), 0o644)
         fs.replace_file(b'etc/disc-spotify-update/base-epoch',
                         (str(manifest['update_base_epoch']) + '\n').encode(), 0o644)
         print('Combined signed app updates: ON (read-only public keys: ' + ', '.join(manifest['update_public_keys']) + ')')
@@ -151,11 +153,22 @@ def shipping_components(root):
         if fs.read_bytes(b'opt/disc-spotify-resident/manifest.json') != encoded(manifest):
             raise ValueError('output component manifest mismatch')
 
+    def audited_build(stock, ui, variant, output, work, *args, **kwargs):
+        result = original_build(stock, ui, variant, output, work, *args, **kwargs)
+        try:
+            audit(stock, output, work, manifest)
+        except Exception:
+            Path(output).unlink(missing_ok=True)
+            raise
+        return result
+
     bundle.data, imagebuild.edit_image, imagebuild.validate_image = data, edit, validate
+    imagebuild.build_image = audited_build
     try:
         yield manifest
     finally:
         bundle.data, imagebuild.edit_image, imagebuild.validate_image = original_data, original_edit, original_validate
+        imagebuild.build_image = original_build
 
 
 def inventory(image, work):
@@ -178,6 +191,44 @@ def inventory(image, work):
         return rows
 
 
+def validate_stock_deltas(delta, manifest):
+    """Fail closed: named payload additions and three precise stock edits only."""
+    files = {name: 0o755 for name in COMPONENTS}
+    files.update({name: 0o755 for name in (
+        'etc/init.d/S96diskos_select', 'opt/diskos/bin/diskos-bootprobe',
+        'opt/diskos/bin/diskos-selected', 'opt/diskos/bin/diskos-launch', 'opt/diskos/bin/rm',
+        'usr/project/diskos-debug.sh', 'usr/project/dropbearmulti')})
+    files.update({name: 0o644 for name in (
+        'etc/diskos_manifest', 'etc/disc-spotify-update/base-epoch',
+        'opt/disc-spotify-resident/manifest.json', 'opt/disc-spotify-resident/README.txt')})
+    files.update({'etc/disc-spotify-update/keys/' + name: 0o644
+                  for name in manifest['update_public_keys']})
+    directories = {str(parent) for name in files for parent in Path(name).parents if str(parent) != '.'}
+    for row in delta:
+        name, old, new = row['path'], row['stock'], row['image']
+        allowed = False
+        if old is None and new is not None and name in files.keys() | directories:
+            mode = files.get(name, 0o755)
+            allowed = (new['type'] == ('R' if name in files else 'D')
+                       and int(new['mode'], 8) == mode and new['uid'] == new['gid'] == 0
+                       and not new['xattrs'] and new['links'] == [name])
+        elif name in {'run/dbus', 'var/www'} and old and new:
+            owner = 1001 if name == 'run/dbus' else 33
+            allowed = (old['uid'] == old['gid'] == owner and old['type'] == 'D'
+                       and new == dict(old, uid=0, gid=0))
+        elif name == 'usr/project/fiio_init.sh' and old and new:
+            allowed = (old['type'] == new['type'] == 'R'
+                       and {k: v for k, v in old.items() if k not in {'sha256', 'bytes'}}
+                       == {k: v for k, v in new.items() if k not in {'sha256', 'bytes'}})
+        elif name == 'bin/rm' and old and new:
+            allowed = (old['type'] == 'S' and old.get('target') == 'busybox'
+                       and new['type'] == 'R' and new['mode'] == '0755'
+                       and new['uid'] == new['gid'] == 0 and not new['xattrs']
+                       and new['links'] == [name])
+        if not allowed:
+            raise ValueError('unexpected stock filesystem delta: ' + name)
+
+
 def audit(stock, output, work, manifest):
     before, after = inventory(stock, work), inventory(output, work)
     delta = []
@@ -185,6 +236,7 @@ def audit(stock, output, work, manifest):
         if before.get(path) != after.get(path):
             delta.append({'path': path, 'change': 'added' if path not in before else 'removed' if path not in after else 'changed',
                           'stock': before.get(path), 'image': after.get(path)})
+    validate_stock_deltas(delta, manifest)
     with open(output, 'rb') as stream:
         header = stream.read(96)
     used = struct.unpack_from('<Q', header, 40)[0]
@@ -215,11 +267,7 @@ def build(firmware, output, root=ROOT):
         with shipping_components(root) as manifest:
             imagebuild.build_image(str(stock), str(root / 'build/ui/mq_ui'), 'public',
                                    str(output), str(work), no_ota=True)
-            try:
-                return audit(stock, output, work, manifest)
-            except Exception:
-                output.unlink(missing_ok=True)
-                raise
+            return json.loads(output.with_suffix('.manifest.json').read_text())
 
 
 def main():

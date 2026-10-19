@@ -17,13 +17,25 @@ replaces init scripts, opens SSH, or changes the saved login.
 All four components travel together: UI, native service, audio helper and artwork
 decoder. The updater checks signatures, every size/hash, base compatibility,
 release sequence and available space. It rejects unsafe input and retains the
-embedded `/opt/diskos` baseline. Each selected version gets two consecutive unconfirmed boot attempts. After
+embedded `/opt/diskos` baseline. Each new trial version gets two consecutive unconfirmed boot attempts. After
 30 seconds, S99 confirms its owned native plus the exact installed UI/native/helper process
 inodes; otherwise the next boot after those attempts rolls back. This checks
 startup liveness, **not** playback, saved-login migration or long-term stability.
 
 The card file can stay in place: a durable release high-water mark prevents
 reinstalling it, including after rollback. Remove it to reclaim card space.
+A pending-download bundle is deleted after the installed set and active state
+are durable. Removable-card files are never deleted or modified.
+
+Before staging, the updater durably records each source's device/inode, size,
+and modification/change timestamps. The same file is not attempted again,
+including after I/O failure or an interrupted install. A pre-publication rejection does
+not change the selection or consume an epoch. To retry, replace the card file
+with a newly created file;
+downloaders must atomically rename a fresh file to the pending path. This also
+applies after freeing space or a power interruption before pointer publication.
+If the attempt record cannot be written, staging is skipped and the current
+verified selection continues.
 A rejected update leaves the current verified set selected. There is no updater
 UI yet. A small public-event log is at `/usr/data/disc-spotify/update.log`.
 If space is insufficient, free music-independent userdata through supported app
@@ -74,17 +86,37 @@ verified again, then renamed to the immutable version directory. Its parent is
 fsynced before the complete state record is fsynced and atomically renamed.
 A power cut leaves either the old pointer or a complete authenticated new set;
 leftover staging/unselected directories are removed on a subsequent successful
-boot. Only the active and previous sets remain after garbage collection. A
+boot. If state publication fails, the updater restores the old atomic record
+when possible and retains the old verified selection for this boot. Further
+installs and garbage collection are skipped; both complete sets are retained
+until a later boot resolves any directory-fsync uncertainty. Only the active and previous sets remain after garbage collection. A
 verified previous set (or baseline) is selected before accepting another update.
 An unconfirmed version cannot be superseded until confirmed or rolled back.
-Every diskOS app boot re-arms the startup counter, including previously confirmed
-versions; S99 clears it only after a successful startup check.
+Only an unconfirmed trial increments the startup counter. Confirmation is
+permanent for that installed set: two later short boots cannot demote or delete
+it. Signature/hash corruption still falls back to a verified previous set or
+baseline. S99's existing startup check needs no change for this policy.
 
-The signed `required_free` is peak **additional** install bytes plus metadata;
-the updater additionally keeps a 32 MiB update safety reserve on `/usr/data`.
-Native scratch now uses RAM tmpfs. The disk reserve remains pending the full
-capacity/recovery work in #32; this scratch change does not establish that
-removing it is safe.
+The signed `required_free` covers peak **additional** installation bytes: one
+payload set plus metadata (the packager defaults to payload + 1 MiB). The updater
+requires that amount **plus max(1 MiB, floor(required_free / 16))** free on
+`/usr/data`, using `statvfs` available blocks. There is no fixed 32 MiB reserve.
+A 19,000,000-byte payload therefore needs 21,301,612 available bytes with the
+default metadata allowance, fitting both 50 MB free and 31 MB free after one
+19 MB installation. Existing app sets and a pending download are already counted
+as used space; do not add their sizes again to this admission check. A pending
+bundle still needs room alongside its installed payload until commit; SD is
+preferable when userdata cannot hold both.
+
+Installation streams directly from the source into the private `.install`
+directory without a second bundle copy or full payload in RAM. The selected and
+previous sets remain intact until complete files are authenticated, fsynced and
+renamed, then the state record is atomically committed. Garbage collection keeps
+the active/previous sets. This makes an interrupted install leave a bootable
+selection; it does not establish real UBIFS power-cut or capacity qualification.
+A third update can require removing an older retained set through a future
+supported recovery policy or using a smaller payload; no selected set is deleted
+to make space. Native scratch uses RAM tmpfs.
 
 Base and app bundles must use compatibility family
 `disc-spotify-v2-fiio257-mipsel`; v1 and v2 are deliberately rejected across the
@@ -102,19 +134,24 @@ strict line-based manifest approach, with a new four-component envelope. It
 does not ship a custom cryptographic implementation. Verification runs fixed
 absolute commands with a clean environment and checks exit status.
 
-This branch includes a **DEVELOPMENT public key only**. Its private P-256 key
-was generated outside the repository at
-`~/.config/disc-spotify/signing/dev-p256.key`, mode 0600 (P-256, the curve the
-stock OpenSSL 1.1.1f verifies). Do not treat this key as a
-production release authority. It is never baked into an image, bundle or source
-archive. The build never generates or silently replaces private keys.
+This branch includes a **DEVELOPMENT public key only**. It is baked in only
+with explicit `DISC_DEV_KEY=1` (also implied by `DISC_DEV_SSH=1`). Release mode
+requires `DISC_UPDATE_PUBLIC_KEY=/absolute/path/outside/checkout/release.pem`
+and a non-zero `DISC_BASE_EPOCH` (or a non-zero `firmware/update/base-epoch`).
+It rejects the development SubjectPublicKeyInfo DER SHA-256 fingerprint even
+if that key is renamed or its PEM formatting changes. A released installer
+carries the selected public key and epoch pinned in `component-manifest.json`;
+it needs no external key file to rebuild the image. No private key is included.
+Public keys must be canonical uncompressed P-256 SubjectPublicKeyInfo PEM; other encodings are refused.
+The build never generates or silently replaces private keys.
 
 ```sh
 scripts/build-ui.sh
 scripts/build-native.sh
 scripts/build-helper.sh
 scripts/build-updater.sh
-scripts/package-update.sh --version 0.2.0 --epoch 2
+scripts/package-update.sh --version 0.2.0 --epoch 2 \
+  --key /outside/checkout/release-p256.key --public-key /outside/checkout/release.pem
 ```
 
 The output defaults to `build/disc-spotify-update.dspu`; existing outputs are
@@ -124,7 +161,7 @@ refused. Each changed release needs a unique version (1–32 ASCII alphanumeric,
 `--min-base 1` selects the minimum base ABI number. The separate compatibility
 identifier is `disc-spotify-v2-fiio257-mipsel`; changes to startup, trust or storage layout need
 a new base image. Native releases must retain backwards-compatible saved-state
-formats for rollback. Packaging refuses non-MIPS ELF inputs, keys inside this
+formats for rollback. Both signing arguments are required; no development private key is selected by default. Packaging refuses non-MIPS ELF inputs, keys inside this
 repository, loose private-key permissions and a key/public-key mismatch.
 
 The binary envelope is `DSPU0001`, big-endian uint32 manifest length and signature
@@ -137,29 +174,25 @@ payload, wrong architecture, wrong signature or wrong hashes are refused.
 
 ## Production key creation and rotation
 
-Create the real release key **outside every checkout**, preferably offline. Keep
-it backed up with restricted access; only the public half belongs in source.
-For example (choose a fresh path; never overwrite an existing key):
+Provision the real P-256 release authority **outside every checkout**, preferably
+offline, with restricted access and backups. This build does not generate keys.
+Keep the production public-key input outside the repo too; only its public half
+is copied to a pinned installer bundle. Configure a production base, for example:
 
 ```sh
-umask 077
-mkdir -p "$HOME/.config/disc-spotify/signing"
-# Run only if release-p256.key does not already exist.
-openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
-  -out "$HOME/.config/disc-spotify/signing/release-p256.key"
-openssl pkey -in "$HOME/.config/disc-spotify/signing/release-p256.key" \
-  -pubout -out firmware/update/keys/release.pem
+export DISC_UPDATE_PUBLIC_KEY=/outside/checkout/release.pem
+export DISC_BASE_EPOCH=2
+scripts/build-image.sh /absolute/path/to/official-v257.zip
+scripts/package-release.sh
 ```
 
-For each base-image release, set `firmware/update/base-epoch` to that release's
-epoch (development baseline is 0). Older app bundles and installed sets are
-then refused even if userdata predates this base image.
-
-Before production image assembly, **remove `development.pem`** from the public-key
-set and provision the release public key. Package using `--key` and
-`--public-key firmware/update/keys/release.pem`. Record the public-key fingerprint,
-source revision and complete component hashes in release notes. Keep source and
-license delivery obligations from [RELEASING.md](RELEASING.md).
+The base epoch must be non-zero in release mode. Older/equal-epoch app bundles
+and installed sets are refused even if userdata predates this base image.
+Record the public-key fingerprint, source revision and complete component hashes
+in release notes. Keep source and license delivery obligations from
+[RELEASING.md](RELEASING.md). Explicit dev-SSH installers require
+`DISC_DEV_SSH=1` both when packaging and building/installing and end in
+`-devssh.zip`; never publish them. Dev-key-only archives are marked `-devkey`.
 
 For rotation without another base flash, provision the next public key in the
 initial read-only key set as well. An already provisioned next private key can

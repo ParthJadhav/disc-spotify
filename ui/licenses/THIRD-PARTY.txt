@@ -1,0 +1,23 @@
+Third-party UI notices (paths refer to this release's source archive)
+
+jsmn: ui/jsmn.h, Copyright (c) 2010 Serge Zaitsev; MIT-JSMN.txt.
+qrcodegen: ui/lvgl/src/libs/qrcode/qrcodegen.{c,h}, Copyright (c) Project Nayuki;
+  MIT-qrcodegen.txt contains the full vendored header terms.
+TJpgDec R0.03: ui/lvgl/src/libs/tjpgd/tjpgd.{c,h}, Copyright (C) 2021 ChaN;
+  LICENSE-TJpgDec.txt contains the full vendored license terms.
+musl 1.2.6: statically linked libc selected by ui/toolchain/mcm-config.mak
+  and ui/Dockerfile; libc source is fetched by the pinned musl-cross-make,
+  not vendored in ui/. MIT-musl.txt is the full v1.2.6 COPYRIGHT, including
+  individual author credits and additional permissive terms.
+  https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT?h=v1.2.6
+
+Font Awesome attribution: Font Awesome Free 5.9.0, Fonticons, Inc.
+  https://fontawesome.com/ and https://github.com/FortAwesome/Font-Awesome/tree/5.9.0
+  LVGL's lv_font_montserrat_*.c generation headers identify the
+  FontAwesome5-Solid+Brands+Regular.woff glyph input. Rasterized/subset glyphs
+  are embedded with the other UI fonts. Font files are under OFL-1.1;
+  icons are under CC-BY-4.0. Both texts accompany this release.
+  ui/font_icons_{20,28}.c and ui/font_weather16.c identify the 4.7.0 desktop
+  font; see OFL-1.1-FontAwesome.txt for both font attributions.
+  CC-BY-4.0.txt contains the complete Attribution 4.0 International license:
+  https://creativecommons.org/licenses/by/4.0/legalcode.txt
