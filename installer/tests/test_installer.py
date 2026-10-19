@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import base64
+from contextlib import nullcontext
 import zipfile
 from pathlib import Path
 import sys
@@ -96,16 +97,12 @@ class Installer(unittest.TestCase):
             output = root / 'rootfs'
             output.mkdir()
             fs = TreeFS(output)
-            if sys.platform == 'darwin':
-                (output / 'test-link').symlink_to('/not-opened')
             with patch.object(recipe.imagebuild, 'edit_image', return_value=('boot', 'busybox', 'ui', 20)) as original:
                 old_data = recipe.bundle.data
                 with recipe.shipping_components(root) as manifest:
                     result = recipe.imagebuild.edit_image(fs, 'ui', 'public', None)
                     original.assert_called_once()
                     self.assertEqual(result[0], 'boot')
-                    if sys.platform == 'darwin':
-                        self.assertEqual((output / 'test-link').lstat().st_mode & 0o777, 0o777)
                     for destination, info in manifest['components'].items():
                         self.assertEqual(recipe.sha256(output / destination), info['sha256'])
                     self.assertEqual(json.loads((output / 'opt/disc-spotify-resident/manifest.json').read_text()), manifest)
@@ -266,14 +263,85 @@ class Installer(unittest.TestCase):
             output = root / 'image.bin'
             output.write_bytes(b'rejected')
             original = recipe.imagebuild.build_image
-            with patch.object(recipe.imagebuild, 'build_image') as build, patch.object(recipe, 'audit', side_effect=ValueError('stock metadata')) as audit:
+            with patch.object(recipe, 'stock_repack_modes', return_value=nullcontext()) as modes, patch.object(recipe.imagebuild, 'build_image') as build, patch.object(recipe, 'audit', side_effect=ValueError('stock metadata')) as audit:
                 with recipe.shipping_components(root):
                     with self.assertRaisesRegex(ValueError, 'stock metadata'):
                         recipe.imagebuild.build_image('stock', 'ui', 'public', output, root)
                 audit.assert_called_once()
                 build.assert_called_once()
+                modes.assert_called_once_with('stock', root)
             self.assertFalse(output.exists())
             self.assertIs(recipe.imagebuild.build_image, original)
+
+    def test_macos_repack_uses_stock_modes_and_restores_runner_on_failure(self):
+        rows = {name: {'mode': mode} for name, mode in (
+            ('/', '0755'), ('bin/busybox', '4755'), ('bin/rm', '0777'),
+            ('group write', '0775'), ('data', '0664'), ('link', '0777'))}
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            pack = ['/mksquashfs', '/rf', str(work / 'out.squashfs'), '-all-root']
+
+            def run(command, **kwargs):
+                if command[2] == pack[2]:
+                    pf = Path(command[command.index('-pf') + 1])
+                    self.assertEqual(pf.read_bytes(), b'bin/busybox m 4755 0 0\n'
+                                     b'data m 0664 0 0\ngroup\\ write m 0775 0 0\n'
+                                     b'link m 0777 0 0\n')
+                    self.assertEqual(command[-2:], ['-root-mode', '0755'])
+                    self.assertIn('-all-root', command)
+                    raise RuntimeError('pack failed')
+                self.assertEqual(command, ['/mksquashfs', '/probe', '/probe.sq'])
+
+            with patch.object(recipe.sys, 'platform', 'darwin'), patch.object(recipe, 'inventory', return_value=rows), patch.object(recipe.bundle, 'native', return_value='/mksquashfs'), patch.object(recipe.imagebuild, '_run', side_effect=run) as original:
+                with self.assertRaisesRegex(RuntimeError, 'pack failed'):
+                    with recipe.stock_repack_modes('stock', work):
+                        recipe.imagebuild._run(['/mksquashfs', '/probe', '/probe.sq'])
+                        recipe.imagebuild._run(pack)
+                self.assertIs(recipe.imagebuild._run, original)
+            self.assertFalse(list(work.glob('*.pf')))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS squashfs regression')
+    def test_macos_native_repack_preserves_stock_setuid_group_write_and_symlinks(self):
+        mksq = recipe.bundle.native('mksquashfs', required=False)
+        unsq = recipe.bundle.native('unsquashfs', required=False)
+        if not mksq or not unsq:
+            self.skipTest('squashfs tools not installed')
+        with tempfile.TemporaryDirectory() as temporary:
+            work = Path(temporary)
+            source = work / 'source'
+            (source / 'bin').mkdir(parents=True)
+            for name in ('bin/busybox', 'group write', 'data'):
+                (source / name).write_bytes(b'unchanged content')
+            (source / 'link').symlink_to('data')
+            (source / 'bin/rm').symlink_to('busybox')
+            pseudo = work / 'stock.pf'
+            pseudo.write_text('bin/busybox m 4755 0 0\ngroup\\ write m 0775 0 0\n'
+                              'data m 0664 0 0\nlink m 0777 0 0\nbin/rm m 0777 0 0\n')
+            stock = work / 'stock.squashfs'
+
+            def run(command):
+                result = recipe.imagebuild._run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+            run([mksq, str(source), str(stock), '-pf', str(pseudo), '-comp', 'lzo',
+                 '-noappend', '-all-root', '-no-xattrs', '-root-mode', '755'])
+            tree = work / 'rf'
+            run([unsq, '-d', str(tree), str(stock)])
+            # Model the ordinary-user extraction losses even if tests run as root.
+            for name, mode in (('bin/busybox', 0o755), ('group write', 0o755), ('data', 0o644)):
+                (tree / name).chmod(mode)
+            os.lchmod(tree / 'link', 0o755)
+            (tree / 'bin/rm').unlink()
+            (tree / 'bin/rm').write_bytes(b'our guard')
+            (tree / 'bin/rm').chmod(0o755)
+            output = work / 'out.squashfs'
+            with recipe.stock_repack_modes(stock, work):
+                run([mksq, str(tree), str(output), '-comp', 'lzo', '-all-root', '-noappend', '-no-xattrs'])
+            before, after = recipe.inventory(stock, work), recipe.inventory(output, work)
+            for name in before.keys() - {'bin/rm'}:
+                self.assertEqual(before[name], after[name], name)
+            self.assertEqual(after['bin/rm']['type'], 'R')
+            self.assertEqual(after['bin/rm']['mode'], '0755')
 
     def test_public_trust_validation_needs_no_host_openssl(self):
         with patch.object(subprocess, 'check_output', side_effect=FileNotFoundError('openssl')):
