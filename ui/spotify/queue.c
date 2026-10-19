@@ -76,9 +76,10 @@ static const char *queue_message(const char *error) {
     if(!strcmp(error,"radio_unavailable")) return "Autoplay isn't available";
     if(!strcmp(error,"queue_limit")) return "Queue limit reached";
     if(!strcmp(error,"playback_failed")) return "Couldn't play this track";
+    if(!strcmp(error,"save_forbidden")) return "Liked Songs can't be changed";
     if(!strncmp(error,"save_",5)) return "Couldn't update Liked Songs";
     if(!strcmp(error,"track_unavailable")) return "These songs aren't available";
-    return "Queue unavailable";
+    return "Up next isn't available";
 }
 /* Keep the selected title only while it can still be the track native is loading or playing:
  * bind it to the first new playback generation after Select, drop it when that one ends. */

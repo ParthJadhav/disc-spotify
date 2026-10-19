@@ -12,6 +12,8 @@ void screen_back(void);
 void screen_set_anim(int on);
 int  screen_current(void);
 void ui_toast(const char *msg);
+/* a screen that draws its own toasts: show returns 1 when it showed msg (it is on the glass), 0 for the stock toast */
+void ui_toast_route(int (*show)(const char *msg));
 void splash_start(void);
 /* the "something" block-matrix clock (home.c): handle 0 = Home, 1 = screensaver */
 int  mclock_new(int h, lv_obj_t *parent, int y);

@@ -148,8 +148,8 @@ static void publish_home(void) {
 void spotify_open_now_playing(void) {
     if(!panel) return;
     sheet=SHEET_NONE;
-    /* showing the screen re-pins native (valid=false until the next STATUS), so even an open that is showable now
-     * keeps Now Playing through that first round trip */
+    /* showing the screen asks native again at once (a lost answer is a brief miss), so even an open that is showable
+     * now keeps Now Playing through that first round trip */
     if(now_showable()||!valid||!client.native_pinned||(client.queue_capable&&!queue_view())) { playing_return=VIEW_HOME;view=VIEW_PLAYING;open_grace=sp_now_ms()+4000; }
     screen_show(SCR_SPOTIFY);
     render();

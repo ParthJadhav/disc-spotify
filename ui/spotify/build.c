@@ -400,7 +400,12 @@ static void build_auth(lv_obj_t *root) {
     lv_label_set_text_static(auth_code,shown_code);lv_obj_center(auth_code);
     auth_time=caption(auth_panel,90,258,180,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");
     sign_in=primary(auth_panel,100,248,160,52,"Sign in",authorize,NULL,"spotify.signin.begin");
+    sign_in_label=lv_obj_get_child(sign_in,0);   /* "Sign in", "Get a new code" or "Try again": the hint's own words */
     wifi_button=primary(auth_panel,100,248,160,52,"Wi-Fi settings",open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
+    /* every signed-out error has its one action: Restart Spotify where a new sign-in cannot help */
+    restart_button=primary(auth_panel,100,248,160,52,"Restart Spotify",restart_spotify,NULL,"spotify.signin.restart");hidden(restart_button,true);
+    /* a failed pair-code fetch: Try again where the code goes, Cancel stays under it (212..260 and 284..324) */
+    pair_retry=primary(auth_panel,100,212,160,48,"Try again",retry_code,NULL,"spotify.signin.code_retry");hidden(pair_retry,true);
     cancel_auth=outline(auth_panel,116,284,128,40,"Cancel",cancel_authorization,NULL,"spotify.signin.cancel");
     /* recovery: the left pill is Try again (Wi-Fi while DISC has no Wi-Fi link; Stop while a track is being restored), the
      * right one a confirm-gated Sign out, centred when it is alone. 104 x 48 at y 248..296: > 20 px inside the glass. */
@@ -441,4 +446,49 @@ static void build_sheets(lv_obj_t *root) {
     lv_obj_set_style_radius(confirm_signout,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(confirm_signout,sp(SP_DANGER),0);
     lv_obj_set_style_text_color(lv_obj_get_child(confirm_signout,0),sp(SP_INK),0);
     hidden(sheet_panel,true);
+}
+/* Spotify's toast. While this screen is on the glass every ui_toast lands here (toast.c routes it): a #2A2A2A pill in the
+ * upper chord, under the top of the glass and above everything Spotify plays with, so it never covers play/pause, the
+ * transport row, the Home mini-player or the list's Now Playing pill. Up to 216 px wide (at y 40 the glass is 226 px
+ * wide; the text sits >= 30 px inside it), taps pass through, gone after 2.2 s. */
+#define TOAST_Y 40
+#define TOAST_MAX_W 216
+#define TOAST_PAD_X 16
+#define TOAST_PAD_Y 9
+static lv_obj_t *sp_toast, *sp_toast_label;
+static lv_timer_t *sp_toast_timer;
+static void toast_hide(lv_timer_t *unused) {
+    (void)unused;
+    if(sp_toast) hidden(sp_toast,true);
+    if(sp_toast_timer) lv_timer_pause(sp_toast_timer);
+}
+static void toast_front(void) {
+    if(sp_toast&&!lv_obj_has_flag(sp_toast,LV_OBJ_FLAG_HIDDEN)&&lv_obj_get_index(sp_toast)!=(int32_t)lv_obj_get_child_count(panel)-1)
+        lv_obj_move_foreground(sp_toast);
+}
+static int spotify_toast(const char *msg) {
+    if(!msg||!sp_toast||!visible||lv_obj_has_flag(panel,LV_OBJ_FLAG_HIDDEN)) return 0;
+    const lv_font_t *font=lv_obj_get_style_text_font(sp_toast_label,0);lv_point_t size;
+    lv_text_get_size(&size,msg,font,0,0,TOAST_MAX_W-2*TOAST_PAD_X,LV_TEXT_FLAG_NONE);
+    lv_label_set_text(sp_toast_label,msg);lv_obj_set_width(sp_toast_label,size.x+1);
+    hidden(sp_toast,false);lv_obj_update_layout(sp_toast);
+    lv_obj_set_pos(sp_toast,180-lv_obj_get_width(sp_toast)/2,TOAST_Y);
+    toast_front();
+    lv_timer_reset(sp_toast_timer);lv_timer_resume(sp_toast_timer);
+    return 1;
+}
+static void build_toast(lv_obj_t *root) {
+    sp_toast=lv_obj_create(root);lv_obj_remove_style_all(sp_toast);
+    lv_obj_set_size(sp_toast,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(sp_toast,sp(SP_RAISED),0);lv_obj_set_style_bg_opa(sp_toast,LV_OPA_COVER,0);
+    lv_obj_set_style_radius(sp_toast,R_CARD*2,0);
+    lv_obj_set_style_border_width(sp_toast,1,0);lv_obj_set_style_border_color(sp_toast,sp(SP_PRESSED),0);
+    lv_obj_set_style_pad_hor(sp_toast,TOAST_PAD_X,0);lv_obj_set_style_pad_ver(sp_toast,TOAST_PAD_Y,0);
+    lv_obj_clear_flag(sp_toast,LV_OBJ_FLAG_CLICKABLE);lv_obj_clear_flag(sp_toast,LV_OBJ_FLAG_SCROLLABLE);
+    sp_toast_label=lv_label_create(sp_toast);lv_label_set_long_mode(sp_toast_label,LV_LABEL_LONG_WRAP);lv_label_set_text(sp_toast_label,"");
+    lv_obj_set_style_text_font(sp_toast_label,user_face(14),0);lv_obj_set_style_text_color(sp_toast_label,sp(SP_TEXT),0);
+    lv_obj_set_style_text_align(sp_toast_label,LV_TEXT_ALIGN_CENTER,0);
+    hidden(sp_toast,true);
+    if(sp_toast_timer) lv_timer_delete(sp_toast_timer);
+    sp_toast_timer=lv_timer_create(toast_hide,2200,NULL);lv_timer_pause(sp_toast_timer);
 }

@@ -43,6 +43,13 @@ The Home collection tiles use diagonal gradients, from top-left to bottom-right:
 - Albums: #8E1840 to #F2AE7E.
 - Playlists: #0E2A66 to #7CC8E4.
 
+## Toasts
+
+While the Spotify screen is on the glass, `ui_toast` draws Spotify's own toast (`ui_toast_route`, `build_toast` in
+`ui/spotify/build.c`): a #2A2A2A pill with a #3E3E3E hairline, Montserrat 14, centred at y 40, at most 216 px wide. It
+sits in the upper chord, above sheets and the keyboard, and never covers play/pause, the transport row, Home's
+mini-player or a list's Now Playing pill. Taps pass through; it hides after 2.2 s. Hidden, the stock toast is used.
+
 ## Lists
 
 Every list view has the same header. The back chevron and the title form one back button, centred at the top of the

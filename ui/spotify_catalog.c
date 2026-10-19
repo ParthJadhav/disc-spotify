@@ -157,10 +157,20 @@ static void open_settings(lv_event_t *event);
 static void settings_load(void);
 static lv_obj_t *recovery_stop, *recovery_signout, *recovery_retry, *recovery_wifi;
 static lv_obj_t *wifi_button;
-static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *cancel_auth;
+static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *sign_in_label, *cancel_auth;
+static lv_obj_t *pair_retry, *restart_button;   /* Try again after a failed pair-code fetch; Restart Spotify on a sign-in error */
 static char shown_code[35], code_instance[33];
 static uint64_t code_attempt, code_deadline;
 static bool code_fetched;
+/* a pair-code fetch that failed (no answer or a refusal) is retried by itself with a backoff, and the screen says so with
+ * a Try again; code_failures counts the failed fetches of this attempt, code_retry_at is when the next one goes out */
+static unsigned code_failures;
+static uint64_t code_retry_at;
+/* the second the pair code's countdown shows: it is redrawn when that changes, not on every tick */
+static uint64_t countdown_shown;
+static uint64_t countdown_second(uint64_t now) { return code_deadline>now?(code_deadline-now)/1000:0; }
+/* Restart Spotify on a signed-out error was refused by native: it cannot restart from here (the screen says so) */
+static bool restart_refused, restart_sent;
 static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index);
 static void ownership_step(int result,uint64_t now);
 static void release_cancel(const char *why);
@@ -178,6 +188,7 @@ static void keyboard_forget(void);
 static char query[97];
 static uint64_t last_poll, rendered_generation, invalid_since;
 static bool visible, valid, rendered, ever_valid;
+static bool dimmed;   /* main.c: the panel is dimmed or off */
 static bool page_visible;
 static spotify_view view=VIEW_HOME, playing_return=VIEW_HOME;
 static uint64_t open_grace;       /* Now Playing was opened before its state arrived: keep it until this deadline */
@@ -213,6 +224,10 @@ static char held_title[129], held_artist[97];
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
+static void toast_front(void);                /* build.c: Spotify's toast stays the top layer */
+static void toast_hide(lv_timer_t *unused);
+static void scrub_end(bool restore);          /* commands.c: the ring back to its resting look */
+static bool scrub_current(uint64_t *length);  /* commands.c: the scrub still belongs to what plays */
 static uint64_t seek_target_ms, seek_hold_until, seek_generation;   /* Now Playing's last named track, kept across a step */
 static bool user_scroll;
 /* Wi-Fi: Spotify streams over it, so the sign-in and not-responding screens say so when wlan0 has no IPv4 address.
@@ -234,6 +249,17 @@ static bool wifi_link(void) {
 }
 #endif   /* the current list scroll began under a finger */
 static int page_direction;   /* the last page turn: +1 forward, -1 back; where the next window is scrolled to */
+/* Back returns to where the user was: each level opened from a list (an album, a playlist, an artist, a category) keeps
+ * the parent's scroll position, restored when native's Back window arrives. open_scroll is the position at the tap,
+ * pushed once the opened level arrives; restore_scroll is the one native's Back window will get. */
+#define BACK_LEVELS 8
+static int32_t back_scroll[BACK_LEVELS], open_scroll, restore_scroll=-1;
+static unsigned back_levels;
+static bool open_pending;
+static void forget_levels(void) { back_levels=0;open_pending=false;restore_scroll=-1; }
+/* Back pressed while the list could not go back yet (an album still opening, a request or control in flight): it goes
+ * one level up once the list settles, never straight to Home. after_open: the level being opened, from generation. */
+static struct { bool active, after_open; uint64_t generation, deadline; } back_pending;
 /* a long-pressed row's title scrolls (an endless LVGL animation) only while its list shows: back to dots */
 static void peek_stop(void) {
     if(peek>=0&&peek<CAT_PAGE_MAX&&titles[peek]&&lv_obj_is_valid(titles[peek])) {
@@ -244,6 +270,12 @@ static void peek_stop(void) {
 }
 static void clear_page(void) {
     peek_stop();page_visible=false;rendered=false;rendered_generation=0;
+    memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
+}
+/* hiding the screen drops the rows' gestures but not which window they were laid out for, so a wake on the same window
+ * keeps its scroll position */
+static void hide_page(void) {
+    peek_stop();page_visible=false;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
 }
 static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT||command==CAT_LIBRARY_FILTER; }
@@ -470,19 +502,95 @@ static const char *socket_path(void) {
     const char *path=getenv("DISC_SPOTIFY_CATALOG");
     return path&&*path?path:DISC_SPOTIFY_CATALOG_SOCKET;
 }
+/* ---- what a refusal says (native/CONTRACT-v8.md "Error codes") ----
+ * A code that means the same whatever was asked has its own words. A known code whose meaning depends on the request
+ * says what did not happen ("Couldn't pause. Try again"). Only a code this UI does not know is "Something went wrong". */
+static const char *const known_codes[]={
+    "invalid_request","unsupported_version","invalid_parameters","invalid_page","stale_instance","stale_catalog",
+    "stale_selection","stale_playback","busy","operation_limit","setup_required","recovery_required","playback_unqualified",
+    "playback_busy","playback_failed","playback_state","catalog_terminal","queue_disabled","queue_unavailable",
+    "stale_authorization","pairing_unavailable","authorization_not_cancelable","authorization_failed","vault_failed",
+    "vault_unconfirmed","operation_failed","library_unavailable","library_changed","library_limit","probe_disabled",
+    "catalog_geometry_unavailable","track_durations_unavailable","completion_unavailable","stale_art","art_unavailable",
+    "art_limit","radio_unavailable","queue_limit","save_forbidden","save_unavailable","save_unconfirmed","track_unavailable",
+    "not_recovering","pagination_unqualified","invalid_query"};
+static bool known_code(const char *error) {
+    for(unsigned i=0;i<sizeof known_codes/sizeof *known_codes;i++) if(!strcmp(error,known_codes[i])) return true;
+    return false;
+}
+#define SOMETHING_WRONG "Something went wrong. Try again"
+/* what did not happen, in the words of the control the user touched */
+static const char *command_failed(cat_command command) {
+    switch(command) {
+    case CAT_PAUSE: return "Couldn't pause. Try again";
+    case CAT_RESUME: return "Couldn't play. Try again";
+    case CAT_STOP: return "Couldn't stop. Try again";
+    case CAT_QUEUE_NEXT: return "Couldn't skip. Try again";
+    case CAT_QUEUE_PREVIOUS: return "Couldn't go back. Try again";
+    case CAT_SEEK: return "Couldn't jump there. Try again";
+    case CAT_SAVE: return "Couldn't update Liked Songs";
+    case CAT_SHUFFLE: return "Couldn't change shuffle";
+    case CAT_REPEAT: return "Couldn't change repeat";
+    case CAT_SELECT: return "Couldn't play this song. Try again";
+    case CAT_SEARCH: case CAT_SEARCH_CATEGORIES: return "Couldn't search right now";
+    case CAT_AUTHORIZE: case CAT_PAIRING: return "Couldn't start sign-in. Try again";
+    case CAT_CANCEL_AUTH: return "Couldn't cancel sign-in";
+    case CAT_LOGOUT: return "Couldn't sign out. Try again";
+    case CAT_LYRICS: return "Couldn't load lyrics";
+    case CAT_RECOVERY_RETRY: return "Still connecting to Spotify...";
+    case CAT_SAVED_TRACKS: return root_kind==ROOT_SEARCH?"Couldn't search right now":"Couldn't load your liked songs";
+    default:
+        if(command==CAT_LIBRARY_FILTER) return "Couldn't search right now";
+        if(library_command(command)) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
+        return NULL;
+    }
+}
+/* the words for native's refusal of command with error */
+static const char *refusal_message(cat_command command,const char *error) {
+    const char *e=error;bool browse=library_command(command)||command==CAT_SAVED_TRACKS||command==CAT_SEARCH;
+    if(!strcmp(e,"stale_selection")||!strcmp(e,"stale_catalog")||!strcmp(e,"invalid_page")) return "This list changed. Try again";
+    if(!strcmp(e,"stale_playback")) return "Playback changed. Tap again";
+    if(!strcmp(e,"stale_instance")) return "Spotify restarted. Try again";
+    if(!strcmp(e,"stale_authorization")) return "Sign-in changed. Try again";
+    if(!strcmp(e,"busy")) return "Spotify is busy. Try again";
+    if(!strcmp(e,"playback_busy")) return command==CAT_SELECT?"Stop the current track first":"Spotify is busy. Try again";
+    if(!strcmp(e,"operation_limit")) return "Spotify needs a moment.\nTry again soon";
+    if(!strcmp(e,"setup_required")) return "Sign in to Spotify first";
+    if(!strcmp(e,"recovery_required")) return "Spotify is reconnecting.\nTry again soon";
+    if(!strcmp(e,"playback_unqualified")) return "Playback isn't available\non this DISC yet";
+    if(!strcmp(e,"playback_failed")) return "Couldn't play this track";
+    if(!strcmp(e,"playback_state")) return command==CAT_PAUSE?"Nothing is playing":command==CAT_RESUME?"Nothing to resume"
+        :command==CAT_STOP?"Nothing is playing":command==CAT_SEEK?"Can't jump in this song now":command_failed(command)?command_failed(command):SOMETHING_WRONG;
+    if(!strcmp(e,"catalog_terminal")) return "Spotify can't browse right now.\nTry again later";
+    if(!strcmp(e,"queue_disabled")||!strcmp(e,"queue_unavailable"))
+        return command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS?"Skipping isn't available\nright now":command==CAT_SAVE?"Liked Songs isn't available\nright now"
+            :command_failed(command)?command_failed(command):"Not available right now";
+    if(!strcmp(e,"pairing_unavailable")) return "Couldn't get a sign-in code";
+    if(!strcmp(e,"authorization_not_cancelable")) return "Sign-in is finishing.\nPlease wait";
+    if(!strcmp(e,"authorization_failed")) return "Sign-in didn't work. Try again";
+    if(!strcmp(e,"vault_failed")) return "Couldn't save your sign-in";
+    if(!strcmp(e,"vault_unconfirmed")) return "Your sign-in may not be saved";
+    if(!strcmp(e,"library_unavailable")) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
+    if(!strcmp(e,"library_changed")) return "Your library changed.\nReload to continue";
+    if(!strcmp(e,"library_limit")) return "Browsing limit reached.\nGo back or reload";
+    if(!strcmp(e,"invalid_request")||!strcmp(e,"unsupported_version"))
+        return browse||command==CAT_STATUS?"Spotify on this DISC can't\nbrowse your library yet":"Spotify on this DISC\ncan't do that yet";
+    if(!strcmp(e,"radio_unavailable")) return "Autoplay isn't available";
+    if(!strcmp(e,"queue_limit")) return "Queue limit reached";
+    if(!strcmp(e,"save_forbidden")) return "This account can't change\nLiked Songs here";
+    if(!strcmp(e,"save_unavailable")) return "Couldn't update Liked Songs";
+    if(!strcmp(e,"save_unconfirmed")) return "Liked Songs may not\nhave updated";
+    if(!strcmp(e,"track_unavailable")) return "This song isn't available";
+    if(!strcmp(e,"pagination_unqualified")) return "More results unavailable";
+    if(!strcmp(e,"invalid_query")) return "Use a shorter search";
+    if(!strcmp(e,"not_recovering")) return command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":"Spotify is connected";
+    /* a known code with no meaning of its own (operation_failed, invalid_parameters, a diagnostic or artwork code) */
+    if(known_code(e)&&command_failed(command)) return command_failed(command);
+    return SOMETHING_WRONG;
+}
+/* a state error under a list (the catalog's own error, or the refusal of the list's last request) */
 static const char *message(const char *error) {
-    if(!strcmp(error,"stale_selection")||!strcmp(error,"stale_catalog")||!strcmp(error,"invalid_page")) return "This list changed. Try again";
-    if(!strcmp(error,"stale_playback")) return "Playback changed. Tap again";
-    if(!strcmp(error,"busy")||!strcmp(error,"not_recovering")) return "Please wait";
-    if(!strcmp(error,"playback_busy")) return "Stop the current track first";
-    if(!strcmp(error,"pagination_unqualified")) return "More results unavailable";
-    if(!strcmp(error,"playback_failed")) return "Couldn't play this track";
-    if(!strcmp(error,"vault_failed")) return "Saved sign-in needs recovery";
-    if(!strcmp(error,"library_unavailable")) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
-    if(!strcmp(error,"library_changed")) return "Your library changed.\nReload to continue";
-    if(!strcmp(error,"library_limit")) return "Browsing limit reached.\nGo back or reload";
-    if(!strcmp(error,"invalid_request")) return "This Spotify service can't\nbrowse your library yet";
-    return "Couldn't load. Check Wi-Fi";
+    return refusal_message(root_kind==ROOT_LIKED&&!filtering?CAT_SAVED_TRACKS:root_kind==ROOT_SEARCH&&!search_lib?CAT_SEARCH:CAT_LIBRARY_PLAYLISTS,error);
 }
 static void clear_code(void) {
     volatile unsigned char *value=(volatile unsigned char*)shown_code;
@@ -494,21 +602,47 @@ static bool can_enroll(void) {
     const cat_state *s=&client.state;
     if(!visible||!valid||!client.native_pinned||s->busy||s->grant_present||logout_pending) return false;
     if(!strcmp(s->phase,"signed_out")||!strcmp(s->phase,"canceled")||!strcmp(s->phase,"expired")||!strcmp(s->phase,"denied")) return true;
+    if(!strcmp(s->error,"setup_required")) return true;   /* native admits a new sign-in there */
     return !strcmp(s->phase,"error")&&s->authorization.id&&!strcmp(s->error,"authorization_failed");
+}
+/* Signed out on an error a new sign-in cannot clear (the saved sign-in failed to save or verify, an operation failed):
+ * the only way on is to restart Spotify's sign-in, recovery_retry (v8.6) or else authorize. Native may refuse both
+ * until the service itself restarts; the screen then says to restart the DISC. */
+static bool signin_error(void) {
+    const cat_state *s=&client.state;
+    if(!valid||s->grant_present||s->reconnecting||logout_pending) return false;
+    if(!strcmp(s->phase,"recovering")||!strcmp(s->phase,"signing_out")||!strcmp(s->authorization.phase,"awaiting_user")) return false;
+    return !strcmp(s->phase,"error")||!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||s->error[0];
+}
+static bool can_restart(void) {
+    return visible&&signin_error()&&!can_enroll()&&client.native_pinned&&!client.state.busy
+        &&(!cat_busy(&client)||poll_command(client.command));
 }
 static bool can_cancel_auth(void) {
     return visible&&valid&&client.native_pinned&&!client.state.grant_present&&client.state.authorization.id
-        &&client.state.authorization.cancelable&&(!cat_busy(&client)||poll_command(client.command));
+        &&client.state.authorization.cancelable&&(!cat_busy(&client)||poll_command(client.command)||client.command==CAT_PAIRING);
 }
 static bool awaiting_code(void) {
     return valid&&!client.state.grant_present&&!strcmp(client.state.authorization.phase,"awaiting_user")
         &&client.state.authorization.cancelable&&client.state.authorization.remaining_ms;
 }
+static void forget_code_attempt(void) {
+    clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;code_failures=0;code_retry_at=0;
+}
+/* the next automatic pair-code fetch after n failed ones: 2, 4, 8, then every 15 s */
+static uint64_t pair_backoff(unsigned n) { return n<=1?2000u:n==2?4000u:n==3?8000u:15000u; }
+static void pair_failed(uint64_t now) { code_fetched=false;code_failures++;code_retry_at=now+pair_backoff(code_failures); }
+/* the pair code could not be fetched and none shows: the screen says so and offers Try again */
+static bool pair_trouble(void) { return awaiting_code()&&code_failures&&!shown_code[0]; }
+static bool can_retry_code(void) {
+    return visible&&pair_trouble()&&client.native_pinned&&(!cat_busy(&client)||poll_command(client.command));
+}
 static void update_deadline(uint64_t now) {
     const cat_authorization *a=&client.state.authorization;
-    if(!awaiting_code()) { clear_code();code_fetched=false;code_attempt=0;code_deadline=0;code_instance[0]=0;return; }
+    if(!awaiting_code()) { forget_code_attempt();return; }
     if(code_attempt!=a->id||strcmp(code_instance,client.native_instance)) {
         clear_code();code_fetched=false;code_attempt=a->id;snprintf(code_instance,sizeof code_instance,"%s",client.native_instance);code_deadline=0;
+        code_failures=0;code_retry_at=0;
     }
     if(client.request_started>UINT64_MAX-a->remaining_ms) { clear_code();code_fetched=true;code_deadline=0;return; }
     uint64_t candidate=client.request_started+a->remaining_ms;
@@ -557,7 +691,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     if(timer) { lv_timer_delete(timer); cat_cancel(&client); }
     memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=now_backdrop=NULL;art_forget();art_in_list=art_np=art_home=false;
     cat_init(&client);auth_code=NULL;settings_load();
-    memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
+    memset(shown_code,0,sizeof shown_code);forget_code_attempt();restart_refused=restart_sent=false;
     visible=valid=rendered=ever_valid=screen_off=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);filtering=false;filter_query[0]=0;
     last_library=CAT_STATUS;list_refusal[0]=0;
@@ -575,6 +709,8 @@ void spotify_catalog_create(lv_obj_t *root) {
     build_header(panel);
     build_sheets(panel);
     keyboard_build(panel);
+    build_toast(panel);   /* last: above the sheets and the keyboard */
+    ui_toast_route(spotify_toast);
     owner_seen=home_spotify=pub_shown=false;pinned_instance[0]=0;memset(&rel,0,sizeof rel);memset(&lp,0,sizeof lp);
     /* the one status loop starts now and never pauses: hidden, it polls every second */
     last_poll=0;timer=lv_timer_create(tick,1000,NULL); render();
@@ -587,11 +723,20 @@ void spotify_catalog_visibility(bool value) {
      * a visible list) but keeps the status loop, a playback control in flight and a local hand-off: their
      * completion is observed from native, not from the screen. */
     if(!value) {
-        keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);clear_page();clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;
+        keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);hide_page();forget_code_attempt();
         if(cat_busy(&client)&&client.command==CAT_PAIRING) cat_cancel(&client);
-        lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
+        back_pending.active=false;toast_hide(NULL);lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
     }
-    else { keep_spotify_styles(lv_obj_get_parent(panel));valid=ever_valid=false;invalid_since=0; lv_obj_remove_flag(panel,LV_OBJ_FLAG_HIDDEN); last_poll=sp_now_ms(); begin(CAT_STATUS,NULL,0,0,0); }
+    /* Shown (opened, or woken from panel-off): the last valid state stays on the glass while the status loop, which kept
+     * polling while hidden, asks again at once. Nothing resets to "Connecting to Spotify": only a miss that lasts the
+     * same 2 s as any other (render) shows the connecting screen. */
+    else { keep_spotify_styles(lv_obj_get_parent(panel)); lv_obj_remove_flag(panel,LV_OBJ_FLAG_HIDDEN); last_poll=sp_now_ms(); begin(CAT_STATUS,NULL,0,0,0); }
+    render();
+}
+void spotify_catalog_dimmed(bool value) {
+    if(!panel||dimmed==value) return;
+    dimmed=value;
+    if(value) { peek_stop();kb_caret_stop(); } else if(spotify_keyboard_active()) kb_caret_restart();
     render();
 }
 /* main.c's panel state, every loop (spotify.c): with the panel off the status loop slows to 5 s (Home, Quick Settings

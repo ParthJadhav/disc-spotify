@@ -43,6 +43,7 @@ static theme_kit_t flat_kit = { .id = "flat-test", .style = flat_style };
 const theme_kit_t *theme_kit_for_active(void) { return &flat_kit; }
 /* ---- the screen's other seams (as geometry_test.c) ---- */
 void ui_toast(const char *msg) { (void)msg; }
+void ui_toast_route(int (*show)(const char *msg)) { (void)show; }
 void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) { (void)title; (void)initial; (void)cb; }
 void screen_back(void) {}
 uint64_t sp_now_ms(void) { return 1000000; }

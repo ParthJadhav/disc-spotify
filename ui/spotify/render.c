@@ -29,6 +29,7 @@ static char reloaded_instance[33];
 static bool list_card(const char **text,card_action *action) {
     const cat_state *s=&client.state;const cat_library *l=library();*action=CARD_NONE;nothing_loaded=false;
     if(!valid) { *text=cat_busy(&client)?"Connecting to Spotify...":"Spotify isn't responding.\nRetrying automatically";return true; }
+    if(back_pending.active) { *text="Going back...";return true; }   /* Back waits for the list to settle, then goes up */
     if(list_loading()) { *text=loading_text();return true; }
     if(s->busy&&!strcmp(s->phase,"signing_out")) { *text="Signing out...";return true; }
     if(retained_window()) return false;                     /* rows stay, the error sits above them */
@@ -108,9 +109,15 @@ static void render_rows(bool listing) {
         long_mode(subtitles[i],(int)i==peek?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
     }
 }
-/* continuity across windows: forward lands on the first new row (past the header and Previous), back on the last */
+/* continuity across windows: forward lands on the first new row (past the header and Previous), back on the last; native's
+ * Back window where the user left it */
 static int scroll_after_page;
+static int32_t scroll_restore_y=-1;
 static void place_after_page(unsigned count) {
+    if(scroll_restore_y>=0&&count) {
+        lv_obj_update_layout(list);lv_obj_scroll_to_y(list,scroll_restore_y,LV_ANIM_OFF);
+        scroll_restore_y=-1;scroll_after_page=0;return;
+    }
     if(!scroll_after_page||!count) return;
     lv_obj_update_layout(list);
     if(scroll_after_page>0) lv_obj_scroll_to_y(list,lv_obj_get_y(rows[0])-4,LV_ANIM_OFF);
@@ -191,7 +198,14 @@ static void render_list(bool in_list) {
     if(valid&&page_visible&&(!rendered||rendered_generation!=s->generation)) {
         memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);peek_stop();
         lv_obj_scroll_to_y(list,0,LV_ANIM_OFF); rendered_generation=s->generation; rendered=true;
-        scroll_after_page=page_direction;page_direction=0;
+        scroll_after_page=page_direction;page_direction=0;scroll_restore_y=-1;
+        /* an opened level arrived: remember where its parent was; native's Back window: go back there */
+        if(open_pending&&!s->error[0]&&l->present&&l->can_back&&last_library==CAT_LIBRARY_OPEN) {
+            if(back_levels==BACK_LEVELS) { memmove(back_scroll,back_scroll+1,sizeof back_scroll-sizeof *back_scroll);back_levels--; }
+            back_scroll[back_levels++]=open_scroll;
+        }
+        open_pending=false;
+        if(restore_scroll>=0&&!s->error[0]&&containers()&&last_library==CAT_LIBRARY_BACK) { scroll_restore_y=restore_scroll;restore_scroll=-1; }
     }
     /* the white query pill heads the search root; inside a category/artist/album the list title names it instead */
     bool search=in_list&&root_kind==ROOT_SEARCH&&(!search_lib||!l->present||!family_ok()||!strcmp(l->view,"search"));
@@ -204,6 +218,9 @@ static void render_list(bool in_list) {
     const char *card_text=NULL;card_action action=CARD_NONE;
     bool card=in_list&&list_card(&card_text,&action);
     hidden(state_card,!card);
+    /* the card replaces the rows: it shows at the top, never off-screen below where the rows were scrolled (the parent's
+     * position is kept for Back in back_scroll) */
+    if(card&&lv_obj_get_scroll_y(list)) lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
     if(card) {
         label_text(state_label,card_text);
         bool trouble=!valid||(client.state.error[0]&&strcmp(client.state.error,"library_limit"))||list_refusal[0];   /* an error, not an answer */
@@ -301,6 +318,9 @@ static void render_progress(bool failed) {
     bool known=!failed&&(playback_active(p)||!strcmp(p->phase,"paused"))&&progress_numbers(&at,&length);
     hidden(now_ring,!known);hidden(now_time,!known);
     if(known&&client.seek_capable) lv_obj_add_flag(now_ring,LV_OBJ_FLAG_CLICKABLE); else lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);   /* the ring is the scrubber */
+    /* a poll under the finger: the position or length became unknown, or another track plays: the scrub ends here */
+    uint64_t scrub_len;
+    if(scrubbing&&(!known||!scrub_current(&scrub_len))) scrub_end(false);
     if(!known||scrubbing) return;   /* while a finger scrubs, the ring and time follow the finger */
     lv_arc_set_value(now_ring,(int32_t)(at*1000u/length));
     char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,length);
@@ -332,7 +352,7 @@ static void render_playing(bool np) {
     hidden(now_panel,!np);
     /* the title marquee is an endless LVGL animation, and any running animation keeps main.c at 5 ms sleeps: it runs only
      * while Now Playing is on the glass */
-    long_mode(now_title,np?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+    long_mode(now_title,np&&!dimmed?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);   /* dimmed: nobody reads it */
     /* Settings' full-circle look: the darkened 360 px decode behind everything. Until it arrives (or if it failed) the
      * square cover shows: the 148 px one stretched 2.4x over the glass was a full-screen transform on every repaint */
     art_entry *backdrop=np&&album_art==ART_CIRCLE?art_find_now_side(360):NULL;
@@ -396,8 +416,9 @@ static void render_playing(bool np) {
     hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
+static unsigned render_calls;   /* every render() (host tests count them per poll) */
 static void render(void) {
-    const cat_state *s=&client.state;
+    const cat_state *s=&client.state;render_calls++;
     uint64_t now=sp_now_ms();
     if(valid) { ever_valid=true;invalid_since=0; } else if(!invalid_since) invalid_since=now?now:1;
     /* a brief poll miss keeps the last screen (actions disabled); a lasting one says so */
@@ -406,21 +427,25 @@ static void render(void) {
     bool held=!valid&&!offline;
     bool auth=(valid||held)&&!s->grant_present&&!s->reconnecting;
     bool recovery=recovering()||(held&&recovery_shape());
-    static bool retry_seen;   /* recovery_retry as last pinned: a miss drops the capability until INFO */
+    static bool retry_seen, restart_seen;   /* recovery_retry as last pinned (a miss drops the capability until INFO); a restart error */
+    /* a pair code that could not be fetched (kept through a brief miss): said, with Try again */
+    bool trouble=auth&&code_failures&&!shown_code[0]&&!strcmp(s->authorization.phase,"awaiting_user")&&s->authorization.cancelable;
     if(valid) retry_seen=client.recovery_retry_capable;
     bool body=!auth&&!offline;
     if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery) sheet=SHEET_NONE;   /* already signed out */
     /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
      * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
     if(open_grace&&(now_showable()||now>=open_grace)) open_grace=0;
-    if(view==VIEW_LYRICS&&!now_showable()) view=VIEW_PLAYING;   /* nothing to sing along to: fall back the same way */
-    if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
+    /* nothing to sing along to, nothing playing: fall back, but not on a brief miss (the last screen holds) */
+    if(view==VIEW_LYRICS&&!now_showable()&&!held) view=VIEW_PLAYING;
+    if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!held&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
     hidden(auth_panel,!(auth||offline));
     /* Stop only while there is a track being restored (native Stop then cancels that restore); otherwise Try again, or
      * Wi-Fi while the link is down. A native without recovery_retry keeps Sign out alone. */
     const cat_playback *rp=&s->playback;
     bool restoring=recovery&&(s->reconnecting||rp->sink_running||rp->load_pending||!strcmp(rp->phase,"loading")||!strcmp(rp->phase,"playing")||!strcmp(rp->phase,"paused"));
-    bool no_link=!wifi_link(), left=restoring||(recovery&&(no_link||retry_seen));
+    /* the Wi-Fi link (getifaddrs) is read only while a screen that talks about it is up */
+    bool link=!(auth||offline||recovery)||wifi_link(), no_link=!link, left=restoring||(recovery&&(no_link||retry_seen));
     hidden(playback_label,!restoring);hidden(recovery_stop,!restoring);hidden(recovery_signout,!recovery);
     hidden(recovery_wifi,!recovery||restoring||!no_link);hidden(recovery_retry,!recovery||restoring||no_link||!retry_seen);
     style_num(recovery_signout,LV_STYLE_X,left?RECOVERY_RIGHT_X:RECOVERY_ALONE_X,0);
@@ -441,24 +466,38 @@ static void render(void) {
         else if(!strcmp(s->phase,"signed_out")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
         else if(!strcmp(s->phase,"requesting_code")) { title="Getting a sign-in code...";hint="Please wait"; }
         else if(!strcmp(s->phase,"awaiting_user")) {
-            title=s->authorization.cancelable?"Pair your Spotify account":"Ending sign-in...";
-            hint=s->authorization.cancelable?"On your phone or computer,\nopen the link below":"Please wait";
+            /* the link and code show together (below); until the code is here nothing asks the user to open a link */
+            static char pair_text[64];
+            if(!s->authorization.cancelable) { title="Ending sign-in...";hint="Please wait"; }
+            else if(trouble) {
+                title="Couldn't get a sign-in code";
+                if(cat_busy(&client)&&client.command==CAT_PAIRING) hint="Trying again...";
+                else if(code_retry_at>now) {
+                    snprintf(pair_text,sizeof pair_text,"Spotify didn't send one.\nTrying again in %u s",(unsigned)((code_retry_at-now+999)/1000));hint=pair_text;
+                } else hint="Trying again...";
+            } else { title="Pair your Spotify account";hint="Getting your code..."; }
         } else if(!strcmp(s->phase,"authenticating")) { title=s->authorization.cancelable?"Signing in...":"Ending sign-in...";hint="Please wait"; }
         else if(!strcmp(s->phase,"saving")) { title="Saving sign-in...";hint="Please wait"; }
-        else if(!strcmp(s->phase,"canceled")) { title="Sign-in canceled";hint="Start again when you're ready"; }
-        else if(!strcmp(s->phase,"expired")) { title="Sign-in code expired";hint="Get a new code to try again"; }
-        else if(!strcmp(s->phase,"denied")) { title="Sign-in declined";hint="Start again when you're ready"; }
-        else if(!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->error,"vault_failed")) { title="Saved sign-in needs recovery";hint="Restart Spotify to check\nsaved sign-in"; }
-        else if(s->error[0]) { title="Sign-in unavailable";hint="Try again when you're ready"; }
+        else if(!strcmp(s->phase,"canceled")) { title="Sign-in canceled";hint="Sign in again when\nyou're ready"; }
+        else if(!strcmp(s->phase,"expired")) { title="Sign-in code expired";hint="Codes last a few minutes.\nGet a new one to sign in."; }
+        else if(!strcmp(s->phase,"denied")) { title="Sign-in declined";hint="Sign in again when\nyou're ready"; }
+        else if(!strcmp(s->error,"authorization_failed")&&can_enroll()) { title="Sign-in didn't work";hint="Get a new code and\ntry again"; }
+        else if(!strcmp(s->error,"setup_required")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
+        else if(signin_error()) {
+            bool unsure=!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||!strcmp(s->error,"vault_unconfirmed");
+            title=unsure?"Sign-in may not be saved":!strcmp(s->error,"vault_failed")?"Couldn't save your sign-in":"Spotify needs a restart";
+            hint=restart_refused?"Spotify couldn't restart.\nTurn DISC off and on again.":"Restart Spotify to check\nthe sign-in on this DISC";
+        }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
-        if(!wifi_link()&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
+        if(no_link&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
+        else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
         label_text(auth_title,title);label_text(auth_hint,hint);
     }
     bool display_code=visible&&auth&&awaiting_code()&&shown_code[0]&&code_deadline>now;
     if(!display_code&&shown_code[0]) clear_code();
     hidden(auth_code_box,!display_code);hidden(auth_time,!display_code);
     if(display_code) {
-        uint64_t seconds=(code_deadline-now)/1000;char remaining[48];
+        uint64_t seconds=countdown_second(now);char remaining[48];countdown_shown=seconds;
         snprintf(remaining,sizeof remaining,"Expires in %u:%02u",(unsigned)(seconds/60),(unsigned)(seconds%60));label_text(auth_time,remaining);
         /* shown the way people type it: no scheme, no www. (the native URL is unchanged on the wire) */
         const char *url=client.state.authorization.phone_url;
@@ -466,9 +505,16 @@ static void render(void) {
         if(!strncmp(url,"www.",4)) url+=4;
         label_text(auth_hint,url);
     }
-    bool no_wifi=(auth||offline)&&!recovery&&!wifi_link()&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
+    bool no_wifi=(auth||offline)&&!recovery&&no_link&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
     hidden(wifi_button,!no_wifi);
     hidden(sign_in,!auth||!can_enroll()||no_wifi);enabled(sign_in,can_enroll());
+    label_text(sign_in_label,!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
+    /* a held (brief miss) error screen keeps its button, disabled, rather than flashing it away */
+    bool restart=auth&&!no_wifi&&(signin_error()||(held&&restart_seen))&&!can_enroll();
+    if(valid) restart_seen=signin_error()&&!can_enroll();
+    hidden(restart_button,!restart);enabled(restart_button,can_restart());
+    bool code_retry=auth&&!display_code&&trouble;
+    hidden(pair_retry,!code_retry);enabled(pair_retry,can_retry_code());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
     label_text(playback_label,playback_text());
 
@@ -495,7 +541,7 @@ static void render(void) {
     text_color(pill_note,playback_failed()?SP_DANGER:SP_GREEN);
 
     hidden(sheet_panel,sheet==SHEET_NONE);hidden(sheet_account,sheet!=SHEET_ACCOUNT);hidden(sheet_confirm,sheet!=SHEET_CONFIRM);
-    if(sheet!=SHEET_NONE) lv_obj_move_foreground(sheet_panel);
+    if(sheet!=SHEET_NONE) { lv_obj_move_foreground(sheet_panel);toast_front(); }   /* a toast stays above a sheet */
     enabled(account_signout,can_logout());enabled(confirm_signout,can_logout());
     art_in_list=in_list;art_np=np;art_home=home_view&&showable;art_schedule();
     publish_home();
