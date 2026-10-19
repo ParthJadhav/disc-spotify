@@ -29,7 +29,10 @@ if pathlib.Path(sys.argv[0]).name=='ssd':
   p=proc/'48001';p.mkdir();(p/'exe').symlink_to(r/'native')
   (p/'stat').write_text('48001 (disc-resident-s) '+' '.join(['S']+['0']*18+['12345']+['0']*5)+'\n')
   (p/'cmdline').write_bytes(daemon.encode()+b'\0--resident-service\0--scratch-dir\0'+str(r/'run/scratch').encode()+b'\0--manage-audio-helper\0--audio-helper\0/opt/diskos/bin/disc-audio\0')
-  pidfile.write_text('48001\n');pidfile.chmod(0o600);sys.exit(0)
+  pidfile.write_text('48001\n');pidfile.chmod(0o600)
+  import time
+  while p.exists():time.sleep(0.01)
+  sys.exit(0)
  assert args==['-K','-s','TERM','-u',str(os.geteuid()),'-x',daemon,'-p',str(r/'run/native.pid')]
  p=proc/pidfile.read_text().strip()
  if not p.exists():sys.exit(1)
@@ -42,7 +45,7 @@ elif name=='cat':sys.stdout.buffer.write(pathlib.Path(args[0]).read_bytes())
 elif name=='readlink':print(os.readlink(args[0]))
 elif name=='tr':sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b'\0',b'\n'))
 elif name=='sleep':
- import time;time.sleep(0.01)
+ import time;time.sleep(0.1)
 elif name=='mount':
  log(['mount']+args)
  assert args==['-t','mqueue','-o','nosuid,nodev,noexec','mqueue',str(r/'queues')]
@@ -55,7 +58,7 @@ elif name=='mkfifo':
  assert args[:2]==['-m','600'];os.mkfifo(args[2],0o600)
 elif name=='rm':
  for n in args:
-  p=pathlib.Path(n);assert p.parent==r/'run' and p.name in {'native.pid','native.owner','native.output'};p.unlink()
+  p=pathlib.Path(n);assert p.parent==r/'run' and p.name in {'native.pid','native.owner','native.output','native.watch','native.stop'};p.unlink()
 elif name=='ls':
  flag,n=args;s=os.stat(n) if 'L' in flag else os.lstat(n)
  if flag=='-diL': print(f'{s.st_ino} {n}')
@@ -76,6 +79,7 @@ class InitHook(unittest.TestCase):
             mounts = root/'proc/mounts'
             runtime_mount = f'tmpfs {root/"ram"} tmpfs rw 0 0\n'
             correct_mount = runtime_mount + f'mqueue {root/"queues"} mqueue rw,nosuid,nodev,noexec 0 0\n'
+            (root/'proc/uptime').write_text('100.00 0.00\n')
             mounts.write_text(correct_mount)
             native = root/'native'; native.write_text('not executable code\n'); native.chmod(0o500)
             ready = root/'ready'; ready.touch()
@@ -103,12 +107,21 @@ class InitHook(unittest.TestCase):
             for old, new in replacements.items():
                 self.assertEqual(source.count(old), 1)
                 source = source.replace(old, new)
+            # The macOS fixture has synthetic procfs only for the native. Watcher
+            # liveness uses its real host PID; native custody checks stay intact.
+            start = source.index('watch_alive() {')
+            end = source.index('queue_exists() {', start)
+            source = source[:start] + 'watch_alive() { private_file "$WATCH" && read -r PID watch_start < "$WATCH" && kill -0 "$PID" 2>/dev/null; }\n' + source[end:]
+            source = source.replace('if process_start; then\n    (set -C;', 'if STARTTIME=54321; then\n    (set -C;')
             hook = root/'S99disc_spotify'; hook.write_text(source);hook.chmod(0o500)
-            def call(action, status, marker):
+            def call(action, status, marker, wait_stop=True):
                 result = subprocess.run(['/bin/sh', str(hook), action], stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20, check=False)
                 self.assertEqual(result.returncode,status,result.stdout+result.stderr)
                 self.assertIn(marker.encode(),result.stdout+result.stderr)
+                if action == 'stop' and status == 0 and wait_stop:
+                    import time
+                    time.sleep(0.1)
             def calls():
                 return [json.loads(s) for s in (root/'calls').read_text().splitlines()] if (root/'calls').exists() else []
             def mount_calls():
@@ -143,6 +156,15 @@ class InitHook(unittest.TestCase):
             self.assertTrue((root/'userdata/disc-spotify/vault').is_dir())
             self.assertFalse((root/'userdata/disc-spotify/scratch').exists())
             self.assertEqual((root/'run/scratch').stat().st_mode&0o777,0o700)
+
+            # A crash leaves the watcher in backoff. Stop then immediate Start
+            # must wait for that old watcher, rather than report it as running.
+            call('start',0,'STARTED_OWNED_ONLY')
+            import shutil
+            shutil.rmtree(root/'proc/48001')
+            call('stop',0,'RETIRED_STATUS_UNKNOWN',wait_stop=False)
+            call('start',0,'STARTED_OWNED_ONLY')
+            call('stop',0,'STOP_OBSERVED_STATUS_UNKNOWN')
 
             mounts.write_text(correct_mount.replace(runtime_mount, ''))
             call('start',1,'RUNTIME_TMPFS_REQUIRED')
