@@ -908,3 +908,43 @@ HTTP retries per request; the final 429 carries the capped minimum into saved
 authentication backoff. Helper failures fence playback while auth/catalog and
 Logout remain available. A timed-out Player join is owned by a reaper thread;
 STATUS must not claim a completed join before it is observed.
+
+### v8.7 UI side (2026-10-19)
+
+**Discovery.** The UI still sends its first INFO as v7, so a legacy v7 native is never asked anything else. When that
+reply pins a v8 native (`page` > 5, the same test that already moves every other request to v8), the same
+`cat_step` exchange sends one `{"v":8,"command":"info"}` on a new connection. Its reply replaces the v7 one and is the
+only source of `auth_recovery`; the client stays busy with the one INFO command until it arrives. `auth_recovery:1` is
+a known capability key. Any other unknown key, or another level, is still refused. If the v8 INFO gets a reply that
+does not parse (for example `unsupported_version`), that discovery fails like any bad INFO and later discoveries stay
+v7 (`info_v7_only`). The UI then runs without `auth_recovery`, as described under fallback below. A transport miss on
+the second connection fails the INFO; v8 is tried again next time.
+
+**STATUS.** `phase:"signed_out"` with `error` set to `credentials_refused`, `premium_required`, `client_banned`,
+`authentication_failed` or `logout_failed` is accepted only when the following also hold:
+
+- no grant, not busy, no load queued;
+- no rows, offset, query, paging or library.
+
+The attempt phase may be `"error"` with `authorization.id` 0, because native does not reset it after a saved-login
+refusal. Other errors in `signed_out` are still refused. `logout_failed` in `phase:"error"` already parsed. Accepting
+these values is not gated on the capability: they form a closed set, and an older native never sends them.
+
+**Actions.**
+
+| State | Screen | Buttons |
+|---|---|---|
+| `premium_required` | "Spotify Premium needed" | Use another account (Authorize) |
+| `credentials_refused` | "Signed out" | Sign in again (Authorize) |
+| `authentication_failed` | "Couldn't sign in" | Sign in again (Authorize) |
+| `client_banned` | "Spotify can't be reached from DISC right now" | Try again (Authorize), Sign out (confirm, then Logout) |
+| `logout_failed` | "Couldn't sign out" | Try again (Logout, which the user already confirmed) |
+| `vault_failed`, `vault_unconfirmed` or `save_unconfirmed`, with `auth_recovery` | Existing title | Sign in (Authorize), Sign out (confirm, then Logout) |
+
+`recovery_retry` is never sent from these screens. Logout carries the pinned instance and the current playback
+generation. After an accepted erase, the UI holds its controls until the next STATUS rather than releasing them on the
+reply itself.
+
+**Fallback.** Without `auth_recovery` (a v8.6 or older native, or `info_v7_only`), the vault states keep the previous
+screen. Restart Spotify sends `recovery_retry` (v8.6) or Authorize. If native refuses, the screen says "Turn DISC off
+and on again". A refusal reason alone proves a v8.7 native, so those screens work even if the capability was missed.

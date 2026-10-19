@@ -112,7 +112,7 @@ void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) 
 }
 void screen_back(void) { screen_backs++; }
 static uint64_t fake_now = 1000000;
-static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8, fake_filter, fake_recovery_retry; static unsigned fake_page;
+static char fake_instance[33] = "0123456789abcdef0123456789abcdef"; static bool fake_art, fake_queue_cap, fake_v8, fake_filter, fake_recovery_retry, fake_auth_recovery; static unsigned fake_page;
 static cat_queue fake_queue;   /* the scripted queue_status view (instance filled from the pinned native unless set) */
 uint64_t sp_now_ms(void) { return fake_now; }
 
@@ -196,7 +196,7 @@ int cat_step(cat_client *c, uint64_t now) {
     reply.pending = false; c->fd = -1;
     if(reply.result > 0) {
         c->ok = reply.ok; c->accepted = reply.accepted; snprintf(c->error, sizeof c->error, "%s", reply.error);
-        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; c->filter_capable = fake_filter; c->recovery_retry_capable = fake_recovery_retry; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
+        if(c->command == CAT_INFO) { c->native_pinned = true; c->art_capable = fake_art; c->queue_capable = fake_queue_cap; c->page_size = fake_page ? fake_page : 5; c->position_capable = c->shuffle_capable = c->repeat_capable = c->save_capable = c->search_categories_capable = c->recent_capable = c->seek_capable = c->lyrics_capable = fake_v8; c->filter_capable = fake_filter; c->recovery_retry_capable = fake_recovery_retry; c->auth_recovery_capable = fake_auth_recovery; memset(&c->queue, 0, sizeof c->queue); snprintf(c->native_instance, sizeof c->native_instance, "%s", fake_instance); }
         else if(c->command == CAT_QUEUE_STATUS) {   /* catalog_ipc.c queue_reply: the view only, never the catalog state */
             if(reply.ok) { c->queue = fake_queue; c->queue.present = true; if(!c->queue.instance[0]) snprintf(c->queue.instance, sizeof c->queue.instance, "%s", c->native_instance); }
         }
@@ -205,7 +205,7 @@ int cat_step(cat_client *c, uint64_t now) {
             snprintf(c->pairing.instance, sizeof c->pairing.instance, "%s", c->native_instance);
             snprintf(c->pairing.user_code, sizeof c->pairing.user_code, "SYNTH-CODE"); c->pairing.remaining_ms = 200000;
         } else c->state = reply.state;
-    } else if(reply.result < 0) { snprintf(c->error, sizeof c->error, "%s", reply.error); c->native_pinned = c->art_capable = c->queue_capable = c->recovery_retry_capable = false; memset(&c->queue, 0, sizeof c->queue); }   /* catalog_ipc.c fail() */
+    } else if(reply.result < 0) { snprintf(c->error, sizeof c->error, "%s", reply.error); c->native_pinned = c->art_capable = c->queue_capable = c->recovery_retry_capable = c->auth_recovery_capable = false; memset(&c->queue, 0, sizeof c->queue); }   /* catalog_ipc.c fail() */
     return reply.result;
 }
 int cat_parse(cat_client *c, const char *json, size_t length) { (void)c; (void)json; (void)length; return -1; }
@@ -2301,8 +2301,8 @@ static bool says_open_link(lv_obj_t *o) {
     return false;
 }
 static bool one_action(void) {   /* the auth screen offers an enabled way on */
-    lv_obj_t *const b[] = { sign_in, restart_button, pair_retry, wifi_button };
-    for(unsigned i = 0; i < 4; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) return true;
+    lv_obj_t *const b[] = { sign_in, restart_button, pair_retry, wifi_button, erase_signin, logout_retry };
+    for(unsigned i = 0; i < 6; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) return true;
     return false;
 }
 static cat_state signed_out_state(const char *phase, const char *auth_phase, const char *error, uint64_t id) {
@@ -2399,6 +2399,111 @@ static void signin_error_flows(void) {
     sp_test_wifi = false; status(&other);
     CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(wifi_button) && !shown(restart_button) && one_action(), "no Wi-Fi: the Wi-Fi button");
     sp_test_wifi = true; fake_recovery_retry = false;
+    cat_state in = base_state(); repin(&in);
+}
+/* ---------------- v8.7 auth recovery: a refused or unsaved sign-in, said and resolved without a restart ----------------
+ * Native stays up signed out with the reason (credentials_refused, premium_required, client_banned, authentication_failed),
+ * or logout_failed; with INFO auth_recovery:1 the vault states take Authorize (erase + pair) and Logout (erase) too. */
+static bool label_fits(lv_obj_t *label) {   /* every line of the label's own text inside its box, nothing dotted */
+    lv_point_t size; const char *t = text(label);
+    lv_text_get_size(&size, t, lv_obj_get_style_text_font(label, 0), lv_obj_get_style_text_letter_space(label, 0), lv_obj_get_style_text_line_space(label, 0), LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_obj_update_layout(label);
+    return size.x <= lv_obj_get_content_width(label) && size.y <= lv_obj_get_content_height(label);
+}
+static void refusal_screen(const char *name, const char *title, lv_obj_t *const *buttons, unsigned count) {
+    scene(name);
+    CHECK(shown(auth_panel) && !strcmp(text(auth_title), title), "%s: title \"%s\"", name, text(auth_title));
+    CHECK(label_fits(auth_title) && label_fits(auth_hint), "%s: title and hint fit their boxes (%s / %s)", name, text(auth_title), text(auth_hint));
+    lv_area_t t, h; lv_obj_get_coords(auth_title, &t); lv_obj_get_coords(auth_hint, &h);
+    CHECK(t.y2 < h.y1, "%s: the hint sits under the title (%d < %d)", name, t.y2, h.y1);
+    CHECK(!shown(restart_button) && one_action(), "%s: an actionable button, never Restart Spotify", name);
+    for(unsigned i = 0; i < count; i++) {
+        lv_area_t b; lv_obj_get_coords(buttons[i], &b); pill_inside(name, buttons[i]);
+        CHECK(h.y2 < b.y1 && !lv_obj_has_state(buttons[i], LV_STATE_DISABLED), "%s: %s under the hint, enabled", name, action_of(buttons[i]));
+        CHECK(label_fits(lv_obj_get_child(buttons[i], 0)) || lv_obj_get_width(lv_obj_get_child(buttons[i], 0)) <= lv_obj_get_width(buttons[i]) - 24,
+              "%s: \"%s\" fits its pill", name, lv_label_get_text(lv_obj_get_child(buttons[i], 0)));
+    }
+}
+static void auth_recovery_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_queue_cap = false; fake_v8 = true; fake_page = 20; fake_filter = false; fake_recovery_retry = true; fake_auth_recovery = true; sp_test_wifi = true;
+    cat_state premium = signed_out_state("signed_out", "error", "premium_required", 0);
+    repin(&premium);
+    CHECK(client.auth_recovery_capable, "auth_recovery advertised");
+    lv_obj_t *const signin[] = { sign_in };
+    refusal_screen("A20-premium-required", "Spotify Premium needed", signin, 1);
+    CHECK(shown(sign_in) && !strcmp(text(sign_in_label), "Use another account") && !shown(erase_signin) && !shown(erase_signout) && !shown(logout_retry),
+          "premium: Use another account alone (%s)", text(sign_in_label));
+    { lv_area_t b; lv_obj_get_coords(sign_in, &b);
+      CHECK(180 - b.x1 == b.x2 + 1 - 180 && lv_obj_get_width(sign_in) >= lv_obj_get_width(sign_in_label) + 32, "premium: the pill is centred and fits its words (%d for %d)",
+            (int)lv_obj_get_width(sign_in), (int)lv_obj_get_width(sign_in_label)); }
+    int before = sent_count; click(sign_in); CHECK(sent[before] == CAT_AUTHORIZE, "premium: Use another account pairs again (authorize)");
+    respond(1, true, false, "busy", &premium);
+    cat_state refused = signed_out_state("signed_out", "error", "credentials_refused", 0); status(&refused);
+    refusal_screen("A21-credentials-refused", "Signed out", signin, 1);
+    CHECK(!strcmp(text(sign_in_label), "Sign in again") && lv_obj_get_width(sign_in) >= 160 && strstr(text(auth_hint), "removed or has expired"), "refused: Sign in again (%s)", text(auth_hint));
+    before = sent_count; click(sign_in); CHECK(sent[before] == CAT_AUTHORIZE, "refused: Sign in again authorizes");
+    respond(1, true, false, "busy", &refused);
+    cat_state failed = signed_out_state("signed_out", "error", "authentication_failed", 0); status(&failed);
+    refusal_screen("A23-auth-failed", "Couldn't sign in", signin, 1);
+    CHECK(!strcmp(text(sign_in_label), "Sign in again"), "authentication failed: Sign in again");
+    /* client_banned: neutral two-line title, Try again (authorize) beside Sign out (erase, confirm-gated) */
+    cat_state banned = signed_out_state("signed_out", "error", "client_banned", 0); status(&banned);
+    lv_obj_t *const pair[] = { erase_signin, erase_signout };
+    refusal_screen("A22-client-banned", "Spotify can't be reached\nfrom DISC right now", pair, 2);
+    CHECK(!shown(sign_in) && !strcmp(text(erase_signin_label), "Try again") && !strcmp(text(auth_hint), "Your account is fine. Try later."), "banned: Try again and Sign out");
+    { lv_area_t l, r; lv_obj_get_coords(erase_signin, &l); lv_obj_get_coords(erase_signout, &r);
+      CHECK(l.x2 < r.x1 && l.y1 == r.y1 && 180 - l.x1 == r.x2 + 1 - 180, "banned: the pills side by side, symmetric about the centre"); }
+    before = sent_count; click(erase_signin); CHECK(sent[before] == CAT_AUTHORIZE, "banned: Try again authorizes");
+    respond(1, true, false, "busy", &banned);
+    /* a brief poll miss keeps the screen, its pills disabled */
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "request_timeout", NULL); render();
+    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "Spotify can't be reached\nfrom DISC right now") && shown(erase_signin) && shown(erase_signout)
+          && lv_obj_has_state(erase_signin, LV_STATE_DISABLED) && lv_obj_has_state(erase_signout, LV_STATE_DISABLED), "banned: held through a miss, disabled");
+    fake_now += poll_gap(600); tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "banned: re-INFO"); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &banned);
+    /* Sign out: the confirm sheet stays up although nothing is granted, then Logout erases with the playback fence */
+    click(erase_signout); CHECK(sheet == SHEET_CONFIRM, "banned: Sign out asks first");
+    status(&banned); CHECK(sheet == SHEET_CONFIRM && shown(sheet_confirm), "banned: the confirm sheet stays over a refused sign-in");
+    scene("A26-erase-signout-confirm");
+    before = sent_count; click(confirm_signout);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_LOGOUT && sent_generation[before] == 0 && sheet == SHEET_NONE, "banned: Sign out sends logout");
+    respond(1, true, true, NULL, &banned);
+    CHECK(logout_pending && lv_obj_has_state(erase_signout, LV_STATE_DISABLED) && lv_obj_has_state(erase_signin, LV_STATE_DISABLED), "banned: held until STATUS shows the erase");
+    cat_state out = signed_out_state("signed_out", "idle", NULL, 0); status(&out);
+    CHECK(!logout_pending && !strcmp(text(auth_title), "Listen on DISC") && shown(sign_in) && !shown(erase_signout), "erased: the plain sign-in screen");
+    /* logout_failed: Try again repeats the Logout */
+    cat_state unerased = signed_out_state("signed_out", "error", "logout_failed", 0); status(&unerased);
+    lv_obj_t *const retry[] = { logout_retry };
+    refusal_screen("A25-logout-failed", "Couldn't sign out", retry, 1);
+    CHECK(!shown(sign_in) && !shown(erase_signin), "logout failed: Try again alone");
+    before = sent_count; click(logout_retry); CHECK(sent[before] == CAT_LOGOUT, "logout failed: Try again signs out again");
+    respond(1, true, true, NULL, &unerased);
+    cat_state unerased_vault = signed_out_state("error", "idle", "logout_failed", 0); status(&unerased_vault);
+    CHECK(shown(logout_retry) && !strcmp(text(auth_title), "Couldn't sign out"), "logout failed after a vault erase: the same screen");
+    /* the vault states: Sign in (authorize, which erases) and Sign out, never recovery_retry */
+    cat_state vault = signed_out_state("error", "error", "vault_failed", 9); status(&vault);
+    refusal_screen("A24-vault-failed-erase", "Couldn't save your sign-in", pair, 2);
+    CHECK(!strcmp(text(erase_signin_label), "Sign in") && strstr(text(auth_hint), "Sign in again") && !shown(sign_in), "vault: Sign in and Sign out (%s)", text(auth_hint));
+    before = sent_count; click(erase_signin); CHECK(sent[before] == CAT_AUTHORIZE, "vault: Sign in authorizes, not recovery_retry");
+    cat_state pairing = signed_out_state("requesting_code", "requesting_code", NULL, 10); pairing.busy = true; respond(1, true, true, NULL, &pairing);
+    CHECK(!strcmp(text(auth_title), "Getting a sign-in code...") && !shown(erase_signin), "vault: the new sign-in starts");
+    cat_state unsure = signed_out_state("save_unconfirmed", "save_unconfirmed", "vault_unconfirmed", 9); status(&unsure);
+    refusal_screen("A24b-save-unconfirmed-erase", "Sign-in may not be saved", pair, 2);
+    click(erase_signout); CHECK(sheet == SHEET_CONFIRM, "unsure: Sign out asks first");
+    before = sent_count; click(confirm_signout); CHECK(sent[before] == CAT_LOGOUT, "unsure: Sign out erases");
+    respond(1, true, true, NULL, &unsure); status(&out);
+    /* no Wi-Fi: the Wi-Fi button first, as on every signed-out screen */
+    sp_test_wifi = false; status(&premium);
+    CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(wifi_button) && !shown(sign_in) && one_action(), "premium without Wi-Fi: Wi-Fi first");
+    status(&banned); CHECK(shown(wifi_button) && !shown(erase_signin) && !shown(erase_signout), "banned without Wi-Fi: Wi-Fi first");
+    sp_test_wifi = true;
+    /* an older native (no auth_recovery): the vault states keep Restart Spotify; a refusal reason still says why */
+    fake_auth_recovery = false; repin(&vault);
+    CHECK(!client.auth_recovery_capable && shown(restart_button) && !shown(erase_signin) && strstr(text(auth_hint), "Restart Spotify"), "legacy vault: Restart Spotify");
+    before = sent_count; click(restart_button); CHECK(sent[before] == CAT_RECOVERY_RETRY, "legacy vault: the v8.6 restart");
+    respond(1, false, false, "not_recovering", &vault);
+    status(&banned); CHECK(shown(erase_signin) && shown(erase_signout) && !shown(restart_button), "a refusal reason alone admits the erase screen");
+    fake_recovery_retry = false; fake_v8 = false; fake_page = 0;
     cat_state in = base_state(); repin(&in);
 }
 /* ---------------- opening or waking the screen (ui-review P1-3): the last valid state stays, no "Connecting" flash ---------------- */
@@ -2798,6 +2903,7 @@ static void pass(void) {
     boot_recovery_flows();
     wifi_resume_flows();
     signin_error_flows();
+    auth_recovery_flows();
     wake_flows();
     refusal_copy_flows();
     toast_flows();

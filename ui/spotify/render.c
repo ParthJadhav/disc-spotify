@@ -431,8 +431,15 @@ static void render(void) {
     /* a pair code that could not be fetched (kept through a brief miss): said, with Try again */
     bool trouble=auth&&code_failures&&!shown_code[0]&&!strcmp(s->authorization.phase,"awaiting_user")&&s->authorization.cancelable;
     if(valid) retry_seen=client.recovery_retry_capable;
+    /* v8.7: a refused or unsaved sign-in that native erases or replaces without a restart (auth_recovery as last pinned:
+     * a brief miss drops the capability until INFO, and must not flash the legacy Restart screen) */
+    static bool erase_seen;
+    if(valid) erase_seen=client.auth_recovery_capable;
+    const char *why=auth&&!recovery?refusal():NULL;
+    bool erase=auth&&!recovery&&(why||(erase_seen&&vault_trouble()));
     bool body=!auth&&!offline;
-    if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery) sheet=SHEET_NONE;   /* already signed out */
+    /* already signed out; the Sign out confirm of a refused sign-in (v8.7, nothing granted) stays */
+    if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery&&!(sheet==SHEET_CONFIRM&&erasable())) sheet=SHEET_NONE;
     /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
      * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
     if(open_grace&&(now_showable()||now>=open_grace)) open_grace=0;
@@ -463,6 +470,14 @@ static void render(void) {
                 snprintf(retry_text,sizeof retry_text,"Couldn't reach Spotify.\nTrying again in %u s",(unsigned)((r->retry_in_ms+999)/1000));hint=retry_text;
             } else hint=r->present||retry_seen?"Connecting with your\nsaved sign-in...":"Saved sign-in will retry\nautomatically";
         }
+        else if(why) {
+            /* v8.7: native refused the saved sign-in and says why; each screen has its way on */
+            if(!strcmp(why,"premium_required")) { title="Spotify Premium needed";hint="Playing music on DISC needs\na Premium account"; }
+            else if(!strcmp(why,"credentials_refused")) { title="Signed out";hint="Your saved sign-in was\nremoved or has expired"; }
+            else if(!strcmp(why,"client_banned")) { title="Spotify can't be reached\nfrom DISC right now";hint="Your account is fine. Try later."; }
+            else if(!strcmp(why,"logout_failed")) { title="Couldn't sign out";hint="Your sign-in is still on\nthis DISC. Try again."; }
+            else { title="Couldn't sign in";hint="Spotify didn't accept the\nsaved sign-in on this DISC"; }
+        }
         else if(!strcmp(s->phase,"signed_out")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
         else if(!strcmp(s->phase,"requesting_code")) { title="Getting a sign-in code...";hint="Please wait"; }
         else if(!strcmp(s->phase,"awaiting_user")) {
@@ -483,15 +498,19 @@ static void render(void) {
         else if(!strcmp(s->phase,"denied")) { title="Sign-in declined";hint="Sign in again when\nyou're ready"; }
         else if(!strcmp(s->error,"authorization_failed")&&can_enroll()) { title="Sign-in didn't work";hint="Get a new code and\ntry again"; }
         else if(!strcmp(s->error,"setup_required")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
-        else if(signin_error()) {
+        else if(signin_error()||erase||(held&&restart_seen)) {   /* a brief miss keeps the error's own words */
             bool unsure=!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||!strcmp(s->error,"vault_unconfirmed");
             title=unsure?"Sign-in may not be saved":!strcmp(s->error,"vault_failed")?"Couldn't save your sign-in":"Spotify needs a restart";
             hint=restart_refused?"Spotify couldn't restart.\nTurn DISC off and on again.":"Restart Spotify to check\nthe sign-in on this DISC";
+            if(erase) hint="Sign in again, or sign out\nof Spotify on this DISC";   /* v8.7: no restart needed */
         }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
         if(no_link&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
         else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
         label_text(auth_title,title);label_text(auth_hint,hint);
+        /* a two-line title (client_banned) pushes the hint down a line; the buttons stay where they are */
+        int32_t title_line=lv_obj_get_style_text_font(auth_title,0)->line_height,title_lines=strchr(title,'\n')?2:1;
+        style_num(auth_title,LV_STYLE_HEIGHT,title_lines*title_line+4,0);style_num(auth_hint,LV_STYLE_Y,AUTH_HINT_Y+(title_lines-1)*title_line,0);
     }
     bool display_code=visible&&auth&&awaiting_code()&&shown_code[0]&&code_deadline>now;
     if(!display_code&&shown_code[0]) clear_code();
@@ -507,10 +526,22 @@ static void render(void) {
     }
     bool no_wifi=(auth||offline)&&!recovery&&no_link&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
     hidden(wifi_button,!no_wifi);
-    hidden(sign_in,!auth||!can_enroll()||no_wifi);enabled(sign_in,can_enroll());
-    label_text(sign_in_label,!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
+    /* v8.7 erase screens: two pills (client_banned, an unsaved sign-in) or Try again alone after a failed erase */
+    bool erase_pair=erase&&!no_wifi&&(!why||!strcmp(why,"client_banned")), erase_retry=erase&&!no_wifi&&why&&!strcmp(why,"logout_failed");
+    hidden(sign_in,!auth||!can_enroll()||no_wifi||erase_pair||erase_retry);enabled(sign_in,can_enroll());
+    label_text(sign_in_label,why&&!strcmp(why,"premium_required")?"Use another account":why?"Sign in again"
+        :!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
+    {   /* the pill fits its words ("Use another account"), centred, never narrower than 160 */
+        const char *words=lv_label_get_text(sign_in_label);
+        int32_t width=lv_text_get_width(words,(uint32_t)strlen(words),lv_obj_get_style_text_font(sign_in_label,0),0)+48;
+        if(width<160) width=160;
+        style_num(sign_in,LV_STYLE_WIDTH,width,0);style_num(sign_in,LV_STYLE_X,180-width/2,0);
+    }
+    hidden(erase_signin,!erase_pair);hidden(erase_signout,!erase_pair);hidden(logout_retry,!erase_retry);
+    label_text(erase_signin_label,why?"Try again":"Sign in");
+    enabled(erase_signin,can_enroll());enabled(erase_signout,can_logout());enabled(logout_retry,can_erase_logout());
     /* a held (brief miss) error screen keeps its button, disabled, rather than flashing it away */
-    bool restart=auth&&!no_wifi&&(signin_error()||(held&&restart_seen))&&!can_enroll();
+    bool restart=auth&&!no_wifi&&!erase&&(signin_error()||(held&&restart_seen))&&!can_enroll();
     if(valid) restart_seen=signin_error()&&!can_enroll();
     hidden(restart_button,!restart);enabled(restart_button,can_restart());
     bool code_retry=auth&&!display_code&&trouble;

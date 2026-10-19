@@ -53,6 +53,7 @@
 #define RECOVERY_LEFT_X 72
 #define RECOVERY_RIGHT_X 184
 #define RECOVERY_ALONE_X 128
+#define AUTH_HINT_Y 166   /* the sign-in hint under a one-line title (build_auth); a two-line title moves it a line down */
 #define FILTER_W (COL_W-24)   /* the search pill under the title (v8.5 library_filter), first in the column */
 #define FILTER_H 44
 /* Icon scale (docs/SPOTIFY-UI.md). One glyph size and one round touch target per role, the same on every screen and
@@ -159,6 +160,9 @@ static lv_obj_t *recovery_stop, *recovery_signout, *recovery_retry, *recovery_wi
 static lv_obj_t *wifi_button;
 static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *sign_in_label, *cancel_auth;
 static lv_obj_t *pair_retry, *restart_button;   /* Try again after a failed pair-code fetch; Restart Spotify on a sign-in error */
+/* v8.7 (auth_recovery): a sign-in native refused or could not save is erased or replaced without a restart. Two pills
+ * (Sign in / Try again, which authorize, and a confirm-gated Sign out), or Try again alone after a failed erase. */
+static lv_obj_t *erase_signin, *erase_signin_label, *erase_signout, *logout_retry;
 static char shown_code[35], code_instance[33];
 static uint64_t code_attempt, code_deadline;
 static bool code_fetched;
@@ -373,8 +377,9 @@ static bool can_recovery_retry(void) {
     return client.recovery_retry_capable&&can_recovery_interrupt()&&!client.state.reconnecting
         &&(!r->present||r->retry_in_ms>0)&&sp_now_ms()>=retry_hold;
 }
+static bool can_erase_logout(void);
 static bool can_logout(void) {
-    return can_interrupt()||can_recovery_interrupt();
+    return can_interrupt()||can_recovery_interrupt()||can_erase_logout();
 }
 static bool can_control(cat_command command) {
     const cat_playback *p=&client.state.playback;
@@ -513,7 +518,8 @@ static const char *const known_codes[]={
     "vault_unconfirmed","operation_failed","library_unavailable","library_changed","library_limit","probe_disabled",
     "catalog_geometry_unavailable","track_durations_unavailable","completion_unavailable","stale_art","art_unavailable",
     "art_limit","radio_unavailable","queue_limit","save_forbidden","save_unavailable","save_unconfirmed","track_unavailable",
-    "not_recovering","pagination_unqualified","invalid_query"};
+    "not_recovering","pagination_unqualified","invalid_query",
+    "credentials_refused","premium_required","client_banned","authentication_failed","logout_failed"};
 static bool known_code(const char *error) {
     for(unsigned i=0;i<sizeof known_codes/sizeof *known_codes;i++) if(!strcmp(error,known_codes[i])) return true;
     return false;
@@ -570,6 +576,7 @@ static const char *refusal_message(cat_command command,const char *error) {
     if(!strcmp(e,"authorization_failed")) return "Sign-in didn't work. Try again";
     if(!strcmp(e,"vault_failed")) return "Couldn't save your sign-in";
     if(!strcmp(e,"vault_unconfirmed")) return "Your sign-in may not be saved";
+    if(!strcmp(e,"logout_failed")) return "Couldn't sign out. Try again";
     if(!strcmp(e,"library_unavailable")) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
     if(!strcmp(e,"library_changed")) return "Your library changed.\nReload to continue";
     if(!strcmp(e,"library_limit")) return "Browsing limit reached.\nGo back or reload";
@@ -598,12 +605,41 @@ static void clear_code(void) {
     cat_clear_pairing(&client);
     if(auth_code&&lv_obj_is_valid(auth_code)) lv_label_set_text_static(auth_code,shown_code);
 }
+/* v8.7: why native refused the saved sign-in and stayed up signed out (credentials_refused, premium_required,
+ * client_banned, authentication_failed), or logout_failed when erasing a sign-in failed. Read from the last STATUS
+ * (also through a brief poll miss); NULL otherwise. */
+static const char *refusal(void) {
+    static const char *const reasons[]={"credentials_refused","premium_required","client_banned","authentication_failed","logout_failed"};
+    const cat_state *s=&client.state;
+    if(s->grant_present||s->busy||s->reconnecting) return NULL;
+    bool signed_out=!strcmp(s->phase,"signed_out");
+    for(unsigned i=0;i<sizeof reasons/sizeof *reasons;i++)
+        if(!strcmp(s->error,reasons[i])) return signed_out||!strcmp(reasons[i],"logout_failed")?reasons[i]:NULL;
+    return NULL;
+}
+/* the saved sign-in failed to save or may not be saved: native keeps it, refused (vault_failed / vault_unconfirmed) */
+static bool vault_trouble(void) {
+    const cat_state *s=&client.state;
+    return !s->grant_present&&!s->busy&&!s->reconnecting&&(!strcmp(s->error,"vault_failed")||!strcmp(s->error,"vault_unconfirmed")
+        ||!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed"));
+}
+/* native admits Authorize (erase, then pair) and Logout (erase) on a refused or unsaved sign-in: always after a refusal
+ * reason (only an auth_recovery native sends one), for the vault states only when INFO advertised auth_recovery */
+static bool erasable(void) {
+    return refusal()||(client.auth_recovery_capable&&vault_trouble());
+}
 static bool can_enroll(void) {
     const cat_state *s=&client.state;
     if(!visible||!valid||!client.native_pinned||s->busy||s->grant_present||logout_pending) return false;
     if(!strcmp(s->phase,"signed_out")||!strcmp(s->phase,"canceled")||!strcmp(s->phase,"expired")||!strcmp(s->phase,"denied")) return true;
     if(!strcmp(s->error,"setup_required")) return true;   /* native admits a new sign-in there */
+    if(erasable()) return true;
     return !strcmp(s->phase,"error")&&s->authorization.id&&!strcmp(s->error,"authorization_failed");
+}
+/* Logout without a grant: native erases the refused or unsaved sign-in */
+static bool can_erase_logout(void) {
+    return visible&&valid&&client.native_pinned&&!logout_pending&&!client.state.busy&&erasable()
+        &&(!cat_busy(&client)||poll_command(client.command));
 }
 /* Signed out on an error a new sign-in cannot clear (the saved sign-in failed to save or verify, an operation failed):
  * the only way on is to restart Spotify's sign-in, recovery_retry (v8.6) or else authorize. Native may refuse both
