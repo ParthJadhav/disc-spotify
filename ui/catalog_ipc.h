@@ -124,6 +124,11 @@ typedef struct {
     bool native_pinned, art_capable, queue_capable;
     bool position_capable, save_capable, shuffle_capable, repeat_capable, seek_capable;
     bool search_categories_capable, recent_capable, lyrics_capable, wifi_resume_capable, filter_capable, recovery_retry_capable;
+    /* v8.7: a refused or unsaved sign-in can be erased (logout) or replaced (authorize) without a restart. Only v8 INFO
+     * lists it, so a v7 INFO that pins a v8 native (page > 5) is followed, inside the same cat_step exchange, by one v8
+     * INFO on a new connection. A v8 INFO answered with anything unparsable sets info_v7_only: discovery stays v7. */
+    bool auth_recovery_capable, info_v7_only;
+    char path[128];   /* the socket of the INFO in flight, for that follow-up */
     cat_lyrics lyrics;
     uint64_t lyrics_generation; uint32_t lyrics_offset;
     unsigned page_size; /* INFO page, or 5 for a legacy native */
