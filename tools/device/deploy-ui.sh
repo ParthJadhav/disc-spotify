@@ -29,6 +29,11 @@ RESTORED_ART=$(ssh_ "a=\$(tr '\0' '\n' < /proc/$UI_PID/environ | sed -n 's/^DISC
 [ -n "$RESTORED_ART" ] && echo "restored old art decoder binding for the swap: $RESTORED_ART"
 # the running UI's own bindings (what the hot-replace check compares against), from its environment
 read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/environ; h=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); a=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); [ -f \"\$h\" ] || h=; [ -f \"\$a\" ] || a=; echo \${h:--} \$([ -n \"\$h\" ] && sha256sum \$h | cut -d' ' -f1 || echo -) \${a:--} \$([ -n \"\$a\" ] && sha256sum \$a | cut -d' ' -f1 || echo -)")
+# On installed firmware the UI binds the helper and art decoder through the /tmp/disc-spotify-app link onto
+# /opt/diskos/bin: keep exactly those bindings for the new UI (the check accepts that link, not /opt paths).
+ART=$RUN/diskos-artdec
+case "$OLD_HELPER" in /tmp/disc-spotify-app/*) HELPER=$OLD_HELPER HELPER_SHA=$OLD_HELPER_SHA; echo "installed binding: $HELPER";; esac
+case "$OLD_ART" in /tmp/disc-spotify-app/*) ART=$OLD_ART ART_SHA=$OLD_ART_SHA;; esac
 OLD_ENV=()
 [ "$OLD_HELPER" != - ] && OLD_ENV+=(--old-audio-helper "$OLD_HELPER" --old-audio-helper-sha256 "$OLD_HELPER_SHA")
 [ "$OLD_ART" != - ] && OLD_ENV+=(--old-art-decoder "$OLD_ART" --old-art-decoder-sha256 "$OLD_ART_SHA")
@@ -38,7 +43,7 @@ status=0
 python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$CTL" --stage "/usr/data/.disc-ui-hotreplace-$LABEL" \
   --sha256 "$NEW_SHA" --old-sha "$OLD_SHA" --ui-comm "$UI_COMM" --ui-pid "$UI_PID" --ui-start "$UI_START" \
   --watcher-pid "$WATCH_PID" --watcher-start "$WATCH_START" --binary "$BIN" \
-  --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$RUN/diskos-artdec" --art-decoder-sha256 "$ART_SHA" \
+  --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$ART" --art-decoder-sha256 "$ART_SHA" \
   ${OLD_ENV[@]+"${OLD_ENV[@]}"} --execute || status=$?
 [ -n "$RESTORED" ] && ssh_ "rm -rf '$RESTORED'"
 [ -n "$RESTORED_ART" ] && ssh_ "rm -f '$RESTORED_ART'; rmdir '${RESTORED_ART%/diskos-artdec}' 2>/dev/null; true"

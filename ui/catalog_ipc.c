@@ -719,7 +719,8 @@ static int connect_request(cat_client *c,const char *path,cat_command command,in
     if(lstat(path,&info)||!S_ISSOCK(info.st_mode)||info.st_uid!=geteuid()||(info.st_mode&077)) return fail(c,"catalog_unavailable");
     if(command!=CAT_SERVICE_STATUS&&command!=CAT_SERVICE_LOGOUT) {
         c->command=command;
-        if(command==CAT_INFO) snprintf(c->path,sizeof c->path,"%s",path);
+        /* the v8 INFO retry passes c->path itself: an overlapping snprintf is undefined and empties it on the DISC's libc */
+        if(command==CAT_INFO&&path!=c->path) snprintf(c->path,sizeof c->path,"%s",path);
         if(command!=CAT_INFO&&c->native_pinned&&((uint64_t)info.st_ino!=c->native_inode||(uint64_t)info.st_dev!=c->native_device)) return fail(c,"catalog_restarted");
         c->observed_inode=(uint64_t)info.st_ino;c->observed_device=(uint64_t)info.st_dev;
     }
