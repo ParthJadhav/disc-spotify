@@ -406,7 +406,9 @@ static void render(void) {
     bool held=!valid&&!offline;
     bool auth=(valid||held)&&!s->grant_present&&!s->reconnecting;
     bool recovery=recovering()||(held&&recovery_shape());
-    static bool retry_seen;   /* recovery_retry as last pinned: a miss drops the capability until INFO */
+    static bool retry_seen, restart_seen;   /* recovery_retry as last pinned (a miss drops the capability until INFO); a restart error */
+    /* a pair code that could not be fetched (kept through a brief miss): said, with Try again */
+    bool trouble=auth&&code_failures&&!shown_code[0]&&!strcmp(s->authorization.phase,"awaiting_user")&&s->authorization.cancelable;
     if(valid) retry_seen=client.recovery_retry_capable;
     bool body=!auth&&!offline;
     if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery) sheet=SHEET_NONE;   /* already signed out */
@@ -441,17 +443,31 @@ static void render(void) {
         else if(!strcmp(s->phase,"signed_out")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
         else if(!strcmp(s->phase,"requesting_code")) { title="Getting a sign-in code...";hint="Please wait"; }
         else if(!strcmp(s->phase,"awaiting_user")) {
-            title=s->authorization.cancelable?"Pair your Spotify account":"Ending sign-in...";
-            hint=s->authorization.cancelable?"On your phone or computer,\nopen the link below":"Please wait";
+            /* the link and code show together (below); until the code is here nothing asks the user to open a link */
+            static char pair_text[64];
+            if(!s->authorization.cancelable) { title="Ending sign-in...";hint="Please wait"; }
+            else if(trouble) {
+                title="Couldn't get a sign-in code";
+                if(cat_busy(&client)&&client.command==CAT_PAIRING) hint="Trying again...";
+                else if(code_retry_at>now) {
+                    snprintf(pair_text,sizeof pair_text,"Spotify didn't send one.\nTrying again in %u s",(unsigned)((code_retry_at-now+999)/1000));hint=pair_text;
+                } else hint="Trying again...";
+            } else { title="Pair your Spotify account";hint="Getting your code..."; }
         } else if(!strcmp(s->phase,"authenticating")) { title=s->authorization.cancelable?"Signing in...":"Ending sign-in...";hint="Please wait"; }
         else if(!strcmp(s->phase,"saving")) { title="Saving sign-in...";hint="Please wait"; }
-        else if(!strcmp(s->phase,"canceled")) { title="Sign-in canceled";hint="Start again when you're ready"; }
-        else if(!strcmp(s->phase,"expired")) { title="Sign-in code expired";hint="Get a new code to try again"; }
-        else if(!strcmp(s->phase,"denied")) { title="Sign-in declined";hint="Start again when you're ready"; }
-        else if(!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->error,"vault_failed")) { title="Saved sign-in needs recovery";hint="Restart Spotify to check\nsaved sign-in"; }
-        else if(s->error[0]) { title="Sign-in unavailable";hint="Try again when you're ready"; }
+        else if(!strcmp(s->phase,"canceled")) { title="Sign-in canceled";hint="Sign in again when\nyou're ready"; }
+        else if(!strcmp(s->phase,"expired")) { title="Sign-in code expired";hint="Codes last a few minutes.\nGet a new one to sign in."; }
+        else if(!strcmp(s->phase,"denied")) { title="Sign-in declined";hint="Sign in again when\nyou're ready"; }
+        else if(!strcmp(s->error,"authorization_failed")&&can_enroll()) { title="Sign-in didn't work";hint="Get a new code and\ntry again"; }
+        else if(!strcmp(s->error,"setup_required")) { title="Listen on DISC";hint="Sign in once with a phone or\ncomputer. DISC remembers you."; }
+        else if(signin_error()) {
+            bool unsure=!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||!strcmp(s->error,"vault_unconfirmed");
+            title=unsure?"Sign-in may not be saved":!strcmp(s->error,"vault_failed")?"Couldn't save your sign-in":"Spotify needs a restart";
+            hint=restart_refused?"Spotify couldn't restart.\nTurn DISC off and on again.":"Restart Spotify to check\nthe sign-in on this DISC";
+        }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
         if(!wifi_link()&&(offline||!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen."; }
+        else if(!wifi_link()&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
         label_text(auth_title,title);label_text(auth_hint,hint);
     }
     bool display_code=visible&&auth&&awaiting_code()&&shown_code[0]&&code_deadline>now;
@@ -469,6 +485,13 @@ static void render(void) {
     bool no_wifi=(auth||offline)&&!recovery&&!wifi_link()&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
     hidden(wifi_button,!no_wifi);
     hidden(sign_in,!auth||!can_enroll()||no_wifi);enabled(sign_in,can_enroll());
+    label_text(sign_in_label,!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
+    /* a held (brief miss) error screen keeps its button, disabled, rather than flashing it away */
+    bool restart=auth&&!no_wifi&&(signin_error()||(held&&restart_seen))&&!can_enroll();
+    if(valid) restart_seen=signin_error()&&!can_enroll();
+    hidden(restart_button,!restart);enabled(restart_button,can_restart());
+    bool code_retry=auth&&!display_code&&trouble;
+    hidden(pair_retry,!code_retry);enabled(pair_retry,can_retry_code());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
     label_text(playback_label,playback_text());
 

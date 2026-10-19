@@ -157,10 +157,17 @@ static void open_settings(lv_event_t *event);
 static void settings_load(void);
 static lv_obj_t *recovery_stop, *recovery_signout, *recovery_retry, *recovery_wifi;
 static lv_obj_t *wifi_button;
-static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *cancel_auth;
+static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *sign_in_label, *cancel_auth;
+static lv_obj_t *pair_retry, *restart_button;   /* Try again after a failed pair-code fetch; Restart Spotify on a sign-in error */
 static char shown_code[35], code_instance[33];
 static uint64_t code_attempt, code_deadline;
 static bool code_fetched;
+/* a pair-code fetch that failed (no answer or a refusal) is retried by itself with a backoff, and the screen says so with
+ * a Try again; code_failures counts the failed fetches of this attempt, code_retry_at is when the next one goes out */
+static unsigned code_failures;
+static uint64_t code_retry_at;
+/* Restart Spotify on a signed-out error was refused by native: it cannot restart from here (the screen says so) */
+static bool restart_refused, restart_sent;
 static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index);
 static void ownership_step(int result,uint64_t now);
 static void release_cancel(const char *why);
@@ -494,21 +501,47 @@ static bool can_enroll(void) {
     const cat_state *s=&client.state;
     if(!visible||!valid||!client.native_pinned||s->busy||s->grant_present||logout_pending) return false;
     if(!strcmp(s->phase,"signed_out")||!strcmp(s->phase,"canceled")||!strcmp(s->phase,"expired")||!strcmp(s->phase,"denied")) return true;
+    if(!strcmp(s->error,"setup_required")) return true;   /* native admits a new sign-in there */
     return !strcmp(s->phase,"error")&&s->authorization.id&&!strcmp(s->error,"authorization_failed");
+}
+/* Signed out on an error a new sign-in cannot clear (the saved sign-in failed to save or verify, an operation failed):
+ * the only way on is to restart Spotify's sign-in, recovery_retry (v8.6) or else authorize. Native may refuse both
+ * until the service itself restarts; the screen then says to restart the DISC. */
+static bool signin_error(void) {
+    const cat_state *s=&client.state;
+    if(!valid||s->grant_present||s->reconnecting||logout_pending) return false;
+    if(!strcmp(s->phase,"recovering")||!strcmp(s->phase,"signing_out")||!strcmp(s->authorization.phase,"awaiting_user")) return false;
+    return !strcmp(s->phase,"error")||!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||s->error[0];
+}
+static bool can_restart(void) {
+    return visible&&signin_error()&&!can_enroll()&&client.native_pinned&&!client.state.busy
+        &&(!cat_busy(&client)||poll_command(client.command));
 }
 static bool can_cancel_auth(void) {
     return visible&&valid&&client.native_pinned&&!client.state.grant_present&&client.state.authorization.id
-        &&client.state.authorization.cancelable&&(!cat_busy(&client)||poll_command(client.command));
+        &&client.state.authorization.cancelable&&(!cat_busy(&client)||poll_command(client.command)||client.command==CAT_PAIRING);
 }
 static bool awaiting_code(void) {
     return valid&&!client.state.grant_present&&!strcmp(client.state.authorization.phase,"awaiting_user")
         &&client.state.authorization.cancelable&&client.state.authorization.remaining_ms;
 }
+static void forget_code_attempt(void) {
+    clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;code_failures=0;code_retry_at=0;
+}
+/* the next automatic pair-code fetch after n failed ones: 2, 4, 8, then every 15 s */
+static uint64_t pair_backoff(unsigned n) { return n<=1?2000u:n==2?4000u:n==3?8000u:15000u; }
+static void pair_failed(uint64_t now) { code_fetched=false;code_failures++;code_retry_at=now+pair_backoff(code_failures); }
+/* the pair code could not be fetched and none shows: the screen says so and offers Try again */
+static bool pair_trouble(void) { return awaiting_code()&&code_failures&&!shown_code[0]; }
+static bool can_retry_code(void) {
+    return visible&&pair_trouble()&&client.native_pinned&&(!cat_busy(&client)||poll_command(client.command));
+}
 static void update_deadline(uint64_t now) {
     const cat_authorization *a=&client.state.authorization;
-    if(!awaiting_code()) { clear_code();code_fetched=false;code_attempt=0;code_deadline=0;code_instance[0]=0;return; }
+    if(!awaiting_code()) { forget_code_attempt();return; }
     if(code_attempt!=a->id||strcmp(code_instance,client.native_instance)) {
         clear_code();code_fetched=false;code_attempt=a->id;snprintf(code_instance,sizeof code_instance,"%s",client.native_instance);code_deadline=0;
+        code_failures=0;code_retry_at=0;
     }
     if(client.request_started>UINT64_MAX-a->remaining_ms) { clear_code();code_fetched=true;code_deadline=0;return; }
     uint64_t candidate=client.request_started+a->remaining_ms;
@@ -557,7 +590,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     if(timer) { lv_timer_delete(timer); cat_cancel(&client); }
     memset(row_images,0,sizeof row_images);now_image=now_glyph=card_image=card_note=now_backdrop=NULL;art_forget();art_in_list=art_np=art_home=false;
     cat_init(&client);auth_code=NULL;settings_load();
-    memset(shown_code,0,sizeof shown_code);code_instance[0]=0;code_attempt=code_deadline=0;code_fetched=false;
+    memset(shown_code,0,sizeof shown_code);forget_code_attempt();restart_refused=restart_sent=false;
     visible=valid=rendered=ever_valid=screen_off=false;invalid_since=0; query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);filtering=false;filter_query[0]=0;
     last_library=CAT_STATUS;list_refusal[0]=0;
@@ -587,7 +620,7 @@ void spotify_catalog_visibility(bool value) {
      * a visible list) but keeps the status loop, a playback control in flight and a local hand-off: their
      * completion is observed from native, not from the screen. */
     if(!value) {
-        keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);clear_page();clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;
+        keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);clear_page();forget_code_attempt();
         if(cat_busy(&client)&&client.command==CAT_PAIRING) cat_cancel(&client);
         lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
     }

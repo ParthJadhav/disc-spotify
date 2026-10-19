@@ -2255,6 +2255,109 @@ static void wifi_resume_flows(void) {
     CHECK(lv_obj_get_style_text_align(pill_text,0)==LV_TEXT_ALIGN_CENTER,"reconnecting text is centred inside the pill label");
     CHECK(lv_text_get_width(text(pill_text),(uint32_t)strlen(text(pill_text)),lv_obj_get_style_text_font(pill_text,0),0)<=lv_obj_get_width(pill_text),"reconnecting fits the mini-player at every font size");
 }
+/* ---------------- sign-in errors and recovery (ui-review P1-1, P1-2): never a dead end ----------------
+ * Every signed-out error has one actionable button; a failed pair-code fetch retries by itself with a backoff and says so
+ * with Try again; nothing asks the user to "open the link below" while no link or code shows. */
+static bool says_open_link(lv_obj_t *o) {
+    if(!shown(o)) return false;
+    if(lv_obj_check_type(o, &lv_label_class) && strstr(lv_label_get_text(o), "link below")) return true;
+    for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) if(says_open_link(lv_obj_get_child(o, i))) return true;
+    return false;
+}
+static bool one_action(void) {   /* the auth screen offers an enabled way on */
+    lv_obj_t *const b[] = { sign_in, restart_button, pair_retry, wifi_button };
+    for(unsigned i = 0; i < 4; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) return true;
+    return false;
+}
+static cat_state signed_out_state(const char *phase, const char *auth_phase, const char *error, uint64_t id) {
+    cat_state s = base_state(); s.grant_present = false; playback(&s, "idle", 0, false);
+    snprintf(s.phase, sizeof s.phase, "%s", phase); snprintf(s.authorization.phase, sizeof s.authorization.phase, "%s", auth_phase);
+    snprintf(s.error, sizeof s.error, "%s", error ? error : ""); s.authorization.id = id; return s;
+}
+static void signin_error_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_queue_cap = false; fake_v8 = false; fake_page = 0; fake_filter = false; fake_recovery_retry = false; sp_test_wifi = true;
+    cat_state out = signed_out_state("signed_out", "idle", NULL, 0);
+    repin(&out);
+    int before = sent_count; click(sign_in); CHECK(sent[before] == CAT_AUTHORIZE, "sign-in: Sign in authorizes");
+    cat_state pair = signed_out_state("awaiting_user", "awaiting_user", NULL, 9);
+    pair.authorization.cancelable = true; pair.authorization.remaining_ms = 200000;
+    snprintf(pair.authorization.phone_url, sizeof pair.authorization.phone_url, "https://www.spotify.com/pair");
+    respond(1, true, true, NULL, &pair);
+    CHECK(cat_busy(&client) && client.command == CAT_PAIRING, "pair: the code is fetched once awaiting");
+    scene("A17-pair-code-fetching");
+    CHECK(!strcmp(text(auth_title), "Pair your Spotify account") && !strcmp(text(auth_hint), "Getting your code...") && !says_open_link(screen)
+          && !shown(auth_code_box) && !shown(pair_retry) && shown(cancel_auth), "pair: fetching says so, never 'open the link below' without a link (%s)", text(auth_hint));
+    /* refused: the screen says so, offers Try again, and fetches again by itself after 2 s */
+    int t0 = toasts; respond(1, false, false, "pairing_unavailable", NULL);
+    scene("A16-pair-code-failed");
+    CHECK(!strcmp(text(auth_title), "Couldn't get a sign-in code") && strstr(text(auth_hint), "Trying again in 2 s") && shown(pair_retry)
+          && !lv_obj_has_state(pair_retry, LV_STATE_DISABLED) && shown(cancel_auth) && !shown(auth_code_box) && !says_open_link(screen) && toasts == t0,
+          "pair failed: said on the screen with Try again and Cancel, no toast (%s)", text(auth_hint));
+    { lv_area_t r, c; lv_obj_get_coords(pair_retry, &r); lv_obj_get_coords(cancel_auth, &c); pill_inside("pair Try again", pair_retry);
+      CHECK(r.y2 + 16 < c.y1 && 180 - r.x1 == r.x2 + 1 - 180, "pair Try again sits centred above Cancel, apart"); }
+    before = sent_count; status(&pair); status(&pair);
+    CHECK(count_sent(CAT_PAIRING, before) == 0, "pair: no refetch before the backoff");
+    fake_now += 1000; status(&pair);
+    CHECK(count_sent(CAT_PAIRING, before) == 1 && cat_busy(&client) && client.command == CAT_PAIRING, "pair: fetched again by itself after 2 s");
+    render(); CHECK(!strcmp(text(auth_hint), "Trying again...") && lv_obj_has_state(pair_retry, LV_STATE_DISABLED), "pair: in flight, Try again waits");
+    respond(-1, false, false, "request_timeout", NULL);   /* no answer: a re-pin of the same native keeps the backoff */
+    render(); CHECK(shown(pair_retry) && !strcmp(text(auth_title), "Couldn't get a sign-in code"), "pair: a lost answer keeps the error through the miss");
+    fake_now += 600; tick(NULL); CHECK(sent[sent_count - 1] == CAT_INFO, "pair: re-INFO"); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &pair);
+    before = sent_count; status(&pair); status(&pair);
+    CHECK(count_sent(CAT_PAIRING, before) == 0 && strstr(text(auth_hint), "Trying again in"), "pair: the 4 s backoff holds across the re-pin (%s)", text(auth_hint));
+    /* Try again fetches now */
+    before = sent_count; click(pair_retry);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_PAIRING, "pair: Try again fetches at once");
+    respond(1, true, false, NULL, NULL);
+    CHECK(shown(auth_code_box) && !strcmp(text(auth_code), "SYNTH-CODE") && !shown(pair_retry) && !strcmp(text(auth_hint), "spotify.com/pair"),
+          "pair: the code and its link show, Try again gone");
+    /* no Wi-Fi while the fetch fails: says so */
+    clear_code(); code_failures = 1; code_retry_at = fake_now + 3000; sp_test_wifi = false; render();
+    CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(pair_retry), "pair failed without Wi-Fi: says Wi-Fi, keeps Try again");
+    sp_test_wifi = true; click(cancel_auth); respond(1, true, true, NULL, &out);
+
+    /* every signed-out error has its action */
+    cat_state expired = signed_out_state("expired", "expired", NULL, 9); status(&expired);
+    scene("A19-code-expired");
+    CHECK(shown(sign_in) && !strcmp(text(sign_in_label), "Get a new code") && one_action(), "expired: Get a new code (%s)", text(sign_in_label));
+    cat_state denied = signed_out_state("denied", "denied", NULL, 9); status(&denied);
+    CHECK(shown(sign_in) && !strcmp(text(sign_in_label), "Sign in") && one_action(), "declined: Sign in");
+    cat_state failed = signed_out_state("error", "error", "authorization_failed", 9); status(&failed);
+    scene("A15-signin-error");
+    CHECK(!strcmp(text(auth_title), "Sign-in didn't work") && shown(sign_in) && !strcmp(text(sign_in_label), "Try again") && !shown(restart_button) && one_action(),
+          "authorization failed: Try again (%s)", text(auth_title));
+    before = sent_count; click(sign_in); CHECK(sent[before] == CAT_AUTHORIZE, "authorization failed: Try again signs in again");
+    respond(1, true, false, "busy", &failed);
+    cat_state vault = signed_out_state("error", "error", "vault_failed", 9); status(&vault);
+    scene("A14-vault-failed");
+    CHECK(!strcmp(text(auth_title), "Couldn't save your sign-in") && strstr(text(auth_hint), "Restart Spotify") && shown(restart_button) && !shown(sign_in)
+          && one_action(), "vault failed: Restart Spotify (%s)", text(auth_title));
+    pill_inside("Restart Spotify", restart_button);
+    /* Restart Spotify: recovery_retry on a v8.6 native, authorize otherwise; a refusal says what will help */
+    before = sent_count; click(restart_button); CHECK(sent[before] == CAT_AUTHORIZE, "restart (no recovery_retry): authorize");
+    CHECK(lv_obj_has_state(restart_button, LV_STATE_DISABLED), "restart: no second tap while it is in flight");
+    t0 = toasts; respond(1, false, false, "recovery_required", &vault);
+    scene("A18-restart-refused");
+    CHECK(restart_refused && strstr(text(auth_hint), "Turn DISC off and on") && toasts == t0 + 1 && shown(restart_button) && one_action(),
+          "restart refused: said, and the button stays (%s / %s)", text(auth_hint), last_toast);
+    fake_recovery_retry = true; repin(&vault);
+    CHECK(!restart_refused && strstr(text(auth_hint), "Restart Spotify"), "a re-pinned native: Restart may work again");
+    before = sent_count; click(restart_button); CHECK(sent[before] == CAT_RECOVERY_RETRY, "restart (v8.6): recovery_retry");
+    cat_state rec = signed_out_state("recovering", "idle", NULL, 0); rec.busy = true; respond(1, true, true, NULL, &rec);
+    CHECK(!restart_refused && shown(auth_panel) && !strcmp(text(auth_title), "Reconnecting Spotify"), "restart accepted: native signs in again from the saved grant");
+    cat_state unsure = signed_out_state("save_unconfirmed", "save_unconfirmed", "vault_unconfirmed", 9); status(&unsure);
+    scene("A14b-save-unconfirmed");
+    CHECK(!strcmp(text(auth_title), "Sign-in may not be saved") && shown(restart_button) && one_action(), "save unconfirmed: Restart Spotify");
+    cat_state other = signed_out_state("error", "error", "operation_failed", 0); status(&other);
+    CHECK(!strcmp(text(auth_title), "Spotify needs a restart") && shown(restart_button) && one_action(), "an operation failure: Restart Spotify (%s)", text(auth_title));
+    cat_state setup = signed_out_state("error", "idle", "setup_required", 0); status(&setup);
+    CHECK(shown(sign_in) && !shown(restart_button) && one_action(), "setup required: Sign in");
+    sp_test_wifi = false; status(&other);
+    CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(wifi_button) && !shown(restart_button) && one_action(), "no Wi-Fi: the Wi-Fi button");
+    sp_test_wifi = true; fake_recovery_retry = false;
+    cat_state in = base_state(); repin(&in);
+}
 /* ---------------- repaint and wakeup budget (device: mq_ui 8.6% of a core, ~88 wakeups/s while a song plays) ----------
  * Every pixel LVGL is asked to redraw goes through the display's INVALIDATE_AREA event: the union of those areas over one
  * poll is what the panel repaints for it. An idle poll (nothing changed but the clock) must repaint next to nothing, and
@@ -2448,6 +2551,7 @@ static void pass(void) {
     }
     boot_recovery_flows();
     wifi_resume_flows();
+    signin_error_flows();
     lv_anim_delete_all(); perf_flows();
 }
 

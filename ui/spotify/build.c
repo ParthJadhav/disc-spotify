@@ -400,7 +400,12 @@ static void build_auth(lv_obj_t *root) {
     lv_label_set_text_static(auth_code,shown_code);lv_obj_center(auth_code);
     auth_time=caption(auth_panel,90,258,180,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");
     sign_in=primary(auth_panel,100,248,160,52,"Sign in",authorize,NULL,"spotify.signin.begin");
+    sign_in_label=lv_obj_get_child(sign_in,0);   /* "Sign in", "Get a new code" or "Try again": the hint's own words */
     wifi_button=primary(auth_panel,100,248,160,52,"Wi-Fi settings",open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
+    /* every signed-out error has its one action: Restart Spotify where a new sign-in cannot help */
+    restart_button=primary(auth_panel,100,248,160,52,"Restart Spotify",restart_spotify,NULL,"spotify.signin.restart");hidden(restart_button,true);
+    /* a failed pair-code fetch: Try again where the code goes, Cancel stays under it (212..260 and 284..324) */
+    pair_retry=primary(auth_panel,100,212,160,48,"Try again",retry_code,NULL,"spotify.signin.code_retry");hidden(pair_retry,true);
     cancel_auth=outline(auth_panel,116,284,128,40,"Cancel",cancel_authorization,NULL,"spotify.signin.cancel");
     /* recovery: the left pill is Try again (Wi-Fi while DISC has no Wi-Fi link; Stop while a track is being restored), the
      * right one a confirm-gated Sign out, centred when it is alone. 104 x 48 at y 248..296: > 20 px inside the glass. */

@@ -12,7 +12,9 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
        &&command!=CAT_QUEUE_STATUS&&command!=CAT_QUEUE_NEXT&&command!=CAT_QUEUE_PREVIOUS) return;
     if(command!=CAT_STATUS&&command!=CAT_QUEUE_STATUS&&command!=CAT_INFO&&command!=CAT_PAIRING&&command!=CAT_LYRICS)
         settle_until=sp_now_ms()+SETTLE_WINDOW_MS;
-    if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())) cat_cancel(&client); else return; }
+    /* a poll yields to anything; a catalog load to Stop and Logout; a pair-code fetch to Cancel */
+    if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())
+                               ||(command==CAT_CANCEL_AUTH&&client.command==CAT_PAIRING)) cat_cancel(&client); else return; }
     if(command==CAT_STATUS&&!client.native_pinned) command=CAT_INFO;
     uint64_t now=sp_now_ms();bool was_connecting=connecting();
     int started=(command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP)?
@@ -34,10 +36,12 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
     if(started) {
         ownership_step(-1,now);release_cancel("Spotify isn't responding. Try again");   /* no exchange happened: ambiguous */
         valid=false;control_wait=CAT_STATUS;clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
+        if(command==CAT_PAIRING) pair_failed(now);   /* the sign-in screen says so and retries by itself */
+        restart_sent=false;
         if(command==CAT_LOGOUT) logout_pending=false;
         if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
         if(command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE) setting_wait=CAT_STATUS;
-        if(!poll_command(command)) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify...":"Spotify unavailable. Try again");
+        if(!poll_command(command)&&command!=CAT_PAIRING) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify...":"Spotify unavailable. Try again");
     } else lv_timer_set_period(timer,20);
     render();
 }
@@ -155,7 +159,10 @@ static void tick(lv_timer_t *unused) {
                 snprintf(pinned_instance,sizeof pinned_instance,"%s",client.native_instance);
             }
             if(result>0&&!client.queue_capable) queue_hold_latch=false;
-            valid=false;control_wait=queue_wait=CAT_STATUS;logout_pending=false;clear_page();clear_code();code_fetched=false;code_attempt=0;code_deadline=0;code_instance[0]=0;last_poll=now;
+            /* the code itself is fetched again; a failed fetch's backoff stays with its attempt (update_deadline drops it
+             * once STATUS shows another attempt or instance) */
+            valid=false;control_wait=queue_wait=CAT_STATUS;logout_pending=false;clear_page();clear_code();code_fetched=false;last_poll=now;
+            if(result>0) restart_refused=false;   /* a (re)started native: Restart Spotify may work now */
             cancel_switch(NULL);render();
             if(result>0) begin(CAT_STATUS,NULL,0,0,0);else lv_timer_set_period(timer,tick_period());
             return;
@@ -179,7 +186,8 @@ static void tick(lv_timer_t *unused) {
             return;
         }
         if(command==CAT_PAIRING) {
-            bool matches=result>0&&client.ok&&client.pairing.valid&&awaiting_code()
+            bool awaiting=awaiting_code(), shown=false, expired=false;
+            bool matches=result>0&&client.ok&&client.pairing.valid&&awaiting
                 &&client.pairing.authorization_id==client.state.authorization.id&&!strcmp(client.pairing.instance,client.native_instance);
             if(matches&&client.request_started<=UINT64_MAX-client.pairing.remaining_ms) {
                 uint64_t candidate=client.request_started+client.pairing.remaining_ms;
@@ -187,14 +195,17 @@ static void tick(lv_timer_t *unused) {
                 if(now<code_deadline) {
                     const char *code=client.pairing.user_code;size_t length=strlen(code),used=0;
                     for(size_t i=0;i<length;i++) { if(i==16) shown_code[used++]='\n';shown_code[used++]=code[i]; }
-                    shown_code[used]=0;
+                    shown_code[used]=0;shown=used>0;
                     lv_obj_set_style_text_font(auth_code,length>12?user_face(14):user_face(20),0);
                     lv_label_set_text_static(auth_code,shown_code);
-                } else clear_code();
+                } else { clear_code();expired=true; }
             } else clear_code();
-            cat_clear_pairing(&client);code_fetched=true;
+            cat_clear_pairing(&client);
+            /* no code (no answer, a refusal, a reply for another attempt): never a dead end, fetch again after a backoff */
+            if(shown||expired||!awaiting) { code_fetched=true;if(shown) { code_failures=0;code_retry_at=0; } }
+            else pair_failed(now);
             if(result<0) valid=false;
-            last_poll=now;lv_timer_set_period(timer,100);render();return;
+            last_poll=now;lv_timer_set_period(timer,tick_period());render();return;
         }
         valid=result>0;
         if(valid&&recovering()&&!was_recovering) { control_wait=CAT_STATUS;control_generation=control_deadline=0;clear_page();clear_code();code_fetched=false; }
@@ -235,7 +246,12 @@ static void tick(lv_timer_t *unused) {
         if(!valid) { clear_code();code_fetched=false; }
         else update_deadline(now);
         if(valid&&!client.state.busy) logout_pending=false;
-        if(result<0&&command!=CAT_STATUS) ui_toast(command==CAT_SELECT?"Selection unconfirmed":"Request did not respond");
+        bool restart=restart_sent&&(command==CAT_RECOVERY_RETRY||command==CAT_AUTHORIZE);
+        if(restart) restart_sent=false;
+        if(valid&&!signin_error()) restart_refused=false;
+        /* Restart Spotify refused: native cannot restart its sign-in from here; the screen says what will */
+        if(restart&&result>0&&!client.ok) { restart_refused=true;ui_toast("Spotify couldn't restart. Turn DISC off and on"); }
+        else if(result<0&&command!=CAT_STATUS) ui_toast(command==CAT_SELECT?"Selection unconfirmed":"Request did not respond");
         /* a refused Try again means native moved on (a new attempt, a new instance): nothing went wrong */
         else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":message(client.error));
         last_poll=now;lv_timer_set_period(timer,tick_period());render();
@@ -244,7 +260,7 @@ static void tick(lv_timer_t *unused) {
             if(can_select()) start_select(index); else ui_toast("Couldn't switch tracks");
             return;
         }
-        if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
+        if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline&&now>=code_retry_at) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
         else if(visible) reload_once();
         /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native;
          * with the panel off only while Spotify holds the audio (its verdict and hand-off read the view) */
@@ -448,6 +464,19 @@ static void retry_recovery(lv_event_t *event) {
 static void authorize(lv_event_t *event) {
     if(!clicked(event)||!can_enroll()) return;
     clear_code();code_fetched=false;begin(CAT_AUTHORIZE,NULL,0,0,0);
+}
+/* Try again on a failed pair-code fetch: fetch it now, the backoff starts over if this one fails too */
+static void retry_code(lv_event_t *event) {
+    if(!clicked(event)||!can_retry_code()) return;
+    code_retry_at=0;code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0);
+}
+/* Restart Spotify on a signed-out error: restart the sign-in from the saved grant (recovery_retry, v8.6), or a native
+ * without it a new sign-in (authorize). A refusal means only restarting the service (the DISC) helps; it is said. */
+static void restart_spotify(lv_event_t *event) {
+    if(!clicked(event)||!can_restart()) return;
+    cat_command command=client.recovery_retry_capable?CAT_RECOVERY_RETRY:CAT_AUTHORIZE;
+    clear_code();code_fetched=false;begin(command,NULL,0,0,0);
+    restart_sent=cat_busy(&client)&&client.command==command;
 }
 static void cancel_authorization(lv_event_t *event) {
     if(!clicked(event)||!can_cancel_auth()) return;
