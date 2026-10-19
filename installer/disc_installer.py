@@ -5,9 +5,12 @@ from pathlib import Path
 import sys
 import urllib.request
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(sys._MEIPASS) / 'release' if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'firmware/image'))
 import recipe
+if getattr(sys, 'frozen', False):
+    # The app retains the portable release layout inside its read-only resources.
+    recipe.bundle.resource_root = lambda: str(ROOT / 'firmware/image/upstream')
 from update_trust import check_development_ssh
 from diskos_installer.errors import DiskOSError
 from product import DISCLAIMER, PRODUCT_NAME

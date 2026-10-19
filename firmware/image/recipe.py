@@ -11,7 +11,8 @@ import struct
 import sys
 import tempfile
 
-HERE = Path(__file__).resolve().parent
+HERE = (Path(sys._MEIPASS) / 'release/firmware/image' if getattr(sys, 'frozen', False)
+        else Path(__file__).resolve().parent)
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE / 'upstream'))
 from diskos_installer import bundle, imagebuild

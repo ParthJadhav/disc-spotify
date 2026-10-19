@@ -1,0 +1,266 @@
+"""All USB and flash boundaries are mocked; no device is enumerated."""
+import io
+from pathlib import Path
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import types
+import unittest
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import guided_installer as gui
+import package_release as package
+import sign_macos
+
+
+class Guided(unittest.TestCase):
+    def backend(self):
+        backend = Mock()
+        backend.obtain.return_value = Path('/verified.zip')
+        backend.count.return_value = 1
+        backend.run.return_value = 0
+        return backend
+
+    def finish(self, controller):
+        controller.worker.join(timeout=3)
+        self.assertFalse(controller.worker.is_alive())
+
+    def wait_event(self, controller, kind):
+        while True:
+            event, data = controller.events.get(timeout=3)
+            if event == kind:
+                return data
+
+    def test_download_verify_then_wait_for_one_disc_then_install(self):
+        backend = self.backend()
+        backend.count.side_effect = [0, 1]
+        controller = gui.Controller(backend)
+        controller.start('install', download=True)
+        self.finish(controller)
+        backend.obtain.assert_called_once_with(None, True)
+        self.assertEqual(backend.count.call_count, 2)
+        self.assertEqual(backend.run.call_args.args[:2], ('install', Path('/verified.zip')))
+        self.assertEqual(controller.state, 'done')
+
+    def test_bad_zip_never_probes_usb_or_runs_backend(self):
+        backend = self.backend()
+        backend.obtain.side_effect = ValueError('zip SHA-256 mismatch')
+        controller = gui.Controller(backend)
+        controller.start('install', Path('/wrong.zip'))
+        self.finish(controller)
+        self.assertEqual(controller.state, 'failed')
+        backend.count.assert_not_called()
+        backend.run.assert_not_called()
+
+    def test_multiple_devices_and_missing_backend_fail_closed(self):
+        for count in (-1, 2):
+            with self.subTest(count=count):
+                backend = self.backend()
+                backend.count.return_value = count
+                controller = gui.Controller(backend)
+                controller.start('install', download=True)
+                self.finish(controller)
+                self.assertEqual(controller.state, 'failed')
+                backend.run.assert_not_called()
+
+    def test_cancellation_during_download_does_not_probe_or_flash(self):
+        backend = self.backend()
+        entered, release = threading.Event(), threading.Event()
+        def obtain(*args):
+            entered.set()
+            release.wait(3)
+            return Path('/official.zip')
+        backend.obtain.side_effect = obtain
+        controller = gui.Controller(backend)
+        controller.start('install', download=True)
+        self.assertTrue(entered.wait(3))
+        self.assertTrue(controller.cancel())
+        release.set()
+        self.finish(controller)
+        self.assertEqual(controller.state, 'cancelled')
+        backend.count.assert_not_called()
+        backend.run.assert_not_called()
+
+    def test_cancellation_while_waiting_and_duplicate_run(self):
+        backend = self.backend()
+        checked = threading.Event()
+        backend.count.side_effect = lambda: (checked.set(), 0)[1]
+        controller = gui.Controller(backend)
+        controller.start('restore-stock', download=True)
+        self.assertTrue(checked.wait(3))
+        with self.assertRaisesRegex(ValueError, 'already active'):
+            controller.start('install', download=True)
+        self.assertTrue(controller.cancel())
+        self.finish(controller)
+        self.assertEqual(controller.state, 'cancelled')
+        backend.run.assert_not_called()
+
+    def test_confirmation_requires_fresh_real_answer_for_each_prompt(self):
+        backend = self.backend()
+        answers = []
+        def run(command, firmware, events, confirm):
+            answers.append(confirm('summary one'))
+            answers.append(confirm('summary two'))
+            return 3
+        backend.run.side_effect = run
+        controller = gui.Controller(backend)
+        self.assertFalse(controller.resolve(True))
+        controller.start('restore-stock', download=True)
+        self.assertEqual(self.wait_event(controller, 'confirm')['summary'], 'summary one')
+        self.assertTrue(controller.worker.is_alive())
+        self.assertTrue(controller.resolve(True))
+        self.assertEqual(self.wait_event(controller, 'confirm')['summary'], 'summary two')
+        self.assertTrue(controller.worker.is_alive())
+        self.assertFalse(controller.cancel())
+        self.assertTrue(controller.resolve(False))
+        self.finish(controller)
+        self.assertEqual(answers, [True, False])
+        self.assertEqual(controller.state, 'cancelled')
+
+    def test_unknown_failure_never_says_done_or_retries(self):
+        backend = self.backend()
+        backend.run.side_effect = RuntimeError('UNKNOWN: leave powered for at least 25 minutes')
+        controller = gui.Controller(backend)
+        controller.start('install', download=True)
+        self.finish(controller)
+        self.assertEqual(controller.state, 'failed')
+        backend.run.assert_called_once()
+        events = list(controller.events.queue)
+        self.assertIn('25 minutes', events[-1][1]['message'])
+
+    def test_restore_success_and_nonzero_exit(self):
+        for code, state in [(0, 'done'), (1, 'failed'), (3, 'cancelled')]:
+            backend = self.backend()
+            backend.run.return_value = code
+            controller = gui.Controller(backend)
+            controller.start('restore-stock', Path('/stock.zip'))
+            self.finish(controller)
+            self.assertEqual(controller.state, state)
+            self.assertEqual(backend.run.call_args.args[0], 'restore-stock')
+
+    def test_adapter_calls_upstream_confirmation_under_original_cli_lock(self):
+        from diskos_installer import __main__ as upstream
+        from diskos_installer import service
+        # Run the actual CLI dispatch and original _cli_confirm. Only the service
+        # body is mocked; it asks through its provided callback, as real diskOS does.
+        for command, service_name in [('install', 'do_install'), ('restore-stock', 'do_restore')]:
+            with self.subTest(command=command):
+                original_confirm, original_reporter = gui.ui.confirm, upstream.CLIReporter
+                q, confirm = queue.Queue(), Mock(return_value=False)
+                def operation(params, reporter, gate):
+                    self.assertEqual(params['firmware'], '/verified.zip')
+                    if command == 'install':
+                        self.assertTrue(params['no_ota'])
+                        self.assertEqual(params['variant'], 'public')
+                    reporter.progress(3, 4)
+                    self.assertFalse(gate({'action': command, 'requires': 'full V2.57 kernel + recovery',
+                                           'consequence': 'Keep connected'}))
+                    return {'ok': False, 'aborted': True}
+                with patch.object(upstream, '_Lock') as lock, patch.object(gui.cli.recipe, 'component_manifest', return_value={}), patch.object(upstream.flasher, 'flash_eligible', return_value=True), patch.object(service, service_name, side_effect=operation) as run:
+                    result = gui.DiskOSBackend().run(command, Path('/verified.zip'), q, confirm)
+                self.assertEqual(result, 3)
+                lock.return_value.__enter__.assert_called_once()
+                run.assert_called_once()
+                confirm.assert_called_once()
+                self.assertIn('full V2.57 kernel + recovery', confirm.call_args.args[0])
+                self.assertIn('Proceed?', confirm.call_args.args[0])
+                self.assertIn(('progress', {'completed': 3, 'total': 4}), list(q.queue))
+                self.assertIs(gui.ui.confirm, original_confirm)
+                self.assertIs(upstream.CLIReporter, original_reporter)
+
+    def test_adapter_restores_hooks_after_error(self):
+        from diskos_installer import __main__ as upstream
+        original_confirm, original_reporter = gui.ui.confirm, upstream.CLIReporter
+        with patch.object(gui.cli, 'run_diskos', side_effect=ValueError('failure')):
+            with self.assertRaises(ValueError):
+                gui.DiskOSBackend().run('install', Path('/verified.zip'), queue.Queue(), Mock())
+        self.assertIs(gui.ui.confirm, original_confirm)
+        self.assertIs(upstream.CLIReporter, original_reporter)
+
+    def test_no_firmware_source_cannot_fall_back_to_terminal_input(self):
+        with patch.object(gui.cli, 'obtain_firmware') as obtain:
+            with self.assertRaises(ValueError):
+                gui.DiskOSBackend().obtain(None, False)
+            obtain.assert_not_called()
+
+    def test_app_host_gate_rejects_other_platforms(self):
+        for tags, system, machine in [(['macos-arm64'], 'linux', 'arm64'),
+                                       (None, 'darwin', 'arm64'),
+                                       (['macos-arm64'], 'darwin', 'x86_64')]:
+            with patch.object(package.sys, 'platform', system), patch.object(package.platform, 'machine', return_value=machine):
+                with self.assertRaises(ValueError):
+                    package.check_app_host(tags)
+
+    def test_app_packaging_installs_hash_checked_wheels_then_freezes_signs_and_zips(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            out = Path(temporary)
+            with patch.object(package.subprocess, 'run') as run:
+                package.build_app(out / 'staged-release', out, 'app.zip')
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[0][1:3], ['-m', 'venv'])
+            self.assertIn('--require-hashes', commands[1])
+            self.assertIn('--only-binary=:all:', commands[1])
+            self.assertIn(str(package.ROOT / 'installer/requirements.txt'), commands[1])
+            self.assertIn(str(package.ROOT / 'installer/requirements-build.txt'), commands[1])
+            self.assertIn('PyInstaller', commands[2])
+            self.assertEqual(run.call_args_list[2].kwargs['env']['SPOTIDISC_STAGE'], str(out / 'staged-release'))
+            self.assertEqual(commands[3][1], str(package.ROOT / 'installer/sign_macos.py'))
+            self.assertEqual(commands[4][:3], ['/usr/bin/ditto', '-c', '-k'])
+            self.assertEqual(commands[4][-1], str(out / 'app.zip'))
+
+    def test_tk_confirmation_defaults_cancel_and_close_is_blocked_while_running(self):
+        # Widget-free test of Tk's polling/dialog boundary, including its default.
+        controller = Mock()
+        controller.events = queue.Queue()
+        controller.events.put(('confirm', {'summary': 'Full V2.57 summary'}))
+        controller.state = 'confirm'
+        controller.worker = Mock()
+        app = gui.App.__new__(gui.App)
+        app.root, app.controller = Mock(), controller
+        app.started, app.inputs = None, []
+        app.cancel_button, app.status, app.bar = Mock(), Mock(), Mock()
+        boxes = types.SimpleNamespace(askokcancel=Mock(return_value=False), showwarning=Mock())
+        tkinter = types.ModuleType('tkinter')
+        tkinter.messagebox = boxes
+        with patch.dict(sys.modules, {'tkinter': tkinter}):
+            app.poll()
+            controller.resolve.assert_called_once_with(False)
+            self.assertEqual(boxes.askokcancel.call_args.kwargs['default'], 'cancel')
+            self.assertEqual(boxes.askokcancel.call_args.args[1], 'Full V2.57 summary')
+            app.close()
+            app.root.destroy.assert_not_called()
+            boxes.showwarning.assert_called_once()
+
+    def test_signing_without_credentials_is_off_and_partial_credentials_fail(self):
+        with patch.object(sign_macos.subprocess, 'run') as run, patch('sys.stdout', io.StringIO()):
+            sign_macos.sign(Path('/unused.app'), {})
+            run.assert_not_called()
+            for env in [{'SPOTIDISC_CODESIGN_IDENTITY': 'x'}, {'SPOTIDISC_NOTARY_PROFILE': 'x'}]:
+                with self.assertRaises(ValueError):
+                    sign_macos.sign(Path('/unused.app'), env)
+            run.assert_not_called()
+
+    def test_signing_orders_nested_code_then_app_and_requires_accepted_notary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / 'Test.app'
+            binary = app / 'Contents/MacOS/Test'
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(b'\xcf\xfa\xed\xfe' + b'fixture')
+            env = {'SPOTIDISC_CODESIGN_IDENTITY': 'Developer ID Application: Fixture', 'SPOTIDISC_NOTARY_PROFILE': 'fixture'}
+            with patch.object(sign_macos.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '{"status":"Accepted"}')) as run:
+                sign_macos.sign(app, env)
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[0][-1], str(binary))
+            self.assertEqual(commands[1][-1], str(app))
+            self.assertEqual(commands[-1][:2], ['spctl', '--assess'])
+            with patch.object(sign_macos.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, '{"status":"Invalid"}')) as run:
+                with self.assertRaisesRegex(ValueError, 'did not accept'):
+                    sign_macos.sign(app, env)
+                self.assertFalse(any('staple' in call.args[0] for call in run.call_args_list))
+
+
+if __name__ == '__main__':
+    unittest.main()
