@@ -41,7 +41,7 @@ bool cat_library_is_container(const cat_library *l) {
 }
 bool cat_busy(const cat_client *c) { return c->fd>=0; }
 static int fail(cat_client *c,const char *error) {
-    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    if(c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=c->auth_recovery_capable=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
     snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
 }
 static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
@@ -269,8 +269,10 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         static const char *const roots[]={"v","ok","accepted","error","info"};
         /* legacy native: exactly four fields; a capable native adds "capabilities" with "art":1 and/or "queue":1 */
         static const char *const names[]={"client_id","pairing_url","backend","instance_id","capabilities"};
-        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent","lyrics","wifi_resume","filter","recovery_retry"};
-        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[14]; uint32_t levels[14]={0};
+        /* auth_recovery (v8.7) is listed only by a v8 INFO; any other key is still refused */
+        static const char *const capability_names[]={"art","queue","page","position","save","shuffle","repeat","seek","search_categories","recent","lyrics","wifi_resume","filter","recovery_retry","auth_recovery"};
+        enum { CAPABILITIES=sizeof capability_names/sizeof *capability_names };
+        jsmn_parser parser; jsmntok_t tk[64]; int root[5],values[5],cap[CAPABILITIES]; uint32_t levels[CAPABILITIES]={0};
         if(!length||length>=sizeof c->response) return -1;
         jsmn_init(&parser); int nt=jsmn_parse(&parser,js,length,tk,64);
         if(nt<1||!gap(js,0,tk[0].start,0)||!gap(js,tk[0].end,(int)length,0)||fields(js,tk,nt,0,roots,5,root)) return -1;
@@ -278,8 +280,8 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         if(fields(js,tk,nt,root[4],names,info_fields,values)) return -1;
         if(info_fields==5) {
             int object=values[4],count=object<nt&&tk[object].type==JSMN_OBJECT?tk[object].size:0;
-            const char *wanted[14];int which[14],n=0;
-            for(int i=0;i<14;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
+            const char *wanted[CAPABILITIES];int which[CAPABILITIES],n=0;
+            for(int i=0;i<CAPABILITIES;i++) if(has_key(js,tk,nt,object,capability_names[i])) {wanted[n]=capability_names[i];which[n++]=i;}
             if(count<1||count!=n||fields(js,tk,nt,object,wanted,n,cap)) return -1;
             for(int i=0;i<n;i++) {
                 uint32_t level;
@@ -299,7 +301,7 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         c->native_inode=c->observed_inode;c->native_device=c->observed_device;
         c->native_pinned=true;c->art_capable=levels[0];c->queue_capable=levels[1];
         c->page_size=levels[2]?levels[2]:CAT_LEGACY_PAGE;c->position_capable=levels[3];
-        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];c->lyrics_capable=levels[10];c->wifi_resume_capable=levels[11];c->filter_capable=levels[12];c->recovery_retry_capable=levels[13];memset(&c->lyrics,0,sizeof c->lyrics);memset(&c->queue,0,sizeof c->queue);
+        c->save_capable=levels[4];c->shuffle_capable=levels[5];c->repeat_capable=levels[6];c->seek_capable=levels[7];c->search_categories_capable=levels[8];c->recent_capable=levels[9];c->lyrics_capable=levels[10];c->wifi_resume_capable=levels[11];c->filter_capable=levels[12];c->recovery_retry_capable=levels[13];c->auth_recovery_capable=levels[14];memset(&c->lyrics,0,sizeof c->lyrics);memset(&c->queue,0,sizeof c->queue);
         c->ok=true;c->accepted=false;c->error[0]=0;return 0;
     }
     if(c->command==CAT_PAIRING) {
@@ -396,7 +398,14 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
     } else if(s.authorization.phone_url[0]||s.authorization.remaining_ms) return -1;
     if(s.authorization.cancelable&&(!s.authorization.id||
         (strcmp(s.authorization.phase,"requesting_code")&&strcmp(s.authorization.phase,"awaiting_user")&&strcmp(s.authorization.phase,"authenticating")))) return -1;
-    if(!s.authorization.id&&strcmp(s.authorization.phase,"idle")&&strcmp(s.authorization.phase,"complete")) return -1;
+    /* v8.7: a refused saved sign-in leaves native up, signed out, idle, without a grant. Only a STATUS that opted in
+     * ("auth_reason":1) sees the reason in error there (or logout_failed when erasing it failed), possibly with the attempt
+     * phase "error" and no attempt (id 0); every other reply shows a plain signed-out state. */
+    static const char *const refusals[]={"credentials_refused","premium_required","client_banned","authentication_failed","logout_failed"};
+    bool opted=c->command==CAT_STATUS&&c->status_auth_reason;
+    bool refused=opted&&!strcmp(s.phase,"signed_out")&&member(s.error,refusals,sizeof refusals/sizeof refusals[0]);
+    if(!s.authorization.id&&strcmp(s.authorization.phase,"idle")&&strcmp(s.authorization.phase,"complete")
+       &&!(refused&&!strcmp(s.authorization.phase,"error"))) return -1;
     static const char *const phases[]={"idle","searching","library_loading","loading","signing_out","ready","load_queued","signed_out","error","signed_in","restoring","recovering","playback_complete","requesting_code","awaiting_user","authenticating","saving","canceled","expired","denied","save_unconfirmed"};
     bool phase=member(s.phase,phases,sizeof phases/sizeof phases[0]);
     if(!phase||tk[v[5]].type!=JSMN_ARRAY||tk[v[5]].size>(int)c->page_size) return -1;
@@ -472,11 +481,18 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
         &&(!s.busy||!s.grant_present||s.paging_qualified||(!library_loading&&(s.count||s.has_more||s.offset)))) return -1;
     /* v6 playback owns load progress; catalog phase/query/rows stay independent. */
     if(s.load_queued&&(s.error[0]||!s.grant_present)) return -1;
-    if(s.error[0]&&(s.busy||(!library_error&&(s.count||s.has_more))||(strcmp(s.phase,"error")&&strcmp(s.phase,"save_unconfirmed")))) return -1;
+    if(s.error[0]&&(s.busy||(!library_error&&(s.count||s.has_more))||(strcmp(s.phase,"error")&&strcmp(s.phase,"save_unconfirmed")&&!refused))) return -1;
+    if(refused&&(s.grant_present||s.offset||s.load_queued||s.paging_qualified||lib->present||s.query[0])) return -1;
     if(!s.grant_present&&s.count) return -1;
     if(s.recovery.present&&(strcmp(s.phase,"recovering")||s.grant_present)) return -1;
     if(!strcmp(s.phase,"recovering")&&(s.grant_present||s.error[0]||s.count||s.has_more||s.load_queued||lib->present||strcmp(s.authorization.phase,"idle"))) return -1;
     if(art_at>=0&&(!c->art_capable||art_manifest(js,tk,nt,v[art_at],&s))) return -1;
+    /* A reply that could not opt in (Authorize, Logout, any other command) shows the refused state as plain signed out:
+     * while it is the same state (same catalog generation, still signed out and idle) the last opted-in reason stands,
+     * so a refused tap does not flash the plain sign-in screen until the next STATUS. */
+    if(!opted&&!s.error[0]&&!strcmp(s.phase,"signed_out")&&!s.grant_present&&!s.busy&&s.generation==c->state.generation
+       &&!strcmp(c->state.phase,"signed_out")&&member(c->state.error,refusals,sizeof refusals/sizeof refusals[0]))
+        snprintf(s.error,sizeof s.error,"%s",c->state.error);
     if(!awaiting) cat_clear_pairing(c);
     if(c->lyrics.present&&(!s.grant_present||s.playback.generation!=c->lyrics.generation)) memset(&c->lyrics,0,sizeof c->lyrics);
     c->state=s; c->ok=ok; c->accepted=accepted; snprintf(c->error,sizeof c->error,"%s",error); return 0;
@@ -536,7 +552,11 @@ int cat_begin(cat_client *c,const char *path,cat_command command,const char *que
             snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"saved_tracks\",\"offset\":%u}\n",offset);
     } else if(command==CAT_INFO) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"info\"}\n");
     else if(command==CAT_CANCEL_AUTH) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"cancel_authorization\",\"generation\":%" PRIu64 "}\n",generation);
+    /* v8.7: a STATUS to a native that advertised auth_recovery opts in to the signed-out refusal reasons */
+    else if(command==CAT_STATUS&&c->native_pinned&&c->auth_recovery_capable&&c->page_size>CAT_LEGACY_PAGE)
+        n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"status\",\"auth_reason\":1}\n");
     else n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\"}\n",command==CAT_STATUS?"status":command==CAT_AUTHORIZE?"authorize":"logout");
+    c->status_auth_reason=command==CAT_STATUS&&n>0&&strstr(c->request,"\"auth_reason\":1")!=NULL;
     if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
     return connect_request(c,path,command,n,now);
 }
@@ -699,6 +719,7 @@ static int connect_request(cat_client *c,const char *path,cat_command command,in
     if(lstat(path,&info)||!S_ISSOCK(info.st_mode)||info.st_uid!=geteuid()||(info.st_mode&077)) return fail(c,"catalog_unavailable");
     if(command!=CAT_SERVICE_STATUS&&command!=CAT_SERVICE_LOGOUT) {
         c->command=command;
+        if(command==CAT_INFO) snprintf(c->path,sizeof c->path,"%s",path);
         if(command!=CAT_INFO&&c->native_pinned&&((uint64_t)info.st_ino!=c->native_inode||(uint64_t)info.st_dev!=c->native_device)) return fail(c,"catalog_restarted");
         c->observed_inode=(uint64_t)info.st_ino;c->observed_device=(uint64_t)info.st_dev;
     }
@@ -752,6 +773,18 @@ int cat_step(cat_client *c,uint64_t now) {
     char *newline=memchr(c->response+c->received,'\n',(size_t)n); c->received+=(size_t)n;
     if(!newline) return 0;
     size_t length=(size_t)(newline-c->response);
-    if(length+1!=c->received||cat_parse(c,c->response,length)) return fail(c,"invalid_response");
+    if(length+1!=c->received) return fail(c,"invalid_response");
+    bool info_v8=c->command==CAT_INFO&&c->request[5]=='8';
+    if(cat_parse(c,c->response,length)) {
+        /* a definite answer that is not a v8 INFO: later discovery stays v7 (this attempt fails like any bad INFO) */
+        if(info_v8) c->info_v7_only=true;
+        return fail(c,"invalid_response");
+    }
+    /* v7 INFO pinned a v8 native: ask once more as v8, the only INFO that lists auth_recovery. Its reply replaces this
+     * one; until it arrives the client stays busy with the same INFO command. */
+    if(c->command==CAT_INFO&&!info_v8&&!c->info_v7_only&&c->page_size>CAT_LEGACY_PAGE) {
+        finish(c);c->request[5]='8';
+        return connect_request(c,c->path,CAT_INFO,(int)c->request_len,now)?-1:0;
+    }
     finish(c); return 1;
 }

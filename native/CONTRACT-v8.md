@@ -920,3 +920,53 @@ Logout remain available. A timed-out Player join is owned by a reaper thread;
 STATUS must not claim a completed join before it is observed. At most three
 Player owners (including joins still outstanding) may exist; additional playback
 is refused as failed playback until cleanup releases an owner slot.
+
+### v8.7 UI side (2026-10-19)
+
+**Discovery.** The UI still sends its first INFO as v7, so a legacy v7 native is never asked anything else. When that
+reply pins a v8 native (`page` > 5, the same test that already moves every other request to v8), the same
+`cat_step` exchange sends one `{"v":8,"command":"info"}` on a new connection. Its reply replaces the v7 one and is the
+only source of `auth_recovery`; the client stays busy with the one INFO command until it arrives. `auth_recovery:1` is
+a known capability key. Any other unknown key, or another level, is still refused. If the v8 INFO gets a reply that
+does not parse (for example `unsupported_version`), that discovery fails like any bad INFO and later discoveries stay
+v7 (`info_v7_only`). The UI then runs without `auth_recovery` and never opts in, as described under fallback below. A transport miss on
+the second connection fails the INFO; v8 is tried again next time.
+
+**STATUS opt-in.** By default, native shows a refused saved login as a plain signed-out state:
+`phase:"signed_out"`, `error:null`, and `authorization.phase:"idle"` when the id is 0. `logout_failed` is
+shown the same plain way. A UI that knows `auth_recovery` adds `"auth_reason":1`
+to a v8 **STATUS** request, and to no other command: `{"v":8,"command":"status","auth_reason":1}`. Only that STATUS
+reports `error` as `credentials_refused`, `premium_required`, `client_banned` or `authentication_failed` (or
+`logout_failed`) while `phase:"signed_out"`. The UI never sends the key without the capability, because an older native
+may refuse an unknown request key; it sends plain `status` instead (v7 or v8, as before).
+
+**Parser rules.** A reason in `signed_out` is accepted only in the reply to an opted-in STATUS (`status_auth_reason`),
+and only with all of the following:
+
+- no grant, not busy, no load queued;
+- no rows, offset, query, paging or library.
+
+The attempt phase may then be `"error"` with id 0 as well as `"idle"`. Without the opt-in, any non-null error in
+`signed_out` is refused exactly as before. Other commands' replies (Authorize, Logout and so on) cannot opt in, so they
+show the refused state plain. While such a reply shows the same state (same catalog generation, still signed out and
+idle), the client keeps the last opted-in reason, so a refused tap does not flash the plain sign-in screen. Any other
+state drops it, and the next opted-in STATUS is the truth.
+
+**Actions.**
+
+| State | Screen | Buttons |
+|---|---|---|
+| `premium_required` | "Spotify Premium needed" | Use another account (Authorize) |
+| `credentials_refused` | "Signed out" | Sign in again (Authorize) |
+| `authentication_failed` | "Couldn't sign in" | Sign in again (Authorize) |
+| `client_banned` | "Spotify can't be reached from DISC right now" | Try again (Authorize), Sign out (confirm, then Logout) |
+| `logout_failed` | "Couldn't sign out" | Try again (Logout, which the user already confirmed) |
+| `vault_failed`, `vault_unconfirmed` or `save_unconfirmed`, with `auth_recovery` | Existing title | Sign in (Authorize), Sign out (confirm, then Logout) |
+
+`recovery_retry` is never sent from these screens. Logout carries the pinned instance and the current playback
+generation. After an accepted erase, the UI holds its controls until the next STATUS rather than releasing them on the
+reply itself.
+
+**Fallback.** Without `auth_recovery` (a v8.6 or older native, or `info_v7_only`), the vault states keep the previous
+screen. Restart Spotify sends `recovery_retry` (v8.6) or Authorize. If native refuses, the screen says "Turn DISC off
+and on again". It never opts in, so a refused saved login shows the plain "Listen on DISC" screen with Sign in.

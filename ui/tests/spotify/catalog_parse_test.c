@@ -692,7 +692,138 @@ static void recovery_retry_cases(void) {
     CHECK(cat_begin_recovery_retry(&c,path,INST,1000)<0&&!cat_busy(&c),"retry needs the advertised capability");
     close(listener);unlink(path);rmdir(dir);listener=-1;
 }
+/* v8.7 native resilience: a refused saved sign-in keeps native up, signed out without a grant, with the reason in
+ * state.error and the attempt phase "error" (id 0: no pairing ran in this process). enrollment.rs StatusSnapshot order. */
+#define REFUSED(phase, busy, error, id, aphase, grant) "{\"v\":8,\"ok\":true,\"accepted\":false,\"error\":null,\"state\":{\"grant_present\":" grant \
+    ",\"authorization\":{\"id\":" id ",\"phase\":\"" aphase "\",\"phone_url\":\"\",\"remaining_ms\":0,\"cancelable\":false,\"step\":\"playback\"}," \
+    "\"phase\":\"" phase "\",\"busy\":" busy ",\"generation\":12,\"query\":\"\",\"offset\":0,\"tracks\":[],\"has_more\":false,\"error\":" error "," \
+    "\"load_queued\":false,\"paging_qualified\":false,\"native_next_link_body_validated\":false,\"playback\":{\"phase\":\"idle\",\"generation\":0," \
+    "\"pcm_samples\":0,\"pcm_nonzero\":0,\"sink_running\":false,\"failed\":false,\"control_pending\":false,\"join_complete\":false,\"load_pending\":false," \
+    "\"position_ms\":0,\"duration_ms\":null}}}"
+#define INFO_87(caps) "{\"v\":7,\"ok\":true,\"accepted\":false,\"error\":null,\"info\":{\"client_id\":\"65b708073fc0480ea92a077233ca87bd\",\"pairing_url\":\"https://accounts.spotify.com/pair\",\"backend\":\"native\",\"instance_id\":\"" INST "\",\"capabilities\":" caps "}}"
+#define CAPS_87 "{\"page\":20,\"position\":1,\"lyrics\":1,\"seek\":1,\"search_categories\":1,\"recent\":1,\"filter\":1,\"recovery_retry\":1"
+/* serve one INFO request on the listener: the request text in got, the reply written back */
+static void info_peer(int *peer, char *got, size_t cap, const char *reply) {
+    *peer = accept(listener, NULL, NULL); ssize_t n = read(*peer, got, cap - 1); got[n > 0 ? n : 0] = 0;
+    size_t length = strlen(reply); CHECK(write(*peer, reply, length) == (ssize_t)length && write(*peer, "\n", 1) == 1, "INFO reply written");
+}
+static int info_step(cat_client *c, uint64_t now) { int r = 0; for(int i = 0; i < 200 && !r; i++) { r = cat_step(c, now); if(!r) usleep(1000); } return r; }
+static void auth_recovery_cases(void) {
+    cat_client c; cat_init(&c);
+    /* INFO: v8 lists auth_recovery:1; an unknown version or an unknown key beside it is still refused */
+    CHECK(parse_raw(&c, CAT_INFO, INFO_87(CAPS_87 ",\"auth_recovery\":1}")) == 0 && c.auth_recovery_capable && c.recovery_retry_capable && c.page_size == 20, "v8 INFO auth_recovery:1");
+    CHECK(parse_raw(&c, CAT_INFO, INFO_87(CAPS_87 "}")) == 0 && !c.auth_recovery_capable, "v7 INFO without it: not capable");
+    const char *badinfo[] = { INFO_87(CAPS_87 ",\"auth_recovery\":2}"), INFO_87(CAPS_87 ",\"auth_recovery\":true}"), INFO_87(CAPS_87 ",\"auth_recovery\":1,\"auth_recovery\":1}"),
+        INFO_87(CAPS_87 ",\"auth_recovery\":1,\"x\":1}"), INFO_87(CAPS_87 ",\"x\":1}") };
+    for(unsigned i = 0; i < sizeof badinfo / sizeof *badinfo; i++) { cat_client d; cat_init(&d); CHECK(parse_raw(&d, CAT_INFO, badinfo[i]) < 0 && !d.auth_recovery_capable, "auth_recovery INFO shape %u refused", i); }
+    /* STATUS that opted in ("auth_reason":1): each refusal reason, signed out and idle, attempt phase "error" with id 0 */
+    parse_raw(&c, CAT_INFO, INFO_87(CAPS_87 ",\"auth_recovery\":1}"));
+    c.status_auth_reason = true;
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"credentials_refused\"", "0", "error", "false")) == 0 && !strcmp(c.state.error, "credentials_refused")
+          && !strcmp(c.state.phase, "signed_out") && !c.state.grant_present && !strcmp(c.state.authorization.phase, "error"), "credentials_refused");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"premium_required\"", "0", "error", "false")) == 0 && !strcmp(c.state.error, "premium_required"), "premium_required");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"client_banned\"", "0", "error", "false")) == 0 && !strcmp(c.state.error, "client_banned"), "client_banned");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"authentication_failed\"", "0", "error", "false")) == 0 && !strcmp(c.state.error, "authentication_failed"), "authentication_failed");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"credentials_refused\"", "4", "error", "false")) == 0 && c.state.authorization.id == 4, "a refusal after a pairing in this process");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"logout_failed\"", "0", "error", "false")) == 0 && !strcmp(c.state.error, "logout_failed"), "logout_failed signed out");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("error", "false", "\"logout_failed\"", "0", "idle", "false")) == 0 && !strcmp(c.state.phase, "error"), "logout_failed after a failed vault erase");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("error", "false", "\"vault_failed\"", "0", "idle", "false")) == 0, "vault_failed unchanged");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("save_unconfirmed", "false", "\"vault_unconfirmed\"", "3", "save_unconfirmed", "false")) == 0, "vault_unconfirmed unchanged");
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"premium_required\"", "0", "idle", "false")) == 0, "a reason with the attempt phase idle");
+    /* without the opt-in (an older native, or any reply but an opted-in STATUS) a reason in signed_out is refused; the
+     * default shape native sends then is plain signed out */
+    cat_client old; cat_init(&old); parse_raw(&old, CAT_INFO, INFO_87(CAPS_87 "}"));
+    CHECK(parse_raw(&old, CAT_STATUS, REFUSED("signed_out", "false", "\"premium_required\"", "0", "error", "false")) < 0, "no opt-in: a reason is refused");
+    CHECK(parse_raw(&old, CAT_STATUS, REFUSED("signed_out", "false", "\"premium_required\"", "0", "idle", "false")) < 0, "no opt-in: a reason is refused (idle)");
+    CHECK(parse_raw(&old, CAT_STATUS, REFUSED("signed_out", "false", "\"logout_failed\"", "0", "idle", "false")) < 0, "no opt-in: logout_failed signed out refused");
+    CHECK(parse_raw(&old, CAT_STATUS, REFUSED("signed_out", "false", "null", "0", "error", "false")) < 0, "no opt-in: phase error without an attempt refused");
+    CHECK(parse_raw(&old, CAT_STATUS, REFUSED("signed_out", "false", "null", "0", "idle", "false")) == 0 && !old.state.error[0], "default refused shape: plain signed out");
+    CHECK(parse_raw(&old, CAT_STATUS, REFUSED("error", "false", "\"logout_failed\"", "0", "idle", "false")) == 0, "default logout_failed shape: phase error");
+    { cat_client d = c; d.status_auth_reason = false;
+      CHECK(parse_raw(&d, CAT_STATUS, REFUSED("signed_out", "false", "\"client_banned\"", "0", "error", "false")) < 0, "capable but not opted in: refused"); }
+    { cat_client d = c; d.status_auth_reason = true;
+      CHECK(parse_raw(&d, CAT_LOGOUT, REFUSED("signed_out", "false", "\"client_banned\"", "0", "error", "false")) < 0, "only a STATUS reply carries the reason"); }
+    const char *bad[] = {
+        REFUSED("signed_out", "false", "\"account_locked\"", "0", "error", "false"),        /* not a reason */
+        REFUSED("signed_out", "false", "\"vault_failed\"", "0", "idle", "false"),           /* vault errors are not signed out */
+        REFUSED("signed_out", "false", "\"credentials_refused\"", "0", "error", "true"),    /* a refusal has no grant */
+        REFUSED("signed_out", "true", "\"credentials_refused\"", "0", "error", "false"),    /* nor work under way */
+        REFUSED("signed_out", "false", "null", "0", "error", "false"),                      /* "error" with no attempt needs a reason */
+        REFUSED("ready", "false", "\"premium_required\"", "0", "error", "false"),           /* only signed out */
+        REFUSED("signed_out", "false", "\"\"", "0", "error", "false") };
+    for(unsigned i = 0; i < sizeof bad / sizeof *bad; i++) CHECK(parse_raw(&c, CAT_STATUS, bad[i]) < 0, "refusal shape %u refused", i);
+    /* a reply that cannot opt in shows the same refused state plain: the last opted-in reason stands while it is the same
+     * state (generation 12, signed out, idle); a changed state drops it */
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"client_banned\"", "0", "error", "false")) == 0, "opted-in reason");
+    CHECK(parse_raw(&c, CAT_LOGOUT, REFUSED("signed_out", "false", "null", "0", "idle", "false")) == 0 && !strcmp(c.state.error, "client_banned"), "the reason stands over a plain reply");
+    { char next[2048]; snprintf(next, sizeof next, "%s", REFUSED("signed_out", "false", "null", "0", "idle", "false")); memcpy(strstr(next, "\"generation\":12"), "\"generation\":13", 15);
+      CHECK(parse_raw(&c, CAT_LOGOUT, next) == 0 && !c.state.error[0], "a new generation drops it"); }
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"client_banned\"", "0", "error", "false")) == 0
+          && parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "null", "0", "idle", "false")) == 0 && !c.state.error[0], "an opted-in plain STATUS is the truth");
+    /* the actions native admits there: Logout (erase) with the playback generation, Authorize (erase, then pair) */
+    serve(); struct stat st; stat(path, &st);
+    cat_init(&c); parse_raw(&c, CAT_INFO, INFO_87(CAPS_87 ",\"auth_recovery\":1}")); c.native_inode = (uint64_t)st.st_ino; c.native_device = (uint64_t)st.st_dev;
+    c.status_auth_reason = true;
+    CHECK(parse_raw(&c, CAT_STATUS, REFUSED("signed_out", "false", "\"client_banned\"", "0", "error", "false")) == 0, "refused state");
+    CHECK(cat_begin(&c, path, CAT_LOGOUT, NULL, 0, 0, 0, 1000) == 0 && !strncmp(c.request, "{\"v\":8,\"command\":\"logout\",\"instance_id\":\"" INST "\",\"generation\":0}\n", c.request_len),
+          "erase: logout request %.*s", (int)c.request_len, c.request);
+    cat_cancel(&c);
+    CHECK(cat_begin_authorization(&c, path, CAT_AUTHORIZE, INST, 0, 1000) == 0 && !strncmp(c.request, "{\"v\":8,\"command\":\"authorize\",\"instance_id\":\"" INST "\"}\n", c.request_len),
+          "re-pair: authorize request %.*s", (int)c.request_len, c.request);
+    cat_cancel(&c);
+    /* STATUS opts in only to a native that advertised auth_recovery, and never anything else */
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":8,\"command\":\"status\",\"auth_reason\":1}\n") && c.status_auth_reason,
+          "opted-in STATUS: %s", c.request);
+    cat_cancel(&c);
+    CHECK(cat_begin(&c, path, CAT_SAVED_TRACKS, NULL, 0, 0, 0, 1000) == 0 && !strstr(c.request, "auth_reason") && !c.status_auth_reason, "no opt-in on other commands");
+    cat_cancel(&c);
+    cat_init(&c); parse_raw(&c, CAT_INFO, INFO_87(CAPS_87 "}")); c.native_inode = (uint64_t)st.st_ino; c.native_device = (uint64_t)st.st_dev;
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":8,\"command\":\"status\"}\n") && !c.status_auth_reason, "v8.6 native: plain STATUS %s", c.request);
+    cat_cancel(&c);
+    cat_init(&c); parse_raw(&c, CAT_INFO, INFO_LEGACY); c.native_inode = (uint64_t)st.st_ino; c.native_device = (uint64_t)st.st_dev;
+    CHECK(cat_begin(&c, path, CAT_STATUS, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":7,\"command\":\"status\"}\n") && !c.status_auth_reason, "legacy native: v7 STATUS");
+    cat_cancel(&c);
+    close(listener); unlink(path); rmdir(dir);
+    /* discovery over the socket: v7 INFO first; a v8 native (page > 5) is asked again as v8 within the same exchange */
+    serve(); signal(SIGPIPE, SIG_IGN);
+    char got[256]; int p1, p2;
+    cat_init(&c); CHECK(cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 1000) == 0 && !strcmp(c.request, "{\"v\":7,\"command\":\"info\"}\n"), "INFO starts as v7");
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_87 "}"));
+    CHECK(!strcmp(got, "{\"v\":7,\"command\":\"info\"}\n"), "v7 INFO on the wire: %s", got);
+    CHECK(info_step(&c, 1001) == 0 && cat_busy(&c) && c.command == CAT_INFO && c.native_pinned && !c.auth_recovery_capable, "a v8 native: the exchange goes on");
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_87 ",\"auth_recovery\":1}"));
+    CHECK(!strcmp(got, "{\"v\":8,\"command\":\"info\"}\n"), "then v8 INFO on a new connection: %s", got);
+    CHECK(info_step(&c, 1002) == 1 && !cat_busy(&c) && c.native_pinned && c.auth_recovery_capable && c.page_size == 20 && c.recovery_retry_capable, "v8 INFO: auth_recovery discovered");
+    close(p1); close(p2);
+    /* the v8.6 native: same exchange, no flag; the current behaviour */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 2000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_87 "}")); CHECK(info_step(&c, 2001) == 0, "v8.6: asked again");
+    info_peer(&p2, got, sizeof got, INFO_87(CAPS_87 "}")); CHECK(info_step(&c, 2002) == 1 && c.native_pinned && !c.auth_recovery_capable, "v8.6: pinned without auth_recovery");
+    close(p1); close(p2);
+    /* a legacy native (no page): one v7 exchange, never a v8 INFO */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 3000);
+    info_peer(&p1, got, sizeof got, INFO_LEGACY);
+    CHECK(info_step(&c, 3001) == 1 && c.native_pinned && c.page_size == CAT_LEGACY_PAGE && c.request[5] == '7', "legacy native: v7 INFO only");
+    close(p1);
+    /* a native that refuses v8 INFO: this discovery fails, the next stays v7 and pins without the flag */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 4000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_87 "}")); CHECK(info_step(&c, 4001) == 0, "asked as v8");
+    info_peer(&p2, got, sizeof got, "{\"v\":7,\"ok\":false,\"accepted\":false,\"error\":\"unsupported_version\",\"info\":null}");
+    CHECK(info_step(&c, 4002) < 0 && !c.native_pinned && c.info_v7_only, "a refused v8 INFO: not pinned, discovery falls back to v7");
+    close(p1); close(p2);
+    cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 5000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_87 "}"));
+    CHECK(info_step(&c, 5001) == 1 && c.native_pinned && c.page_size == 20 && !c.auth_recovery_capable && c.request[5] == '7', "v7 only from then on");
+    close(p1);
+    /* the follow-up's socket disappears: the INFO fails like any other, unpinned */
+    cat_init(&c); cat_begin(&c, path, CAT_INFO, NULL, 0, 0, 0, 6000);
+    info_peer(&p1, got, sizeof got, INFO_87(CAPS_87 "}")); unlink(path);
+    CHECK(info_step(&c, 6001) < 0 && !c.native_pinned && !cat_busy(&c) && !c.info_v7_only, "follow-up unreachable: INFO failed, v8 still tried next time");
+    close(p1);
+    close(listener); rmdir(dir); listener = -1;
+}
 int main(void) {
+    auth_recovery_cases();
     recovery_retry_cases();
     wifi_resume_cases();
     parser_cases();

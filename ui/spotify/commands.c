@@ -270,7 +270,8 @@ static void tick(lv_timer_t *unused) {
         bool fire=switch_step(command,result,stop_settled);
         if(!valid) { clear_code();code_fetched=false; }
         else update_deadline(now);
-        if(valid&&!client.state.busy) logout_pending=false;
+        /* an accepted erase (v8.7 Logout without a grant) holds until the next STATUS can show it, not its own reply */
+        if(valid&&!client.state.busy&&!(command==CAT_LOGOUT&&client.ok&&client.accepted&&erasable())) logout_pending=false;
         bool restart=restart_sent&&(command==CAT_RECOVERY_RETRY||command==CAT_AUTHORIZE);
         if(restart) restart_sent=false;
         if(valid&&!signin_error()) restart_refused=false;
@@ -508,6 +509,11 @@ static void retry_recovery(lv_event_t *event) {
 static void authorize(lv_event_t *event) {
     if(!clicked(event)||!can_enroll()) return;
     clear_code();code_fetched=false;begin(CAT_AUTHORIZE,NULL,0,0,0);
+}
+/* Try again after native could not erase a sign-in (logout_failed, v8.7): the same Logout the user already confirmed */
+static void retry_logout(lv_event_t *event) {
+    if(!clicked(event)||!can_erase_logout()) return;
+    sheet=SHEET_NONE;logout_pending=true;begin(CAT_LOGOUT,NULL,0,0,0);
 }
 /* Try again on a failed pair-code fetch: fetch it now, the backoff starts over if this one fails too */
 static void retry_code(lv_event_t *event) {

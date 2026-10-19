@@ -393,7 +393,7 @@ static void build_auth(lv_obj_t *root) {
     auth_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(auth_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(auth_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
     spotify_icon(auth_panel,160,88,40);
     auth_title=caption(auth_panel,50,138,260,ui_face(16)->line_height+4,ui_face(16),SP_TEXT,"");lv_label_set_long_mode(auth_title,LV_LABEL_LONG_DOT);
-    auth_hint=caption(auth_panel,55,166,250,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"");
+    auth_hint=caption(auth_panel,55,AUTH_HINT_Y,250,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"");
     auth_code_box=box(auth_panel,70,212,220,44,12,SP_RAISED);
     auth_code=lv_label_create(auth_code_box);lv_obj_set_width(auth_code,212);
     lv_obj_set_style_text_font(auth_code,user_face(20),0);lv_obj_set_style_text_color(auth_code,sp(SP_TEXT),0);lv_obj_set_style_text_align(auth_code,LV_TEXT_ALIGN_CENTER,0);
@@ -404,6 +404,12 @@ static void build_auth(lv_obj_t *root) {
     wifi_button=primary(auth_panel,100,248,160,52,"Wi-Fi settings",open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
     /* every signed-out error has its one action: Restart Spotify where a new sign-in cannot help */
     restart_button=primary(auth_panel,100,248,160,52,"Restart Spotify",restart_spotify,NULL,"spotify.signin.restart");hidden(restart_button,true);
+    /* v8.7 auth_recovery: a sign-in native refused or could not save. The recovery screen's two pills: Sign in (or Try
+     * again) authorizes, which erases it and pairs again; Sign out (confirm-gated) erases it. A failed erase: Try again. */
+    erase_signin=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Sign in",authorize,NULL,"spotify.signin.erase_signin");hidden(erase_signin,true);
+    erase_signin_label=lv_obj_get_child(erase_signin,0);
+    erase_signout=outline(auth_panel,RECOVERY_RIGHT_X,RECOVERY_Y,104,48,"Sign out",ask_logout,NULL,"spotify.signin.erase_signout");hidden(erase_signout,true);
+    logout_retry=primary(auth_panel,100,248,160,52,"Try again",retry_logout,NULL,"spotify.signin.logout_retry");hidden(logout_retry,true);
     /* a failed pair-code fetch: Try again where the code goes, Cancel stays under it (212..260 and 284..324) */
     pair_retry=primary(auth_panel,100,212,160,48,"Try again",retry_code,NULL,"spotify.signin.code_retry");hidden(pair_retry,true);
     cancel_auth=outline(auth_panel,116,284,128,40,"Cancel",cancel_authorization,NULL,"spotify.signin.cancel");

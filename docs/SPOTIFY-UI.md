@@ -50,6 +50,40 @@ While the Spotify screen is on the glass, `ui_toast` draws Spotify's own toast (
 sits in the upper chord, above sheets and the keyboard, and never covers play/pause, the transport row, Home's
 mini-player or a list's Now Playing pill. Taps pass through; it hides after 2.2 s. Hidden, the stock toast is used.
 
+## Sign-in problems
+
+Every signed-out screen has an action. The layout is the same throughout:
+
+- the logo, a title and a two-line hint;
+- either one green pill centred at y 248, or the recovery screen's two 104 px pills (green on the left, an outline
+  Sign out on the right, which asks for confirmation first).
+
+A pill grows to fit its words ("Use another account") and is never narrower than 160 px. A two-line title moves the
+hint down one line. Without Wi-Fi, the Wi-Fi button comes first.
+
+v8.7 native stays up after it refuses the saved sign-in. A UI that knows `auth_recovery` opts in on each STATUS
+(`"auth_reason":1`), and STATUS then says why:
+
+| Reason | Title | Buttons |
+|---|---|---|
+| `premium_required` | Spotify Premium needed | Use another account |
+| `credentials_refused` | Signed out | Sign in again |
+| `authentication_failed` | Couldn't sign in | Sign in again |
+| `client_banned` | Spotify can't be reached / from DISC right now | Try again, Sign out |
+| `logout_failed` | Couldn't sign out | Try again |
+
+- Sign in, Try again and Use another account send Authorize, which erases the refused sign-in and pairs again.
+- Sign out sends Logout, which erases it.
+- Try again after `logout_failed` repeats the Logout.
+
+When INFO advertises `auth_recovery:1`, "Couldn't save your sign-in" and "Sign-in may not be saved" offer Sign in and
+Sign out the same way. The UI discovers the flag with a second, v8 INFO, sent only to a native that the v7 INFO showed
+to be v8 (native/CONTRACT-v8.md, "v8.7 UI side"). An older native keeps Restart Spotify, which sends `recovery_retry`
+or Authorize. If native refuses it, the screen says to turn DISC off and on again. Without the opt-in, a refused saved
+sign-in reads as plainly signed out ("Listen on DISC", Sign in).
+
+During a brief poll miss, the screen keeps its words and its buttons, disabled.
+
 ## Lists
 
 Every list view has the same header. The back chevron and the title form one back button, centred at the top of the
