@@ -415,8 +415,9 @@ static void render(void) {
     /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
      * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
     if(open_grace&&(now_showable()||now>=open_grace)) open_grace=0;
-    if(view==VIEW_LYRICS&&!now_showable()) view=VIEW_PLAYING;   /* nothing to sing along to: fall back the same way */
-    if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
+    /* nothing to sing along to, nothing playing: fall back, but not on a brief miss (the last screen holds) */
+    if(view==VIEW_LYRICS&&!now_showable()&&!held) view=VIEW_PLAYING;
+    if(view==VIEW_PLAYING&&!now_showable()&&!open_grace&&!held&&!(cat_busy(&client)&&client.command==CAT_SELECT)) view=playing_return==VIEW_PLAYING?VIEW_HOME:playing_return;
     hidden(auth_panel,!(auth||offline));
     /* Stop only while there is a track being restored (native Stop then cancels that restore); otherwise Try again, or
      * Wi-Fi while the link is down. A native without recovery_retry keeps Sign out alone. */

@@ -253,6 +253,12 @@ static void clear_page(void) {
     peek_stop();page_visible=false;rendered=false;rendered_generation=0;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
 }
+/* hiding the screen drops the rows' gestures but not which window they were laid out for, so a wake on the same window
+ * keeps its scroll position */
+static void hide_page(void) {
+    peek_stop();page_visible=false;
+    memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
+}
 static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT||command==CAT_LIBRARY_FILTER; }
 static bool catalog_request(void) {
     return cat_busy(&client)&&(client.command==CAT_SEARCH||client.command==CAT_SAVED_TRACKS||library_command(client.command));
@@ -620,11 +626,14 @@ void spotify_catalog_visibility(bool value) {
      * a visible list) but keeps the status loop, a playback control in flight and a local hand-off: their
      * completion is observed from native, not from the screen. */
     if(!value) {
-        keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);clear_page();forget_code_attempt();
+        keyboard_close();art_stop();sheet=SHEET_NONE;cancel_switch(NULL);local_pause_cancel(NULL);hide_page();forget_code_attempt();
         if(cat_busy(&client)&&client.command==CAT_PAIRING) cat_cancel(&client);
         lv_obj_add_flag(panel,LV_OBJ_FLAG_HIDDEN);if(!cat_busy(&client)) lv_timer_set_period(timer,tick_period());
     }
-    else { keep_spotify_styles(lv_obj_get_parent(panel));valid=ever_valid=false;invalid_since=0; lv_obj_remove_flag(panel,LV_OBJ_FLAG_HIDDEN); last_poll=sp_now_ms(); begin(CAT_STATUS,NULL,0,0,0); }
+    /* Shown (opened, or woken from panel-off): the last valid state stays on the glass while the status loop, which kept
+     * polling while hidden, asks again at once. Nothing resets to "Connecting to Spotify": only a miss that lasts the
+     * same 2 s as any other (render) shows the connecting screen. */
+    else { keep_spotify_styles(lv_obj_get_parent(panel)); lv_obj_remove_flag(panel,LV_OBJ_FLAG_HIDDEN); last_poll=sp_now_ms(); begin(CAT_STATUS,NULL,0,0,0); }
     render();
 }
 /* main.c's panel state, every loop (spotify.c): with the panel off the status loop slows to 5 s (Home, Quick Settings

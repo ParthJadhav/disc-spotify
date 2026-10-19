@@ -2358,6 +2358,47 @@ static void signin_error_flows(void) {
     sp_test_wifi = true; fake_recovery_retry = false;
     cat_state in = base_state(); repin(&in);
 }
+/* ---------------- opening or waking the screen (ui-review P1-3): the last valid state stays, no "Connecting" flash ---------------- */
+static void wake_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
+    fake_queue_cap = false; fake_v8 = false; fake_page = 0; fake_filter = false; fake_recovery_retry = false;
+    cat_state play = base_state(); with_tracks(&play, 5, 0, true, NULL); playback(&play, "playing", 71, true);
+    repin(&play);
+    snprintf(now_track, sizeof now_track, "Wake Song"); snprintf(now_by, sizeof now_by, "Wake Band");
+    snprintf(now_instance, sizeof now_instance, "%s", client.native_instance); now_known = true; now_before = 70; now_accepted = true;
+    view = VIEW_PLAYING; playing_return = VIEW_HOME; status(&play);
+    CHECK(shown(now_panel) && !strcmp(text(now_title), "Wake Song"), "wake: Now Playing before sleep");
+    /* the panel turns off (spotify_screen_sleep: hidden, slow loop), a few slow polls, then it wakes */
+    spotify_catalog_visibility(false); spotify_catalog_screen_off(true);
+    for(int i = 0; i < 2; i++) { fake_now += 5100; tick(NULL); respond(1, true, false, NULL, &play); }
+    fake_now += 3000; spotify_catalog_visibility(true); spotify_catalog_screen_off(false);
+    CHECK(cat_busy(&client) && client.command == CAT_STATUS, "wake: a STATUS at once");
+    render(); scene("N11-wake-first-frame");
+    CHECK(shown(now_panel) && !shown(auth_panel) && !strcmp(text(now_title), "Wake Song") && !lv_obj_has_state(pause_button, LV_STATE_DISABLED),
+          "wake: the first frame is the last Now Playing, live, never 'Connecting to Spotify'");
+    respond(1, true, false, NULL, &play);
+    CHECK(shown(now_panel) && valid, "wake: the answer keeps it");
+    /* the same from Home and a list, by an ordinary open (screenmgr) */
+    view = VIEW_HOME; render(); spotify_catalog_visibility(false); fake_now += 1100; spotify_catalog_visibility(true); render();
+    CHECK(shown(home) && !shown(auth_panel) && !lv_obj_has_state(home_liked, LV_STATE_DISABLED), "open: Home at once, its tiles live");
+    respond(1, true, false, NULL, &play);
+    /* a list keeps its scroll position across a sleep on the same window */
+    cat_state many = play; with_tracks(&many, 5, 0, true, NULL); many.playback = play.playback;
+    view = VIEW_HOME; render(); click(home_liked); respond(1, true, true, NULL, &many); status(&many); lv_obj_update_layout(screen);
+    lv_obj_scroll_to_y(list, 120, LV_ANIM_OFF); int32_t y = lv_obj_get_scroll_y(list);
+    spotify_catalog_visibility(false); fake_now += 1100; tick(NULL); respond(1, true, false, NULL, &many);
+    spotify_catalog_visibility(true); respond(1, true, false, NULL, &many); render(); lv_obj_update_layout(screen);
+    CHECK(y > 0 && lv_obj_get_scroll_y(list) == y && shown(rows[0]), "wake: the list keeps its scroll position (%d, was %d)", (int)lv_obj_get_scroll_y(list), (int)y);
+    /* the STATUS after waking is lost: the last screen holds for 2 s (actions off), then says it is reconnecting */
+    view = VIEW_PLAYING; render(); spotify_catalog_visibility(false); spotify_catalog_visibility(true);
+    respond(-1, false, false, "request_timeout", NULL); render();
+    CHECK(shown(now_panel) && view == VIEW_PLAYING && !shown(auth_panel) && lv_obj_has_state(pause_button, LV_STATE_DISABLED), "wake miss: held, actions off");
+    fake_now += 2100; render();
+    CHECK(shown(auth_panel) && !shown(now_panel), "wake miss: after 2 s the connecting screen");
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
+    CHECK(shown(now_panel) && view == VIEW_PLAYING, "wake miss: back on Now Playing once native answers");
+    playback(&play, "stopped", 71, false); forget_now(); status(&play); view = VIEW_HOME; render();
+}
 /* ---------------- repaint and wakeup budget (device: mq_ui 8.6% of a core, ~88 wakeups/s while a song plays) ----------
  * Every pixel LVGL is asked to redraw goes through the display's INVALIDATE_AREA event: the union of those areas over one
  * poll is what the panel repaints for it. An idle poll (nothing changed but the clock) must repaint next to nothing, and
@@ -2552,6 +2593,7 @@ static void pass(void) {
     boot_recovery_flows();
     wifi_resume_flows();
     signin_error_flows();
+    wake_flows();
     lv_anim_delete_all(); perf_flows();
 }
 
