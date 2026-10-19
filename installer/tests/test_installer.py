@@ -1,5 +1,6 @@
 """No USB: external install/restore boundaries are mocked in every test."""
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'installer'))
 sys.path.insert(0, str(ROOT / 'firmware/tests'))
 from mips_fixture import hard_elf
 import disc_installer as cli
+import product
 import package_release as package
 recipe = cli.recipe
 
@@ -163,8 +165,20 @@ class Installer(unittest.TestCase):
 
     def test_build_command_cannot_enter_upstream_usb_flow(self):
         with patch.object(recipe, 'component_manifest', return_value={}), patch.object(cli, 'obtain_firmware', return_value=Path('/official.zip')), patch.object(recipe, 'build') as build, patch.object(cli, 'run_diskos', side_effect=AssertionError('USB flow')):
-            self.assertEqual(cli.main(['build', '--download']), 0)
+            with patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(cli.main(['build', '--download']), 0)
             build.assert_called_once()
+            self.assertIn(product.DISCLAIMER, out.getvalue())
+
+    def test_install_names_the_product_and_prints_the_disclaimer(self):
+        self.assertEqual(product.PRODUCT_NAME, 'SpotiDisc')
+        self.assertIn('Not affiliated with or endorsed by Spotify or FiiO.', product.DISCLAIMER)
+        with patch.object(recipe, 'component_manifest', return_value={}), patch.object(cli, 'obtain_firmware', return_value=Path('/official.zip')), patch.object(cli, 'run_diskos', return_value=0) as run, patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(cli.main(['install', '--download']), 0)
+        run.assert_called_once_with('install', Path('/official.zip'))
+        self.assertIn(product.DISCLAIMER, out.getvalue())
+        self.assertIn('SpotiDisc (unofficial); Spotify Premium required.', out.getvalue())
+        self.assertNotIn('DISC Spotify', out.getvalue())
 
     def test_restore_does_not_require_our_component_bundle(self):
         from diskos_installer import __main__ as upstream
@@ -302,6 +316,7 @@ class Installer(unittest.TestCase):
                     self.assertEqual('disc-spotify/firmware/init/S98disc_dev_ssh' in names, dev)
                     self.assertFalse(any('DEVICE-LOG' in n or 'untracked.txt' in n for n in names))
                     manifest = json.loads(archive.read('disc-spotify/component-manifest.json'))
+                    self.assertIn(product.DISCLAIMER, archive.read('disc-spotify/README.txt').decode())
                     self.assertEqual(manifest.get('development_ssh_at_boot', False), dev)
                     source_name = next(n for n in names if n.endswith('-source.tar.gz'))
                     import io

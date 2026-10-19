@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'firmware/image'))
 import recipe
 from update_trust import check_development_ssh
+from product import DISCLAIMER, PRODUCT_NAME
 
 
 def safe_name(name):
@@ -126,7 +127,7 @@ def stage_components(stage, manifest, source):
         shutil.copy2(ROOT / name, stage / name)
     shutil.copy2(source, stage / source.name)
     (stage / 'SOURCE_COMMIT').write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']))
-    (stage / 'README.txt').write_text('DISC Spotify pre-release; unofficial, Spotify Premium required.\n'
+    (stage / 'README.txt').write_text(f'{PRODUCT_NAME} pre-release installer.\n{DISCLAIMER}\n'
         'See docs/INSTALL.md. Python 3.10+ required; Docker is not required.\n'
         'Create a venv, then pip install --require-hashes -r installer/requirements.txt.\n'
         'Build only: python installer/disc_installer.py build --firmware <your-FiiO-zip>\n'

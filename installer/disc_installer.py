@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Portable DISC Spotify CLI. 'build' never enumerates or opens USB devices."""
+"""Portable installer CLI; the product's display name is in product.py. 'build' never enumerates or opens USB devices."""
 import argparse
 from pathlib import Path
 import sys
@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT / 'firmware/image'))
 import recipe
 from update_trust import check_development_ssh
 from diskos_installer.errors import DiskOSError
+from product import DISCLAIMER, PRODUCT_NAME
 
 
 def obtain_firmware(path, download, cache):
@@ -59,7 +60,7 @@ def run_diskos(command, firmware=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=f"Portable {PRODUCT_NAME} installer. 'build' never enumerates or opens USB devices. {DISCLAIMER}")
     parser.add_argument('command', choices=['build', 'install', 'restore-stock', 'setup-driver'])
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--firmware', type=Path, help='your official FiiO V2.57 zip')
@@ -72,12 +73,14 @@ def main(argv=None):
         check_development_ssh(ROOT, recipe.component_manifest(ROOT))
     if args.command == 'setup-driver':
         return run_diskos(args.command)
+    if args.command in ('build', 'install'):
+        print(DISCLAIMER)
     firmware = obtain_firmware(args.firmware, args.download, args.cache)
     if args.command == 'build':
         recipe.build(firmware, args.output)
         return 0
     if args.command == 'install':
-        print('Unofficial DISC Spotify; Spotify Premium required. This command will ask before flashing.')
+        print(f'{PRODUCT_NAME} (unofficial); Spotify Premium required. This command will ask before flashing.')
     return run_diskos(args.command, firmware)
 
 
