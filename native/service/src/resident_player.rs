@@ -269,9 +269,9 @@ impl PlaybackHandle {
         // Failure is terminal for this Player epoch. Cancel a pacing wait immediately.
         // Failure cancels packet admission; it does not prove the sink stopped.
         // Actual retirement still closes and positively joins the Player.
-        // Re-interrupt on every latch: a Resume/Seek can re-admit packets (Sink::start,
-        // seek_flushed) after the first latch. interrupt() never touches the watch.
-        let _ = self.output.interrupt();
+        // A terminal output fence survives a late seek ACK or Resume. Normal
+        // Pause/Stop still use interrupt(), which is intentionally reversible.
+        let _ = self.output.latch_failure();
         // refresh() also observes failures set by callbacks/sink snapshots.
         // Publish once, or its queue watcher wakes itself forever.
         if first { self.output.notify(); }
@@ -865,7 +865,7 @@ impl ResidentPlayer {
     }
     async fn finish_close(&mut self)->Result<()> {
         // Cancellation wakes cooperative network/read waits; arbitrary filesystem syscalls remain unbounded.
-        // This observes cleanup for 15 seconds; expiry still retains ownership and fails.
+        // This observes cleanup for 15 seconds; expiry fails and Drop transfers ownership to a reaper.
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             if self
@@ -885,7 +885,7 @@ impl ResidentPlayer {
                 self.closing.take();
                 return Ok(());
             }
-            // Expiry retains the closing handle. Its Drop joins, never detaches.
+            // Expiry retains the handle until Drop transfers it to a reaper.
             if Instant::now() > deadline {
                 return Err(Failure::new("playback_cleanup", 4));
             }
@@ -896,7 +896,7 @@ impl ResidentPlayer {
 impl Drop for ResidentPlayer {
     fn drop(&mut self) {
         let _ = self.handle.output.closing();
-        // Both owners join in Drop before any field can release this session.
+        // Fallback destruction transfers unfinished joins and Session ownership to a reaper.
         drop(self.owner.take());
         drop(self.closing.take());
     }
@@ -1219,5 +1219,34 @@ mod wifi_resume_decoder_tests {
             }
             p.close().await.ok().unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod resilience_tests {
+    use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn model_failure_fences_decoder_and_late_seek_without_self_waking() {
+        let session=Session::new(librespot_core::config::SessionConfig::default(),None);
+        let mut player=ResidentPlayer::new(session.clone());
+        let mut steps=(0..4).map(|_|FixtureDecoderStep::Samples(vec![0.25;8192])).collect::<Vec<_>>();
+        steps.push(FixtureDecoderStep::Exhausted);
+        assert!(player.enqueue_completion_fixture(steps).ok().unwrap().await.unwrap().is_ok());
+        let handle=player.handle();
+        let end=Instant::now()+Duration::from_secs(2);
+        while !handle.output.waiting_fixture().unwrap(){assert!(Instant::now()<end);tokio::time::sleep(Duration::from_millis(1)).await;}
+        handle.latch_failure();assert!(handle.output.snapshot().unwrap().3);
+        let changes=handle.subscribe();
+        handle.latch_failure();assert!(!changes.has_changed().unwrap());
+        assert!(handle.output.seek_flushed().is_err());
+        while !handle.completion_snapshot().ok().unwrap().terminal_observed {
+            assert!(Instant::now()<end);tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        let completion=handle.completion_snapshot().ok().unwrap();
+        assert_eq!(completion.reason,"sink_failure");assert!(completion.pcm_samples<32768);
+        assert!(handle.snapshot().ok().unwrap().failed);
+        // Failure needs the playback retirement path; ordinary close refuses a
+        // failed/invalid controller rather than claiming a qualified join.
+        assert!(player.retire_playback().await.is_ok());session.shutdown();
     }
 }

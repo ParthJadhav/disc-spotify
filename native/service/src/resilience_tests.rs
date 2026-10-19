@@ -1,0 +1,100 @@
+//! Service-boundary classifications use generated errors and in-memory HTTP only.
+use super::*;
+use librespot_core::{error::ErrorKind, http_client::HttpClientError};
+#[cfg(feature="offline-native-catalog-test")]
+use librespot_core::http_client::offline_http::{Reply,Script,Step};
+use std::io;
+
+fn retry(error:librespot_core::Error) {
+    let failure=Failure::core("access_point",error);
+    assert!(failure.saved_auth_retry,"kind {} was not retryable",failure.kind);
+    assert!(!Failure::core("vault",librespot_core::Error::unavailable("fixture")).saved_auth_retry);
+}
+#[test]
+fn transient_dns() {retry(io::Error::new(io::ErrorKind::NotConnected,io::Error::new(io::ErrorKind::NotFound,"synthetic DNS")).into());}
+#[test]
+fn transient_network_unreachable() {retry(io::Error::from_raw_os_error(libc::ENETUNREACH).into());}
+#[test]
+fn transient_connection_reset() {retry(io::Error::from_raw_os_error(libc::ECONNRESET).into());}
+#[test]
+fn transient_eof() {retry(io::Error::from(io::ErrorKind::UnexpectedEof).into());}
+#[test]
+fn transient_timeout() {retry(io::Error::from(io::ErrorKind::TimedOut).into());}
+#[test]
+fn transient_http_429() {
+    retry(HttpClientError::StatusCode(hyper::StatusCode::TOO_MANY_REQUESTS).into());
+    let failure=Failure::core("login5",HttpClientError::RateLimited{retry_after:Duration::from_secs(10)}.into());
+    assert!(failure.saved_auth_retry);assert_eq!(failure.retry_after,Duration::from_secs(10));
+}
+#[test]
+fn transient_http_5xx_including_502() {
+    for code in 500..=599 {retry(HttpClientError::StatusCode(hyper::StatusCode::from_u16(code).unwrap()).into());}
+}
+#[cfg(feature="offline-native-catalog-test")]
+#[tokio::test]
+async fn transient_incomplete_response() {
+    let (script,mut control)=Script::new(vec![Step{origin:"https://fixture.invalid/".parse().unwrap(),check:|_|true,reply:Reply::disconnect()}]).unwrap();
+    let client=HttpClient::new_scripted(script);
+    let error=client.request(hyper::Request::builder().uri("https://fixture.invalid/").body(bytes::Bytes::new()).unwrap()).await.err().unwrap();
+    retry(error);
+    control.finish().await.unwrap();
+}
+#[test]
+fn authentication_refusal_reasons_are_distinct_and_never_retry() {
+    use librespot_protocol::keyexchange::ErrorCode;
+    for (code,expected) in [(ErrorCode::BadCredentials,"credentials_refused"),(ErrorCode::PremiumAccountRequired,"premium_required"),(ErrorCode::ApplicationBanned,"client_banned")] {
+        let failure=Failure::core("access_point",librespot_core::ApAuthenticationError::LoginFailed(code).into());
+        assert_eq!(failure.auth_reason,Some(expected));assert!(!failure.saved_auth_retry);
+    }
+    for (code,expected) in [(401,"credentials_refused"),(403,"credentials_refused"),(402,"premium_required"),(451,"authentication_failed")] {
+        let failure=Failure::core("login5",HttpClientError::StatusCode(hyper::StatusCode::from_u16(code).unwrap()).into());
+        assert_eq!(failure.auth_reason,Some(expected));assert!(!failure.saved_auth_retry);
+    }
+    for kind in [ErrorKind::FailedPrecondition,ErrorKind::DataLoss,ErrorKind::PermissionDenied] {
+        assert!(!Failure::core("login5",librespot_core::Error::new(kind,"synthetic permanent failure")).saved_auth_retry);
+    }
+}
+#[cfg(feature="offline-native-catalog-test")]
+#[tokio::test(start_paused=true)]
+async fn http_retry_after_is_capped_and_retries_are_finite() {
+    let steps=(0..3).map(|_| {
+        let mut reply=Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS,vec![]);
+        reply.headers.insert("Retry-After","99999999999999".parse().unwrap());
+        Step{origin:"https://fixture.invalid/".parse().unwrap(),check:|_|true,reply}
+    }).collect();
+    let (script,mut control)=Script::new(steps).unwrap();let client=HttpClient::new_scripted(script);
+    let start=tokio::time::Instant::now();
+    let error=client.request(hyper::Request::builder().uri("https://fixture.invalid/").body(bytes::Bytes::new()).unwrap()).await.err().unwrap();
+    assert_eq!(start.elapsed(),Duration::from_secs(20));
+    let failure=Failure::core("login5",error);assert!(failure.saved_auth_retry);assert_eq!(failure.retry_after,Duration::from_secs(10));
+    control.finish().await.unwrap();
+}
+
+#[cfg(feature="offline-native-catalog-test")]
+#[tokio::test(start_paused=true)]
+async fn login5_protocol_transient_failures_retry_at_the_service_boundary() {
+    use librespot_protocol::{clienttoken_http::{ClientTokenResponse,ClientTokenResponseType},login5::{LoginResponse,LoginError,login_response::Response}};
+    use protobuf::Message;
+    for code in [LoginError::TIMEOUT,LoginError::TOO_MANY_ATTEMPTS,LoginError::TRY_AGAIN_LATER,LoginError::INVALID_CREDENTIALS] {
+        let mut client=ClientTokenResponse::new();client.response_type=ClientTokenResponseType::RESPONSE_GRANTED_TOKEN_RESPONSE.into();
+        let granted=client.mut_granted_token();granted.token="SYNTHETIC-CLIENT".into();granted.expires_after_seconds=3600;granted.refresh_after_seconds=3600;
+        let mut response=LoginResponse::new();response.response=Some(Response::Error(code.into()));
+        let mut steps=vec![Step{origin:"https://clienttoken.spotify.com/".parse().unwrap(),check:|_|true,reply:Reply::ok(client.write_to_bytes().unwrap())}];
+        let attempts=if code==LoginError::INVALID_CREDENTIALS{1}else{3};
+        steps.extend((0..attempts).map(|_|Step{origin:"https://login5.spotify.com/".parse().unwrap(),check:|_|true,reply:Reply::ok(response.write_to_bytes().unwrap())}));
+        let (script,mut control)=Script::new(steps).unwrap();
+        let session=Session::new_offline_http(SessionConfig::default(),script).unwrap();
+        session.set_username("SYNTHETIC");session.set_auth_data(b"SYNTHETIC-STORED");
+        let failure=Failure::core("login5",session.login5().auth_token().await.err().unwrap());
+        assert_eq!(failure.saved_auth_retry,code!=LoginError::INVALID_CREDENTIALS,"{code:?}: kind {}",failure.kind);
+        session.shutdown();control.finish().await.unwrap();
+    }
+}
+#[test]
+fn retry_after_numeric_limits_and_http_date() {
+    let mut headers=hyper::HeaderMap::new();
+    for (value,expected) in [("999999999999999",10),("-1",0),("Sun, 06 Nov 1994 08:49:37 GMT",0)] {
+        headers.insert("Retry-After",value.parse().unwrap());
+        assert_eq!(HttpClient::get_retry_after(&headers),Some(Duration::from_secs(expected)));
+    }
+}

@@ -125,6 +125,12 @@ impl PcmState {
         }
         Ok(())
     }
+    pub fn latch_failure(&self)->Result<(),()> {
+        let mut state=self.0.output.lock().map_err(|_|())?;
+        state.failed=true;state.admission_interrupted=true;state.pacer.stop();
+        self.0.wake.notify_all();
+        Ok(())
+    }
     pub fn closing(&self) -> Result<(), ()> {
         { let mut state = self.0.output.lock().map_err(|_| ())?;
           state.closing = true; state.running = false; state.pacer.close();
@@ -137,6 +143,7 @@ impl PcmState {
     // Called on the decoder thread after the matching helper FLUSH ACK, before new PCM.
     pub fn seek_flushed(&self) -> Result<(), ()> {
         let mut state=self.0.output.lock().map_err(|_|())?;
+        if state.failed || state.closing {return Err(());}
         state.seek_baseline=state.samples;
         state.pacer.stop();
         if state.running {let epoch=state.epoch;state.pacer.start(epoch,self.0.clock.elapsed()).map_err(|_|())?;}
@@ -254,6 +261,9 @@ impl PacedSink {
         if frames == 0 {
             return Ok(());
         }
+        // A latched failure must terminate the decoder, including packets that
+        // would otherwise be discarded by a pending Pause/Stop.
+        if self.state.0.output.lock().map_err(|_|sink_error())?.failed {return Err(sink_error());}
         // Conversion/validation happens outside the state lock; no PCM is retained.
         let using_helper = helper.is_some();
         let nonzero = if using_helper { 0 } else { samples
@@ -285,6 +295,7 @@ impl PacedSink {
         };
         let wait_started=Instant::now();
         loop {
+            if state.failed {return Err(sink_error());}
             if !state.running
                 || state.closing
                 || state.epoch != epoch
@@ -316,6 +327,7 @@ impl PacedSink {
             let mut bytes = [0u8; audio_transport::PCM_BYTES];
             for chunk in samples.chunks(audio_transport::PCM_BYTES / 2) {
                 { let observed=self.state.0.output.lock().map_err(|_|sink_error())?;
+                  if observed.failed {return Err(sink_error());}
                   if observed.closing || observed.epoch!=epoch || observed.interrupt_epoch!=interrupt_epoch {return Ok(());} }
                 let mut chunk_nonzero=0u64;
                 for (sample, encoded) in chunk.iter().zip(bytes.chunks_exact_mut(2)) {
@@ -354,6 +366,7 @@ impl PacedSink {
             }
         }
         let mut state = self.state.0.output.lock().map_err(|_| sink_error())?;
+        if state.failed {return Err(sink_error());}
         if !state.running
             || state.closing
             || state.epoch != epoch
@@ -675,13 +688,14 @@ impl Drop for NativeOwner {
     fn drop(&mut self) {
         let _ = self.output.closing();
         // Fallback keeps Session ownership until final Player destruction completes.
+        let session=self.session.take();
         if let Some(player) = self.player.take() {
             player.stop();
-            drop(player);
-        }
-        if let Some(session) = self.session.take() {
-            session.shutdown();
-        }
+            let _=std::thread::Builder::new().name("disc-native-reaper".into()).spawn(move||{
+                drop(player);
+                if let Some(session)=session {session.shutdown();}
+            });
+        } else if let Some(session)=session {session.shutdown();}
     }
 }
 pub struct ClosingOwner {
@@ -721,13 +735,14 @@ impl ClosingOwner {
 }
 impl Drop for ClosingOwner {
     fn drop(&mut self) {
-        // An expired observation never detaches the owner. Outer qualification supervision is separate.
-        if let Some(cleanup) = self.cleanup.take() {
-            let _ = cleanup.join();
-        }
-        if let Some(session) = self.session.take() {
-            session.shutdown();
-        }
+        // Keep Session ownership with the join, off the current-thread runtime.
+        let session=self.session.take();
+        if let Some(cleanup)=self.cleanup.take() {
+            let _=std::thread::Builder::new().name("disc-player-reaper".into()).spawn(move||{
+                let _=cleanup.join();
+                if let Some(session)=session {session.shutdown();}
+            });
+        } else if let Some(session)=session {session.shutdown();}
     }
 }
 
@@ -1352,5 +1367,52 @@ mod failure_wake_tests {
         let pcm=PcmState::new();let mut changed=pcm.subscribe();pcm.closing().unwrap();
         tokio::time::timeout(Duration::from_millis(100),changed.changed()).await.unwrap().unwrap();
         assert!(pcm.recovery_status().unwrap().0);
+    }
+}
+
+#[cfg(test)]
+mod resilience_tests {
+    use super::*;
+    #[tokio::test(flavor="current_thread")]
+    async fn dropping_timed_out_close_keeps_runtime_responsive() {
+        let gate=Arc::new((Mutex::new(false),Condvar::new()));
+        let owner=ClosingOwner::held_fixture(gate.clone());
+        // A separate release bounds a regression; a blocking Drop still fails
+        // the elapsed assertion instead of hanging the test process forever.
+        let release=std::thread::spawn(move||{
+            std::thread::sleep(Duration::from_millis(200));
+            let(lock,wake)=&*gate;*lock.lock().unwrap()=true;wake.notify_all();
+        });
+        let start=Instant::now();drop(owner);
+        assert!(start.elapsed()<Duration::from_millis(100));
+        tokio::time::timeout(Duration::from_millis(50),tokio::task::yield_now()).await.unwrap();
+        release.join().unwrap();
+    }
+    #[test]
+    fn failure_cannot_be_cleared_by_late_seek_ack() {
+        let pcm=PcmState::new();pcm.begin_epoch(1).unwrap();
+        let mut sink=PacedSink::new(pcm.clone());sink.start().unwrap();
+        pcm.interrupt().unwrap();sink.fail_packet();
+        assert!(pcm.seek_flushed().is_err());
+        assert!(pcm.0.output.lock().unwrap().admission_interrupted);
+        assert!(sink.write(AudioPacket::Samples(vec![0.0;4]),&mut Converter::new(None)).is_err());
+        assert!(sink.start().is_err());assert_eq!(pcm.snapshot().unwrap().0,0);
+    }
+    #[test]
+    fn failure_during_paced_wait_returns_error_to_stop_decoder() {
+        let pcm=PcmState::new();pcm.begin_epoch(1).unwrap();
+        let mut sink=PacedSink::new(pcm.clone());sink.start().unwrap();
+        let decoder=std::thread::spawn(move|| {
+            let mut converter=Converter::new(None);
+            for _ in 0..1000 {
+                if sink.write(AudioPacket::Samples(vec![0.0;8192]),&mut converter).is_err(){return true;}
+            }
+            false
+        });
+        let deadline=Instant::now()+Duration::from_secs(2);
+        while !pcm.waiting_fixture().unwrap(){assert!(Instant::now()<deadline);std::thread::sleep(Duration::from_millis(1));}
+        PacedSink::new(pcm.clone()).fail_packet();
+        assert!(decoder.join().unwrap());
+        let snapshot=pcm.snapshot().unwrap();assert!(snapshot.3);assert!(snapshot.0<8192*1000);
     }
 }
