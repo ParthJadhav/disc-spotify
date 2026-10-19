@@ -34,7 +34,8 @@ Colour does not follow the system theme:
 
 - Background: black.
 - Surfaces: #1F1F1F and #2A2A2A.
-- Spotify green #1ED760: the active state, progress, the primary action and a chosen setting.
+- Accent green #1ED760 (Spotify's green; a colour, kept): the active state, progress, the primary action, a chosen
+  setting and the SpotiDisc mark.
 - Error pink #F3727F.
 
 The Home collection tiles use diagonal gradients, from top-left to bottom-right:
@@ -54,7 +55,7 @@ mini-player or a list's Now Playing pill. Taps pass through; it hides after 2.2 
 
 Every signed-out screen has an action. The layout is the same throughout:
 
-- the logo, a title and a two-line hint;
+- the SpotiDisc mark, a title and a two-line hint;
 - either one green pill centred at y 248, or the recovery screen's two 104 px pills (green on the left, an outline
   Sign out on the right, which asks for confirmation first).
 
@@ -99,7 +100,19 @@ Home's Settings pill opens Settings:
 
 - Album art: Square or Full circle.
 - The Spotify account entry, which opens the full-screen sign-out sheet.
-- The build version.
+- About SpotiDisc, which opens a full-screen sheet with the SpotiDisc mark, the build version, the disclaimer and
+  Close. The name and disclaimer come from `ui/product.h` (`PRODUCT_NAME`, `PRODUCT_DISCLAIMER`).
+
+## Naming and the mark
+
+The app is called SpotiDisc. Every on-screen use of the name goes through `PRODUCT_NAME` in `ui/product.h`.
+"Spotify" stays only where the text means the Spotify service or account ("Sign in to Spotify", "Spotify Premium
+needed", "Spotify account").
+
+The Spotify logo is not used anywhere. The SpotiDisc mark (`product_mark` in `ui/spotify/build.c`) is an original
+glyph drawn from LVGL primitives: a green ring, a faint groove and a spindle dot, 40 px or 24 px. It shows on the Apps
+launcher tile, in the Home header, on the sign-in screens and on About. Account surfaces use a person glyph
+(`account_glyph`). Internal names (files, actions, `spotify_*` symbols, `DISC_SPOTIFY_*`) keep their legacy prefix.
 
 The choice is stored in `/usr/data/disc-spotify/ui-settings` as the line `album_art=square` or `album_art=circle`.
 The file is written atomically: an exclusive 0600 temp file, then fsync, then rename. Anything unreadable means

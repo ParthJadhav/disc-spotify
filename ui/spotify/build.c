@@ -48,19 +48,33 @@ static lv_obj_t *box(lv_obj_t *parent,int x,int y,int width,int height,int radiu
     lv_obj_set_style_radius(object,radius,0);lv_obj_set_style_bg_color(object,sp(color),0);lv_obj_set_style_bg_opa(object,LV_OPA_COVER,0);
     return object;
 }
-/* Spotify's OFFICIAL 2024 icon (spotify_brand_icon.h, generated from the unmodified brand SVG): an A8 coverage mask
- * drawn in Spotify Green, so the arcs stay transparent cutouts. Never scaled at runtime, never below 21 px. */
+/* The SpotiDisc mark (original; product.h names the product): a disc seen from above, an outer ring, one faint groove
+ * and the spindle, drawn from LVGL primitives in the accent green. Not Spotify's logo, which we have no licence for:
+ * no filled green circle, no curved bars. 40 px (sign-in, launcher, About) or 24 px (Home header). */
 static void keep_spotify_styles(lv_obj_t *object);
-static lv_obj_t *spotify_icon(lv_obj_t *parent,int x,int y,int size) {
-    lv_obj_t *icon=lv_image_create(parent);
-    lv_image_set_src(icon,size>=40?&spotify_icon_40:&spotify_icon_24);
-    lv_obj_set_pos(icon,x,y);lv_obj_set_size(icon,size>=40?40:24,size>=40?40:24);
-    lv_obj_set_style_image_recolor(icon,sp(SP_GREEN),0);lv_obj_set_style_image_recolor_opa(icon,LV_OPA_COVER,0);
-    lv_obj_clear_flag(icon,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(icon,LV_OBJ_FLAG_EVENT_BUBBLE);
-    return icon;
+static lv_obj_t *product_mark(lv_obj_t *parent,int x,int y,int size) {
+    bool large=size>=40;size=large?40:24;
+    lv_obj_t *mark=box(parent,x,y,size,size,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(mark,LV_OPA_TRANSP,0);
+    lv_obj_set_style_border_width(mark,large?4:3,0);lv_obj_set_style_border_color(mark,sp(SP_GREEN),0);
+    if(large) {
+        lv_obj_t *groove=box(mark,0,0,24,24,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(groove,LV_OPA_TRANSP,0);
+        lv_obj_set_style_border_width(groove,2,0);lv_obj_set_style_border_color(groove,sp(SP_GREEN),0);
+        lv_obj_set_style_border_opa(groove,LV_OPA_50,0);lv_obj_center(groove);
+    }
+    lv_obj_t *spindle=box(mark,0,0,large?10:8,large?10:8,LV_RADIUS_CIRCLE,SP_GREEN);lv_obj_center(spindle);
+    return mark;
 }
-/* The Apps launcher tile (apps.c): the brand allows the icon alone as a device app-screen icon. Green on black
- * only, so this one tile is black whatever the theme, with white caption; same size/radius as its neighbours. */
+/* the Spotify account (Settings row, account sheet): a head and shoulders from primitives, the shoulders a pill the
+ * glyph's own square clips */
+static lv_obj_t *account_glyph(lv_obj_t *parent,int x,int y,int size,uint32_t color) {
+    lv_obj_t *glyph_box=box(parent,x,y,size,size,0,SP_BG);lv_obj_set_style_bg_opa(glyph_box,LV_OPA_TRANSP,0);
+    int head=size*5/12,body=size*3/4;
+    box(glyph_box,(size-head)/2,size/12,head,head,LV_RADIUS_CIRCLE,color);
+    box(glyph_box,(size-body)/2,size*7/12,body,size*2/3,LV_RADIUS_CIRCLE,color);
+    return glyph_box;
+}
+/* The Apps launcher tile (apps.c): the SpotiDisc mark and name. Black whatever the theme like the screen it opens,
+ * with a white caption; same size/radius as its neighbours. */
 lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *action) {
     lv_obj_t *tile=lv_button_create(grid);lv_obj_remove_style_all(tile);
     lv_obj_set_size(tile,128,108);lv_obj_set_style_radius(tile,18,0);
@@ -69,11 +83,11 @@ lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *acti
     lv_obj_set_style_border_color(tile,sp(SP_GREEN),LV_STATE_PRESSED);lv_obj_set_style_border_width(tile,2,LV_STATE_PRESSED);
     lv_obj_set_ext_click_area(tile,4);lv_obj_clear_flag(tile,LV_OBJ_FLAG_SCROLLABLE);
     ui_on(tile,cb,LV_EVENT_CLICKED,NULL,action,UI_CORE);
-    lv_obj_t *icon=spotify_icon(tile,44,16,40);(void)icon;
-    lv_obj_t *label=lv_label_create(tile);lv_label_set_text(label,"Spotify");
+    product_mark(tile,44,16,40);
+    lv_obj_t *label=lv_label_create(tile);lv_label_set_text(label,PRODUCT_NAME);
     lv_obj_set_style_text_font(label,ui_face(14),0);lv_obj_set_style_text_color(label,sp(SP_TEXT),0);
     lv_obj_align(label,LV_ALIGN_BOTTOM_MID,0,-14);
-    keep_spotify_styles(tile);   /* the theme pass restyled it on the device (grey, round): it keeps its brand styling */
+    keep_spotify_styles(tile);   /* the theme pass restyled it on the device (grey, round): it keeps its own styling */
     return tile;
 }
 /* a search glass from primitives (the built-in symbol font has none): a ring and a short handle; (x,y) is the ring's
@@ -125,7 +139,7 @@ static void build_header(lv_obj_t *root) {
     lv_obj_set_style_bg_opa(back_button,LV_OPA_COVER,LV_STATE_PRESSED);
     ui_on(back_button,header_back,LV_EVENT_CLICKED,NULL,"nav.back",UI_CORE);
     glyph(back_button,LV_SYMBOL_LEFT,ui_face(20),SP_TEXT);
-    header_logo=spotify_icon(root,168,44,24);
+    header_logo=product_mark(root,168,44,24);
     /* every list's header: "< Title" as one back button, centred at the top of the glass (render sizes it) */
     title_back=button(root,78,TITLE_Y,TITLE_MAX_W,TITLE_H,NULL,header_back,NULL,"spotify.list.back");
     lv_obj_set_style_radius(title_back,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(title_back,LV_OPA_TRANSP,0);
@@ -391,7 +405,7 @@ static void build_playing(lv_obj_t *root) {
 }
 static void build_auth(lv_obj_t *root) {
     auth_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(auth_panel,LV_OPA_TRANSP,0);lv_obj_remove_flag(auth_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
-    spotify_icon(auth_panel,160,88,40);
+    product_mark(auth_panel,160,88,40);
     auth_title=caption(auth_panel,50,138,260,ui_face(16)->line_height+4,ui_face(16),SP_TEXT,"");lv_label_set_long_mode(auth_title,LV_LABEL_LONG_DOT);
     auth_hint=caption(auth_panel,55,AUTH_HINT_Y,250,2*user_face(14)->line_height+4,user_face(14),SP_TEXT2,"");
     auth_code_box=box(auth_panel,70,212,220,44,12,SP_RAISED);
@@ -434,8 +448,8 @@ static void build_sheets(lv_obj_t *root) {
     sheet_panel=box(root,0,0,360,360,0,SP_INK);lv_obj_set_style_bg_opa(sheet_panel,LV_OPA_COVER,0);
     lv_obj_add_flag(sheet_panel,LV_OBJ_FLAG_CLICKABLE);lv_obj_remove_flag(sheet_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
     sheet_account=sheet_page(sheet_panel);
-    spotify_icon(sheet_account,160,70,40);
-    caption(sheet_account,60,122,240,ui_face(20)->line_height+4,ui_face(20),SP_TEXT,"Spotify");
+    account_glyph(sheet_account,160,70,40,SP_TEXT);
+    caption(sheet_account,60,122,240,ui_face(20)->line_height+4,ui_face(20),SP_TEXT,"Spotify account");
     lv_obj_t *detail=caption(sheet_account,50,152,260,2*user_face(14)->line_height+6,user_face(14),SP_TEXT2,"Signed in. DISC remembers\nyou after restart.");
     lv_label_set_long_mode(detail,LV_LABEL_LONG_WRAP);
     account_signout=outline(sheet_account,62,SHEET_BUTTONS_Y,112,48,"Sign out",ask_logout,NULL,"spotify.signout.begin");
@@ -451,6 +465,19 @@ static void build_sheets(lv_obj_t *root) {
     confirm_signout=button(sheet_confirm,186,SHEET_BUTTONS_Y,112,48,"Sign out",logout,NULL,"spotify.signout.confirm");
     lv_obj_set_style_radius(confirm_signout,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(confirm_signout,sp(SP_DANGER),0);
     lv_obj_set_style_text_color(lv_obj_get_child(confirm_signout,0),sp(SP_INK),0);
+    /* About (Settings): the name, the build for bug reports (scripts/build-ui.sh writes disc_version.h from
+     * firmware/VERSION) and the disclaimer, wrapped on the glass's wide band; Close under it. Version one line: a release
+     * build's "0.1.0-dev+76a424c" is longer than the host tests' "dev", so it ellipsizes */
+    sheet_about=sheet_page(sheet_panel);
+    product_mark(sheet_about,160,44,40);
+    caption(sheet_about,60,92,240,ui_face(20)->line_height+4,ui_face(20),SP_TEXT,PRODUCT_NAME);
+    lv_obj_t *version=caption(sheet_about,60,120,240,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"Version " DISC_SPOTIFY_VERSION);
+    lv_label_set_long_mode(version,LV_LABEL_LONG_DOT);
+    about_note=caption(sheet_about,50,150,260,5*user_face(14)->line_height+4,user_face(14),SP_TEXT2,PRODUCT_DISCLAIMER);
+    lv_label_set_long_mode(about_note,LV_LABEL_LONG_WRAP);
+    about_close=button(sheet_about,124,252,112,48,"Close",close_sheet,NULL,"spotify.about.close");
+    lv_obj_set_style_radius(about_close,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(about_close,sp(SP_TEXT),0);
+    lv_obj_set_style_text_color(lv_obj_get_child(about_close,0),sp(SP_INK),0);
     hidden(sheet_panel,true);
 }
 /* Spotify's toast. While this screen is on the glass every ui_toast lands here (toast.c routes it): a #2A2A2A pill in the

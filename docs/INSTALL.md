@@ -1,8 +1,10 @@
-# Install DISC Spotify
+# Install SpotiDisc
 
-DISC Spotify is pre-release, unofficial software for the **FiiO SNOWSKY DISC**.
-It requires **Spotify Premium** and Wi-Fi. It is not affiliated with Spotify or
-FiiO. Back up your personal files and charge the player before installation.
+SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify
+Premium. Not affiliated with or endorsed by Spotify or FiiO.
+
+SpotiDisc is pre-release software for the **FiiO SNOWSKY DISC**. It needs
+**Spotify Premium** and Wi-Fi. Back up your personal files and charge the player before installation.
 The release has host build/test coverage; physical reboot and saved-login
 acceptance are still pending. Keep a restore path available.
 
@@ -14,7 +16,7 @@ Extract it into a folder you can write to, with several GB free. Install native
 **Python 3.10 or newer**. No Docker is needed for the released installers.
 Mac Intel, Linux ARM, Windows ARM and MSYS/Cygwin Python are not packaged targets.
 
-From the extracted `disc-spotify` folder:
+From the extracted `disc-spotify` folder (the legacy internal name):
 
 ```sh
 python3 -m venv .venv

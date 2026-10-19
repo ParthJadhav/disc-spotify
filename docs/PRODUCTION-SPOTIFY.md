@@ -377,8 +377,8 @@ We meet none of these. It isn't a near-term path.
 - **Terms / disclaimer.** State that it is unofficial and not affiliated with Spotify or FiiO, that it needs Premium,
   and that using it may break Spotify's User Guidelines and risk the account. Give no warranty. Keep it free; see
   LICENSING.md §3 and BUSINESS.md.
-- **Branding.** Remove the Spotify logo (`ui/spotify_brand_icon.h`) unless Spotify gives written permission. Show the
-  full square cover inside the circle. Keep "Spotify" in descriptive use only.
+- **Branding.** The Spotify logo (`ui/spotify_brand_icon.h`) was removed in October 2026. The UI shows the original
+  SpotiDisc mark instead. Show the full square cover inside the circle. Keep "Spotify" in descriptive use only.
 
 ### 4.4 Premium checks and error UX
 
@@ -448,7 +448,7 @@ A paid tier would turn these into refund disputes (BUSINESS.md).
 | 4 | **Fix the retry pattern.** Add ±50% random jitter to every backoff. Enforce a minimum delay that grows when sessions keep dying right after login (`invalid_many`), for example 1 s → 5 min. Cap fleet-synchronised wakes with a random 0–30 s delay. | B | Native |
 | 5 | **Premium and error UX** (4.4): keep AP/Login5 reason codes and account type; add copy for each reason; add a "this account can't play" state. | B | Native + UI |
 | 6 | **Remove lyrics from production builds**, or keep them behind a default-off developer flag. Licensed Musixmatch text from a private endpoint is the most visible content-rights exposure. | B | Native + UI |
-| 7 | **Branding:** remove the Spotify logo unless Spotify permits it; show uncropped square art. | B | UI |
+| 7 | **Branding:** Spotify logo removed (Oct 2026); show uncropped square art. | B | UI |
 | 8 | **Privacy policy, disclaimer, data notice** (4.3), including vault weakness and how to revoke on Spotify's side. | B | Project owner |
 | 9 | **Fast update path:** production signing key, signed manifest with minimum-version and broken flags, Wi-Fi download. Refreshing search hashes without a full release is optional. | B | Firmware |
 | 10 | **Log export without account data** (F-8) and a support kit: FAQ, status page, issue templates. | B (light) | UI + docs |

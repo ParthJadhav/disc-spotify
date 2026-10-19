@@ -478,6 +478,17 @@ static void home_flows(void) {
     scene("C2-confirm-signout");
     spotify_catalog_back(); CHECK(sheet == SHEET_ACCOUNT, "Back from confirm returns to the account sheet");
     spotify_catalog_back(); CHECK(sheet == SHEET_NONE && sent_count == before && view == VIEW_SETTINGS, "Back closes the sheet, back on Settings");
+    /* About: the product's name, its build and the disclaimer (product.h), on a sheet of its own */
+    CHECK(shown(settings_about) && !strcmp(text(lv_obj_get_child(settings_about, 0)), "About " PRODUCT_NAME), "Settings: About " PRODUCT_NAME);
+    click(settings_about);
+    CHECK(sheet == SHEET_ABOUT && sent_count == before && shown(sheet_about) && !shown(sheet_account) && !shown(sheet_confirm)
+          && !strcmp(text(about_note), PRODUCT_DISCLAIMER), "About shows the disclaimer, sends nothing");
+    scene("C4-about");
+    { lv_point_t need; const lv_font_t *f = lv_obj_get_style_text_font(about_note, 0);
+      lv_text_get_size(&need, PRODUCT_DISCLAIMER, f, 0, lv_obj_get_style_text_line_space(about_note, 0), lv_obj_get_width(about_note), LV_TEXT_FLAG_NONE);
+      CHECK(need.y <= lv_obj_get_height(about_note), "the disclaimer is never cut: %d of %d px", (int)need.y, (int)lv_obj_get_height(about_note)); }
+    click(about_close); CHECK(sheet == SHEET_NONE && view == VIEW_SETTINGS && sent_count == before, "About Close returns to Settings");
+    click(settings_about); spotify_catalog_back(); CHECK(sheet == SHEET_NONE && view == VIEW_SETTINGS, "Back closes About");
     spotify_catalog_back(); CHECK(view == VIEW_HOME, "Back from Settings returns Home");
     click(home_settings); click(settings_account); click(account_signout); click(confirm_signout);
     CHECK(sent_count == before + 1 && sent[before] == CAT_LOGOUT && sheet == SHEET_NONE, "confirmed Sign out sends LOGOUT once");
@@ -2154,9 +2165,12 @@ static void queue_flows(void) {
     lv_obj_t *placeholder = lv_obj_create(grid); lv_obj_remove_style_all(placeholder); lv_obj_set_size(placeholder, 128, 108);
     lv_obj_t *tile = spotify_launcher_tile(grid, header_back, "apps.spotify");
     lv_obj_update_layout(screen);
-    lv_obj_t *icon = lv_obj_get_child(tile, 0);
-    CHECK(lv_image_get_src(icon) == &spotify_icon_40 && lv_obj_get_width(icon) == 40 && lv_obj_get_style_image_recolor_opa(icon, 0) == LV_OPA_COVER,
-          "launcher tile: the official 40 px icon, recoloured green, unscaled");
+    lv_obj_t *mark = lv_obj_get_child(tile, 0), *name = lv_obj_get_child(tile, 1);
+    CHECK(!lv_obj_check_type(mark, &lv_image_class) && lv_obj_get_width(mark) == 40 && lv_obj_get_height(mark) == 40
+          && lv_obj_get_style_radius(mark, 0) == LV_RADIUS_CIRCLE && lv_obj_get_style_bg_opa(mark, 0) == LV_OPA_TRANSP
+          && lv_color_to_u32(lv_obj_get_style_border_color(mark, 0)) == lv_color_to_u32(sp(SP_GREEN)),
+          "launcher tile: the 40 px SpotiDisc mark, a green ring drawn from primitives (no bitmap logo)");
+    CHECK(lv_obj_check_type(name, &lv_label_class) && !strcmp(text(name), PRODUCT_NAME), "launcher tile: named %s", PRODUCT_NAME);
     scene("A1-apps-launcher-tile");
     lv_obj_delete(grid); hidden(panel, false);
 }
@@ -2883,6 +2897,8 @@ static void pass(void) {
         point(f, "settings_art_circle", art_circle, &first); point(f, "settings_account", settings_account, &first);
         click(settings_account); point(f, "account_signout", account_signout, &first); point(f, "account_close", account_close, &first);
         click(account_signout); point(f, "signout_cancel", confirm_cancel, &first); point(f, "signout_confirm", confirm_signout, &first);
+        sheet = SHEET_NONE; render(); point(f, "settings_about", settings_about, &first);
+        click(settings_about); point(f, "about_close", about_close, &first);
         sheet = SHEET_NONE; view = VIEW_HOME; render();
         keyboard_remember("fixture query"); click(home_search);
         point(f, "kb_close", kb_close, &first); point(f, "kb_recent0", kb_chips[0], &first);

@@ -7,7 +7,7 @@
 #include "theme.h"
 #include "theme_kit.h"
 #include "spotify_art.h"
-#include "spotify_brand_icon.h"
+#include "product.h"
 #include "spotify_keyboard.h"
 #include "lvgl/src/core/lv_obj_event_private.h"   /* lv_hit_test_info_t: the ring leaves the edge gesture strips alone */
 #if __has_include("disc_version.h")
@@ -78,9 +78,9 @@
 #define NP_LEFT_X 110
 #define NP_RIGHT_X 250
 
-/* Spotify's own palette. Like the real app this screen does not follow the system theme, so these are
- * brand constants, not theme roles: green #1ED760 from the official logo asset; the canvas is pure black because the
- * guidelines allow the green icon only on black or white; the greys and the error pink are design choices
+/* The screen's own palette. Like a streaming app this screen does not follow the system theme, so these are fixed
+ * constants, not theme roles: the accent green #1ED760 (a colour, kept; the Spotify logo is gone, see product.h and
+ * docs/LICENSING.md 3.6) on a pure black canvas; the greys and the error pink are design choices
  * (circular-experience/DESIGN.md section 1). */
 enum { SP_BG=0x000000, SP_SURFACE=0x1F1F1F, SP_RAISED=0x2A2A2A, SP_PRESSED=0x3E3E3E, SP_TEXT=0xFFFFFF,
        SP_TEXT2=0xB3B3B3, SP_GREEN=0x1ED760, SP_INK=0x000000, SP_DANGER=0xF3727F };
@@ -116,7 +116,7 @@ typedef enum { VIEW_HOME, VIEW_LIST, VIEW_PLAYING, VIEW_LYRICS, VIEW_SETTINGS } 
 typedef enum { ART_SQUARE, ART_CIRCLE } art_style;
 static art_style album_art=ART_SQUARE;
 typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS, ROOT_RECENT } list_root;
-typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM } sheet_state;
+typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM, SHEET_ABOUT } sheet_state;
 
 static cat_client client;
 static bool logout_pending;
@@ -151,6 +151,7 @@ static void open_lyrics(lv_event_t *event);
 static void build_lyrics(lv_obj_t *root);
 /* sheets, sign-in */
 static lv_obj_t *sheet_panel, *sheet_account, *sheet_confirm, *account_signout, *account_close, *confirm_signout, *confirm_cancel;
+static lv_obj_t *sheet_about, *about_note, *about_close;
 /* settings.c (included after the construction): the page, its file */
 static void render_settings_page(bool on);
 static void build_settings(lv_obj_t *root);
@@ -581,7 +582,7 @@ static const char *refusal_message(cat_command command,const char *error) {
     if(!strcmp(e,"library_changed")) return "Your library changed.\nReload to continue";
     if(!strcmp(e,"library_limit")) return "Browsing limit reached.\nGo back or reload";
     if(!strcmp(e,"invalid_request")||!strcmp(e,"unsupported_version"))
-        return browse||command==CAT_STATUS?"Spotify on this DISC can't\nbrowse your library yet":"Spotify on this DISC\ncan't do that yet";
+        return browse||command==CAT_STATUS?PRODUCT_NAME " can't browse\nyour library yet":PRODUCT_NAME " can't do that yet";
     if(!strcmp(e,"radio_unavailable")) return "Autoplay isn't available";
     if(!strcmp(e,"queue_limit")) return "Queue limit reached";
     if(!strcmp(e,"save_forbidden")) return "This account can't change\nLiked Songs here";

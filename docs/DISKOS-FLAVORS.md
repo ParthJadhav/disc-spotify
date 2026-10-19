@@ -1,6 +1,6 @@
 # Supporting other diskOS flavors
 
-Can DISC Spotify run on diskOS flavors other than the one we forked, such as **diskOS Disco!**? This page lists what
+Can SpotiDisc run on diskOS flavors other than the one we forked, such as **diskOS Disco!**? This page lists what
 exists, how tightly we are coupled today, and how to support several flavors without much effort.
 
 **Short answer: not easily today.** The native service, audio helper, IPC contract and S99 boot script don't depend
@@ -56,7 +56,7 @@ the stock `mq_player` audio engine, the `/usr/data/apps` launcher convention, an
   more: 80 files, +15.8k/−1.8k lines).
 - **Files we added** (about 5,055 lines): `spotify.c/.h`, `spotify_ipc.c/.h`, `catalog_ipc.c/.h`,
   `spotify_catalog.c/.h`, `spotify_art.c/.h`, `spotify_keyboard.c/.h`, `spotify_json.h`, `spotify_paths.h`,
-  `spotify_brand_icon.h`, `local_handoff.c/.h`, `spotify/*.c` (8 parts), `tests/spotify/`, `qualification-inputs/`.
+  `product.h`, `local_handoff.c/.h`, `spotify/*.c` (8 parts), `tests/spotify/`, `qualification-inputs/`.
 - **Upstream files we edited**: 15 files, +410/−42 lines, **61 hunks**.
 
 | Upstream file | Δ lines | What the hook does |

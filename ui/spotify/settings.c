@@ -10,7 +10,7 @@ static const char *settings_path="ui-settings";   /* host tests run in their pri
 #else
 static const char *settings_path="/usr/data/disc-spotify/ui-settings";
 #endif
-static lv_obj_t *settings_panel, *art_square, *art_circle, *settings_account;
+static lv_obj_t *settings_panel, *art_square, *art_circle, *settings_account, *settings_about;
 static void settings_load(void) {
     album_art=ART_SQUARE;
     int fd=open(settings_path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
@@ -75,17 +75,15 @@ static void build_settings(lv_obj_t *root) {
     /* the account entry: the Spotify sign-in this DISC keeps, and the way to sign out */
     settings_account=button(settings_panel,56,204,248,56,NULL,open_account,NULL,"spotify.account.open");
     lv_obj_set_style_radius(settings_account,R_CARD,0);lv_obj_set_style_bg_color(settings_account,sp(SP_SURFACE),0);
-    spotify_icon(settings_account,14,16,24);
+    account_glyph(settings_account,14,16,24,SP_TEXT);
     lv_obj_t *name=caption(settings_account,50,9,160,user_face(16)->line_height+2,user_face(16),SP_TEXT,"Spotify account");
     lv_obj_set_style_text_align(name,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);
     lv_obj_t *state=caption(settings_account,50,30,160,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"Signed in");
     lv_obj_set_style_text_align(state,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(state,LV_LABEL_LONG_DOT);
     lv_obj_t *chevron=glyph(settings_account,LV_SYMBOL_RIGHT,ui_face(16),SP_TEXT2);lv_obj_align(chevron,LV_ALIGN_RIGHT_MID,-14,0);
-    /* which build this is, for bug reports (scripts/build-ui.sh writes disc_version.h from firmware/VERSION) */
-    /* one line: a release build's version ("0.1.0-dev+76a424c") is longer than the host tests' "dev" and wrapped under
-     * the glass on the device; the chord at y 280 is ~290 px, so 250 px with an ellipsis always fits */
-    lv_obj_t *version=caption(settings_panel,55,280,250,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"DISC Spotify " DISC_SPOTIFY_VERSION);
-    lv_label_set_long_mode(version,LV_LABEL_LONG_DOT);
+    /* About: the product name, which build this is (for bug reports) and the disclaimer, on a sheet of its own. The
+     * pill sits on the chord at y 276..316 (~250 px wide there), >= 18 px inside the glass */
+    settings_about=outline(settings_panel,92,276,176,40,"About " PRODUCT_NAME,open_about,NULL,"spotify.about.open");
     hidden(settings_panel,true);
 }
 static void render_settings_page(bool on) {

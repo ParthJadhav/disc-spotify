@@ -554,7 +554,7 @@ static void render(void) {
     bool settings_view=body&&view==VIEW_SETTINGS;
     bool showable=now_showable();
     /* Home and the sign-in screens keep the corner Back; a list has its own "< Title" header and no logo; sign-in/offline
-     * screens carry their own large logo */
+     * screens carry their own large mark */
     hidden(back_button,np||lyr_view||in_list||settings_view);hidden(header_logo,np||lyr_view||in_list||settings_view||auth||offline);
     hidden(list,!in_list);fades_update();
     render_home(home_view,showable);
@@ -572,6 +572,7 @@ static void render(void) {
     text_color(pill_note,playback_failed()?SP_DANGER:SP_GREEN);
 
     hidden(sheet_panel,sheet==SHEET_NONE);hidden(sheet_account,sheet!=SHEET_ACCOUNT);hidden(sheet_confirm,sheet!=SHEET_CONFIRM);
+    hidden(sheet_about,sheet!=SHEET_ABOUT);
     if(sheet!=SHEET_NONE) { lv_obj_move_foreground(sheet_panel);toast_front(); }   /* a toast stays above a sheet */
     enabled(account_signout,can_logout());enabled(confirm_signout,can_logout());
     art_in_list=in_list;art_np=np;art_home=home_view&&showable;art_schedule();
