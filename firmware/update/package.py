@@ -12,6 +12,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'firmware/image'))
 from mips_elf import check as check_mips_elf
+import update_trust
 
 COMPAT = 'disc-spotify-v2-fiio257-mipsel'
 COMPONENTS = {'mq_ui': 'ui/mq_ui', 'disc-resident-service': 'native/disc-resident-service',
@@ -23,6 +24,9 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
             or not version[0].isascii() or not version[0].isalnum() or version == 'baseline'
             or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-' for c in version)):
         raise ValueError('invalid version, epoch or base ABI')
+    update_trust.validate_public(public)
+    if not update_trust.development() and public.resolve().is_relative_to(ROOT):
+        raise ValueError("production public key input must stay outside the repository")
     if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
         raise ValueError('signing key must be a private regular file (0600)')
     # Prevent accidental inclusion in source/release tarballs, even with an explicit override.
@@ -47,9 +51,9 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
     size = sum(map(len, payload))
     if size > 96 * 1024 * 1024:
         raise ValueError('component set exceeds 96 MiB')
-    required_free = required_free if required_free is not None else size + 1024 * 1024
-    if not size + 65536 <= required_free <= 192 * 1024 * 1024:
-        raise ValueError('required_free must cover payload + metadata')
+    required_free = required_free if required_free is not None else max(8 * 1024 * 1024, size + 1024 * 1024)
+    if not max(8 * 1024 * 1024, size + 65536) <= required_free <= 192 * 1024 * 1024:
+        raise ValueError('required_free must cover payload + metadata and be at least 8 MiB')
     fields = [f'format=dspu-1', f'version={version}', f'epoch={epoch}', f'compat={COMPAT}',
               f'min_base={min_base}', f'required_free={required_free}']
     for name, data in zip(COMPONENTS, payload):
@@ -89,10 +93,10 @@ def main():
     parser.add_argument('--epoch', type=int, required=True, help='strictly increasing release sequence')
     parser.add_argument('--build', type=Path, default=ROOT / 'build')
     parser.add_argument('--out', type=Path, default=ROOT / 'build/disc-spotify-update.dspu')
-    parser.add_argument('--key', type=Path, default=Path.home() / '.config/disc-spotify/signing/dev-p256.key')
-    parser.add_argument('--public-key', type=Path, default=ROOT / 'firmware/update/keys/development.pem')
+    parser.add_argument('--key', type=Path, required=True)
+    parser.add_argument('--public-key', type=Path, required=True)
     parser.add_argument('--min-base', type=int, default=1)
-    parser.add_argument('--required-free', type=int, help='bytes, excluding the enforced 32 MiB update safety reserve')
+    parser.add_argument('--required-free', type=int, help='at least 8 MiB and payload + metadata, excluding reserve: max(8 MiB, required_free / 16)')
     args = parser.parse_args()
     package(args.build, args.out, args.key, args.public_key, args.version, args.epoch, args.min_base, args.required_free)
     print(args.out)

@@ -13,6 +13,8 @@ docker --context "${DOCKER_CONTEXT:-colima-disc-browser}" run --rm --network non
     printf "#!/bin/sh\nexec /usr/bin/qemu-mipsel -L /stock /stock/usr/bin/openssl \"\$@\"\n" > /tmp/stock-openssl
     printf "#!/bin/sh\nexec /usr/bin/qemu-mipsel -L /stock /stock/bin/busybox sha256sum \"\$@\"\n" > /tmp/stock-sha256sum
     chmod 700 /tmp/stock-openssl /tmp/stock-sha256sum
+    version=$(/tmp/stock-openssl version)
+    case "$version" in "OpenSSL 1.1.1f "*) printf "%s\n" "$version";; *) echo "unexpected stock OpenSSL: $version" >&2; exit 1;; esac
     export DISC_TEST_OPENSSL=/tmp/stock-openssl DISC_TEST_SHA256SUM=/tmp/stock-sha256sum
     export DISC_TEST_CC=/stage/sdk/bin/mipsel-linux-muslsf-gcc DISC_TEST_QEMU=/usr/bin/qemu-mipsel
     python3 -m unittest discover -s /source/firmware/tests -p test_updates.py -v
