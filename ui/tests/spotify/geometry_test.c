@@ -2043,7 +2043,7 @@ static void queue_flows(void) {
     cat_queue err = q4; snprintf(err.error, sizeof err.error, "queue_unavailable"); err.can_next = false; qpoll(&still, &err, false);
     scene("Q4-queue-error");
     CHECK(lv_color_to_u32(lv_obj_get_style_text_color(now_state, 0)) == lv_color_to_u32(sp(SP_TEXT2)), "a queue error is not shown in Spotify green");
-    CHECK(queue_wait == CAT_STATUS && !strcmp(text(now_state), "Queue unavailable") && shown(now_state) && lv_obj_has_state(next_button, LV_STATE_DISABLED),
+    CHECK(queue_wait == CAT_STATUS && !strcmp(text(now_state), "Up next isn't available") && shown(now_state) && lv_obj_has_state(next_button, LV_STATE_DISABLED),
           "same-generation queue error: settled immediately and shown");
     for(int i = 0; i < 3; i++) qpoll(&still, &err, false);
     CHECK(count_sent(CAT_QUEUE_NEXT, before) == 1, "no automatic retry");
@@ -2428,6 +2428,37 @@ static void wake_flows(void) {
     CHECK(shown(now_panel) && view == VIEW_PLAYING, "wake miss: back on Now Playing once native answers");
     playback(&play, "stopped", 71, false); forget_now(); status(&play); view = VIEW_HOME; render();
 }
+/* ---------------- refusal copy (ui-review P2-2): accurate words per code, the generic one only for unknown codes ---------------- */
+static void refusal_copy_flows(void) {
+    static const cat_command commands[] = { CAT_PAUSE, CAT_RESUME, CAT_STOP, CAT_QUEUE_NEXT, CAT_QUEUE_PREVIOUS, CAT_SEEK, CAT_SAVE,
+        CAT_SHUFFLE, CAT_REPEAT, CAT_SELECT, CAT_SEARCH, CAT_SAVED_TRACKS, CAT_LIBRARY_OPEN, CAT_LIBRARY_FILTER, CAT_AUTHORIZE, CAT_LOGOUT };
+    for(unsigned c = 0; c < sizeof commands / sizeof *commands; c++)
+        for(unsigned k = 0; k < sizeof known_codes / sizeof *known_codes; k++) {
+            const char *m = refusal_message(commands[c], known_codes[k]);
+            CHECK(m && m[0] && strcmp(m, SOMETHING_WRONG) && !strstr(m, "Check Wi-Fi") && !strstr(m, "unconfirmed") && !strstr(m, "did not respond"),
+                  "refusal %s to command %d has its own words (%s)", known_codes[k], (int)commands[c], m ? m : "(null)");
+        }
+    CHECK(!strcmp(refusal_message(CAT_PAUSE, "some_future_code"), SOMETHING_WRONG) && !strcmp(refusal_message(CAT_SAVE, ""), SOMETHING_WRONG),
+          "an unknown code is the generic message");
+    CHECK(!strcmp(refusal_message(CAT_SAVE, "save_forbidden"), "This account can't change\nLiked Songs here")
+          && !strcmp(refusal_message(CAT_QUEUE_NEXT, "queue_unavailable"), "Skipping isn't available\nright now")
+          && !strcmp(refusal_message(CAT_SEEK, "playback_state"), "Can't jump in this song now")
+          && !strcmp(refusal_message(CAT_PAUSE, "operation_failed"), "Couldn't pause. Try again")
+          && !strcmp(refusal_message(CAT_SELECT, "playback_busy"), "Stop the current track first"),
+          "known codes say what happened to the control touched");
+    /* through the screen: a refused Pause and an unanswered one */
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE;
+    fake_queue_cap = false; fake_v8 = false; fake_page = 0; fake_filter = false; fake_recovery_retry = false;
+    cat_state play = base_state(); playback(&play, "playing", 81, true); repin(&play);
+    snprintf(now_track, sizeof now_track, "Copy Song"); snprintf(now_instance, sizeof now_instance, "%s", client.native_instance);
+    now_known = true; now_before = 80; now_accepted = true; view = VIEW_PLAYING; status(&play);
+    int t0 = toasts; click(pause_button); respond(1, false, false, "playback_state", &play);
+    CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Nothing is playing"), "refused Pause: %s", last_toast);
+    status(&play); t0 = toasts; click(pause_button); respond(-1, false, false, "request_timeout", NULL);
+    CHECK(toasts == t0 + 1 && !strcmp(last_toast, "Spotify didn't answer. Try again"), "unanswered Pause: %s", last_toast);
+    fake_now += 600; tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &play);
+    playback(&play, "stopped", 81, false); forget_now(); status(&play); view = VIEW_HOME; render();
+}
 /* ---------------- repaint and wakeup budget (device: mq_ui 8.6% of a core, ~88 wakeups/s while a song plays) ----------
  * Every pixel LVGL is asked to redraw goes through the display's INVALIDATE_AREA event: the union of those areas over one
  * poll is what the panel repaints for it. An idle poll (nothing changed but the clock) must repaint next to nothing, and
@@ -2623,6 +2654,7 @@ static void pass(void) {
     wifi_resume_flows();
     signin_error_flows();
     wake_flows();
+    refusal_copy_flows();
     lv_anim_delete_all(); perf_flows();
 }
 

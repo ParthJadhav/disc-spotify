@@ -251,9 +251,9 @@ static void tick(lv_timer_t *unused) {
         if(valid&&!signin_error()) restart_refused=false;
         /* Restart Spotify refused: native cannot restart its sign-in from here; the screen says what will */
         if(restart&&result>0&&!client.ok) { restart_refused=true;ui_toast("Spotify couldn't restart. Turn DISC off and on"); }
-        else if(result<0&&command!=CAT_STATUS) ui_toast(command==CAT_SELECT?"Selection unconfirmed":"Request did not respond");
+        else if(result<0&&command!=CAT_STATUS) ui_toast("Spotify didn't answer. Try again");
         /* a refused Try again means native moved on (a new attempt, a new instance): nothing went wrong */
-        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":message(client.error));
+        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":refusal_message(command,client.error));
         last_poll=now;lv_timer_set_period(timer,tick_period());render();
         if(fire) {
             unsigned index=sw.index;memset(&sw,0,sizeof sw);

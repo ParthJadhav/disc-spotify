@@ -485,19 +485,95 @@ static const char *socket_path(void) {
     const char *path=getenv("DISC_SPOTIFY_CATALOG");
     return path&&*path?path:DISC_SPOTIFY_CATALOG_SOCKET;
 }
+/* ---- what a refusal says (native/CONTRACT-v8.md "Error codes") ----
+ * A code that means the same whatever was asked has its own words. A known code whose meaning depends on the request
+ * says what did not happen ("Couldn't pause. Try again"). Only a code this UI does not know is "Something went wrong". */
+static const char *const known_codes[]={
+    "invalid_request","unsupported_version","invalid_parameters","invalid_page","stale_instance","stale_catalog",
+    "stale_selection","stale_playback","busy","operation_limit","setup_required","recovery_required","playback_unqualified",
+    "playback_busy","playback_failed","playback_state","catalog_terminal","queue_disabled","queue_unavailable",
+    "stale_authorization","pairing_unavailable","authorization_not_cancelable","authorization_failed","vault_failed",
+    "vault_unconfirmed","operation_failed","library_unavailable","library_changed","library_limit","probe_disabled",
+    "catalog_geometry_unavailable","track_durations_unavailable","completion_unavailable","stale_art","art_unavailable",
+    "art_limit","radio_unavailable","queue_limit","save_forbidden","save_unavailable","save_unconfirmed","track_unavailable",
+    "not_recovering","pagination_unqualified","invalid_query"};
+static bool known_code(const char *error) {
+    for(unsigned i=0;i<sizeof known_codes/sizeof *known_codes;i++) if(!strcmp(error,known_codes[i])) return true;
+    return false;
+}
+#define SOMETHING_WRONG "Something went wrong. Try again"
+/* what did not happen, in the words of the control the user touched */
+static const char *command_failed(cat_command command) {
+    switch(command) {
+    case CAT_PAUSE: return "Couldn't pause. Try again";
+    case CAT_RESUME: return "Couldn't play. Try again";
+    case CAT_STOP: return "Couldn't stop. Try again";
+    case CAT_QUEUE_NEXT: return "Couldn't skip. Try again";
+    case CAT_QUEUE_PREVIOUS: return "Couldn't go back. Try again";
+    case CAT_SEEK: return "Couldn't jump there. Try again";
+    case CAT_SAVE: return "Couldn't update Liked Songs";
+    case CAT_SHUFFLE: return "Couldn't change shuffle";
+    case CAT_REPEAT: return "Couldn't change repeat";
+    case CAT_SELECT: return "Couldn't play this song. Try again";
+    case CAT_SEARCH: case CAT_SEARCH_CATEGORIES: return "Couldn't search right now";
+    case CAT_AUTHORIZE: case CAT_PAIRING: return "Couldn't start sign-in. Try again";
+    case CAT_CANCEL_AUTH: return "Couldn't cancel sign-in";
+    case CAT_LOGOUT: return "Couldn't sign out. Try again";
+    case CAT_LYRICS: return "Couldn't load lyrics";
+    case CAT_RECOVERY_RETRY: return "Still connecting to Spotify...";
+    case CAT_SAVED_TRACKS: return root_kind==ROOT_SEARCH?"Couldn't search right now":"Couldn't load your liked songs";
+    default:
+        if(command==CAT_LIBRARY_FILTER) return "Couldn't search right now";
+        if(library_command(command)) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
+        return NULL;
+    }
+}
+/* the words for native's refusal of command with error */
+static const char *refusal_message(cat_command command,const char *error) {
+    const char *e=error;bool browse=library_command(command)||command==CAT_SAVED_TRACKS||command==CAT_SEARCH;
+    if(!strcmp(e,"stale_selection")||!strcmp(e,"stale_catalog")||!strcmp(e,"invalid_page")) return "This list changed. Try again";
+    if(!strcmp(e,"stale_playback")) return "Playback changed. Tap again";
+    if(!strcmp(e,"stale_instance")) return "Spotify restarted. Try again";
+    if(!strcmp(e,"stale_authorization")) return "Sign-in changed. Try again";
+    if(!strcmp(e,"busy")) return "Spotify is busy. Try again";
+    if(!strcmp(e,"playback_busy")) return command==CAT_SELECT?"Stop the current track first":"Spotify is busy. Try again";
+    if(!strcmp(e,"operation_limit")) return "Spotify needs a moment.\nTry again soon";
+    if(!strcmp(e,"setup_required")) return "Sign in to Spotify first";
+    if(!strcmp(e,"recovery_required")) return "Spotify is reconnecting.\nTry again soon";
+    if(!strcmp(e,"playback_unqualified")) return "Playback isn't available\non this DISC yet";
+    if(!strcmp(e,"playback_failed")) return "Couldn't play this track";
+    if(!strcmp(e,"playback_state")) return command==CAT_PAUSE?"Nothing is playing":command==CAT_RESUME?"Nothing to resume"
+        :command==CAT_STOP?"Nothing is playing":command==CAT_SEEK?"Can't jump in this song now":command_failed(command)?command_failed(command):SOMETHING_WRONG;
+    if(!strcmp(e,"catalog_terminal")) return "Spotify can't browse right now.\nTry again later";
+    if(!strcmp(e,"queue_disabled")||!strcmp(e,"queue_unavailable"))
+        return command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS?"Skipping isn't available\nright now":command==CAT_SAVE?"Liked Songs isn't available\nright now"
+            :command_failed(command)?command_failed(command):"Not available right now";
+    if(!strcmp(e,"pairing_unavailable")) return "Couldn't get a sign-in code";
+    if(!strcmp(e,"authorization_not_cancelable")) return "Sign-in is finishing.\nPlease wait";
+    if(!strcmp(e,"authorization_failed")) return "Sign-in didn't work. Try again";
+    if(!strcmp(e,"vault_failed")) return "Couldn't save your sign-in";
+    if(!strcmp(e,"vault_unconfirmed")) return "Your sign-in may not be saved";
+    if(!strcmp(e,"library_unavailable")) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
+    if(!strcmp(e,"library_changed")) return "Your library changed.\nReload to continue";
+    if(!strcmp(e,"library_limit")) return "Browsing limit reached.\nGo back or reload";
+    if(!strcmp(e,"invalid_request")||!strcmp(e,"unsupported_version"))
+        return browse||command==CAT_STATUS?"Spotify on this DISC can't\nbrowse your library yet":"Spotify on this DISC\ncan't do that yet";
+    if(!strcmp(e,"radio_unavailable")) return "Autoplay isn't available";
+    if(!strcmp(e,"queue_limit")) return "Queue limit reached";
+    if(!strcmp(e,"save_forbidden")) return "This account can't change\nLiked Songs here";
+    if(!strcmp(e,"save_unavailable")) return "Couldn't update Liked Songs";
+    if(!strcmp(e,"save_unconfirmed")) return "Liked Songs may not\nhave updated";
+    if(!strcmp(e,"track_unavailable")) return "This song isn't available";
+    if(!strcmp(e,"pagination_unqualified")) return "More results unavailable";
+    if(!strcmp(e,"invalid_query")) return "Use a shorter search";
+    if(!strcmp(e,"not_recovering")) return command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":"Spotify is connected";
+    /* a known code with no meaning of its own (operation_failed, invalid_parameters, a diagnostic or artwork code) */
+    if(known_code(e)&&command_failed(command)) return command_failed(command);
+    return SOMETHING_WRONG;
+}
+/* a state error under a list (the catalog's own error, or the refusal of the list's last request) */
 static const char *message(const char *error) {
-    if(!strcmp(error,"stale_selection")||!strcmp(error,"stale_catalog")||!strcmp(error,"invalid_page")) return "This list changed. Try again";
-    if(!strcmp(error,"stale_playback")) return "Playback changed. Tap again";
-    if(!strcmp(error,"busy")||!strcmp(error,"not_recovering")) return "Please wait";
-    if(!strcmp(error,"playback_busy")) return "Stop the current track first";
-    if(!strcmp(error,"pagination_unqualified")) return "More results unavailable";
-    if(!strcmp(error,"playback_failed")) return "Couldn't play this track";
-    if(!strcmp(error,"vault_failed")) return "Saved sign-in needs recovery";
-    if(!strcmp(error,"library_unavailable")) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
-    if(!strcmp(error,"library_changed")) return "Your library changed.\nReload to continue";
-    if(!strcmp(error,"library_limit")) return "Browsing limit reached.\nGo back or reload";
-    if(!strcmp(error,"invalid_request")) return "This Spotify service can't\nbrowse your library yet";
-    return "Couldn't load. Check Wi-Fi";
+    return refusal_message(root_kind==ROOT_LIKED&&!filtering?CAT_SAVED_TRACKS:root_kind==ROOT_SEARCH&&!search_lib?CAT_SEARCH:CAT_LIBRARY_PLAYLISTS,error);
 }
 static void clear_code(void) {
     volatile unsigned char *value=(volatile unsigned char*)shown_code;
