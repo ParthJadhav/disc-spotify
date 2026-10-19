@@ -79,11 +79,39 @@ v8.7 native stays up after it refuses the saved sign-in. A UI that knows `auth_r
 
 When INFO advertises `auth_recovery:1`, "Couldn't save your sign-in" and "Sign-in may not be saved" offer Sign in and
 Sign out the same way. The UI discovers the flag with a second, v8 INFO, sent only to a native that the v7 INFO showed
-to be v8 (native/CONTRACT-v8.md, "v8.7 UI side"). An older native keeps Restart Spotify, which sends `recovery_retry`
-or Authorize. If native refuses it, the screen says to turn DISC off and on again. Without the opt-in, a refused saved
-sign-in reads as plainly signed out ("Listen on DISC", Sign in).
+to be v8 (native/CONTRACT-v8.md, "v8.7 UI side"). An older native keeps Restart sign-in, which sends `recovery_retry`
+or Authorize. If native refuses it, the same button becomes Restart SpotiDisc, which restarts the player service
+([ERROR-UX.md](ERROR-UX.md)). Without the opt-in, a refused saved sign-in reads as plainly signed out ("Listen on DISC",
+Sign in).
+
+Failure screens show a reference code under their pills ("Code A-06"). The codes are listed in
+[ERROR-UX.md](ERROR-UX.md).
 
 During a brief poll miss, the screen keeps its words and its buttons, disabled.
+
+## Errors
+
+[ERROR-UX.md](ERROR-UX.md) defines every failure by layer:
+
+- **S:** SpotiDisc's own player service.
+- **W:** Wi-Fi.
+- **T:** the clock.
+- **N:** Spotify's servers.
+- **A:** the account.
+- **P:** playback.
+- **L:** lists.
+
+For each, it gives the words, the escalation, the actions and the reference code.
+
+**The local player service.** When it does not answer, the screen goes through these stages:
+
+- For 2 s, the last screen holds.
+- Then "Starting SpotiDisc" with its reason.
+- From 12 s, "SpotiDisc isn't responding". It shows a real countdown to the next check, and offers Restart SpotiDisc
+  (green, y 214) and Try now (outline, y 272), with the code at y 318.
+- Then STUCK, which offers Restart DISC.
+
+"Spotify" is never used for a local fault.
 
 ## Lists
 
