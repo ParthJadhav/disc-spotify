@@ -37,8 +37,8 @@
 #define LINK DISC_ROOT "/tmp/disc-spotify-app"
 #define TRUST DISC_ROOT "/etc/disc-spotify-update"
 #define MAX_PAYLOAD (96U*1024*1024)
-/* Additional UBIFS headroom: max(1 MiB, 1/16 of signed peak install bytes). */
-#define MIN_RESERVE (1024U*1024)
+/* Additional UBIFS headroom: max(8 MiB, 1/16 of signed peak install bytes). */
+#define MIN_RESERVE (8U*1024*1024)
 #define COMPAT "disc-spotify-v2-fiio257-mipsel"
 static const char *names[] = {"mq_ui", "disc-resident-service", "disc-audio", "diskos-artdec"};
 struct manifest { char version[33], hash[4][65]; unsigned epoch, base, space, size[4]; };
@@ -50,6 +50,7 @@ struct state { char version[33], previous[33]; unsigned highest, attempts, healt
 static int logfd = -1;
 static unsigned base_epoch;
 static int publication_uncertain;
+static int verification_rollback;
 static void log_event(const char *event) {
     struct stat s;
     if (logfd < 0) return;
@@ -104,13 +105,26 @@ static int try_atomic_text(const char *p, const char *text, const char *parent) 
 static void atomic_text(const char *p, const char *text, const char *parent) {
     if (!try_atomic_text(p, text, parent)) die("PUBLICATION_FAILED");
 }
-static int read_text(const char *p, char *buf, size_t cap) {
-    if (!regular(p, (off_t)cap-1)) return 0;
-    int fd = open(p, O_RDONLY|O_NOFOLLOW); if (fd < 0) return 0;
-    ssize_t n = read(fd, buf, cap); close(fd);
-    if (n <= 0 || n >= (ssize_t)cap) return 0;
-    for (ssize_t i=0; i<n; i++) if (buf[i] != '\n' && (buf[i]<32 || buf[i]>126)) return 0;
+/* 1 valid text, 0 malformed text, -1 I/O/metadata failure. */
+static int read_text_status(const char *p, char *buf, size_t cap) {
+    struct stat st;if(lstat(p,&st))return -1;
+    if(!S_ISREG(st.st_mode) || st.st_uid!=geteuid() || (st.st_mode&0022) ||
+       st.st_size<0 || (uint64_t)st.st_size>=cap)return 0;
+    int fd = open(p, O_RDONLY|O_NOFOLLOW); if (fd < 0) return -1;
+    size_t n=0;int ok=1;
+    while(n<cap) {
+        ssize_t got=read(fd,buf+n,cap-n);
+        if(got<0 && errno==EINTR)continue;
+        if(got<=0){if(got<0)ok=0;break;}
+        n+=(size_t)got;
+    }
+    if(close(fd) || !ok || n!=(size_t)st.st_size)return -1;
+    if (!n || n >= cap) return 0;
+    for (size_t i=0; i<n; i++) if (buf[i] != '\n' && (buf[i]<32 || buf[i]>126)) return 0;
     buf[n] = 0; return buf[n-1] == '\n';
+}
+static int read_text(const char *p, char *buf, size_t cap) {
+    return read_text_status(p,buf,cap)==1;
 }
 static int version_ok(const char *v) {
     size_t n = strlen(v); if (!n || n>32 || !isalnum((unsigned char)v[0])) return 0;
@@ -131,7 +145,7 @@ static char *field(char **cursor, const char *key) {
 static int parse_manifest(const char *dir, struct manifest *m) {
     char file[512], buf[2048], *p=buf, *v;
     path(file, sizeof file, dir, "manifest");
-    if (!read_text(file, buf, sizeof buf)) return 0;
+    int text=read_text_status(file,buf,sizeof buf);if(text!=1)return text<0 ? -2 : 0;
     if (!(v=field(&p,"format")) || strcmp(v,"dspu-1")) return 0;
     if (!(v=field(&p,"version")) || !version_ok(v)) return 0;
     strcpy(m->version,v);
@@ -152,39 +166,83 @@ static int parse_manifest(const char *dir, struct manifest *m) {
     return !*p && total<=MAX_PAYLOAD && m->space>=total+65536 ? (compatible ? 1 : -1) : 0;
 }
 /* Fixed argv, no shell. Child has its own 15s deadline; S97 bounds the process group. */
-static int run(char *const argv[], char *output, size_t cap) {
-    int pipefd[2]; if (pipe(pipefd)) return 0;
-    pid_t pid=fork(); if (pid<0) {close(pipefd[0]);close(pipefd[1]);return 0;}
+enum result { RUN_ERROR=-1, RUN_REJECT=0, RUN_OK=1 };
+static enum result run(char *const argv[], char *output, size_t cap) {
+    int pipefd[2]; if (pipe(pipefd)) return RUN_ERROR;
+    pid_t pid=fork(); if (pid<0) {close(pipefd[0]);close(pipefd[1]);return RUN_ERROR;}
     if (!pid) {
-        alarm(15); dup2(pipefd[1], STDOUT_FILENO);
+        alarm(15); if(dup2(pipefd[1], STDOUT_FILENO)<0) _exit(127);
         int null=open("/dev/null",O_WRONLY); if(null>=0) dup2(null,STDERR_FILENO);
         close(pipefd[0]); close(pipefd[1]);
         char *env[]={"PATH=/usr/bin:/bin", "LC_ALL=C", "OPENSSL_CONF=/dev/null", NULL};
         execve(argv[0],argv,env); _exit(127);
     }
-    close(pipefd[1]); size_t n=0; char buf[256]; ssize_t count;
-    while ((count=read(pipefd[0],buf,sizeof buf))>0) {
-        if(output && n+(size_t)count<cap) {memcpy(output+n,buf,(size_t)count); n+=(size_t)count;}
+    close(pipefd[1]); size_t n=0; char buf[256]; ssize_t count; int ok=1;
+    for(;;) {
+        count=read(pipefd[0],buf,sizeof buf);
+        if(count<0 && errno==EINTR)continue;
+        if(count<=0){if(count<0)ok=0;break;}
+        if(output) {
+            if(n+(size_t)count>=cap)ok=0;
+            else {memcpy(output+n,buf,(size_t)count); n+=(size_t)count;}
+        }
     }
     close(pipefd[0]); if(output) output[n]=0;
-    int status; while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return 0;
-    return WIFEXITED(status) && WEXITSTATUS(status)==0;
+    int status; while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return RUN_ERROR;
+    if(!ok || !WIFEXITED(status))return RUN_ERROR;
+    return WEXITSTATUS(status)==0 ? RUN_OK : WEXITSTATUS(status)==1 ? RUN_REJECT : RUN_ERROR;
 }
-static int signature_ok(const char *dir) {
+static int pem_entry(const struct dirent *e) {
+    size_t n=strlen(e->d_name);return n>=5 && !strcmp(e->d_name+n-4,".pem");
+}
+/* A sorted digest vector includes key names and contents; no clock or mutable
+ * userdata trust cache. These are the same (at most eight) keys used below. */
+static int trust_digest(char *out, size_t cap, int metadata) {
+    struct dirent **entries;int n=scandir(TRUST "/keys",&entries,pem_entry,alphasort);
+    if(n<0){if(metadata)snprintf(out,cap,"unavailable");return metadata;}
+    int ok=n<=8;size_t used=0;
+    for(int i=0;i<n;i++) {
+        if(ok) {
+            char key[512],hash[1024];path(key,sizeof key,TRUST "/keys",entries[i]->d_name);
+            char *args[]={SHA256SUM,key,NULL};struct stat st;
+            if(metadata) {
+                if(lstat(key,&st))snprintf(hash,sizeof hash,"unavailable");
+                else snprintf(hash,sizeof hash,"%llu:%llu:%u:%u:%lld:%lld:%ld:%lld:%ld",
+                              (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,
+                              (unsigned)st.st_mode,(unsigned)st.st_uid,(long long)st.st_size,
+                              (long long)st.st_mtim.tv_sec,st.st_mtim.tv_nsec,(long long)st.st_ctim.tv_sec,st.st_ctim.tv_nsec);
+            } else if(!regular(key,4096) || run(args,hash,sizeof hash)!=RUN_OK || strlen(hash)<65 || hash[64]!=' ')ok=0;
+            if(ok) {
+                if(!metadata)hash[64]=0;
+                int len=snprintf(out+used,cap-used,"%s:%s;",hash,entries[i]->d_name);
+                if(len<0 || (size_t)len>=cap-used)ok=0;else used+=(size_t)len;
+            }
+        }
+        free(entries[i]);
+    }
+    free(entries);
+    if(metadata && !ok){snprintf(out,cap,"unavailable");return 1;}
+    if(ok)out[used]=0;
+    return ok;
+}
+static enum result signature_ok(const char *dir) {
     char sig[512], man[512], key[512];
     path(sig,sizeof sig,dir,"signature"); path(man,sizeof man,dir,"manifest");
-    if(!regular(sig,128)) return 0;
+    if(!regular(sig,128)) return RUN_ERROR;
     /* At most eight provisioned public keys, all in read-only rootfs. */
-    DIR *d=opendir(TRUST "/keys"); if(!d) return 0;
-    struct dirent *e; int ok=0, count=0;
-    while((e=readdir(d)) && count<8) {
-        size_t l=strlen(e->d_name); if(l<5 || strcmp(e->d_name+l-4,".pem")) continue;
-        count++; path(key,sizeof key,TRUST "/keys",e->d_name);
-        if(!regular(key,4096)) continue;
-        char *args[]={OPENSSL,"dgst","-sha256","-verify",key,"-signature",sig,man,NULL};
-        if(run(args,NULL,0)) {ok=1;break;}
+    struct dirent **entries;int n=scandir(TRUST "/keys",&entries,pem_entry,alphasort);
+    if(n<0)return RUN_ERROR;
+    enum result result=n>0 && n<=8 ? RUN_REJECT : RUN_ERROR;
+    for(int i=0;i<n;i++) {
+        if(n<=8 && result!=RUN_OK) {
+            path(key,sizeof key,TRUST "/keys",entries[i]->d_name);
+            char *args[]={OPENSSL,"dgst","-sha256","-verify",key,"-signature",sig,man,NULL};
+            enum result r=regular(key,4096) ? run(args,NULL,0) : RUN_ERROR;
+            if(r!=RUN_REJECT)result=r;
+        }
+        free(entries[i]);
     }
-    closedir(d); return ok;
+    free(entries);return result;
 }
 static int hash_ok(const char *file, unsigned size, const char *hash) {
     struct stat s; unsigned char elf[20];
@@ -193,11 +251,11 @@ static int hash_ok(const char *file, unsigned size, const char *hash) {
     ssize_t n=read(fd,elf,sizeof elf); close(fd);
     if(n!=20 || memcmp(elf,"\177ELF\1\1",6) || elf[18]!=8 || elf[19]!=0) return 0;
     char out[1024]; char *args[]={SHA256SUM,(char *)file,NULL};
-    return run(args,out,sizeof out) && strlen(out)>64 && out[64]==' ' && !strncmp(out,hash,64);
+    return run(args,out,sizeof out)==RUN_OK && strlen(out)>64 && out[64]==' ' && !strncmp(out,hash,64);
 }
 static int bundle_ok(const char *dir, struct manifest *m) {
     struct stat s; if(lstat(dir,&s) || !S_ISDIR(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&0077)) return 0;
-    if(parse_manifest(dir,m)!=1 || m->epoch<=base_epoch || !signature_ok(dir)) return 0;
+    if(parse_manifest(dir,m)!=1 || m->epoch<=base_epoch || signature_ok(dir)!=RUN_OK) return 0;
     for(int i=0;i<4;i++) {char file[512];path(file,sizeof file,dir,names[i]);if(!hash_ok(file,m->size[i],m->hash[i])) return 0;}
     return 1;
 }
@@ -206,6 +264,8 @@ static void load_state(struct state *s) {
     struct stat st; if(lstat(STATE,&st)) {if(errno==ENOENT) return;die("STATE_READ_FAILED");}
     char buf[512], *p=buf, *v;
     if(!read_text(STATE,buf,sizeof buf)) die("STATE_REFUSED");
+    int old_format=strncmp(p,"format=",7)!=0;
+    if(!old_format && (!(v=field(&p,"format")) || strcmp(v,"2")))die("STATE_REFUSED");
     if(!(v=field(&p,"version")) || (strcmp(v,"baseline") && !version_ok(v))) die("STATE_REFUSED");
     strcpy(s->version,v);
     if(!(v=field(&p,"previous")) || (strcmp(v,"baseline") && !version_ok(v))) die("STATE_REFUSED");
@@ -213,9 +273,15 @@ static void load_state(struct state *s) {
     if(!(v=field(&p,"highest")) || !number(v,&s->highest)) die("STATE_REFUSED");
     if(!(v=field(&p,"attempts")) || !number(v,&s->attempts) || s->attempts>2) die("STATE_REFUSED");
     if(!(v=field(&p,"healthy")) || !number(v,&s->healthy) || s->healthy>1 || *p) die("STATE_REFUSED");
+    if(old_format && strcmp(s->previous,"baseline") && s->attempts==1) {
+        s->healthy=1;s->attempts=0;log_event("LEGACY_CONFIRMED");
+    }
     if(s->highest<base_epoch)s->highest=base_epoch;
 }
 static int try_save_state(struct state *s) {
+#ifdef DISC_TEST_TRIAL_IO
+    if(!s->healthy && s->attempts){errno=ENOSPC;return 0;}
+#endif
 #ifdef DISC_TEST_STATE_RESTORE
     static unsigned writes;
     if(writes++)return 0;
@@ -223,7 +289,7 @@ static int try_save_state(struct state *s) {
 #ifdef DISC_TEST_STATE_IO
     (void)s; return 0;
 #endif
-    char buf[512]; snprintf(buf,sizeof buf,"version=%s\nprevious=%s\nhighest=%u\nattempts=%u\nhealthy=%u\n",s->version,s->previous,s->highest,s->attempts,s->healthy);
+    char buf[512]; snprintf(buf,sizeof buf,"format=2\nversion=%s\nprevious=%s\nhighest=%u\nattempts=%u\nhealthy=%u\n",s->version,s->previous,s->highest,s->attempts,s->healthy);
     return try_atomic_text(STATE,buf,DATA);
 }
 static void save_state(struct state *s) {
@@ -294,38 +360,77 @@ static int space_ok(uint64_t required) {
     return (uint64_t)s.f_bavail*s.f_frsize>=required+reserve;
 #endif
 }
+static int save_attempt(const char *file, const char *identity, unsigned tries, unsigned final) {
+    char record[4608];
+    snprintf(record,sizeof record,"identity=%s\ntries=%u\nfinal=%u\n",identity,tries,final);
+    return try_atomic_text(file,record,DATA);
+}
+static int attempt_budget(const char *file, const char *identity, unsigned *tries) {
+    char prior[4608];unsigned final=0;*tries=0;
+    struct stat st;
+    if(lstat(file,&st)) {
+        if(errno==ENOENT)return 1;
+        log_event("ATTEMPT_RECORD_FAILED");return 0;
+    }
+    if(read_text_status(file,prior,sizeof prior)!=1){log_event("ATTEMPT_RECORD_FAILED");return 0;}
+    {
+        char *p=prior,*v=field(&p,"identity");
+        if(v && !strcmp(v,identity)) {
+            if(!(v=field(&p,"tries")) || !number(v,tries) || *tries>3 ||
+               !(v=field(&p,"final")) || !number(v,&final) || final>1 || *p)*tries=final=0;
+        }
+    }
+    if(final || *tries>=3){log_event("ALREADY_ATTEMPTED");return 0;}
+    return 1;
+}
 static void install(const char *source, struct state *s, const char *slot) {
     /* Source is untrusted removable media. No symlinks/FIFOs/devices, bounded bytes. */
     if(publication_uncertain || (strcmp(s->version,"baseline") && !s->healthy)) return;
     struct stat st;if(lstat(source,&st))return;
     if(!S_ISREG(st.st_mode)||st.st_size<16||st.st_size>MAX_PAYLOAD+4096){log_event("SOURCE_REFUSED");return;}
-    /* Persist the source identity BEFORE staging. A failed/aborted attempt is
-     * skipped until the sender replaces the file (atomic rename for pending).
-     * No epoch is consumed on rejection; a corrected bundle can be retried. */
-    char attempted[512], identity[256], prior[256];
-    path(attempted,sizeof attempted,DATA,slot);
-    snprintf(identity,sizeof identity,"%llu %llu %llu %lld %ld %lld %ld\n",
+    /* Debit a bounded boot budget BEFORE staging, including interrupted boots.
+     * Only deterministic rejections get a permanent verdict for this identity. */
+    char attempted[512], identity[4096], source_id[256], trust[3072], trust_slot[80];
+    snprintf(source_id,sizeof source_id,"%llu %llu %llu %lld %ld %lld %ld %u",
              (unsigned long long)st.st_dev,(unsigned long long)st.st_ino,
              (unsigned long long)st.st_size,(long long)st.st_mtim.tv_sec,st.st_mtim.tv_nsec,
-             (long long)st.st_ctim.tv_sec,st.st_ctim.tv_nsec);
-    if(read_text(attempted,prior,sizeof prior) && !strcmp(prior,identity))return;
-    if(!try_atomic_text(attempted,identity,DATA)){log_event("ATTEMPT_RECORD_FAILED");return;}
+             (long long)st.st_ctim.tv_sec,st.st_ctim.tv_nsec,base_epoch);
+    /* Hash execution/read failures also get only three boots. Cheap key
+     * metadata permits retry after a changed trust root, even if hashing failed. */
+    trust_digest(trust,sizeof trust,1);
+    snprintf(identity,sizeof identity,"%s %s",source_id,trust);
+    snprintf(trust_slot,sizeof trust_slot,"%s-trust",slot);
+    path(attempted,sizeof attempted,DATA,trust_slot);
+    unsigned tries=0;
+    if(!attempt_budget(attempted,identity,&tries))return;
+    if(!save_attempt(attempted,identity,tries+1,0)){log_event("ATTEMPT_RECORD_FAILED");return;}
+    if(!trust_digest(trust,sizeof trust,0)){log_event("TRUST_DIGEST_FAILED");return;}
+    if(unlink(attempted) || !sync_dir(DATA)){log_event("ATTEMPT_RECORD_FAILED");return;}
+    path(attempted,sizeof attempted,DATA,slot);
+    snprintf(identity,sizeof identity,"%s %s",source_id,trust);
+    if(!attempt_budget(attempted,identity,&tries))return;
+    if(!save_attempt(attempted,identity,++tries,0)){log_event("ATTEMPT_RECORD_FAILED");return;}
     int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0){log_event("SOURCE_IO_FAILED");return;}
     struct stat opened;if(fstat(fd,&opened)||opened.st_dev!=st.st_dev||opened.st_ino!=st.st_ino||opened.st_size!=st.st_size){close(fd);return;}
-    unsigned char head[16];if(read(fd,head,16)!=16||memcmp(head,"DSPU0001",8)){close(fd);log_event("FORMAT_REJECTED");return;}
+    unsigned char head[16];if(read(fd,head,16)!=16)goto io_failed;
+    if(memcmp(head,"DSPU0001",8)){log_event("FORMAT_REJECTED");goto rejected;}
     unsigned ml=be32(head+8),sl=be32(head+12);
-    if(ml<1||ml>2047||sl<1||sl>128){close(fd);log_event("FORMAT_REJECTED");return;}
+    if(ml<1||ml>2047||sl<1||sl>128){log_event("FORMAT_REJECTED");goto rejected;}
+    if((uint64_t)16+ml+sl>(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto rejected;}
     clean_dir(STAGE);
     if(mkdir(STAGE,0700)){log_event("STAGE_CREATE_FAILED");goto done;}
     if(!copy_exact(fd,STAGE "/manifest",ml,0600) || !copy_exact(fd,STAGE "/signature",sl,0600))goto io_failed;
     struct manifest m;
     int manifest_status=parse_manifest(STAGE,&m);
-    if(!manifest_status||!signature_ok(STAGE)){log_event("AUTH_REJECTED");goto done;}
-    if(manifest_status<0){log_event("COMPAT_REJECTED");goto done;}
-    if(m.epoch<=s->highest){log_event("DOWNGRADE_REJECTED");goto done;}
-    if(!strcmp(m.version,s->version)||!strcmp(m.version,s->previous)){log_event("VERSION_REUSED");goto done;}
+    if(manifest_status==-2)goto io_failed;
+    if(!manifest_status){log_event("FORMAT_REJECTED");goto rejected;}
+    enum result signature=signature_ok(STAGE);
+    if(signature!=RUN_OK){log_event(signature==RUN_REJECT ? "AUTH_REJECTED" : "VERIFIER_FAILED");if(signature==RUN_REJECT)goto rejected;goto done;}
+    if(manifest_status<0){log_event("COMPAT_REJECTED");goto rejected;}
+    if(m.epoch<=s->highest){log_event("DOWNGRADE_REJECTED");goto rejected;}
+    if(!strcmp(m.version,s->version)||!strcmp(m.version,s->previous)){log_event("VERSION_REUSED");goto rejected;}
     uint64_t size=16+ml+sl;for(int i=0;i<4;i++)size+=m.size[i];
-    if(size!=(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto done;}
+    if(size!=(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto rejected;}
     if(!space_ok(m.space)){log_event("SPACE_REJECTED");goto done;}
     for(int i=0;i<4;i++){char p[512];path(p,sizeof p,STAGE,names[i]);if(!copy_exact(fd,p,m.size[i],0755))goto io_failed;}
     if(!bundle_ok(STAGE,&m)){log_event("PAYLOAD_REJECTED");goto done;}
@@ -354,13 +459,19 @@ static void install(const char *source, struct state *s, const char *slot) {
     goto done;
 io_failed:
     log_event("STAGING_IO_FAILED");
+    goto done;
+rejected:
+    if(!save_attempt(attempted,identity,tries,1))log_event("ATTEMPT_RECORD_FAILED");
 done:
     close(fd);clean_dir(STAGE);
 }
 static void select_boot(struct state *s, int publish) {
     char dir[512], record[256], linktemp[512];struct manifest m;
     path(dir,sizeof dir,APP,s->version);
-    if(strcmp(s->version,"baseline") && ((!s->healthy && s->attempts>=2)||!bundle_ok(dir,&m))) {
+    int exhausted=!s->healthy && s->attempts>=2;
+    int invalid=strcmp(s->version,"baseline") && !bundle_ok(dir,&m);
+    if(invalid)verification_rollback=1;
+    if(strcmp(s->version,"baseline") && (exhausted||invalid)) {
         strcpy(s->version,s->previous);strcpy(s->previous,"baseline");s->attempts=0;s->healthy=1;
         path(dir,sizeof dir,APP,s->version);
         if(!strcmp(s->version,"baseline")||!bundle_ok(dir,&m)){strcpy(s->version,"baseline");}
@@ -370,7 +481,16 @@ static void select_boot(struct state *s, int publish) {
     if(strcmp(s->version,"baseline")) {
         /* Confirmation is durable. Short later boots cannot demote a known
          * good set; only an unconfirmed trial consumes the boot budget. */
-        if(!s->healthy){s->attempts++;save_state(s);}
+        if(!s->healthy){
+            s->attempts++;
+            if(!try_save_state(s)) {
+                log_event("TRIAL_RECORD_FAILED");publication_uncertain=1;
+                strcpy(s->version,s->previous);strcpy(s->previous,"baseline");s->attempts=0;s->healthy=1;
+                path(dir,sizeof dir,APP,s->version);
+                if(strcmp(s->version,"baseline") && !bundle_ok(dir,&m))strcpy(s->version,"baseline");
+                select_boot(s,1);return;
+            }
+        }
         snprintf(record,sizeof record,"%s\n",s->version);atomic_text(SELECTION,record,DISC_ROOT "/tmp");
     } else {unlink(SELECTION);strcpy(dir,DISC_ROOT "/opt/diskos/bin");}
     snprintf(linktemp,sizeof linktemp,"%s.new",LINK);unlink(linktemp);
@@ -461,5 +581,5 @@ int main(int argc,char **argv) {
     cleanup_pending(&s);
     install(DATA "/updates/pending/disc-spotify-update.dspu",&s,"attempted-pending");
     if(!publication_uncertain)card_update(&s);
-    select_boot(&s,1);if(!publication_uncertain)gc(&s);return 0;
+    select_boot(&s,1);if(!publication_uncertain && !verification_rollback)gc(&s);return 0;
 }

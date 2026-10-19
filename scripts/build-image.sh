@@ -27,6 +27,7 @@ if key.is_relative_to(root):
 print(key)
 PYKEY
   )
+  [[ $DISC_UPDATE_PUBLIC_KEY == "$HOME/"* ]] || { echo 'Colima public key input must be under $HOME' >&2; exit 2; }
   TRUST_ARGS+=(-v "$DISC_UPDATE_PUBLIC_KEY:/run/disc-update-release.pem:ro" -e DISC_UPDATE_PUBLIC_KEY=/run/disc-update-release.pem)
 fi
 "$ROOT/scripts/build-updater.sh"

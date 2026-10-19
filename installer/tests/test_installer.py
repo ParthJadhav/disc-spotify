@@ -308,6 +308,27 @@ class Installer(unittest.TestCase):
                     with tarfile.open(fileobj=io.BytesIO(archive.read(source_name))) as source:
                         self.assertFalse(any('DEVICE-LOG' in n for n in source.getnames()))
                         self.assertEqual(any('S98disc_dev_ssh' in n for n in source.getnames()), dev)
+                    extracted = root / 'extracted'
+                    archive.extractall(extracted)
+                # Exercise the actual extracted installer adaptation and its
+                # image edits, with USB/upstream build isolated. The shipped
+                # public production key must work without the packaging input.
+                released = extracted / 'disc-spotify'
+                from diskos_installer.buildfs import TreeFS
+                output = root / 'installed-rootfs'
+                output.mkdir()
+                with patch.dict(os.environ, {'DISC_DEV_SSH': '1' if dev else '0'}), patch.object(recipe, 'DEV_SSH', dev), patch.object(recipe, 'COMPONENTS', components), patch.object(cli, 'ROOT', released), patch.object(recipe.imagebuild, 'edit_image', return_value=('boot', 'busybox', 'ui', 20)):
+                    os.environ.pop('DISC_UPDATE_PUBLIC_KEY', None)
+                    os.environ.pop('DISC_BASE_EPOCH', None)
+                    from diskos_installer import __main__ as upstream
+                    def install(argv):
+                        self.assertEqual(argv, ['install', '--firmware', '/official.zip', '--no-ota'])
+                        recipe.imagebuild.edit_image(TreeFS(output), 'ui', 'public', None)
+                        return 0
+                    with patch.object(upstream, 'main', side_effect=install):
+                        self.assertEqual(cli.run_diskos('install', Path('/official.zip')), 0)
+                    self.assertEqual((output / 'etc/disc-spotify-update/keys/release.pem').read_bytes(), self.public.read_bytes())
+                    self.assertFalse((output / 'etc/disc-spotify-update/keys/development.pem').exists())
 
     def test_docker_recipe_preserves_epoch_default_and_checks_host_key_path(self):
         # Copy the invocation into an isolated fake project; no Docker/build runs.
@@ -327,6 +348,10 @@ class Installer(unittest.TestCase):
             firmware = root / 'official.zip'
             firmware.write_bytes(b'fixture')
             env = dict(os.environ, PATH=str(binpath) + os.pathsep + os.environ['PATH'])
+            public = root.parent / (root.name + '-release.pem')
+            public.write_bytes(self.public.read_bytes())
+            self.addCleanup(public.unlink, missing_ok=True)
+            env['DISC_UPDATE_PUBLIC_KEY'] = str(public)
             env.pop('DISC_BASE_EPOCH', None)
             subprocess.run(['/bin/bash', str(script), str(firmware)], env=env, check=True, capture_output=True)
             self.assertNotIn('DISC_BASE_EPOCH=', log.read_text())
@@ -341,6 +366,16 @@ class Installer(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(b'outside the repository', result.stderr)
             self.assertFalse(log.exists())
+            # /tmp is outside $HOME even though Colima accepts other project
+            # inputs. Reject this key before invoking Docker or the SDK build.
+            with tempfile.TemporaryDirectory(dir='/tmp') as outside:
+                key = Path(outside) / 'public.pem'
+                key.write_bytes(self.public.read_bytes())
+                env['DISC_UPDATE_PUBLIC_KEY'] = str(key)
+                result = subprocess.run(['/bin/bash', str(script), str(firmware)], env=env, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'public key input must be under $HOME', result.stderr)
+                self.assertFalse(log.exists())
 
     def test_tool_archive_paths_cannot_escape(self):
         for name in ['../bad', '/absolute', 'x/../../bad', 'x\\bad']:

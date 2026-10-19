@@ -28,14 +28,25 @@ A pending-download bundle is deleted after the installed set and active state
 are durable. Removable-card files are never deleted or modified.
 
 Before staging, the updater durably records each source's device/inode, size,
-and modification/change timestamps. The same file is not attempted again,
-including after I/O failure or an interrupted install. A pre-publication rejection does
-not change the selection or consume an epoch. To retry, replace the card file
-with a newly created file;
-downloaders must atomically rename a fresh file to the pending path. This also
-applies after freeing space or a power interruption before pointer publication.
-If the attempt record cannot be written, staging is skipped and the current
-verified selection continues.
+and modification/change timestamps, together with the baked base epoch and a
+sorted SHA-256 digest vector of the trusted public-key filenames and contents.
+Changing the base floor or trust roots resets this identity. Deterministic
+format, compatibility, downgrade, version-reuse and length rejections are final
+for that identity. Signature rejection is final only when the verifier actually
+exits 1; fork/exec errors, allocation failures and alarm termination are transient.
+Space, I/O, payload verification and interrupted attempts get at most **three
+boot attempts per identity**, debited before staging so interrupted boots count.
+An exhausted or final record logs `ALREADY_ATTEMPTED` on each skipped boot.
+A transient failure can recover on either remaining boot without replacing the
+file. After the budget is exhausted, replace the card file with a newly created
+file; downloaders must atomically rename a fresh file to the pending path.
+Old attempt records without this identity/budget are retried under the new rules.
+A pre-publication rejection does not change the selection or consume an epoch.
+If the attempt record or trust digest cannot be written/read, staging is skipped
+and the current verified selection continues. Trust-digest execution failures
+have a separate three-boot budget, debited before hashing, keyed by the source,
+base epoch and cheap trust-file metadata. Changing those files or replacing the
+source permits hashing again; successful hashing clears this separate budget.
 A rejected update leaves the current verified set selected. There is no updater
 UI yet. A small public-event log is at `/usr/data/disc-spotify/update.log`.
 If space is insufficient, free music-independent userdata through supported app
@@ -50,7 +61,11 @@ reserve to force installation.
 - Installed sets: `/usr/data/disc-spotify/app/<version>/`, each with `manifest`,
   `signature`, `mq_ui`, `disc-resident-service`, `disc-audio`, `diskos-artdec`.
 - `/usr/data/disc-spotify/active` is one atomic **text pointer/state record**:
-  selected version, previous version, highest accepted epoch, attempts, health.
+  format version, selected version, previous version, highest accepted epoch,
+  attempts, health. New records use `format=2`. For old records without a format,
+  `previous != baseline` with `attempts=1` is treated as confirmed, preserving
+  the old updater's post-confirmation state across short boots. New-format
+  trials retain the two-boot limit even when they have a previous set.
   It is deliberately not a separately updated symlink and counter pair.
 - Download hook: atomically rename a completed bundle to
   `/usr/data/disc-spotify/updates/pending/disc-spotify-update.dspu`, then reboot.
@@ -95,13 +110,20 @@ An unconfirmed version cannot be superseded until confirmed or rolled back.
 Only an unconfirmed trial increments the startup counter. Confirmation is
 permanent for that installed set: two later short boots cannot demote or delete
 it. Signature/hash corruption still falls back to a verified previous set or
-baseline. S99's existing startup check needs no change for this policy.
+baseline. A boot that rolls back because a selected set failed verification
+skips garbage collection, retaining that set even if the failure was transient.
+A later successful boot may collect unselected sets. If an unconfirmed trial's
+attempt counter cannot be saved (including ENOSPC), this boot selects the
+verified previous set or baseline and skips garbage collection, preserving both
+sets and the durable state for a later boot. S99's existing startup check needs
+no change for this policy.
 
 The signed `required_free` covers peak **additional** installation bytes: one
-payload set plus metadata (the packager defaults to payload + 1 MiB). The updater
-requires that amount **plus max(1 MiB, floor(required_free / 16))** free on
+payload set plus metadata. The packager requires at least **max(8 MiB,
+payload + 64 KiB)** and defaults to max(8 MiB, payload + 1 MiB). The updater
+requires that amount **plus max(8 MiB, floor(required_free / 16))** free on
 `/usr/data`, using `statvfs` available blocks. There is no fixed 32 MiB reserve.
-A 19,000,000-byte payload therefore needs 21,301,612 available bytes with the
+A 19,000,000-byte payload therefore needs 28,437,184 available bytes with the
 default metadata allowance, fitting both 50 MB free and 31 MB free after one
 19 MB installation. Existing app sets and a pending download are already counted
 as used space; do not add their sizes again to this admission check. A pending
@@ -141,7 +163,11 @@ and a non-zero `DISC_BASE_EPOCH` (or a non-zero `firmware/update/base-epoch`).
 It rejects the development SubjectPublicKeyInfo DER SHA-256 fingerprint even
 if that key is renamed or its PEM formatting changes. A released installer
 carries the selected public key and epoch pinned in `component-manifest.json`;
-it needs no external key file to rebuild the image. No private key is included.
+it needs no external key file to rebuild the image. This also applies to an
+explicit `-devssh` installer packaged with an external production public key:
+its bundled trust set takes precedence over the development-key fallback.
+No private key is included. Colima's `build-image.sh` requires the public-key
+input's resolved path under `$HOME`, outside the checkout, like its other inputs.
 Public keys must be canonical uncompressed P-256 SubjectPublicKeyInfo PEM; other encodings are refused.
 The build never generates or silently replaces private keys.
 

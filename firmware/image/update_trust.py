@@ -48,11 +48,11 @@ def public_keys(root):
         if path.resolve().is_relative_to(root.resolve()):
             raise ValueError('production public key input must stay outside the repository')
         keys = {'release.pem': path}
-    elif development():
-        keys = {'development.pem': root / 'firmware/update/keys/development.pem'}
     elif (root / 'component-manifest.json').is_file():
         # Released installers carry the pinned public half, never the private key.
         keys = {p.name: p for p in (root / 'firmware/update/keys').glob('*.pem')}
+    elif development():
+        keys = {'development.pem': root / 'firmware/update/keys/development.pem'}
     else:
         raise ValueError('release requires DISC_UPDATE_PUBLIC_KEY outside the repository')
     if not 1 <= len(keys) <= 8:
