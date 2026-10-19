@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE / 'upstream'))
 from diskos_installer import bundle, imagebuild
+from diskos_installer.pseudofs import quote
 from mips_elf import check as check_mips_elf
 import update_trust
 
@@ -120,15 +121,6 @@ def shipping_components(root):
                         b'DISC Spotify: unofficial; Spotify Premium required.\n'
                         b'Source and licenses accompany the component release. No FiiO redistribution.\n'
                         b'Pair through spotify.com/pair. Restore using diskOS restore-stock.\n', 0o644)
-        # APFS creates symlinks as 0755 even though stock's Linux symlinks are
-        # 0777. macOS squashfs-tools preserves that host mode on repack. Restore
-        # the Linux symlink mode without following or opening any target.
-        if sys.platform == 'darwin' and isinstance(fs, imagebuild.TreeFS):
-            for directory, names, files in os.walk(fs.root, followlinks=False):
-                for name in names + files:
-                    path = Path(directory) / name
-                    if path.is_symlink():
-                        os.lchmod(path, 0o777)
         return result
 
     def validate(fs, *args, **kwargs):
@@ -154,7 +146,8 @@ def shipping_components(root):
             raise ValueError('output component manifest mismatch')
 
     def audited_build(stock, ui, variant, output, work, *args, **kwargs):
-        result = original_build(stock, ui, variant, output, work, *args, **kwargs)
+        with stock_repack_modes(stock, work):
+            result = original_build(stock, ui, variant, output, work, *args, **kwargs)
         try:
             audit(stock, output, work, manifest)
         except Exception:
@@ -169,6 +162,38 @@ def shipping_components(root):
     finally:
         bundle.data, imagebuild.edit_image, imagebuild.validate_image = original_data, original_edit, original_validate
         imagebuild.build_image = original_build
+
+
+@contextmanager
+def stock_repack_modes(stock, work):
+    """Restore inode modes lost by unprivileged macOS extraction, at pack time."""
+    if sys.platform != 'darwin':
+        yield
+        return
+    rows = inventory(stock, work)
+    original_run = imagebuild._run
+
+    def run(command, **kwargs):
+        # Only the final tree repack, never capability probes or audit exports.
+        if (len(command) > 2 and command[0] == bundle.native('mksquashfs')
+                and command[2] == os.path.join(work, 'out.squashfs')):
+            with tempfile.NamedTemporaryFile(dir=work, suffix='.pf') as pseudo:
+                for name, row in sorted(rows.items()):
+                    # /bin/rm deliberately changes from a symlink to our 0755 guard.
+                    if name in ('/', 'bin/rm'):
+                        continue
+                    # Keep upstream's cross-platform -all-root ownership policy.
+                    pseudo.write(quote(name.encode()) + f" m {row['mode']} 0 0\n".encode())
+                pseudo.flush()
+                command = [*command, '-pf', pseudo.name, '-root-mode', rows['/']['mode']]
+                return original_run(command, **kwargs)
+        return original_run(command, **kwargs)
+
+    imagebuild._run = run
+    try:
+        yield
+    finally:
+        imagebuild._run = original_run
 
 
 def inventory(image, work):
