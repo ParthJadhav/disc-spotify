@@ -1,5 +1,6 @@
 """Public update trust policy shared by image and bundle packaging."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import base64
@@ -49,8 +50,17 @@ def public_keys(root):
             raise ValueError('production public key input must stay outside the repository')
         keys = {'release.pem': path}
     elif (root / 'component-manifest.json').is_file():
-        # Released installers carry the pinned public half, never the private key.
+        # Released installers carry the pinned public half, never the private key. A development bundle (packaged only
+        # with the explicit dev opt-in and named -devkey/-devssh) records that in its manifest, so the double-clicked
+        # app trusts its bundled dev key without DISC_DEV_SSH in the environment. Release bundles never carry that key.
         keys = {p.name: p for p in (root / 'firmware/update/keys').glob('*.pem')}
+        manifest = json.loads((root / 'component-manifest.json').read_text())
+        bundled_dev = bool(manifest.get('development_update_key') or manifest.get('development_ssh_at_boot'))
+        if not 1 <= len(keys) <= 8:
+            raise ValueError('one to eight read-only update public keys required')
+        for key in keys.values():
+            validate_public(key, True if bundled_dev else None)
+        return keys
     elif development():
         keys = {'development.pem': root / 'firmware/update/keys/development.pem'}
     else:

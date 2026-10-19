@@ -476,3 +476,29 @@ class Installer(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BundledTrust(unittest.TestCase):
+    """A double-clicked app has no DISC_DEV_SSH: its manifest alone decides whether the bundled dev key is trusted."""
+    def bundle(self, directory, manifest):
+        root = Path(directory)
+        (root / 'firmware/update/keys').mkdir(parents=True)
+        (root / 'firmware/update/keys/development.pem').write_bytes(
+            (ROOT / 'firmware/update/keys/development.pem').read_bytes())
+        (root / 'component-manifest.json').write_text(json.dumps(manifest))
+        return root
+
+    def test_dev_bundle_trusts_its_dev_key_without_env(self):
+        env = {k: v for k, v in os.environ.items() if k not in ('DISC_DEV_SSH', 'DISC_DEV_KEY', 'DISC_UPDATE_PUBLIC_KEY')}
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, env, clear=True):
+            for flag in ('development_ssh_at_boot', 'development_update_key'):
+                with self.subTest(flag=flag):
+                    root = self.bundle(Path(d) / flag, {flag: True})
+                    self.assertEqual(set(recipe.update_trust.public_keys(root)), {'development.pem'})
+
+    def test_release_bundle_still_refuses_the_dev_key(self):
+        env = {k: v for k, v in os.environ.items() if k not in ('DISC_DEV_SSH', 'DISC_DEV_KEY', 'DISC_UPDATE_PUBLIC_KEY')}
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, env, clear=True):
+            root = self.bundle(d, {})
+            with self.assertRaisesRegex(ValueError, 'development update key'):
+                recipe.update_trust.public_keys(root)
