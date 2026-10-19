@@ -270,21 +270,7 @@ impl Vault {
                 Err(_) => return Err(VaultError::Directory),
             }
         }
-        let dir = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-            .open(path)
-            .map_err(|_| VaultError::Directory)?;
-        let meta = dir.metadata().map_err(|_| VaultError::Directory)?;
-        if !meta.is_dir()
-            || meta.uid() != unsafe { libc::geteuid() }
-            || meta.mode() & 0o7777 != 0o700
-        {
-            return Err(VaultError::Permissions);
-        }
-        if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            return Err(VaultError::Busy);
-        }
+        let dir=Self::lock_directory(path)?;
         let mut vault = Self {
             dir,
             key: Zeroizing::new([0; 32]),
@@ -314,6 +300,28 @@ impl Vault {
             let _ = vault.read(DATA, MAX_FILE)?;
         }
         Ok(vault)
+    }
+    fn lock_directory(path:&Path)->Result<File> {
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map_err(|_| VaultError::Directory)?;
+        let meta = dir.metadata().map_err(|_| VaultError::Directory)?;
+        if !meta.is_dir()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o7777 != 0o700
+        {
+            return Err(VaultError::Permissions);
+        }
+        if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(VaultError::Busy);
+        }
+        Ok(dir)
+    }
+    /// Explicit recovery erase: never decode or validate corrupt leaf contents.
+    pub fn erase(path:&Path)->Result<()> {
+        Self {dir:Self::lock_directory(path)?,key:Zeroizing::new([0;32])}.remove()
     }
     // The vault flock is held. Only our exact random temporary names and private
     // regular files may be retired; never follow links or recurse.
@@ -531,18 +539,17 @@ impl Vault {
         self.publish(DATA, &ciphertext, true, sync)
     }
     pub fn remove(self) -> Result<()> {
-        for name in [DATA, KEY] {
-            if self
-                .read(name, if name == KEY { 32 } else { MAX_FILE })?
-                .is_none()
-            {
-                continue;
-            }
-            let name = CString::new(name).map_err(|_| VaultError::File)?;
-            if unsafe { libc::unlinkat(self.dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
-                return Err(VaultError::File);
-            }
-            self.dir.sync_all().map_err(|_| VaultError::Sync)?;
+        let path=format!("/proc/self/fd/{}",self.dir.as_raw_fd());
+        for entry in fs::read_dir(path).map_err(|_|VaultError::Directory)? {
+            let entry=entry.map_err(|_|VaultError::Directory)?;
+            let name=entry.file_name();let Some(name)=name.to_str() else {continue;};
+            let temporary=name.strip_prefix(".vault-").is_some_and(|s|s.len()==32 && s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)));
+            if name!=DATA && name!=KEY && !temporary {continue;}
+            let name=CString::new(name).map_err(|_|VaultError::File)?;
+            // unlinkat removes the pinned directory entry, including a symlink,
+            // without opening its target or modifying any external hard link.
+            if unsafe {libc::unlinkat(self.dir.as_raw_fd(),name.as_ptr(),0)}!=0 {return Err(VaultError::File);}
+            self.dir.sync_all().map_err(|_|VaultError::Sync)?;
         }
         Ok(())
     }
@@ -826,6 +833,41 @@ fn fixture_faults(path: &Path) -> Result<u32> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt,symlink};
+    #[test]
+    fn recovery_erase_ignores_bad_leaves_and_preserves_unrelated_entries() {
+        let dir=std::env::temp_dir().join(format!("disc-vault-erase-{}",std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let target=dir.with_extension("outside");fs::write(&target,b"KEEP").unwrap();
+        let stale=dir.join(format!(".vault-{}","a".repeat(32)));
+        for error in [VaultError::MissingKey,VaultError::Format,VaultError::Permissions,VaultError::Limit] {
+            let vault=Vault::open(&dir).ok().unwrap();vault.save(&synthetic()).ok().unwrap();
+            assert!(matches!(Vault::erase(&dir),Err(VaultError::Busy)));drop(vault);
+            match error {
+                VaultError::MissingKey=>fs::remove_file(dir.join(KEY)).unwrap(),
+                VaultError::Format=>fs::write(dir.join(KEY),b"bad").unwrap(),
+                VaultError::Permissions=>fs::set_permissions(dir.join(DATA),fs::Permissions::from_mode(0o644)).unwrap(),
+                VaultError::Limit=>fs::write(dir.join(DATA),vec![0;MAX_FILE+1]).unwrap(),
+                _=>unreachable!(),
+            }
+            assert!(matches!(Vault::open(&dir),Err(found) if found==error));
+            symlink(&target,&stale).unwrap();
+            fs::write(dir.join("keep"),b"KEEP").unwrap();
+            fs::write(dir.join(".vault-not-ours"),b"KEEP").unwrap();
+            Vault::erase(&dir).ok().unwrap();
+            assert!(!dir.join(KEY).exists()&&!dir.join(DATA).exists());
+            assert!(fs::symlink_metadata(&stale).is_err());assert_eq!(fs::read(&target).unwrap(),b"KEEP");
+            assert_eq!(fs::read(dir.join("keep")).unwrap(),b"KEEP");
+            fs::remove_file(dir.join("keep")).unwrap();fs::remove_file(dir.join(".vault-not-ours")).unwrap();
+        }
+        symlink(&target,dir.join(DATA)).unwrap();fs::hard_link(&target,dir.join(KEY)).unwrap();
+        Vault::erase(&dir).ok().unwrap();assert_eq!(fs::read(&target).unwrap(),b"KEEP");
+        let vault=Vault::open(&dir).ok().unwrap();
+        let pinned=dir.with_extension("pinned");fs::rename(&dir,&pinned).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();fs::write(dir.join(KEY),b"KEEP").unwrap();
+        vault.remove().ok().unwrap();assert!(fs::read_dir(&pinned).unwrap().next().is_none());
+        assert_eq!(fs::read(dir.join(KEY)).unwrap(),b"KEEP");
+        fs::remove_dir_all(dir).unwrap();fs::remove_dir(pinned).unwrap();fs::remove_file(target).unwrap();
+    }
     #[test]
     fn open_cleans_only_our_stale_files_and_unchanged_save_preserves_inode() {
         let dir=std::env::temp_dir().join(format!("disc-vault-resilience-{}",std::process::id()));

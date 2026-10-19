@@ -15,13 +15,18 @@ async fn recoverable_failures_keep_the_actor_alive() {
     let root=std::path::PathBuf::from("/dev/shm").join(format!("disc-resilience-{}",std::process::id()));
     for path in [root.clone(),root.join("vault"),root.join("scratch")] {fs::create_dir(&path).unwrap();fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();}
     assert!(crate::service_config::install(crate::service_config::Settings{state_dir:root.clone(),vault_dir:root.join("vault"),scratch_dir:root.join("scratch"),catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),manage_audio_helper:false,discard_audio:true,persistent:true}).is_ok());
-    for case in ["refusal_logout","refusal_authorize","queued_save_logout","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
+    for case in ["missing_key_logout","key_format_logout","permissions_logout","limit_logout","missing_key_authorize","key_format_authorize","permissions_authorize","limit_authorize","refusal_logout","refusal_authorize","queued_save_logout","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
         eprintln!("resilience actor case: {case}");
         let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
         if case=="failed_vault_logout" {
             let path=crate::service_config::vault_dir().join("credentials.vault");
             let mut bytes=fs::read(&path).unwrap();bytes[0]^=1;fs::write(path,bytes).unwrap();
         }
+        let broken=case.starts_with("missing_key")||case.starts_with("key_format")||case.starts_with("permissions")||case.starts_with("limit");
+        if case.starts_with("missing_key") {fs::remove_file(crate::service_config::vault_dir().join("key.bin")).unwrap();}
+        if case.starts_with("key_format") {fs::write(crate::service_config::vault_dir().join("key.bin"),b"bad").unwrap();}
+        if case.starts_with("permissions") {fs::set_permissions(crate::service_config::vault_dir().join("credentials.vault"),fs::Permissions::from_mode(0o644)).unwrap();}
+        if case.starts_with("limit") {fs::write(crate::service_config::vault_dir().join("credentials.vault"),vec![0;30000]).unwrap();}
         let stale=crate::service_config::vault_dir().join(format!(".vault-{}","a".repeat(32)));
         if case=="stale_cleanup" {fs::write(&stale,[]).unwrap();fs::set_permissions(&stale,fs::Permissions::from_mode(0o600)).unwrap();}
         let (release,gate)=tokio::sync::oneshot::channel();
@@ -35,12 +40,22 @@ async fn recoverable_failures_keep_the_actor_alive() {
             let mut service=Box::pin(supervise_epochs(counts.clone(),Some(fixture.clone()),stopped));
             let driver=async {
                 let current=||fixture.lock().unwrap().epoch_states.last().cloned();
-                until(||current().is_some_and(|s|{let s=s.lock().unwrap();!s.busy&&(s.grant_present||s.phase=="signed_out"||(case=="failed_vault_logout"&&s.error==Some("vault_failed")))})).await;
+                until(||current().is_some_and(|s|{let s=s.lock().unwrap();!s.busy&&(s.grant_present||s.phase=="signed_out"||((broken||case=="failed_vault_logout")&&s.error==Some("vault_failed")))})).await;
                 let state=current().unwrap();
                 let send=|value|recovery_fixtures::request(value);
                 let id=state.lock().unwrap().instance.clone();
-                if case.starts_with("refusal") {
-                    assert_eq!(send(json!({"v":8,"command":"status"})).await.ok().unwrap()["state"]["error"],"credentials_refused");
+                if broken {
+                    assert_eq!(state.lock().unwrap().error,Some("vault_failed"));
+                    let command=if case.ends_with("authorize"){"authorize"}else{"logout"};
+                    let mut request=json!({"v":8,"command":command,"instance_id":id});
+                    if command=="logout" {request["generation"]=json!(0);}
+                    let reply=send(request).await.ok().unwrap();assert_eq!(reply["accepted"],true,"{reply}");
+                    if command=="logout" {until(||counts.lock().unwrap().logout_completed).await;}
+                    else {until(||!crate::service_config::vault_dir().join("credentials.vault").exists()).await;}
+                } else if case.starts_with("refusal") {
+                    let plain=send(json!({"v":8,"command":"status"})).await.ok().unwrap();
+                    assert!(plain["state"]["error"].is_null());assert_eq!(plain["state"]["authorization"]["phase"],"idle");
+                    assert_eq!(send(json!({"v":8,"command":"status","auth_reason":1})).await.ok().unwrap()["state"]["error"],"credentials_refused");
                     let old=send(json!({"v":7,"command":"info"})).await.ok().unwrap();assert!(old["info"]["capabilities"].get("auth_recovery").is_none());
                     let new=send(json!({"v":8,"command":"info"})).await.ok().unwrap();assert_eq!(new["info"]["capabilities"]["auth_recovery"],1);
                     let command=if case=="refusal_logout"{"logout"}else{"authorize"};
@@ -72,6 +87,11 @@ async fn recoverable_failures_keep_the_actor_alive() {
                     if case=="failed_vault_logout" {until(||counts.lock().unwrap().logout_completed).await;}
                     else {
                         until(||state.lock().unwrap().error==Some("logout_failed")).await;
+                        let plain=send(json!({"v":8,"command":"status"})).await.ok().unwrap();
+                        assert_eq!(plain["state"]["phase"],"signed_out");assert!(plain["state"]["error"].is_null());
+                        assert_eq!(plain["state"]["authorization"]["phase"],"idle");
+                        let reason=send(json!({"v":8,"command":"status","auth_reason":1})).await.ok().unwrap();
+                        assert_eq!(reason["state"]["error"],"logout_failed");
                         let retry=if case=="logout_close_timeout" {json!({"v":8,"command":"authorize","instance_id":id})}
                             else {json!({"v":8,"command":"logout","instance_id":id,"generation":0})};
                         let reply=send(retry).await.ok().unwrap();assert_eq!(reply["accepted"],true,"{reply}");

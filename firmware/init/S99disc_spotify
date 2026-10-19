@@ -119,6 +119,32 @@ owned() {
     [ "$("$BB" cat "$OWNER")" = "$SNAPSHOT" ] || return 1
     OWN_START=$STARTTIME
 }
+# Health belongs to the first launch, never a replacement from the supervisor.
+trial_healthy() {
+    trial_owner=$1
+    owned && [ "$SNAPSHOT" = "$trial_owner" ]
+}
+# A reused PID retires our old child but never authorizes signaling the new one.
+retired() {
+    owned; state=$?
+    [ "$state" = 2 ] && return 0
+    [ "$state" = 1 ] || return 1
+    private_file "$OWNER" && read_pid || return 1
+    record=$("$BB" cat "$OWNER") || return 1
+    set -- $record
+    [ "$#" -eq 3 ] && [ "$1" = "$PID" ] || return 1
+    retired_start=$2
+    case "$retired_start" in ''|*[!0-9]*) return 1;; esac
+    process_start && [ "$STARTTIME" != "$retired_start" ]
+}
+control_lock() {
+    count=0
+    while ! mkdir -m 700 "$LOCK" 2>/dev/null; do
+        [ "$count" -lt 10 ] || return 1
+        "$BB" sleep 1 || return 1
+        count=$((count + 1))
+    done
+}
 remove_records() {
     # Only these checked private records; never sockets, vault or scratch.
     private_file "$PIDFILE" && private_file "$OWNER" || return 1
@@ -176,7 +202,12 @@ if [ "$1" = start ]; then
     [ "$runtime_fs" = tmpfs ] || fail RUNTIME_TMPFS_REQUIRED
 fi
 private_dir "$RUN" || fail RUNTIME_REFUSED
-mkdir -m 700 "$LOCK" 2>/dev/null || fail CONTROL_BUSY
+# Publish stop before waiting: the respawn parent must see it while holding lock.
+if [ "$1" = stop ]; then
+    [ ! -L "$STOP" ] && { [ ! -e "$STOP" ] || private_file "$STOP"; } || fail STOP_RECORD_REFUSED
+    : > "$STOP" || fail STOP_RECORD_REFUSED
+fi
+control_lock || fail CONTROL_BUSY
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 trap 'exit 1' HUP INT TERM
 # stop can finish while the native is absent but the watcher is still leaving
@@ -191,8 +222,7 @@ if [ "$1" = start ] && { [ -e "$STOP" ] || [ -L "$STOP" ]; }; then
     done
 fi
 if [ "$1" = stop ]; then
-    [ ! -L "$STOP" ] && { [ ! -e "$STOP" ] || private_file "$STOP"; } || fail STOP_RECORD_REFUSED
-    : > "$STOP" || fail STOP_RECORD_REFUSED
+    :
 elif watch_alive; then
     say ALREADY_RUNNING; exit 0
 else
@@ -297,8 +327,7 @@ supervise() (
             done
             if [ -e "$STOP" ]; then rmdir "$LOCK"; break; fi
             if [ -e "$OWNER" ]; then
-                owned; state=$?
-                [ "$state" = 2 ] && remove_records || { rmdir "$LOCK"; exit 1; }
+                retired && remove_records || { rmdir "$LOCK"; exit 1; }
             elif [ -e "$PIDFILE" ]; then
                 read_pid && [ ! -d "$PROC/$PID" ] && "$BB" rm "$PIDFILE" || { rmdir "$LOCK"; exit 1; }
             fi
@@ -309,9 +338,16 @@ supervise() (
             --resident-service --scratch-dir "$RUN/scratch" --manage-audio-helper --audio-helper "$HELPER" &
         native_pid=$!
         count=0
-        while [ "$count" -lt 5 ] && [ ! -e "$STOP" ]; do
+        # Once launched, publish custody even if stop arrives in this window.
+        while [ "$count" -lt 5 ]; do
             if read_pid && snapshot; then
                 (set -C; printf '%s\n' "$SNAPSHOT" > "$OWNER") || break
+                if [ "$first" = 1 ] && [ -n "$APP_DIR" ]; then
+                    first_owner=$SNAPSHOT
+                    ( "$BB" sleep 30
+                      trial_healthy "$first_owner" && /opt/diskos/bin/disc-update healthy
+                    ) >/dev/null 2>&1 &
+                fi
                 break
             fi
             "$BB" sleep 1 || break
@@ -351,13 +387,6 @@ count=0
 while [ "$count" -lt 5 ]; do
     if owned; then
         "$BB" rm "$PIPE" || fail LOG_PIPE_CLEANUP_FAILED
-        # A delayed startup check confirms this owned native and all three
-        # selected executable inodes (UI/native/helper). No playback claim.
-        if [ -n "$APP_DIR" ]; then
-            ( "$BB" sleep 30
-              owned && /opt/diskos/bin/disc-update healthy
-            ) >/dev/null 2>&1 &
-        fi
         say STARTED_OWNED_ONLY; exit 0
     fi
     "$BB" sleep 1 || fail WAIT_FAILED

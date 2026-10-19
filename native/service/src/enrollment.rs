@@ -407,11 +407,16 @@ struct Request {
     mode: Option<queue_actor::model::Repeat>,
     #[serde(default, deserialize_with = "non_null")]
     position_ms: Option<u32>,
+    #[serde(default, deserialize_with = "non_null")]
+    auth_reason: Option<u8>,
 }
 impl Request {
     fn validate(&self) -> std::result::Result<(), &'static str> {
         if !matches!(self.v,7|8) {
             return Err("unsupported_version");
+        }
+        if self.auth_reason.is_some() && (self.v!=8 || self.command!=Command::Status || self.auth_reason!=Some(1)) {
+            return Err("invalid_parameters");
         }
         if self.command!=Command::Seek && self.position_ms.is_some(){return Err("invalid_parameters");}
         if self.command != Command::LibraryFilter && self.root.is_some() {return Err("invalid_parameters");}
@@ -680,6 +685,16 @@ struct StatusSnapshot {
 struct StatusReply {
     v: u8, ok: bool, accepted: bool, error: Option<&'static str>, state: StatusSnapshot,
 }
+// Reason-bearing signed-out replies require explicit v8 STATUS opt-in.
+fn signed_out_wire(state:&State, auth_reason:bool)->(Authorization,Option<&'static str>) {
+    let mut authorization=state.authorization.clone();
+    let mut error=state.error;
+    if state.phase=="signed_out" {
+        if authorization.id==0 {authorization.phase="idle";}
+        if !auth_reason {error=None;}
+    }
+    (authorization,error)
+}
 fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusReply {
     let snapshot = {
         let mut state=shared.lock().unwrap_or_else(|e|e.into_inner());
@@ -687,9 +702,10 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusR
         let mut count=counts.lock().unwrap_or_else(|e|e.into_inner());
         count.checks=if crate::service_config::persistent(){count.checks.saturating_add(1)}else{count.checks.saturating_add(1).min(MAX_JOBS)};
         let art=artwork_snapshot(&mut state);
+        let (authorization,error)=signed_out_wire(&state,request.v==8 && request.auth_reason==Some(1) && request.validate().is_ok());
         StatusSnapshot {
             grant_present: state.grant_present,
-            authorization: state.authorization.clone(),
+            authorization,
             phase: state.phase,
             busy: state.busy,
             generation: state.generation,
@@ -697,7 +713,7 @@ fn status_reply(request: Request, shared: &Shared, counts: &Counters) -> StatusR
             offset: state.offset,
             tracks: state.tracks.clone(),
             has_more: state.has_more,
-            error: state.error,
+            error,
             load_queued: state.load_queued,
             paging_qualified: state.paging_qualified,
             native_next_link_body_validated: state.native_next_link_body_validated,
@@ -715,6 +731,8 @@ fn reply(state: &mut State, result: std::result::Result<bool, &'static str>) -> 
     state.refresh();
     let art=artwork_manifest(state);
     let mut value=json!({"v":7,"ok":result.is_ok(),"accepted":result.as_ref().is_ok_and(|v|*v),"error":result.err(),"state":state});
+    let (authorization,error)=signed_out_wire(state,false);
+    value["state"]["authorization"]=json!(authorization);value["state"]["error"]=json!(error);
     if let Some(art)=art {value["state"]["art"]=art;} value
 }
 // Opt-in v7 framing, completion schema1. No account, track or private native ID
@@ -817,6 +835,7 @@ fn dispatch(
     cancel: &watch::Sender<Option<u64>>,
     counts: &Counters,
 ) -> Value {
+    if request.command==Command::Status {return serde_json::to_value(status_reply(request,state,counts)).expect("status serialization");}
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     state.refresh();
     let valid = request.validate();
@@ -2287,13 +2306,15 @@ async fn worker_cycle(
         };
         if let Job::Authorize(id) = job {
             // Logout consumed its owner; re-acquire/validate empty storage before a fresh grant.
+            let mut erased=false;
             if store.is_none() {
                 let erase=state.lock().unwrap_or_else(|e|e.into_inner()).refused_grant;
                 let opened = owned_fs(move||{
-                    if erase {Vault::open(crate::service_config::vault_dir()).map(|vault|(vault,None))}else{open_store()}
+                    if erase {Vault::erase(crate::service_config::vault_dir())?;}
+                    open_store()
                 }).await?;
                 match opened.value {
-                    Ok((vault, None)) if !opened.uncertain => store = Some(vault),
+                    Ok((vault, None)) if !opened.uncertain => {store=Some(vault);erased=erase;},
                     _ => {
                         recovery(&state, &counts, "restore_failed");
                         continue;
@@ -2306,7 +2327,7 @@ async fn worker_cycle(
             let vault = store
                 .take()
                 .ok_or_else(|| Failure::new("enrollment_vault", 13))?;
-            let erase=state.lock().unwrap_or_else(|e|e.into_inner()).refused_grant;
+            let erase=!erased && state.lock().unwrap_or_else(|e|e.into_inner()).refused_grant;
             let validated = owned_fs(move || {
                 if erase {vault.remove()?;return open_store().map(|(vault,_)|vault);}
                 validated_empty(vault)
@@ -2695,7 +2716,7 @@ async fn worker_cycle(
                         Err(Failure::new("enrollment_vault", 13))
                     }
                 } else {
-                    let erased=owned_fs(move||if fail_erase {Err(VaultError::Sync)}else{Vault::open(crate::service_config::vault_dir())?.remove()}).await?;
+                    let erased=owned_fs(move||if fail_erase {Err(VaultError::Sync)}else{Vault::erase(crate::service_config::vault_dir())}).await?;
                     if erased.value.is_ok() && !erased.uncertain {logout_erased=true;Ok(None)}
                     else {Err(Failure::new("enrollment_vault",13))}
                 }
@@ -2886,7 +2907,9 @@ async fn worker_cycle(
                 if erased.uncertain || erased.value.is_err() {
                     context.reset_after_logout();
                     recovery(&state,&counts,"restore_failed");
-                    state.lock().unwrap_or_else(|e|e.into_inner()).error=Some("logout_failed");
+                    {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+                        status.phase="signed_out";status.error=Some("logout_failed");}
+
                     if *context.global_stop.borrow(){return Err(Failure::new("enrollment_vault",13));}
                     return Ok(true);
                 }
@@ -4325,6 +4348,45 @@ mod performance_tests {
             let mut original=reply(&mut shared.lock().unwrap(),Ok(false));
             original["v"]=version.into();
             assert_eq!(serde_json::to_vec(&snapshot).unwrap(),serde_json::to_vec(&original).unwrap());
+        }
+    }
+    #[test]
+    fn auth_reason_is_v8_status_only_and_explicit() {
+        for value in [json!(0),json!(2),json!(null),json!(true),json!("1"),json!(1.0)] {
+            let request=serde_json::from_value::<Request>(json!({"v":8,"command":"status","auth_reason":value}));
+            assert!(request.is_err() || request.unwrap().validate().is_err());
+        }
+        for (v,command) in [(7,"status"),(8,"info"),(8,"completion"),(8,"logout"),(8,"authorize")] {
+            assert!(serde_json::from_value::<Request>(json!({"v":v,"command":command,"auth_reason":1})).unwrap().validate().is_err());
+        }
+        assert!(matches!(parse_incoming(br#"{"v":8,"command":"status","auth_reason":1,"auth_reason":1}"#).unwrap(),Incoming::Invalid(_)));
+    }
+    #[test]
+    fn signed_out_status_matches_shared_ui_fixtures() {
+        let shared=Arc::new(Mutex::new(State::new("a".repeat(32),7)));
+        let counts=Arc::new(Mutex::new(Stats::default()));
+        for (reason,plain,opt_in) in [
+            ("credentials_refused",include_str!("../tests/fixtures/refused-status-default.json"),include_str!("../tests/fixtures/refused-status-opt-in.json")),
+            ("logout_failed",include_str!("../tests/fixtures/logout-failed-status-default.json"),include_str!("../tests/fixtures/logout-failed-status-opt-in.json")),
+        ] {
+            {let mut s=shared.lock().unwrap();s.auth_phase("error",false);s.phase="signed_out";s.error=Some(reason);}
+            for (opt,fixture) in [(false,plain),(true,opt_in)] {
+                let mut request=json!({"v":8,"command":"status"});if opt {request["auth_reason"]=json!(1);}
+                let wire=serde_json::to_value(status_reply(serde_json::from_value(request).unwrap(),&shared,&counts)).unwrap();
+                assert_eq!(wire,serde_json::from_str::<Value>(fixture).unwrap());
+            }
+            let mutation=reply(&mut shared.lock().unwrap(),Ok(false));assert!(mutation["state"]["error"].is_null());
+            let request=serde_json::from_value(json!({"v":7,"command":"status"})).unwrap();
+            assert!(status_reply(request,&shared,&counts).state.error.is_none());
+        }
+        for reason in ["premium_required","client_banned","authentication_failed"] {
+            {let mut s=shared.lock().unwrap();s.error=Some(reason);s.authorization.id=5;}
+            for opt in [false,true] {
+                let mut request=json!({"v":8,"command":"status"});if opt {request["auth_reason"]=json!(1);}
+                let wire=status_reply(serde_json::from_value(request).unwrap(),&shared,&counts);
+                assert_eq!(wire.state.error,if opt{Some(reason)}else{None});
+                assert_eq!(wire.state.authorization.phase,"error");
+            }
         }
     }
     #[test]
