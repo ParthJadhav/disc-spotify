@@ -19,7 +19,12 @@ pub(crate) async fn ensure_available() -> crate::Result<()> {
 }
 
 impl Owner {
-    fn retired_for_retry(&self) -> bool {
+    fn retired_for_retry(&mut self) -> bool {
+        if self.exit.is_some() && self.eof==[true;2] {
+            if let Some(identity)=self.socket {
+                if socket_identity(&self.path).is_ok_and(|current|current==identity) {let _=fs::remove_file(&self.path);}
+            }
+        }
         // Child::try_wait positively reaped this exact child. A failed helper
         // may exit nonzero; health and resource custody are separate facts.
         self.exit.is_some() && self.eof == [true;2]
@@ -27,6 +32,8 @@ impl Owner {
                 == Some(io::ErrorKind::NotFound)
     }
 }
+
+fn retry_delay(attempt:u8)->Duration {Duration::from_secs(1u64<<attempt.saturating_sub(1).min(5))}
 
 fn spawn_configured() -> io::Result<Owner> {
     let settings = crate::service_config::settings().ok_or_else(fault)?;
@@ -43,7 +50,10 @@ fn retry_diagnostic(joined: bool, eof: bool, absent: bool) {
         joined,eof,absent);
 }
 
-pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
+pub(crate) async fn run(stopped: watch::Receiver<bool>) -> io::Result<()> {
+    supervise_helper(stopped,spawn_configured).await
+}
+async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut()->io::Result<Owner>)->io::Result<()> {
     AVAILABLE.store(false,Ordering::Release);
     let (sender,mut requests)=tokio::sync::mpsc::channel::<RetryReply>(1);
     {
@@ -59,23 +69,41 @@ pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
     let _registration=Registration;
     let mut child_signal=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
     let mut signal_open=true;
-    let mut owner=Some(spawn_configured()?);
-    let mut retry_allowed=false;
-    let mut held=false;
-    let mut had_failure=false;
+    let mut owner=spawn().ok();
+    let mut retry_allowed=owner.is_none();
+    let mut had_failure=owner.is_none();
+    let mut held_until:Option<tokio::time::Instant>=None;
+    let mut retirement_attempts=0u8;
+    let mut spawn_attempts=0u8;
+    let mut retry_at=tokio::time::Instant::now();
     let mut pending:Option<RetryReply>=None;
     while !*stopped.borrow() {
-        if let Some(current)=owner.as_mut().filter(|_|!held) {
+        let inspect=held_until.is_none_or(|at|retirement_attempts<3 && tokio::time::Instant::now()>=at);
+        if let Some(current)=owner.as_mut().filter(|_|inspect) {
             if current.poll().is_err() {
                 current.failed=true;had_failure=true;
                 let _health=current.shutdown().await;
                 retry_allowed=current.retired_for_retry();
                 retry_diagnostic(current.exit.is_some(),current.eof==[true;2],
                     fs::symlink_metadata(&current.path).err().map(|e|e.kind())==Some(io::ErrorKind::NotFound));
-                if retry_allowed {owner.take();} else {held=true;}
+                if retry_allowed {owner.take();held_until=None;retirement_attempts=0;}
+                else {
+                    retirement_attempts=retirement_attempts.saturating_add(1);
+                    held_until=Some(tokio::time::Instant::now()+retry_delay(retirement_attempts));
+                }
                 if let Some(reply)=pending.take(){let _=reply.send(false);}
             } else if current.ready {
                 if let Some(reply)=pending.take(){let _=reply.send(true);}
+            }
+        }
+        if owner.is_none() && retry_allowed && pending.is_some() && tokio::time::Instant::now()>=retry_at {
+            spawn_attempts+=1;
+            match spawn() {
+                Ok(next)=>{owner=Some(next);retry_allowed=false;continue;},
+                Err(_)=>{
+                    had_failure=true;retry_at=tokio::time::Instant::now()+retry_delay(spawn_attempts);
+                    if spawn_attempts>=3 {if let Some(reply)=pending.take(){let _=reply.send(false);}}
+                },
             }
         }
         tokio::select! { biased;
@@ -84,22 +112,22 @@ pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
                 let Some(reply)=request else {break;};
                 if reply.is_closed(){continue;}
                 if available(){let _=reply.send(true);continue;}
-                if pending.is_some() || held {let _=reply.send(false);continue;}
-                if owner.is_none() && retry_allowed {
-                    // One explicit request, after old Player join in enrollment.
-                    // Spawn may race caller cancellation; no media is sent here.
-                    retry_allowed=false;
-                    match spawn_configured() {
-                        Ok(next)=>{owner=Some(next);pending=Some(reply);},
-                        Err(_)=>{had_failure=true;held=true;let _=reply.send(false);},
-                    }
-                } else if owner.as_ref().is_some_and(|o|!o.ready) {
-                    pending=Some(reply);
-                } else {let _=reply.send(false);}
+                if pending.is_some() {let _=reply.send(false);continue;}
+                if held_until.is_some() && retirement_attempts>=3 {
+                    retirement_attempts=0;
+                    held_until=Some(tokio::time::Instant::now()+retry_delay(1));
+                }
+                if owner.is_none() && retry_allowed {spawn_attempts=0;}
+                pending=Some(reply);
             },
+            _=async {
+                if let Some(at)=held_until.filter(|_|retirement_attempts<3) {tokio::time::sleep_until(at).await;}
+                else if owner.is_none() && pending.is_some() && retry_allowed {tokio::time::sleep_until(retry_at).await;}
+                else {std::future::pending::<()>().await;}
+            }=>{},
             signal=child_signal.recv(),if signal_open=>{signal_open=signal.is_some();},
             _=async {
-                if let Some(current)=owner.as_ref().filter(|_|!held) {
+                if let Some(current)=owner.as_ref().filter(|_|held_until.is_none()) {
                     // One identity audit/s; pipe EOF and SIGCHLD wake immediately.
                     let deadline=if current.ready {Instant::now()+Duration::from_secs(1)} else {current.deadline};
                     current.activity(deadline).await;
@@ -108,7 +136,7 @@ pub(crate) async fn run(mut stopped: watch::Receiver<bool>) -> io::Result<()> {
         }
     }
     if let Some(reply)=pending.take(){let _=reply.send(false);}
-    let clean=if let Some(current)=owner.as_mut(){current.shutdown().await.is_ok()}else{!held};
+    let clean=if let Some(current)=owner.as_mut(){current.shutdown().await.is_ok()}else{held_until.is_none()};
     // A recovered helper does not erase an earlier negative shutdown outcome.
     if clean && !had_failure {Ok(())} else {Err(fault())}
 }

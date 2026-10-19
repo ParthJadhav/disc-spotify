@@ -73,13 +73,9 @@ where
 }
 
 fn connect_error(error: impl Error + Send + Sync + 'static) -> io::Error {
-    let cause = error.source();
-    let kind = cause
-        .and_then(|cause| cause.downcast_ref::<io::Error>())
-        .map_or(io::ErrorKind::Other, io::Error::kind);
-    // ConnectError's Display alone omits the useful DNS/OS failure reason.
-    let message = cause.map_or_else(|| error.to_string(), |cause| format!("{error}: {cause}"));
-    io::Error::new(kind, message)
+    // This is a failed network connector, including DNS NotFound/Other. Keep
+    // its typed source and map the boundary to a retryable connection failure.
+    io::Error::new(io::ErrorKind::NotConnected, error)
 }
 
 #[cfg(test)]
@@ -218,7 +214,7 @@ mod tests {
     #[tokio::test]
     async fn dns_failure_and_empty_answers_return_errors() {
         for (answer, expected) in [
-            (Answer::Error, io::ErrorKind::NotFound),
+            (Answer::Error, io::ErrorKind::NotConnected),
             (Answer::Addresses(vec![]), io::ErrorKind::NotConnected),
         ] {
             let resolver = Resolver::new(answer);
@@ -231,8 +227,9 @@ mod tests {
             .await
             .unwrap_err();
             assert_eq!(error.kind(), expected);
-            if expected == io::ErrorKind::NotFound {
-                assert!(error.to_string().contains("fixture DNS error"));
+            if matches!(&resolver.answer,Answer::Error) {
+                let cause=error.get_ref().and_then(|cause|cause.source()).unwrap();
+                assert!(cause.to_string().contains("fixture DNS error"));
             }
             assert_eq!(*resolver.names.lock().unwrap(), ["playback.invalid"]);
         }

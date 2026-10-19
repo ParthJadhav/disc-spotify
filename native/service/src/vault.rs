@@ -289,6 +289,7 @@ impl Vault {
             dir,
             key: Zeroizing::new([0; 32]),
         };
+        Self::clean_temporary(&vault.dir)?;
         match vault.read(KEY, 32)? {
             Some(bytes) if bytes.len() == 32 => vault.key.copy_from_slice(&bytes),
             Some(_) => return Err(VaultError::Format),
@@ -313,6 +314,25 @@ impl Vault {
             let _ = vault.read(DATA, MAX_FILE)?;
         }
         Ok(vault)
+    }
+    // The vault flock is held. Only our exact random temporary names and private
+    // regular files may be retired; never follow links or recurse.
+    fn clean_temporary(dir:&File)->Result<()> {
+        let path=format!("/proc/self/fd/{}",dir.as_raw_fd());
+        let mut removed=false;
+        for entry in fs::read_dir(path).map_err(|_|VaultError::Directory)? {
+            let entry=entry.map_err(|_|VaultError::Directory)?;
+            let name=entry.file_name();let Some(name)=name.to_str() else {continue;};
+            let Some(suffix)=name.strip_prefix(".vault-") else {continue;};
+            if suffix.len()!=32 || !suffix.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b)) {continue;}
+            let info=fs::symlink_metadata(entry.path()).map_err(|_|VaultError::File)?;
+            if !info.is_file() || info.uid()!=unsafe{libc::geteuid()} || info.mode()&0o7777!=0o600 {return Err(VaultError::Permissions);}
+            let name=CString::new(name).map_err(|_|VaultError::File)?;
+            if unsafe{libc::unlinkat(dir.as_raw_fd(),name.as_ptr(),0)}!=0 {return Err(VaultError::File);}
+            removed=true;
+        }
+        if removed {dir.sync_all().map_err(|_|VaultError::Sync)?;}
+        Ok(())
     }
     fn child(&self, name: &str, flags: i32) -> Result<File> {
         let name = CString::new(name).map_err(|_| VaultError::File)?;
@@ -502,11 +522,10 @@ impl Vault {
         if !payload.valid() {
             return Err(VaultError::Identity);
         }
-        drop(self.load(
-            &payload.client_id,
-            Some(&payload.device_id),
-            Some(&payload.native_username),
-        )?);
+        let previous=self.load(&payload.client_id,Some(&payload.device_id),Some(&payload.native_username))?;
+        if previous.as_ref().is_some_and(|old|same(old,payload)) {
+            return Ok(if sync() {Commit::Durable}else{Commit::Unconfirmed});
+        }
         let plain = Zeroizing::new(serde_json::to_vec(payload).map_err(|_| VaultError::Format)?);
         let ciphertext = encrypt(&self.key, &plain)?;
         self.publish(DATA, &ciphertext, true, sync)
@@ -801,4 +820,30 @@ fn fixture_faults(path: &Path) -> Result<u32> {
     fs::remove_dir_all(&child).map_err(|_| VaultError::Directory)?;
     result?;
     Ok(checks)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt,symlink};
+    #[test]
+    fn open_cleans_only_our_stale_files_and_unchanged_save_preserves_inode() {
+        let dir=std::env::temp_dir().join(format!("disc-vault-resilience-{}",std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let stale=dir.join(format!(".vault-{}","a".repeat(32)));
+        File::create(&stale).unwrap();fs::set_permissions(&stale,fs::Permissions::from_mode(0o600)).unwrap();
+        let vault=Vault::open(&dir).ok().unwrap();assert!(!stale.exists());
+        let payload=synthetic();assert!(vault.save(&payload).is_ok());
+        let before=fs::metadata(dir.join(DATA)).unwrap();let bytes=fs::read(dir.join(DATA)).unwrap();
+        assert!(vault.save(&payload).is_ok());
+        let after=fs::metadata(dir.join(DATA)).unwrap();assert_eq!(before.ino(),after.ino());
+        assert_eq!(bytes,fs::read(dir.join(DATA)).unwrap());
+        let mut updated=synthetic();updated.credentials.auth_data=b"SYNTHETIC-ROTATED".to_vec();
+        assert!(vault.save(&updated).is_ok());assert_ne!(before.ino(),fs::metadata(dir.join(DATA)).unwrap().ino());
+        drop(vault);
+        symlink(dir.join(DATA),&stale).unwrap();assert!(Vault::open_existing(&dir).is_err());
+        assert!(fs::symlink_metadata(&stale).unwrap().file_type().is_symlink());
+        fs::remove_file(&stale).unwrap();
+        let vault=Vault::open_existing(&dir).ok().unwrap();vault.remove().ok().unwrap();fs::remove_dir(dir).unwrap();
+    }
 }

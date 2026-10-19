@@ -978,8 +978,14 @@ impl Drop for Player {
         self.load_cancellations.cancel_all();
         self.commands = None;
         if let Some(handle) = self.thread_handle.take() {
-            if let Err(e) = handle.join() {
-                error!("Player thread Error: {e:?}");
+            // Destruction can run on a current-thread service runtime after a
+            // close deadline. Joining an unfinished decoder there stalls IPC.
+            if handle.is_finished() || tokio::runtime::Handle::try_current().is_err() {
+                if let Err(e)=handle.join() {error!("Player thread Error: {e:?}");}
+            } else {
+                let _=thread::Builder::new().name("librespot-reaper".into()).spawn(move||{
+                    if let Err(e)=handle.join() {error!("Player thread Error: {e:?}");}
+                });
             }
         }
     }

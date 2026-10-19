@@ -44,11 +44,14 @@ pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
 pub enum HttpClientError {
     #[error("Response status code: {0}")]
     StatusCode(hyper::StatusCode),
+    #[error("Response status code: 429")]
+    RateLimited { retry_after: Duration },
 }
 
 impl From<HttpClientError> for Error {
     fn from(err: HttpClientError) -> Self {
         match err {
+            HttpClientError::RateLimited { .. } => Error::resource_exhausted(err),
             HttpClientError::StatusCode(code) => {
                 // not exhaustive, but what reasonably could be expected
                 match code {
@@ -204,9 +207,15 @@ impl HttpClient {
             Some(tls) => {
                 let mut http = HttpConnector::new();
                 http.enforce_http(false);
+                http.set_connect_timeout(Some(Duration::from_secs(5)));
                 HttpsConnector::from((http, tokio_native_tls::TlsConnector::from(tls)))
             },
-            None => HttpsConnector::new(),
+            None => {
+                let mut http=HttpConnector::new();
+                http.enforce_http(false);
+                http.set_connect_timeout(Some(Duration::from_secs(5)));
+                HttpsConnector::from((http,tokio_native_tls::TlsConnector::from(native_tls::TlsConnector::new().map_err(Error::unavailable)?)))
+            },
         };
 
         // When not using a proxy a dummy proxy is configured that will not intercept any traffic.
@@ -237,6 +246,7 @@ impl HttpClient {
         // ourselves, as any `Request` is moved in the loop.
         let (parts, body_as_bytes) = req.into_parts();
 
+        let mut rate_retries=0;
         loop {
             let mut req = Request::builder()
                 .method(parts.method.clone())
@@ -252,14 +262,11 @@ impl HttpClient {
                 let code = response.status();
 
                 if code == StatusCode::TOO_MANY_REQUESTS {
-                    if let Some(duration) = Self::get_retry_after(response.headers()) {
-                        warn!(
-                            "Rate limited by service, retrying in {} seconds...",
-                            duration.as_secs()
-                        );
-                        tokio::time::sleep(duration).await;
-                        continue;
-                    }
+                    let duration=Self::get_retry_after(response.headers()).unwrap_or(Duration::from_secs(1));
+                    if rate_retries>=2 {return Err(HttpClientError::RateLimited{retry_after:duration}.into());}
+                    rate_retries+=1;
+                    tokio::time::sleep(duration).await;
+                    continue;
                 }
 
                 if !code.is_success() {
@@ -354,22 +361,15 @@ impl HttpClient {
             // Generic RFC compliant (including *.spotify.com)
             if let Ok(retry_after) = header_val.to_str() {
                 if let Ok(duration) = retry_after.parse::<i64>() {
-                    retry_after_ms = Some(duration * 1000)
+                    retry_after_ms = Some(duration.saturating_mul(1000))
+                } else if let Ok(date)=time::OffsetDateTime::parse(retry_after,&time::format_description::well_known::Rfc2822) {
+                    retry_after_ms=Some((date.unix_timestamp_nanos()/1_000_000) as i64-now);
                 }
             }
         }
 
         if let Some(retry_after) = retry_after_ms {
-            let duration = Duration::from_millis(retry_after as u64);
-            if duration <= RATE_LIMIT_MAX_WAIT {
-                return Some(duration);
-            } else {
-                debug!(
-                    "Waiting {} seconds would exceed {} second limit",
-                    duration.as_secs(),
-                    RATE_LIMIT_MAX_WAIT.as_secs()
-                );
-            }
+            return Some(Duration::from_millis(retry_after.max(0) as u64).min(RATE_LIMIT_MAX_WAIT));
         }
 
         None

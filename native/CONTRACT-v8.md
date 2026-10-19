@@ -880,3 +880,31 @@ failed playback, never the previous track or its queue. A next track that needs 
 Liked block from the in-memory scan) the boundary moves to that track before it is prepared. Only a page that was never
 supplied (end of the cached window, radio, during the outage) cannot continue offline:
 the next epoch shows failed playback instead of a silent idle. No protocol fields change.
+
+## v8.7 native resilience (2026-10-19)
+
+Saved-login refusal keeps the resident service and catalog socket alive. STATUS
+uses the existing `phase:"signed_out"`, `grant_present:false`, nonbusy state and
+`error` reason codes: `credentials_refused` (including revoked credentials and
+HTTP 401/403), `premium_required`, `client_banned`, or `authentication_failed`
+(other nonretryable authentication failures). Logout erases the saved vault;
+Authorize also erases the refused grant before starting a new pairing attempt.
+Neither action requires restarting the service. Erase failures report
+`logout_failed` and allow another Logout/Authorize attempt.
+
+INFO requested with v8 advertises `capabilities.auth_recovery:1`. v7 INFO omits
+this new flag because existing strict UI parsers reject unknown capabilities.
+No new STATUS keys or phases are required: older UIs retain their existing
+signed-out/error behavior and can still Authorize or Logout. Updated UIs should
+use v8 INFO to discover the reason-code distinction. UI parser fixtures are
+owned by the concurrent UI change; native fixtures cover both INFO versions.
+
+Transient DNS/connection/EOF/incomplete-response failures, timeouts, HTTP 429
+and 5xx retry without abandoning the grant. Backoff uses full jitter from zero
+to an exponential ceiling (1 s doubling to 30 s). Only a session healthy for
+at least 60 s resets that ceiling; network/clock/user early wakes retain the
+v8.6 reset policy. Retry-After is honored up to 10 s per HTTP retry, at most two
+HTTP retries per request; the final 429 carries the capped minimum into saved
+authentication backoff. Helper failures fence playback while auth/catalog and
+Logout remain available. A timed-out Player join is owned by a reaper thread;
+STATUS must not claim a completed join before it is observed.
