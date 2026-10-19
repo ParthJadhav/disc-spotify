@@ -1,12 +1,15 @@
-# DISC Spotify
+# SpotiDisc
 
-Native Spotify for the **SNOWSKY DISC** (FiiO), a music player with a physically circular 360×360 touch display. Sign
-in once on your phone, then browse your library, search and stream Spotify directly over the DISC's Wi-Fi. It plays
-through the stock audio path (3.5 mm and the stock outputs) and works alongside the DISC's local music player.
+SpotiDisc is an unofficial Spotify client for the **SNOWSKY DISC** (FiiO), a music player with a physically circular
+360×360 touch display. Sign in to Spotify once on your phone, then browse your library, search and stream directly
+over the DISC's Wi-Fi. It plays through the stock audio path (3.5 mm and the stock outputs) and works alongside the
+DISC's local music player.
 
+> **SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
+> by Spotify or FiiO.**
+>
 > Status: **pre-release.** Playback, Liked Songs, Albums, Playlists, Search, artwork and Next/Previous work on real
 > hardware. See [docs/ROADMAP.md](docs/ROADMAP.md) for what remains before the first public release.
-> Requires Spotify Premium. Not affiliated with or endorsed by Spotify or FiiO.
 
 ## How it fits together
 
@@ -29,6 +32,14 @@ make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # host tests, renders ever
 ```
 
 Firmware image and portable installer: [installation](docs/INSTALL.md), [release workflow](docs/RELEASING.md).
+
+## Naming
+
+The product name is defined once per language: `ui/product.h` (`PRODUCT_NAME`, `PRODUCT_DISCLAIMER`) for the UI and
+`installer/product.py` for the installer and release packaging. Internal identifiers keep the legacy `disc-spotify`
+prefix on purpose: the repo, paths such as `/usr/data/disc-spotify/`, the catalog socket, `S99disc_spotify`, `DISC_*`
+environment variables, binaries, archive names and protocol fields. Installed devices and the update path depend on
+them. The Spotify logo is not used; see [docs/LICENSING.md](docs/LICENSING.md) section 3.6.
 
 ## Licenses
 

@@ -238,6 +238,9 @@ The source of truth is [LICENSING.md](LICENSING.md), still pending. What this pl
     That nominative use is the same pattern as "Not affiliated with or endorsed by Spotify AB", which Nocturne uses.
   - No Spotify logo, and no Spotify green as the brand colour.
   - The same caution applies to FiiO and SNOWSKY marks: say "for the SNOWSKY DISC", not "SNOWSKY Spotify".
+  - **Status:** the product is now called **SpotiDisc** and the logo is gone. "SpotiDisc" still begins with "Spot",
+    so get a trademark opinion before launch (LICENSING.md section 3.6). The name lives in `ui/product.h` and
+    `installer/product.py`, so a later rename is one edit each.
 - **Upstream first.** Before posting anywhere, tell b0hemia (diskOS) and zmd22 (diskos-disco). Offer to send a share
   of revenue to the diskOS Ko-fi, for example 10% or the $29 tier margin. diskOS is the community gateway, and its
   restore-to-stock path is our safety net.
