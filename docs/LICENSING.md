@@ -432,7 +432,13 @@ The UI↔native split must remain a clean IPC boundary (section 2.2).
 
 ## 6. Checklist: what we must do before selling (or even publicly releasing)
 
-Blocking for any public release:
+This is the historical commercial-research checklist. Use
+[PUBLICATION.md](PUBLICATION.md) for the current free/open-source delivery plan
+and verified status. The owner chose the SpotiDisc name and optional donations;
+this list is not authorization to rename the product, introduce paid features,
+or relicense components. Its unresolved legal questions remain research items.
+
+Historical recommendations:
 
 1. [ ] **Rename the product, repo and any domain.** Nothing with "Spotify"/"Spoti" or "DISC" as the brand. Use
    referential phrasing only, plus the non-affiliation disclaimer (Spotify AB, FiiO, SNOWSKY, Ingenic).

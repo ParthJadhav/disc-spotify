@@ -13,6 +13,10 @@ See [flavor pins and support status](DISKOS-FLAVORS.md).
 
 ## Prepare and build the UI
 
+First complete [fresh-machine setup](BUILDING.md#fresh-machine-setup), which
+sets `DOCKER_CONTEXT` and `DISC_BUILD_IMAGE` and provisions the UI's soft-float
+SDK. A hard-float native SDK cannot substitute for it.
+
 Use a clean upstream checkout at the exact commit in
 `integrations/flavors/<flavor>/flavor.json`. The preparation command does no
 network access and never edits that checkout. For example:
@@ -23,15 +27,19 @@ git -C ../diskos-disco-source checkout --detach 1b4665f01f6b7c12a083b3e8a55b7bfc
 python3 scripts/prepare-integration.py --flavor disco \
   --source ../diskos-disco-source --out build/disco-source
 python3 scripts/build-integration.py --prepared build/disco-source \
-  --output build/disco-binaries
+  --output build/disco-binaries \
+  --docker-context "$DOCKER_CONTEXT" --image "$DISC_BUILD_IMAGE"
 ```
 
 For diskOS, use `--flavor diskos`, repository `b0hemia/diskos`, and commit
 `4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9` (v1.2.1). Output directories must be
 new; an existing tree is never overwritten. The build uses the same
-`disc-softfloat-sdk` Docker volume and `disc-devkit:phone-auth` image as
-`scripts/build-ui.sh`; see [BUILDING.md](BUILDING.md) for provisioning.
+`disc-softfloat-sdk` Docker volume as `scripts/build-ui.sh`.
 `--docker-context`, `--image`, and `--sdk-volume` select that local tooling.
+This command does **not** read the build-image/context environment variables
+implicitly: keep the explicit options above when using the public-source
+`disc-spotify-rust` image. Its historical default image, `disc-devkit:phone-auth`,
+is a local development image, not a public download.
 Containers have no network access and build in scratch space.
 
 Preparation checks the full upstream commit and Git UI tree, clean UI checkout,

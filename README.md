@@ -2,14 +2,20 @@
 
 SpotiDisc is an unofficial Spotify client for the **SNOWSKY DISC** (FiiO), a music player with a physically circular
 360×360 touch display. Sign in to Spotify once on your phone, then browse your library, search and stream directly
-over the DISC's Wi-Fi. It plays through the stock audio path (3.5 mm and the stock outputs) and works alongside the
-DISC's local music player.
+over the DISC's Wi-Fi. It uses the stock audio path and works alongside the
+DISC's local music player. The 3.5 mm headphone route has been verified on our
+test device; other output routes require separate qualification.
 
 > **SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
 > by Spotify or FiiO.**
 >
 > Status: **pre-release.** Playback, Liked Songs, Albums, Playlists, Search, artwork and Next/Previous work on real
 > hardware. See [docs/ROADMAP.md](docs/ROADMAP.md) for what remains before the first public release.
+
+Sign-in does not guarantee playback for every account. Upstream reports include
+accounts that authenticate but cannot obtain audio keys; see
+[librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
+Spotify service changes can also interrupt compatibility.
 
 SpotiDisc is being prepared for a **free, open-source release supported by optional donations**.
 All features remain available without donating. Support and contributions:
@@ -28,7 +34,8 @@ All features remain available without donating. Support and contributions:
 
 ## Build
 
-See [docs/BUILDING.md](docs/BUILDING.md). Quick start for the UI:
+On a new machine, follow [the toolchain setup](docs/BUILDING.md#fresh-machine-setup)
+first. With the builder and soft-float UI SDK provisioned:
 
 ```sh
 scripts/build-ui.sh                                   # MIPS mq_ui + diskos-artdec into build/ui (≈30 s)

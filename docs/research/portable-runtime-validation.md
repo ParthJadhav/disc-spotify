@@ -52,5 +52,8 @@ receipts live in the corresponding `build/integration-<flavor>-ui-r3-source`.
 
 Flavor-specific circular rendering, Music Assistant/Sendspin and AirPlay
 handoffs, host image/update integration and physical-device playback remain
-unqualified. SSH timed out during the attempted candidate validation; no
-candidate was installed or flashed. This bundle is not a public release.
+unqualified. The shared native/UI candidates were subsequently hot-tested on
+the existing firmware, including seeks, transport controls, circular screens
+and normal native rollback; see [the device log](../DEVICE-LOG.md).
+Those checks did not deploy either new flavor's UI or this runtime bundle.
+This bundle is not a public release.

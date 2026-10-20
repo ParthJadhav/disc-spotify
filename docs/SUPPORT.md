@@ -17,6 +17,8 @@ The repository remains private while the public release is prepared. Before
 changing visibility, check the entire published history and release assets for
 credentials, account data, device captures, development-only builds and FiiO
 files. A source license is not a substitute for that publication check.
+The [publication checklist](PUBLICATION.md) separates public-source preparation,
+installable-release checks and optional donation setup.
 
 ## Contributing
 

@@ -3,6 +3,11 @@
 SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify
 Premium. Not affiliated with or endorsed by Spotify or FiiO.
 
+Account compatibility is not guaranteed: some accounts can sign in but fail to
+play audio, as reported in [librespot #1649](https://github.com/librespot-org/librespot/issues/1649).
+Spotify service changes may interrupt playback. A successful test on one
+account does not establish support for every Premium account.
+
 SpotiDisc is pre-release software for the **FiiO SNOWSKY DISC**. It needs
 **Spotify Premium** and Wi-Fi. Back up your personal files and charge the player before installation.
 The release has host build/test coverage; physical reboot and saved-login
