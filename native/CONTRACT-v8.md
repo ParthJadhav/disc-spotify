@@ -993,7 +993,7 @@ generation. After an accepted erase, the UI holds its controls until the next ST
 reply itself.
 
 **Fallback.** Without `auth_recovery` (a v8.6 or older native, or `info_v7_only`), the vault states keep the previous
-screen. Restart Spotify sends `recovery_retry` (v8.6) or Authorize. If native refuses, the screen offers Restart SpotiDisc (or Restart DISC when the init script is unavailable). It never opts in, so a refused saved login shows the plain "Listen on DISC" screen with Sign in.
+screen. Restart Spotify sends `recovery_retry` (v8.6) or Authorize. If native refuses, the screen offers Restart Riffnook (or Restart DISC when the init script is unavailable). It never opts in, so a refused saved login shows the plain "Listen on DISC" screen with Sign in.
 
 
 ## v8.8 error diagnostics and service restart (2026-10-19)

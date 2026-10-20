@@ -2,7 +2,7 @@
 
 The portable source integration is implemented for **diskOS 1.2.1** and
 **diskOS Disco! 2.5.9**, targeting **FiiO V2.57**. Each compiles the shared
-SpotiDisc UI into its own pinned host UI. The repository's existing `ui/` host
+Riffnook UI into its own pinned host UI. The repository's existing `ui/` host
 is still diskOS 1.2.0; it is not silently rebased or substituted for Disco.
 Use [INTEGRATING.md](INTEGRATING.md) for the executable preparation, build, and
 runtime packaging commands.
@@ -49,7 +49,7 @@ checks, not device qualification.
 | Transport, local-play handoff, source/output gates | Existing module ownership and Stop-and-settle flow | Same flow plus MA/AirPlay exclusion |
 | Home metadata/artwork | Shared Home setters and receiver identity guard | Shared Home setters used by the host themes and receiver identity guard |
 | Font sizes | Adds missing 26px base mapping | Extends base mapping through 28px |
-| Artwork decoder | Separate SpotiDisc binary | Separate SpotiDisc binary; Disco's in-process decoder stays unchanged |
+| Artwork decoder | Separate Riffnook binary | Separate Riffnook binary; Disco's in-process decoder stays unchanged |
 | Sleep and idle power | Module visibility and playback state | Module visibility and playback state alongside MA |
 | Runtime packaging | `firmware/app/diskos.json` | `firmware/app/disco.json` |
 | Combined updater, installer image recipe, S97 | Not changed | Not changed |
@@ -63,9 +63,9 @@ working-tree fixes are included and recorded by hash. A tiny wrapper under
 
 Disco has additional native receiver users. The adapter checks all MA states,
 including its terminating child and a helper surviving UI exec, before
-SpotiDisc can acquire audio. MA and
+Riffnook can acquire audio. MA and
 AirPlay admission also require a known native-free verdict, or a completed
-SpotiDisc Stop handoff. Merely clearing the MA toggle, sending Stop, or losing
+Riffnook Stop handoff. Merely clearing the MA toggle, sending Stop, or losing
 a native socket does not prove release. This still requires hardware testing
 across boot, UI restart, receiver restore, and transitions in both directions.
 
@@ -85,7 +85,7 @@ ship an unsigned replacement path to accommodate the adapter. The new flavor
 compatibility IDs do not themselves add flavor support to the old updater.
 
 Before release: circular rendering/geometry review for both launchers and all
-relevant themes; real local/SpotiDisc/MA/AirPlay transitions; startup and native
+relevant themes; real local/Riffnook/MA/AirPlay transitions; startup and native
 restore; suspend/wake; artwork cancellation; and host image/update audit.
 The screen is **physically circular 360×360**, with 8 px touch-target clearance,
 6 px text clearance, and targets at least 36 px. Host tests and MIPS compilation
@@ -93,6 +93,6 @@ provide no physical playback or flash-safety evidence.
 
 [Issue 60](https://github.com/ParthJadhav/disc-spotify/issues/60) originally
 proposed rebasing the existing UI and then splitting a module. The implemented
-path instead builds the unchanged SpotiDisc module over each pinned newer host
+path instead builds the unchanged Riffnook module over each pinned newer host
 without rebasing the working UI tree. It provides the diskOS 1.2.1 alignment
 build and a real Disco adapter while keeping the shipping image recipe unchanged.

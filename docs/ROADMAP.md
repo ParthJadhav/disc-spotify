@@ -1,5 +1,7 @@
 # Roadmap to the first public release
 
+Public name: **Riffnook** (owner decision, 20 October 2026), formerly SpotiDisc. Internal identifiers remain unchanged.
+
 Updated 20 October 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
 done after it was seen working on a real DISC (screenshots/taps over SSH, or a person listening).
 
@@ -17,6 +19,11 @@ release qualification, a fresh-account test (#61), and macOS signing/notarizatio
 remain separate work.
 
 ## Current delivery
+
+The public-brand rename to **Riffnook** updates the UI, installer and documentation. Host UI checks pass
+(513 scenes / 405,374 assertions, plus sanitizers) and the MIPS UI builds successfully. Installer (39), integration
+(14), firmware (66) and dependency-notice (15) tests pass. Independent circular UI review passed. The renamed build has not been deployed to the DISC. Changing the
+notice-report title invalidates the prior template hash; regenerate reports for the next release candidate.
 
 The reviewed native seek changes are committed as `fad050d` and pushed in
 [draft PR #66](https://github.com/ParthJadhav/disc-spotify/pull/66). The pinned

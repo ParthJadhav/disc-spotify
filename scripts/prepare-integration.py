@@ -120,11 +120,11 @@ def prepare(source: Path, output: Path, flavor_dir: Path, root: Path = ROOT) -> 
         overlay['COPYING.ui'] = regular(root / 'ui/COPYING')
         overlay['LICENSE.tools'] = regular(root / 'LICENSE')
         overlay['NOTICE.txt'] = (
-            'SpotiDisc UI source overlay. UI and adapters: GPL-3.0-or-later.\n'
+            'Riffnook UI source overlay. UI and adapters: GPL-3.0-or-later.\n'
             'Build tools: MIT. Preserve the copyright notices in each source.\n'
             'Apply only to the upstream commit recorded in integration.json.\n'
             'The overlay is not complete corresponding source: retain the pinned\n'
-            'upstream checkout, its dependency sources/licenses, and SpotiDisc source.\n'
+            'upstream checkout, its dependency sources/licenses, and Riffnook source.\n'
         ).encode()
         receipt = {
             'schema': 1, 'flavor': flavor['id'], 'base': flavor['base'],

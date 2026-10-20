@@ -1,4 +1,4 @@
-# SpotiDisc runtime for firmware maintainers
+# Riffnook runtime for firmware maintainers
 
 This builds the shared player/audio runtime as a rootfs overlay. It does not
 replace `mq_ui`, flash hardware, fetch FiiO files, or enable Debug SSH.
@@ -36,7 +36,7 @@ To integrate into another FiiO V2.57 firmware, copy a host JSON and specify:
 
 Apply `rootfs/` in the firmware build, source the profile fragment before
 starting its UI, and dispatch S99 `start`/`stop` with the host lifecycle.
-Use a single SpotiDisc supervisor. The host supplies `/run` as tmpfs, the stock
+Use a single Riffnook supervisor. The host supplies `/run` as tmpfs, the stock
 BusyBox applets, `/player` and `/ui` message queues, root user, and the V2.57
 stock receiver. The existing supervisor retains its ownership checks,
 bounded logs, restart behavior and queue mounting. It uses the fixed packaged

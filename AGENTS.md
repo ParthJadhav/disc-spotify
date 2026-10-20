@@ -1,6 +1,6 @@
-# Working on SpotiDisc
+# Working on Riffnook
 
-SpotiDisc is an unofficial Spotify client for the SNOWSKY DISC. Read [README.md](README.md) for the component map and
+Riffnook is an unofficial Spotify client for the SNOWSKY DISC. Read [README.md](README.md) for the component map and
 [docs/ROADMAP.md](docs/ROADMAP.md) for the plan. Every open item is a GitHub issue.
 
 ## Hard rules
@@ -20,7 +20,7 @@ SpotiDisc is an unofficial Spotify client for the SNOWSKY DISC. Read [README.md]
 - Flash only when the user has asked for it. Recovery is diskOS's restore-to-stock / mask-ROM flow. Do not touch the
   SD card or drivers, and do not enumerate unrelated hardware.
 - Don't toggle the user's Liked songs or change their library unless a test needs it, and undo it afterwards.
-- **Naming.** The user-facing name comes only from `ui/product.h` (`PRODUCT_NAME`) and `installer/product.py`. Say
+- **Naming.** The public product name is **Riffnook** (owner decision, 20 October 2026; formerly SpotiDisc). The user-facing name comes only from `ui/product.h` (`PRODUCT_NAME`) and `installer/product.py`. Say
   "Spotify" only for the Spotify service or account. Never draw the Spotify logo. Internal identifiers keep the legacy
   `disc-spotify` prefix (paths, socket, init scripts, env vars, binaries, protocol fields): don't rename them.
 

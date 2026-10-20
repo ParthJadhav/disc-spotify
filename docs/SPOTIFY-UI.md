@@ -35,7 +35,7 @@ Colour does not follow the system theme:
 - Background: black.
 - Surfaces: #1F1F1F and #2A2A2A.
 - Accent green #1ED760 (Spotify's green; a colour, kept): the active state, progress, the primary action, a chosen
-  setting and the SpotiDisc mark.
+  setting and the Riffnook mark.
 - Error pink #F3727F.
 
 The Home collection tiles use diagonal gradients, from top-left to bottom-right:
@@ -51,8 +51,8 @@ While the Spotify screen is on the glass, `ui_toast` draws Spotify's own toast (
 sits in the upper chord, above sheets and the keyboard, and never covers play/pause, the transport row, Home's
 mini-player or a list's Now Playing pill. Taps pass through; it hides after 2.2 s.
 
-While SpotiDisc is hidden, background messages do not open a stock Home popup. A message is retained for up to
-60 s and can appear inline in secondary grey for 6 s on Now Playing or SpotiDisc Home's card, while a track plays
+While Riffnook is hidden, background messages do not open a stock Home popup. A message is retained for up to
+60 s and can appear inline in secondary grey for 6 s on Now Playing or Riffnook Home's card, while a track plays
 and no live state message needs that line. Lists never move to make room for a notice. Refusals and delayed failure
 replies for commands sent from firmware Home are dropped. A new native instance, sign-out, lost sign-in or an
 accepted action clears the old notice. The full sign-in and recovery screens remain actionable.
@@ -74,7 +74,7 @@ the one displayed. While reconnecting, the cards retain the last known title but
 
 Every signed-out screen has an action. The layout is the same throughout:
 
-- the SpotiDisc mark, a title and a two-line hint;
+- the Riffnook mark, a title and a two-line hint;
 - either one green pill centred at y 248, or the recovery screen's two 104 px pills (green on the left, an outline
   Sign out on the right, which asks for confirmation first).
 
@@ -99,7 +99,7 @@ v8.7 native stays up after it refuses the saved sign-in. A UI that knows `auth_r
 When INFO advertises `auth_recovery:1`, "Couldn't save your sign-in" and "Sign-in may not be saved" offer Sign in and
 Sign out the same way. The UI discovers the flag with a second, v8 INFO, sent only to a native that the v7 INFO showed
 to be v8 (native/CONTRACT-v8.md, "v8.7 UI side"). An older native keeps Restart sign-in, which sends `recovery_retry`
-or Authorize. If native refuses it, the same button becomes Restart SpotiDisc, which restarts the player service
+or Authorize. If native refuses it, the same button becomes Restart Riffnook, which restarts the player service
 ([ERROR-UX.md](ERROR-UX.md)). Without the opt-in, a refused saved sign-in reads as plainly signed out ("Listen on DISC",
 Sign in).
 
@@ -112,7 +112,7 @@ During a brief poll miss, the screen keeps its words and its buttons, disabled.
 
 [ERROR-UX.md](ERROR-UX.md) defines every failure by layer:
 
-- **S:** SpotiDisc's own player service.
+- **S:** Riffnook's own player service.
 - **W:** Wi-Fi.
 - **T:** the clock.
 - **N:** Spotify's servers.
@@ -125,11 +125,11 @@ For each, it gives the words, the escalation, the actions and the reference code
 **The local player service.** When it does not answer, the screen goes through these stages:
 
 - For 2 s, the last screen holds.
-- Then "Starting SpotiDisc" with its reason.
-- From 12 s, "SpotiDisc isn't responding". It shows a real countdown to the next check, and offers Restart SpotiDisc
+- Then "Starting Riffnook" with its reason.
+- From 12 s, "Riffnook isn't responding". It shows a real countdown to the next check, and offers Restart Riffnook
   (green, y 214) and Try now (outline, y 272), with the code at y 318.
 - Then STUCK, which offers Restart DISC. A service that keeps respawning (v8.8 process uptime) goes there as soon as
-  the 2 s hold ends: "SpotiDisc keeps stopping", Code S-17.
+  the 2 s hold ends: "Riffnook keeps stopping", Code S-17.
 
 "Spotify" is never used for a local fault.
 
@@ -155,16 +155,16 @@ Home's Settings pill opens Settings:
 
 - Album art: Square or Full circle.
 - The Spotify account entry, which opens the full-screen sign-out sheet.
-- About SpotiDisc, which opens a full-screen sheet with the SpotiDisc mark, the build version, the disclaimer and
+- About Riffnook, which opens a full-screen sheet with the Riffnook mark, the build version, the disclaimer and
   Close. The name and disclaimer come from `ui/product.h` (`PRODUCT_NAME`, `PRODUCT_DISCLAIMER`).
 
 ## Naming and the mark
 
-The app is called SpotiDisc. Every on-screen use of the name goes through `PRODUCT_NAME` in `ui/product.h`.
+The app is called Riffnook. Every on-screen use of the name goes through `PRODUCT_NAME` in `ui/product.h`.
 "Spotify" stays only where the text means the Spotify service or account ("Sign in to Spotify", "Spotify Premium
 needed", "Spotify account").
 
-The Spotify logo is not used anywhere. The SpotiDisc mark (`product_mark` in `ui/spotify/build.c`) is an original
+The Spotify logo is not used anywhere. The Riffnook mark (`product_mark` in `ui/spotify/build.c`) is an original
 glyph drawn from LVGL primitives: a green ring, a faint groove and a spindle dot, 40 px or 24 px. It shows on the Apps
 launcher tile, in the Home header, on the sign-in screens and on About. Account surfaces use a person glyph
 (`account_glyph`). Internal names (files, actions, `spotify_*` symbols, `DISC_SPOTIFY_*`) keep their legacy prefix.

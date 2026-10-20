@@ -1,13 +1,13 @@
-# Integrating SpotiDisc into firmware
+# Integrating Riffnook into firmware
 
-SpotiDisc can be built into another **FiiO DISC V2.57** firmware without copying
+Riffnook can be built into another **FiiO DISC V2.57** firmware without copying
 this repository's firmware tree. There are two build inputs: a shared runtime
 rootfs overlay and a UI compiled for the host. This is a source integration,
 not an arbitrary stock-firmware binary drop-in. The native service still needs
 the V2.57 stock player, AirPlay receiver, and Linux/musl MIPS platform.
 
 The implemented adapters cover diskOS 1.2.1 and diskOS Disco! 2.5.9. Both use
-one unchanged copy of the SpotiDisc module from `ui/`, including working-tree
+one unchanged copy of the Riffnook module from `ui/`, including working-tree
 changes. They do not replace the host UI with our older diskOS 1.2.0 UI.
 See [flavor pins and support status](DISKOS-FLAVORS.md).
 
@@ -80,7 +80,7 @@ python3 integrations/tests/flavor_render/run.py \
 
 For diskOS, select `--flavor diskos` and its prepared tree. The output directory
 must be new. The runner uses the flavor's real LVGL, fonts, theme passes,
-launcher and screen hooks. It checks the launcher path and SpotiDisc geometry,
+launcher and screen hooks. It checks the launcher path and Riffnook geometry,
 and saves screenshots for visual review. Native replies, admission and time
 are scripted; artwork decoding and the device hardware loop do not run.
 Passing this check does not qualify audio ownership, playback or physical
@@ -102,7 +102,7 @@ Use `firmware/app/diskos.json` for diskOS. This runtime package installs the
 separate decoder as `disc-spotify-artdec`; the host's `diskos-artdec` remains
 unchanged. The decoder accepts `spotify64|spotify300|spotify360 INPUT OUTDIR`,
 the same interface as the shared artwork worker. Its output, size, cancellation,
-and child-process bounds remain those of the existing SpotiDisc decoder.
+and child-process bounds remain those of the existing Riffnook decoder.
 
 The firmware maintainer adds the built `mq_ui` and runtime rootfs overlay to
 their normal image build, consumes the runtime environment profile before the
@@ -127,25 +127,25 @@ Each adapter wires:
 
 | Seam | Host obligation |
 |---|---|
-| Readiness | Refuse SpotiDisc acquisition until player IPC and the host's local-play readiness verdict are positive. The runtime separately gates boot selection and its ready marker. |
-| Source/output | Admit SpotiDisc only in local mode, outside source/output transitions, with no other receiver user. |
+| Readiness | Refuse Riffnook acquisition until player IPC and the host's local-play readiness verdict are positive. The runtime separately gates boot selection and its ready marker. |
+| Source/output | Admit Riffnook only in local mode, outside source/output transitions, with no other receiver user. |
 | Local playback | Route list, playlist, queue jump, book, plan, and source-switch intents through the existing retained Stop-and-settle handoff. A Stop acknowledgement alone is insufficient. |
-| Transport/seek | Dispatch supported transport to the current owner; refuse stock seek and output rerouting while SpotiDisc owns the receiver. |
+| Transport/seek | Dispatch supported transport to the current owner; refuse stock seek and output rerouting while Riffnook owns the receiver. |
 | Screen lifecycle | Register a host-owned `SCR_SPOTIFY`, create the shared screen, propagate visibility/sleep/dim/back/scroll and scrub ownership. No screen ID is copied between hosts. |
-| Now playing | Feed the shared home surface while SpotiDisc owns it; suppress receiver placeholder metadata and resynchronize local metadata after handoff. |
+| Now playing | Feed the shared home surface while Riffnook owns it; suppress receiver placeholder metadata and resynchronize local metadata after handoff. |
 | Fonts | Bind the module's Montserrat 14–28 sizes, including 26; preserve the host's other fonts and themes. |
 | Artwork | Use a separate bounded `disc-spotify-artdec` child; retain the host's own decoder and artwork path. |
-| Power/toasts | Preserve SpotiDisc playback during idle power decisions, route sleep pause to its owner, and forward visible module toasts through its existing handler. |
+| Power/toasts | Preserve Riffnook playback during idle power decisions, route sleep pause to its owner, and forward visible module toasts through its existing handler. |
 
 Disco adds `ma_receiver_busy()`: MA being enabled, running, draining, or awaiting
-restart all exclude SpotiDisc acquisition. A read-only `/proc` probe also
+restart all exclude Riffnook acquisition. A read-only `/proc` probe also
 excludes a surviving `ma-sendspin` child after a UI exec/restart; it never kills
 or adopts that process. If MA was disabled before its old helper was drained,
 admission stays blocked until the helper exits. MA enable/spawn refuses while native
 ownership is held **or unknown**. The MA boot/restart path retries admission
 without launching until a pinned native status shows free. Entering AirPlay
 (mode 5) similarly waits for known availability or the existing native Stop
-handoff. Enabling MA while SpotiDisc owns audio asks the user to stop SpotiDisc
+handoff. Enabling MA while Riffnook owns audio asks the user to stop Riffnook
 first; it does not silently take the receiver. If native is unavailable on a
 fresh UI, MA/AirPlay admission stays blocked rather than guessing that native
 has released audio.
@@ -171,7 +171,7 @@ upstream Wi-Fi channel.
 
 Flavor compatibility IDs are deliberately distinct. They are build metadata;
 this work does not claim that the existing combined updater accepts either new
-flavor. A release also needs matching source and notices for SpotiDisc, its
+flavor. A release also needs matching source and notices for Riffnook, its
 GPL UI, and the pinned host/dependencies. `overlay.tar` alone is not complete
 corresponding source. See [LICENSING.md](LICENSING.md).
 

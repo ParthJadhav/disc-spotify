@@ -1,12 +1,14 @@
-# SpotiDisc
+# Riffnook
 
-SpotiDisc is an unofficial Spotify client for the **SNOWSKY DISC** (FiiO), a music player with a physically circular
+Previously developed as SpotiDisc. Internal `disc-spotify` identifiers remain unchanged for compatibility.
+
+Riffnook is an unofficial Spotify client for the **SNOWSKY DISC** (FiiO), a music player with a physically circular
 360×360 touch display. Sign in to Spotify once on your phone, then browse your library, search and stream directly
 over the DISC's Wi-Fi. It uses the stock audio path and works alongside the
 DISC's local music player. The 3.5 mm headphone route has been verified on our
 test device; other output routes require separate qualification.
 
-> **SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
+> **Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
 > by Spotify or FiiO.**
 >
 > Status: **pre-release.** Playback, Liked Songs, Albums, Playlists, Search, artwork and Next/Previous work on real
@@ -17,7 +19,7 @@ accounts that authenticate but cannot obtain audio keys; see
 [librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
 Spotify service changes can also interrupt compatibility.
 
-SpotiDisc is being prepared for a **free, open-source release supported by optional donations**.
+Riffnook is being prepared for a **free, open-source release supported by optional donations**.
 All features remain available without donating. Support and contributions:
 [docs/SUPPORT.md](docs/SUPPORT.md).
 
@@ -47,7 +49,7 @@ Firmware image and portable installer: [installation](docs/INSTALL.md), [release
 ## Integrating with another firmware
 
 Firmware maintainers can reuse the native player and audio helper, then compile
-the SpotiDisc screens into their UI through a host adapter. Start with
+the Riffnook screens into their UI through a host adapter. Start with
 [docs/INTEGRATING.md](docs/INTEGRATING.md) and the
 [runtime build package](firmware/app/README.md). The supported audio platform is
 currently FiiO DISC V2.57. This is a source integration, not a universal binary

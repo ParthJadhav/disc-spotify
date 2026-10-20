@@ -2,7 +2,7 @@
 
 Updated 20 October 2026. The product plan is **free open source with optional
 donations**, under the existing component licenses. The chosen name is
-SpotiDisc. Historical proprietary-sale alternatives in [LICENSING.md](LICENSING.md)
+Riffnook. Historical proprietary-sale alternatives in [LICENSING.md](LICENSING.md)
 are research, not implementation tasks. This page tracks delivery evidence;
 it does not resolve the service-policy or trademark questions in that memo.
 

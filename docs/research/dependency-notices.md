@@ -57,3 +57,10 @@ Corresponding-source delivery and packager integration are still pending.
 
 Fresh-cache online preparation has not been exercised. The existing-cache
 generation result does not establish a clean-machine bootstrap.
+
+## Branding input change (20 October 2026)
+
+The owner subsequently selected Riffnook. The report template now uses that name. The 548-file bundle above
+is retained as historical evidence for the previous template; its recorded template hash no longer matches
+the current source. Reuse verification must reject that mismatch. Regenerate the reports for the release
+candidate rather than relabeling the old evidence. No dependency or license content changed in the rename.
