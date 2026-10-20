@@ -17,7 +17,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE / 'upstream'))
 from diskos_installer import bundle, imagebuild
 from diskos_installer.pseudofs import quote
-from mips_elf import check as check_mips_elf
+from mips_elf import check_artifact as check_mips_artifact
 import update_trust
 
 FIRMWARE_URL = 'https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip'
@@ -65,9 +65,9 @@ def component_manifest(root):
             raise ValueError(f'missing regular component: {path}')
         if not destination.startswith('etc/'):
             imagebuild._validate_ui_elf(str(path))
-        mode = os.environ.get('DISC_FLOAT', 'hard')
+        mode = None
         if path.name in ('disc-resident-service', 'disc-audio'):
-            check_mips_elf(path, mode)
+            mode = check_mips_artifact(path)['float']
         files[destination] = {'source': source, 'bytes': path.stat().st_size, 'sha256': sha256(path)}
         if path.name in ('disc-resident-service', 'disc-audio'):
             files[destination]['float'] = mode

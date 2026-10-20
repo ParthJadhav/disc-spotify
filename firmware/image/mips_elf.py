@@ -3,6 +3,28 @@ import struct
 from pathlib import Path
 
 
+def check_artifact(path):
+    """Use the build's FLOAT label, never the packaging shell's DISC_FLOAT.
+
+    Old hard-float installers omitted labels. Keep those usable, but still
+    require the ELF to pass the hard-float gate when the label is absent.
+    """
+    path = Path(path)
+    label = path.with_name('FLOAT')
+    mode = 'hard'
+    if label.is_symlink() or (label.exists() and not label.is_file()):
+        raise ValueError(f'{label}: FLOAT must be a regular non-symlink file')
+    if label.exists():
+        with label.open('rb') as stream:
+            data = stream.read(7)
+        modes = {b'hard': 'hard', b'hard\n': 'hard', b'hard\r\n': 'hard',
+                 b'soft': 'soft', b'soft\n': 'soft', b'soft\r\n': 'soft'}
+        if data not in modes:
+            raise ValueError(f'{label}: FLOAT must contain soft or hard')
+        mode = modes[data]
+    return check(path, mode)
+
+
 def check(path, mode):
     path = Path(path)
     if mode not in ("soft", "hard"):

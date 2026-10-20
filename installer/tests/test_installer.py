@@ -72,9 +72,31 @@ class Installer(unittest.TestCase):
             expected = recipe.component_manifest(root)
             (root / 'component-manifest.json').write_bytes(recipe.encoded(expected))
             self.assertEqual(recipe.component_manifest(root), expected)
-            (root / 'build/helper/disc-audio').write_bytes(b'\x7fELF\x01\x01'+b'\0'*12+b'\x08\0changed')
-            with self.assertRaises(ValueError):
+            path = root / 'build/helper/disc-audio'
+            altered = hard_elf()
+            altered[-1] ^= 1  # Keep the ABI valid: exercise the pinned hash check.
+            path.write_bytes(altered)
+            with self.assertRaisesRegex(ValueError, 'component bundle manifest mismatch'):
                 recipe.component_manifest(root)
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, 'missing regular component'):
+                recipe.component_manifest(root)
+
+    def test_component_float_labels_override_packaging_environment(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            helper = root / 'build/helper/disc-audio'
+            soft = hard_elf()
+            soft[121], soft[123] = 0, 3
+            helper.write_bytes(soft)
+            helper.with_name('FLOAT').write_text('soft\n')
+            (root / 'build/native/FLOAT').write_text('hard\n')
+            for environment in ('hard', 'soft', 'invalid'):
+                with patch.dict(os.environ, {'DISC_FLOAT': environment}):
+                    manifest = recipe.component_manifest(root)
+                self.assertEqual(manifest['components']['opt/diskos/bin/disc-audio']['float'], 'soft')
+                self.assertEqual(manifest['components']['opt/diskos/bin/disc-resident-service']['float'], 'hard')
 
     def test_packaging_rejects_wrong_float_abi(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -120,6 +142,10 @@ class Installer(unittest.TestCase):
             root = Path(temporary) / 'source'
             root.mkdir()
             self.make_components(root)
+            soft = hard_elf()
+            soft[121], soft[123] = 0, 3
+            (root / 'build/helper/disc-audio').write_bytes(soft)
+            (root / 'build/helper/FLOAT').write_text('soft\n')
             for directory in ['firmware/image', 'installer', 'docs']:
                 (root / directory).mkdir(parents=True, exist_ok=True)
             (root / 'firmware/image/mips_elf.py').write_bytes((ROOT / 'firmware/image/mips_elf.py').read_bytes())
@@ -139,6 +165,8 @@ class Installer(unittest.TestCase):
             self.assertTrue((stage / 'build/updater/disc-update').is_file())
             self.assertEqual((stage / 'firmware/image/mips_elf.py').read_bytes(),
                              (ROOT / 'firmware/image/mips_elf.py').read_bytes())
+            self.assertEqual((stage / 'build/native/FLOAT').read_text(), 'hard\n')
+            self.assertEqual((stage / 'build/helper/FLOAT').read_text(), 'soft\n')
             self.assertEqual((stage / 'firmware/update/updater.c').read_text(), 'updater source\n')
             self.assertEqual((stage / 'firmware/update/keys/release.pem').read_bytes(), self.public.read_bytes())
             self.assertFalse((stage / 'firmware/update/keys/development.pem').exists())

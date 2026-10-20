@@ -13,6 +13,7 @@ import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -109,6 +110,26 @@ class Updates(unittest.TestCase):
                 self.bundle()
         finally:
             path.write_bytes(original)
+
+    def test_packaging_uses_artifact_labels_and_keeps_installed_parser_compatible(self):
+        path = self.build / 'helper/disc-audio'
+        label = path.with_name('FLOAT')
+        original = path.read_bytes()
+        try:
+            elf = bytearray(original)
+            elf[121], elf[123] = 0, 3
+            path.write_bytes(elf)
+            label.write_text('soft\n')
+            # Native stays unlabelled hard: mixed modes must be checked separately.
+            with patch.dict(os.environ, {'DISC_FLOAT': 'invalid'}):
+                self.bundle()
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+            label.write_text('hard\n')
+            with self.assertRaisesRegex(ValueError, 'fp_abi'):
+                self.bundle()
+        finally:
+            path.write_bytes(original)
+            label.unlink(missing_ok=True)
 
     def run_update(self, command='boot', success=True):
         result = subprocess.run([str(self.exe), command], capture_output=True, text=True, timeout=20)

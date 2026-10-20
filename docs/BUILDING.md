@@ -209,6 +209,11 @@ Each artifact directory includes `FLOAT`, `abi-check.txt`, `sdk-macros.txt` and
 and NaN2008; linker float-ABI mismatch warnings fail the build. The ELF gate
 requires ET_EXEC and PT_LOAD as well as the ABI fields above. Image and OTA
 packaging repeat the pure Python gate; installer bundles carry the same code.
+Packaging reads each native/helper binary's sibling `FLOAT` label and checks
+that it matches the ELF. `DISC_FLOAT` selects compilation, not packaging.
+Portable installers preserve these labels. An absent label retains the legacy
+hard-float default and must still pass that ABI check; soft artifacts need their
+`soft` label. Malformed or symlinked labels are rejected.
 The updater remains explicitly soft-float, using `DISC_UPDATER_SDK_VOLUME`
 (default `disc-softfloat-sdk`) independently of `DISC_SDK_VOLUME`.
 `build-softfloat-sdk.sh` is a compatibility wrapper selecting soft unless
