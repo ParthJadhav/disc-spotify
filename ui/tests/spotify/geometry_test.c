@@ -854,6 +854,27 @@ static void failure_flows(void) {
     spotify_catalog_back(); CHECK(view == VIEW_HOME, "back Home"); CHECK(!spotify_catalog_back(), "Back from Home leaves the screen");
     cat_state fine = base_state(); status(&fine); forget_now();
 }
+/* PR #34 port: a legacy search's tracks belong to their own query. A refused new search leaves native on the previous
+ * query's results (state.query names them): they never show under the new query, and an answer for it does. */
+static void query_ownership_flows(void) {
+    cat_state home_state = liked; status(&home_state); view = VIEW_HOME; sheet = SHEET_NONE; render();
+    int before = sent_count; on_query("first query");
+    CHECK(sent[before] == CAT_SEARCH && root_kind == ROOT_SEARCH, "a search asks native");
+    cat_state first = base_state(); with_tracks(&first, 5, 0, true, "first query"); respond(1, true, true, NULL, &first); status(&first);
+    CHECK(shown(rows[0]) && !strcmp(text(query_label), "first query"), "the first query's results");
+    before = sent_count; on_query("second query");
+    CHECK(sent[before] == CAT_SEARCH && !strcmp(sent_query, "second query"), "a changed query asks native");
+    respond(1, false, false, "busy", &first);   /* refused: native still holds the first query's window */
+    CHECK(!shown(rows[0]) && !strcmp(text(query_label), "second query"), "a refused changed query never shows the previous query's rows");
+    status(&first);
+    scene("S4-search-refused");
+    CHECK(!shown(rows[0]) && shown(state_card) && shown(state_button), "nor on the next poll: the card offers Try again");
+    before = sent_count; click(state_button);
+    CHECK(sent_count == before + 1 && sent[before] == CAT_SEARCH && !strcmp(sent_query, "second query"), "Try again repeats the field's query");
+    cat_state second = first; with_tracks(&second, 5, 0, true, "second query"); respond(1, true, true, NULL, &second); status(&second);
+    CHECK(shown(rows[0]) && !shown(state_card), "the second query's own answer shows");
+    spotify_catalog_back(); CHECK(view == VIEW_HOME, "Back Home");
+}
 static void library_flows(void) {
     cat_state home_state = liked; status(&home_state); view = VIEW_HOME; render();
     /* Albums: root, loading keeps the Liked window but never shows it under the Albums title */
@@ -1864,6 +1885,50 @@ static void v82_flows(void) {
     respond(1, true, true, NULL, &albums_busy);
     snprintf(cat_albums.error, sizeof cat_albums.error, "library_unavailable"); vstatus(&cat_albums);
     CHECK(!shown(rows[0]) && shown(state_card) && !strcmp(text(state_label), "Couldn't load your library"), "#46: saved Albums never shows a search category");
+    /* PR #34 port: an admission settles once. Any later admitted job (a Pause, a Save) clears native's error while the
+     * search's Albums category is still the window on file: that settled state is not this list's answer */
+    /* (a Pause or Save only clears the error: native's phase stays "error" and the generation stays the same) */
+    cat_state paused = cat_albums; paused.error[0] = 0; paused.busy = true; snprintf(paused.phase, sizeof paused.phase, "error");
+    vstatus(&paused); paused.busy = false; before = sent_count; vstatus(&paused);
+    CHECK(!shown(rows[0]), "stale root admission: an error cleared later never adopts the search's Albums category");
+    /* nothing shows and no error is left to offer Try again: the list asks native again by itself, exactly once */
+    CHECK(count_sent(CAT_LIBRARY_ALBUMS, before) == 1 && sent[sent_count - 1] == CAT_LIBRARY_ALBUMS && cat_busy(&client),
+          "Albums asks native again by itself, once (sent %d)", sent[sent_count - 1]);
+    cat_state own_loading = admitted(&paused); respond(1, true, true, NULL, &own_loading);
+    cat_state own = own_loading; with_library(&own, "albums", "Albums", 5, 0, false, false); vstatus(&own);
+    CHECK(shown(rows[0]) && !strncmp(text(titles[0]), "Synthetic Album 1", 17), "its own answer shows");
+    /* the same native reconnecting keeps the window it answered */
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); vstatus(&own);
+    CHECK(shown(rows[0]), "same-instance reconnect: the owned window stays");
+    /* another native instance owns nothing of the last one's lists, even a window that looks like this list's */
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL);
+    snprintf(fake_instance, sizeof fake_instance, "fedcba9876543210fedcba9876543210");
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
+    cat_state other = own; other.generation = 4; before = sent_count; vstatus(&other);
+    CHECK(!shown(rows[0]), "different-instance reconnect: a window this list never asked that native for is not shown");
+    CHECK(count_sent(CAT_LIBRARY_ALBUMS, before) == 1 && cat_busy(&client), "the list asks the new native once");
+    cat_state other_loading = admitted(&other); respond(1, true, true, NULL, &other_loading);
+    cat_state other_own = other_loading; with_library(&other_own, "albums", "Albums", 5, 0, false, false); vstatus(&other_own);
+    CHECK(shown(rows[0]), "the new native's own answer shows");
+    /* the same race with the failure never seen: Albums is admitted (G+1) and fails (phase "error",
+     * library_unavailable, the search's Albums category kept), then a Pause or Save is admitted before the next poll.
+     * The first state this list sees is settled, error-free and at G+1, but its phase is still "error": that window
+     * is not this list's answer, and its rows must never be adopted */
+    view = VIEW_HOME; render(); before = sent_count; click(home_albums);
+    CHECK(sent[before] == CAT_LIBRARY_ALBUMS && root_kind == ROOT_ALBUMS && cat_busy(&client), "unseen failure: Albums opens its root");
+    cat_state race_window = other_own; lib_window(&race_window, "albums", "Albums", 3, "album", true);
+    cat_state race_loading = admitted(&race_window); respond(1, true, true, NULL, &race_loading);
+    cat_state race_cleared = library_failed(&race_loading, "library_unavailable"); race_cleared.error[0] = 0;
+    before = sent_count; vstatus(&race_cleared);
+    CHECK(!shown(rows[0]), "unseen failure: a settled error-free state still in phase error never adopts the retained window");
+    CHECK(count_sent(CAT_LIBRARY_ALBUMS, before) == 1 && cat_busy(&client), "unseen failure: the list asks native again by itself, once");
+    cat_state race_reload = admitted(&race_cleared); respond(1, true, true, NULL, &race_reload);
+    cat_state race_own = race_reload; with_library(&race_own, "albums", "Albums", 5, 0, false, false);
+    before = sent_count; vstatus(&race_own); vstatus(&race_own);
+    CHECK(shown(rows[0]) && !strncmp(text(titles[0]), "Synthetic Album 1", 17) && count_sent(CAT_LIBRARY_ALBUMS, before) == 0,
+          "unseen failure: the true root then shows, with no further ask");
+    snprintf(fake_instance, sizeof fake_instance, "0123456789abcdef0123456789abcdef");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false;
     fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
@@ -3738,6 +3803,7 @@ static void pass(void) {
     playing_flows();
     switch_flows();
     failure_flows();
+    query_ownership_flows();
     library_flows();
     reload_flows();
     art_flows();

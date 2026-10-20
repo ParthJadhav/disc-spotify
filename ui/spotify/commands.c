@@ -203,6 +203,7 @@ static void tick(lv_timer_t *unused) {
             if(result>0&&strcmp(pinned_instance,client.native_instance)) {   /* a different native: no earlier failure applies */
                 memset(art_failed,0,sizeof art_failed);art_failed_next=0;notice_forget();
                 snprintf(pinned_instance,sizeof pinned_instance,"%s",client.native_instance);
+                owned_serial=0;admission_pending=false;   /* nor does a window this list owned there (list_serial is never 0 in a list) */
             }
             if(result>0&&!client.queue_capable) queue_hold_latch=false;
             /* the code itself is fetched again; a failed fetch's backoff stays with its attempt (update_deadline drops it
@@ -276,10 +277,19 @@ static void tick(lv_timer_t *unused) {
          * complete even while the replacement Player is still loading. */
         if((command==CAT_PAUSE||command==CAT_RESUME)&&result>0&&client.ok&&client.state.reconnecting) control_wait=CAT_STATUS;
         if(library_command(command)&&result>0) {
-            if(client.ok&&client.accepted) { list_refusal[0]=0;loading_serial=list_serial; }
+            if(client.ok&&client.accepted) {
+                list_refusal[0]=0;admission_pending=true;loading_serial=list_serial;loading_generation=client.state.generation;
+                snprintf(loading_instance,sizeof loading_instance,"%s",client.native_instance);
+            }
             else snprintf(list_refusal,sizeof list_refusal,"%s",client.error[0]?client.error:"library_unavailable");
         }
-        if(valid&&loading_serial==list_serial&&!client.state.busy&&!client.state.error[0]&&library()->present) owned_serial=list_serial;
+        if(valid&&admission_pending&&(loading_serial!=list_serial||strcmp(loading_instance,client.native_instance))) admission_pending=false;
+        if(valid&&admission_pending&&!client.state.busy&&client.state.generation>=loading_generation) {
+            admission_pending=false;
+            /* only a committed window is this list's answer: native's Ok(Job::Library) sets phase "ready". A failed one
+             * leaves "error", and a Pause or Save admitted before this poll clears the error but not the phase */
+            if(!client.state.error[0]&&!strcmp(client.state.phase,"ready")&&library()->present) owned_serial=list_serial;
+        }
         if(command==CAT_SELECT&&now_known) {
             /* refused: nothing started, so nothing is playing under this name. Unconfirmed (no
              * reply): keep the name only until status shows no load for it. */
