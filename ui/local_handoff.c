@@ -53,5 +53,5 @@ void ui_local_intent_cancel(uint64_t serial, const char *why) {
     int source = lh_held.kind == LH_SOURCE_MODE;
     lh_drop();
     if(source) modes_spotify_source_cancel();   /* un-mark the row that was shown switching */
-    ui_toast(why && *why ? why : "Couldn't stop Spotify. Try again");
+    ui_toast(why && *why ? why : "Couldn't play. Try again");   /* neutral: the answer to a local tap, not a Spotify error */
 }

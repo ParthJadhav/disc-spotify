@@ -1,15 +1,27 @@
-# SpotiDisc
+# Riffnook
 
-SpotiDisc is an unofficial Spotify client for the **SNOWSKY DISC** (FiiO), a music player with a physically circular
+Previously developed as SpotiDisc. Internal `disc-spotify` identifiers remain unchanged for compatibility.
+
+Riffnook is an unofficial Spotify client for the **SNOWSKY DISC** (FiiO), a music player with a physically circular
 360×360 touch display. Sign in to Spotify once on your phone, then browse your library, search and stream directly
-over the DISC's Wi-Fi. It plays through the stock audio path (3.5 mm and the stock outputs) and works alongside the
-DISC's local music player.
+over the DISC's Wi-Fi. It uses the stock audio path and works alongside the
+DISC's local music player. The 3.5 mm headphone route has been verified on our
+test device; other output routes require separate qualification.
 
-> **SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
+> **Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
 > by Spotify or FiiO.**
 >
 > Status: **pre-release.** Playback, Liked Songs, Albums, Playlists, Search, artwork and Next/Previous work on real
 > hardware. See [docs/ROADMAP.md](docs/ROADMAP.md) for what remains before the first public release.
+
+Sign-in does not guarantee playback for every account. Upstream reports include
+accounts that authenticate but cannot obtain audio keys; see
+[librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
+Spotify service changes can also interrupt compatibility.
+
+Riffnook is being prepared for a **free, open-source release supported by optional donations**.
+All features remain available without donating. Support and contributions:
+[docs/SUPPORT.md](docs/SUPPORT.md).
 
 ## How it fits together
 
@@ -24,7 +36,8 @@ DISC's local music player.
 
 ## Build
 
-See [docs/BUILDING.md](docs/BUILDING.md). Quick start for the UI:
+On a new machine, follow [the toolchain setup](docs/BUILDING.md#fresh-machine-setup)
+first. With the builder and soft-float UI SDK provisioned:
 
 ```sh
 scripts/build-ui.sh                                   # MIPS mq_ui + diskos-artdec into build/ui (≈30 s)
@@ -32,6 +45,15 @@ make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # host tests, renders ever
 ```
 
 Firmware image and portable installer: [installation](docs/INSTALL.md), [release workflow](docs/RELEASING.md).
+
+## Integrating with another firmware
+
+Firmware maintainers can reuse the native player and audio helper, then compile
+the Riffnook screens into their UI through a host adapter. Start with
+[docs/INTEGRATING.md](docs/INTEGRATING.md) and the
+[runtime build package](firmware/app/README.md). The supported audio platform is
+currently FiiO DISC V2.57. This is a source integration, not a universal binary
+plugin: the host still owns navigation, audio handoff and signed updates.
 
 ## Naming
 

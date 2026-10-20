@@ -34,21 +34,23 @@
 #include "spotify/trouble.c"
 
 /* PHYSICALLY CIRCULAR 360x360 GLASS. Anything outside the chord is invisible and untappable. Every
- * touch target clears the circle by at least 8 px, text by 6 px; tests/geometry_test.c measures the
- * built objects. Screen coordinates throughout (the panel covers the whole glass).
+ * touch target clears the circle by at least 8 px, text by 6 px, measured RADIALLY: a target's farthest corner lies
+ * within 172 px of (180,180), text within 174 (tests/geometry_test.c measures the built objects). Screen coordinates throughout (the panel covers the whole glass).
  * Rects follow circular-experience/touch-geometry.md (H1/H2, L*, B*, P*, N*, C*, A*). */
-#define BACK_X 84       /* own header: the kit Back at 72,24 has its top-left corner off the glass */
+#define BACK_X 90       /* own header: the kit Back at 72,24 has its top-left corner off the glass; at 84,34 the corner
+                         * was hypot(96,146) = 174.7 from the centre, only 5.3 px inside; at 90,34 it clears by 8.5 */
 #define BACK_Y 34
-#define COL_X 52        /* the one scroller: 52..308 x 88..296, corners clear by 9.6 px */
+#define COL_X 52        /* the one scroller: 52..308 x 88..294, its bottom corners clear by 8.6 px */
 #define COL_Y 88
 #define COL_W 256
-#define COL_H 208
+#define COL_H 206
 #define ROW_H 52        /* 3 whole rows under the title; the swipe guard drops a tap after 16 px */
 #define PAGE_H 44
 #define HEAD_H 44
-/* List header (every list view): "< Title" as one centred back button at the top of the glass. 38..78 tall, at most
- * 204 wide (x >= 78 keeps its top corners 8 px inside the circle); the chevron and the title are centred as a group. */
-#define TITLE_Y 38
+/* List header (every list view): "< Title" as one centred back button at the top of the glass. 42..82 tall, at most
+ * 204 wide; at y 42, x >= 78 keeps its top corners 8.4 px inside the circle (at y 38 they were only 5.2 px inside).
+ * The chevron and the title are centred as a group. */
+#define TITLE_Y 42
 #define TITLE_H 40
 #define TITLE_MAX_W 204
 #define TITLE_PAD 12
@@ -344,6 +346,13 @@ static void hide_page(void) {
     peek_stop();page_visible=false;
     memset(row_gestures,0,sizeof row_gestures);memset(page_gestures,0,sizeof page_gestures);
 }
+/* native's busy that replaces or empties the catalog window (a search, a library load, sign-out, sign-in recovery). Any
+ * other busy is playback work (Select, a queue step, seek, Like): the rows and their generation stay native's. */
+static bool catalog_busy(void) {
+    const cat_state *s=&client.state;const char *p=s->phase;
+    return s->busy&&(!strcmp(p,"searching")||!strcmp(p,"library_loading")||!strcmp(p,"signing_out")||!strcmp(p,"recovering")
+        ||!strcmp(p,"restoring")||s->reconnecting);
+}
 static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT||command==CAT_LIBRARY_FILTER; }
 static bool catalog_request(void) {
     return cat_busy(&client)&&(client.command==CAT_SEARCH||client.command==CAT_SAVED_TRACKS||library_command(client.command));
@@ -395,6 +404,43 @@ static void label_text(lv_obj_t *object,const char *value) {
 }
 static void long_mode(lv_obj_t *label,lv_label_long_mode_t mode) {
     if(lv_label_get_long_mode(label)!=mode) lv_label_set_long_mode(label,mode);
+}
+/* What went wrong is said inside SpotiDisc, never as a popup over another screen (the firmware Home, the drawer, the
+ * stock player). On the glass: Spotify's own toast (build.c). Hidden or asleep: the words wait, and the next time
+ * SpotiDisc is on the glass they show inline, in secondary grey, on Now Playing's state line or SpotiDisc Home's card
+ * for NOTICE_SHOW_MS, and only where that line would otherwise be plain (a live failure, load or skip says itself).
+ * Never in the list: a note there would push every row under the finger. A notice older than NOTICE_KEEP_MS when the
+ * screen comes back is no longer news; a new native, a sign-out or lost sign-in, and any accepted action drop it. */
+#define NOTICE_KEEP_MS 60000u
+#define NOTICE_SHOW_MS 6000u
+static char notice[96];
+static uint64_t notice_at, notice_until;
+static void sp_say(const char *msg) {
+    if(!msg||!*msg) return;
+    if(visible) { ui_toast(msg);return; }
+    size_t n=0;
+    for(;msg[n]&&n<sizeof notice-1;n++) notice[n]=msg[n]=='\n'?' ':msg[n];   /* one line: the inline labels are single-line */
+    notice[n]=0;notice_at=sp_now_ms();notice_until=0;
+}
+/* an answer to a tap on another screen (Home's or the drawer's transport): on SpotiDisc's glass its toast; elsewhere
+ * nothing pops up, and it is not kept: the card on that screen already shows native's state */
+static void sp_answer(const char *msg) { if(visible) ui_toast(msg); }
+/* the reply to a command sent while SpotiDisc was hidden (only Home's, Quick Settings' or the sleep timer's transport,
+ * and the local hand-off's Stop, can be: begin) answers that other screen's tap: sp_answer, never a waiting notice */
+static bool sent_hidden;
+/* the local hand-off's own answer on the stock screen it was tapped on: neutral, not a Spotify error (local_handoff.c) */
+#define LOCAL_RETRY "Couldn't play. Try again"
+static void sp_reply(const char *msg) { if(sent_hidden) sp_answer(msg); else sp_say(msg); }
+static void notice_forget(void) { notice[0]=0;notice_at=notice_until=0; }
+/* the waiting notice, while it may show: only on the glass (render also runs while the screen is hidden) */
+static const char *notice_live(uint64_t now) {
+    if(!notice[0]||!visible) return NULL;
+    if(!notice_until) {
+        if(now-notice_at>NOTICE_KEEP_MS) { notice_forget();return NULL; }
+        notice_until=now+NOTICE_SHOW_MS;
+    }
+    if(now>=notice_until) { notice_forget();return NULL; }
+    return notice;
 }
 static bool can_act(void) {
     return visible&&valid&&!logout_pending&&control_wait==CAT_STATUS&&!client.state.playback.control_pending&&client.state.grant_present&&!client.state.load_queued&&!client.state.busy&&(!cat_busy(&client)||poll_command(client.command));

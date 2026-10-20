@@ -1,18 +1,57 @@
 # Roadmap to the first public release
 
-Updated 16 October 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
+Public name: **Riffnook** (owner decision, 20 October 2026), formerly SpotiDisc. Internal identifiers remain unchanged.
+
+Updated 20 October 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
 done after it was seen working on a real DISC (screenshots/taps over SSH, or a person listening).
 
 ## Where we are
 
-Working on a real DISC today (UI build-7, native `6102d875`, helper `1803d1aa`, all run from RAM, not yet in firmware):
-sign-in once with a phone (spotify.com/pair), saved login across service restarts, Liked Songs, Albums, Playlists,
-Search, artwork, Play/Pause/Next/Previous, automatic progression, audible output on 3.5 mm, hand-off to and from the
-local player.
+The 19 October device record confirms installed firmware from `7c13cbc`,
+native `cc932be8`, helper `1022fe9e`, UI `72b677b1` and art decoder `9e6920e8`.
+Saved sign-in, library playback, categorized search, a 90% seek on the tested
+track, and Wi-Fi-loss detection/resume passed. On 20 October SSH inspection
+confirmed the same running native/helper/UI hashes. See [DEVICE-LOG.md](DEVICE-LOG.md).
 
-Not yet shippable: the build only exists as hand-deployed RAM binaries; the firmware image does not contain the
-fixed startup; the installer bundles FiiO firmware (not redistributable) and only runs on one Mac; and the UI has
-rough edges listed below.
+The portable installer now builds from the user's own FiiO zip. The test device
+uses a development SSH image; that image must not be distributed. Production
+release qualification, a fresh-account test (#61), and macOS signing/notarization
+remain separate work.
+
+## Current delivery
+
+The public-brand rename to **Riffnook** updates the UI, installer and documentation. Host UI checks pass
+(513 scenes / 405,374 assertions, plus sanitizers) and the MIPS UI builds successfully. Installer (39), integration
+(14), firmware (66) and dependency-notice (15) tests pass. Independent circular UI review passed. The renamed build has not been deployed to the DISC. Changing the
+notice-report title invalidates the prior template hash; regenerate reports for the next release candidate.
+
+The reviewed native seek changes are committed as `fad050d` and pushed in
+[draft PR #66](https://github.com/ParthJadhav/disc-spotify/pull/66). The pinned
+adapters/runtime package are committed as `cc3bcf5`, and the free/open-source
+support policy as `ecb2bdb`. A real unsigned Disco runtime bundle was built and
+verified from a clean checkout: [evidence](research/portable-runtime-validation.md).
+Incremental UI changes are committed as `6f266be`, and both initial adapter MIPS rebuilds
+with that UI passed. Actual-flavor rendering subsequently exposed missing
+launcher/theme/drawer integration and an inaccurate clearance metric; fixes and
+final validation are tracked in [flavor UI validation](research/flavor-ui-validation.md).
+On the DISC, temporary native `25c31d90` and UI `93cf9dad`
+passed the initial runtime checks below. These updates were not flashed.
+
+| Work | State / acceptance |
+|---|---|
+| Slow-link far seek (#65) | Stop-during-FLUSH review finding repaired and independent re-review clear. Final candidate `25c31d90` passes 14 seek, 9 additional resident-player, 8 sink/native-player and 13 playback-library tests plus MIPS build. Initial full service suite passed 327 tests before this repair. Device: 90% seek, immediate 80% seek in a 7-minute track, seek then Stop, fresh Play and transport controls passed protocol/PCM checks. Slow-link/held-FLUSH evidence remains synthetic host testing; audibility unverified this round. [Report](research/seek-resilience.md). |
+| Quiet background errors | Review findings repaired and checked: hidden Home replies are dropped, old notices clear on state changes, and local-action failures use one neutral answer. Final host suite passes; device check pending. |
+| Incremental Now Playing | UI `93cf9dad` passes 513 scenes / 405,464 checks, sanitizers and MIPS build; its historical horizontal-clearance metric did not prove radial glass margins. The reviewed replacement layout passes 513 scenes / 405,476 checks, sanitizers and a fresh MIPS build; it is not yet device-tested. Settings/lyrics cannot act on a new song under old metadata; reconnect titles stay consistent. One full repaint per track in host tests. Device screenshots confirm Home/Now Playing, real artwork and a scrolled library retaining its rows/position across Next. Continuous flicker measurement and error-path checks remain pending. [Measured results](research/ui-incremental-player.md). |
+| Portable app and Disco (#60) | Pinned diskOS 1.2.1 and Disco 2.5.9 source adapters pass 14 host tests. Initial MIPS builds passed; the updated launcher/theme/drawer hooks pass actual-flavor host assertions across 23 theme/font cases. Final radial renders pass 4,389 checks and both final MIPS builds pass; source/build evidence is recorded. Shared unsigned runtime packaging passes 6 focused tests and independent review, including source archive provenance repairs. Physical flavor UI, receiver transitions, and host image/update integration remain unqualified. [Integration guide](INTEGRATING.md). |
+| Open source with donations | Product decision accepted. No paywall or in-app donation prompts. Fresh-machine setup corrected; native/helper notice reports generated (256/29 packages), with reviewed, pinned supplements for all 21 native fallback cases and 15 passing notice tests. Inventory-preserving report reuse is independently reviewed. [Notice evidence](research/dependency-notices.md), [publication checklist](PUBLICATION.md) and [support plan](SUPPORT.md). Source coverage, packaging, publication audit and donation destination remain pending. |
+
+PR #66's GitHub Actions jobs did not start because GitHub reported failed account
+payments or an insufficient spending limit. This is a CI infrastructure blocker,
+not a completed test run. Local evidence does not waive required repository checks.
+
+The milestone tables below are the original issue inventory, not a statement
+that every historical item is still unimplemented. Consult each issue and its
+linked evidence before repeating a test.
 
 ## Milestone 1: a UI people enjoy (beta on our own device)
 

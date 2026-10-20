@@ -1,9 +1,14 @@
-# Install SpotiDisc
+# Install Riffnook
 
-SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify
+Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify
 Premium. Not affiliated with or endorsed by Spotify or FiiO.
 
-SpotiDisc is pre-release software for the **FiiO SNOWSKY DISC**. It needs
+Account compatibility is not guaranteed: some accounts can sign in but fail to
+play audio, as reported in [librespot #1649](https://github.com/librespot-org/librespot/issues/1649).
+Spotify service changes may interrupt playback. A successful test on one
+account does not establish support for every Premium account.
+
+Riffnook is pre-release software for the **FiiO SNOWSKY DISC**. It needs
 **Spotify Premium** and Wi-Fi. Back up your personal files and charge the player before installation.
 The release has host build/test coverage; physical reboot and saved-login
 acceptance are still pending. Keep a restore path available.
@@ -14,7 +19,7 @@ flashing remains disabled by diskOS. Intel Macs are not yet packaged.
 ## macOS Apple Silicon: double-click installer
 
 When a release includes `disc-spotify-<version>-app-macos-arm64.zip`, download
-and extract it, then open **SpotiDisc Installer.app**. No Python, Terminal,
+and extract it, then open **Riffnook Installer.app**. No Python, Terminal,
 venv, pip or Docker is needed. Keep the app bundle intact and several GB free.
 
 1. Read the welcome screen. Charge the DISC, back up your files, and make sure

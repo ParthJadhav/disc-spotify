@@ -14,9 +14,9 @@
  * and wrapped neighbours overlapped). LYR_EDGE of padding above the first and below the last line lets both reach
  * the middle. */
 #define LYR_X 44
-#define LYR_Y 60
+#define LYR_Y 64
 #define LYR_BOX_W 272
-#define LYR_BOX_H 240
+#define LYR_BOX_H 234
 #define LYR_W 248
 #define LYR_PAD 8
 #define LYR_GAP 2
@@ -106,6 +106,7 @@ static void lyrics_scrolled(lv_event_t *event) {
 }
 static void open_lyrics(lv_event_t *event) {
     if(!clicked(event)||!client.lyrics_capable) return;
+    if(art_wait) { between_refused();return; }   /* the glass still names the last song: not the next one's words under it */
     view=VIEW_LYRICS;lyr.user_until=0;lyr.current=-1;
     lyrics_request(sp_now_ms());render();
 }
@@ -155,9 +156,9 @@ static void render_lyrics(bool on) {
 static void build_lyrics(lv_obj_t *root) {
     lyr_panel=box(root,0,0,360,360,0,SP_BG);lv_obj_set_style_bg_opa(lyr_panel,LV_OPA_COVER,0);lv_obj_remove_flag(lyr_panel,LV_OBJ_FLAG_EVENT_BUBBLE);
     /* the header names the song and returns to Now Playing, like Now Playing's own source line */
-    lyr_collapse=button(lyr_panel,110,18,140,36,NULL,leave_playing,NULL,"spotify.lyrics.close");
+    lyr_collapse=button(lyr_panel,114,22,132,36,NULL,leave_playing,NULL,"spotify.lyrics.close");
     lv_obj_set_style_radius(lyr_collapse,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(lyr_collapse,LV_OPA_TRANSP,0);
-    lv_obj_set_style_bg_opa(lyr_collapse,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(lyr_collapse,6);
+    lv_obj_set_style_bg_opa(lyr_collapse,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(lyr_collapse,0);   /* hit area = drawn, 8.8 px inside */
     lv_obj_t *mark=glyph(lyr_collapse,LV_SYMBOL_DOWN,ui_face(14),SP_TEXT2);lv_obj_align(mark,LV_ALIGN_LEFT_MID,10,0);
     lv_obj_t *name=lv_label_create(lyr_collapse);lv_obj_set_width(name,100);lv_label_set_long_mode(name,LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(name,user_face(14),0);lv_obj_set_style_text_color(name,sp(SP_TEXT2),0);

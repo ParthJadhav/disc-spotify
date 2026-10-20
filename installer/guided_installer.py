@@ -171,7 +171,7 @@ class Controller:
             result = self.backend.run(self.command, firmware, self.events, self._confirm)
             if result == 0:
                 self._state('done', 'Verified. Power-cycle the DISC.' + (
-                    '\nConnect to Wi-Fi, open SpotiDisc → Sign in, and enter the code at '
+                    f'\nConnect to Wi-Fi, open {PRODUCT_NAME} → Sign in, and enter the code at '
                     'https://spotify.com/pair. Spotify Premium is required.'
                     if self.command == 'install' else '\nStock firmware restored. Saved data is not erased.'))
             elif result == 3:

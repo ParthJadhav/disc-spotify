@@ -77,6 +77,13 @@ static bool list_card(const char **text,card_action *action) {
     if(s->busy||s->load_queued) { *text="Please wait";return true; }
     *text="Nothing loaded yet";*action=CARD_RETRY;nothing_loaded=true;return true;
 }
+/* a track loads or native moves to the next song while this window stays (not the catalog's own busy): the rows keep
+ * their look instead of dimming for a second at every song change; a tap is answered, not sent (row_tap) */
+static bool track_wait(void) {
+    const cat_state *s=&client.state;const cat_playback *p=&s->playback;
+    return valid&&!catalog_busy()&&!playback_failed()&&!s->error[0]&&!sw.active
+        &&!s->reconnecting&&(s->load_queued||p->load_pending||!strcmp(p->phase,"loading")||advance_since);
+}
 static void render_rows(bool listing) {
     const cat_state *s=&client.state;const cat_library *l=library();
     bool box=containers();
@@ -104,7 +111,7 @@ static void render_rows(bool listing) {
         } else {
             title=s->tracks[i].title[0]?s->tracks[i].title:"Untitled";
             sub=sw.active&&sw.index==i?"Starting...":s->tracks[i].artist;
-            enabled(rows[i],selectable||switchable);
+            enabled(rows[i],selectable||switchable||track_wait());   /* a tap while a track loads says to wait (row_tap) */
         }
         label_text(titles[i],title);label_text(subtitles[i],sub);
         /* a one-line row (a category) centres its title; two-line rows keep the title above the subtitle */
@@ -254,7 +261,8 @@ static void render_list(bool in_list) {
     if(listing&&retained_window()) note=!strcmp(s->error,"playback_failed")?"Couldn't play. Tap to retry":message(s->error);
     else if(listing&&count&&!box&&!can_select()&&!can_switch()&&!sw.active) {
         if(playback_failed()) note="Playback unavailable right now";
-        else if(s->playback.load_pending||s->load_queued||!strcmp(s->playback.phase,"loading")) note="Wait for the track to start";
+        /* the user's own pick loading; native's own move to the next song is not news (and the note would push every row) */
+        else if((s->playback.load_pending||s->load_queued||!strcmp(s->playback.phase,"loading"))&&!advance_since&&!holding) note="Wait for the track to start";
     }
     hidden(note_label,!note);if(note) label_text(note_label,note);
     text_color(note_label,note&&retained_window()?SP_DANGER:SP_TEXT2);
@@ -262,9 +270,10 @@ static void render_list(bool in_list) {
     enabled(retry_row,can_act());
     bool lib=library_root();
     bool show_previous=lib?(in_list&&!list_loading()&&valid&&family_ok()&&l->present&&l->can_previous&&(listing||card)):(listing&&s->paging_qualified&&s->offset>=page_rows());
-    hidden(previous,!show_previous);enabled(previous,can_page(false));
+    bool steady=track_wait();   /* a track loading: the page buttons keep their look; a tap checks can_page itself */
+    hidden(previous,!show_previous);if(!steady) enabled(previous,can_page(false));
     bool show_next=listing&&count&&(lib?s->has_more:(s->paging_qualified&&s->has_more));
-    hidden(next,!show_next);enabled(next,can_page(true));
+    hidden(next,!show_next);if(!steady) enabled(next,can_page(true));
     if(listing) place_after_page(count);
     /* a fixed menu (search categories, an artist's Top tracks / Albums) has no "end": only real lists say so */
     bool menu=root_kind==ROOT_SEARCH&&search_lib&&l->present&&(!strcmp(l->view,"search")||!strcmp(l->view,"artist"));
@@ -277,32 +286,89 @@ static void render_list(bool in_list) {
         label_text(head_sub,album?"Album":"Playlist");
     }
 }
+/* Between two queue items (a next/previous in flight, native's own advance or load) the last named track stays on every
+ * surface until native names the next one, instead of flashing a generic title ("Playing on DISC", "Spotify") and the
+ * state words in between. track_hold() runs once per render, before any surface is drawn.
+ *   holding: every surface (Now Playing, the pill, both Home cards) holds the name. Never while reconnecting: the cards
+ *            then say so, with native's own glyph and buttons.
+ *   np_hold: Now Playing's title and artist only. Also while reconnecting (its state line says why), and in the full-circle
+ *            look while the newly named song's art decodes (art_wait), at most ART_HOLD_MS: the last song's name stays
+ *            with the last song's art, and name and art change together in one repaint instead of the whole glass going
+ *            black and then lighting up again.
+ *   np_between: Now Playing's controls keep their look (a tap native cannot take says "Wait for the track to start"). */
+#define HOLD_QUIET_MS 2500u
+#define ART_HOLD_MS 1500u
+static bool np_hold, np_between, art_wait;
+static uint64_t art_hold_until;
+/* native moves on by itself (the queue's advance at a track's end): not a step, Select, switch or control of the user's
+ * (now_known: the song this UI selected, loading under its own name until native moves past it) */
+static bool native_advance(bool moving) {
+    return moving&&!client.state.reconnecting&&queue_wait==CAT_STATUS&&control_wait==CAT_STATUS&&!sw.active&&!now_known
+        &&!(cat_busy(&client)&&client.command==CAT_SELECT);
+}
+static bool track_moving(void) {
+    const cat_state *s=&client.state;const cat_playback *p=&s->playback;const cat_queue *qv=queue_view();
+    bool failed=playback_failed()&&!s->reconnecting;
+    return s->reconnecting||(!failed&&(queue_wait!=CAT_STATUS||(qv&&qv->pending)||p->load_pending||s->load_queued||!strcmp(p->phase,"loading")));
+}
+/* Now Playing's full-circle look still shows the last song's art (art_kept) while the song native names now has its
+ * own decode on the way (bound, not failed, not landed yet) */
+static bool art_coming(bool np) {
+    const cat_art_ref *ref=art_now_ref();
+    return np&&album_art==ART_CIRCLE&&art_kept&&art_kept->playback_generation!=client.state.playback.generation&&ref
+        &&!art_find_now_side(360)&&!art_failed_match_kind(true,false,360,ref);
+}
+static void track_hold(bool np) {
+    bool failed=playback_failed()&&!client.state.reconnecting, moving=track_moving();uint64_t now=sp_now_ms();
+    /* the bound starts once per newly named song and ends with its decode (or once nothing is coming any more) */
+    bool coming=named()&&!failed&&held_title[0]&&art_coming(np);
+    if(!coming) art_hold_until=0; else if(!art_hold_until) art_hold_until=now+ART_HOLD_MS;
+    art_wait=coming&&now<art_hold_until;
+    if(named()&&!failed&&!art_wait) {
+        if(strcmp(held_title,named_title())) snprintf(held_title,sizeof held_title,"%s",named_title());
+        if(strcmp(held_artist,named_artist())) snprintf(held_artist,sizeof held_artist,"%s",named_artist());
+    } else if(!moving&&!art_wait) held_title[0]=held_artist[0]=0;
+    bool held=!named()&&moving&&held_title[0];
+    holding=held&&!client.state.reconnecting;
+    np_hold=held||art_wait;
+    if(!native_advance(moving)) advance_since=0; else if(!advance_since) advance_since=now;
+}
 static void render_home(bool home_view,bool showable) {
     const cat_state *s=&client.state;
     hidden(home,!home_view);
     art_show(card_image,card_note,home_view&&showable?art_find_now():NULL);
-    if(!home_view) return;
+    if(!home_view) { long_mode(card_artist,LV_LABEL_LONG_DOT);return; }   /* no hidden marquee */
     bool action=can_act();
     enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
     enabled(home_settings,!logout_pending);   /* the page is the UI's own; its account entry checks sign-out itself */
     /* Recently played only from a native that keeps it; alone, Settings is centred */
     hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
-    lv_obj_set_x(home_settings,client.recent_capable?184:143);
+    lv_obj_set_x(home_settings,client.recent_capable?184:144);
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");
     bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);
     hidden(card_toggle,!toggle);
     label_text(card_glyph,paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
     enabled(card_toggle,paused?can_control(CAT_RESUME):can_control(CAT_PAUSE));
-    if(showable) {
-        bool active=playback_active(&s->playback)&&!playback_failed();
-        label_text(card_title,named()?named_title():playback_failed()?trouble_playback_words(s->playback.failure):active?"Playing on DISC":playback_text());
-        label_text(card_artist,named()?(sw.active||!active?playback_text():named_artist()):active?"Track details unavailable":"");
-    }
+    bool active=playback_active(&s->playback)&&!playback_failed();
     const char *note="Pick a song to start";
     if(logout_pending||(s->busy&&!strcmp(s->phase,"signing_out"))) note="Signing out...";
     else if(!valid) note="Reconnecting...";
     else if(catalog_request()||s->busy) note="Please wait";
+    /* a notice from while SpotiDisc was hidden (sp_say), in secondary grey: only in place of the song's artist (or the idle
+     * card's plain prompt), never over native's live state words. Asked only then, so its time starts when it shows. */
+    bool plain=showable?!sw.active&&named()&&active&&!holding&&!advance_since&&!s->reconnecting:!strcmp(note,"Pick a song to start");
+    const char *said=valid&&plain?notice_live(sp_now_ms()):NULL;
+    /* the card's line is narrow beside its toggle: words that do not fit scroll through once in a while (the notice shows
+     * for NOTICE_SHOW_MS only, and never while dimmed) instead of losing their end */
+    bool wide=showable&&said&&!dimmed&&lv_text_get_width(said,(uint32_t)strlen(said),lv_obj_get_style_text_font(card_artist,0),0)>lv_obj_get_width(card_artist);
+    long_mode(card_artist,wide?LV_LABEL_LONG_SCROLL_CIRCULAR:LV_LABEL_LONG_DOT);
+    if(showable) {
+        /* a reconnect under the held name keeps it (as Now Playing does); its line below says the reconnect */
+        label_text(card_title,named()?named_title():holding||(s->reconnecting&&held_title[0])?held_title:playback_failed()?trouble_playback_words(s->playback.failure):active?"Playing on DISC":playback_text());
+        /* a reconnect is said on the card (as on the stock Home's), never hidden behind a song's artist */
+        label_text(card_artist,said?said:s->reconnecting?playback_text():named()?(sw.active||!active?playback_text():named_artist()):holding?held_artist:active?"Track details unavailable":"");
+    } else if(said) note=said;
     label_text(idle_note,note);
 }
 /* Progress from native's own numbers. A v8 native (capabilities.position) reports the audible position and the track
@@ -328,9 +394,23 @@ static bool progress_numbers(uint64_t *at,uint64_t *length) {
     }
     return true;
 }
-static void render_progress(bool failed) {
+/* The ring is a band around the whole glass: hiding and re-showing it repaints all of it. Between two songs (the held
+ * name, or native's own advance) it stays where the last song left it, untouchable, and its time hides, until the next
+ * song's own numbers arrive. ring_frozen: the ring shows no position of what plays now. */
+static bool ring_frozen;
+static uint64_t ring_generation;   /* the playback whose position the ring shows */
+static void render_progress(bool failed,bool between) {
     const cat_playback *p=&client.state.playback;uint64_t at=0,length=0;
     bool known=!failed&&(playback_active(p)||!strcmp(p->phase,"paused"))&&progress_numbers(&at,&length);
+    ring_frozen=!failed&&between&&!lv_obj_has_flag(now_ring,LV_OBJ_FLAG_HIDDEN)&&(np_hold||!known);
+    if(ring_frozen) {
+        if(scrubbing) scrub_end(true);
+        /* the held name keeps the last song's ring where it ended; the next song's own playback, once named, starts it
+         * empty (no position claimed), in the same frame its name (and in the full-circle look its art) arrives */
+        if(!np_hold&&p->generation!=ring_generation) { lv_arc_set_value(now_ring,0);ring_generation=p->generation; }
+        lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);hidden(now_time,true);return;
+    }
+    if(known) ring_generation=p->generation;
     hidden(now_ring,!known);hidden(now_time,!known);
     if(known&&client.seek_capable) lv_obj_add_flag(now_ring,LV_OBJ_FLAG_CLICKABLE); else lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);   /* the ring is the scrubber */
     /* a poll under the finger: the position or length became unknown, or another track plays: the scrub ends here */
@@ -345,8 +425,10 @@ static void setting_look(lv_obj_t *button,lv_obj_t *dot,bool on,bool pending) {
     text_color(lv_obj_get_child(button,0),on?SP_GREEN:SP_TEXT);
     hidden(dot,!on);style_num(button,LV_STYLE_OPA,pending?LV_OPA_60:LV_OPA_COVER,0);
 }
-static void render_settings(bool failed) {
+static void render_settings(bool failed,bool between) {
     const cat_queue *q=failed?NULL:queue_now();
+    /* between two songs: shuffle, repeat and the heart stay as they were until the next is named (and shown) */
+    if((!q&&between)||art_wait) return;
     hidden(shuffle_button,!q||!client.shuffle_capable);hidden(repeat_button,!q||!client.repeat_capable);
     if(!q) { hidden(like_button,true);return; }
     setting_look(shuffle_button,shuffle_dot,q->shuffle,setting_wait==CAT_SHUFFLE);
@@ -362,6 +444,9 @@ static void render_settings(bool failed) {
         enabled(like_button,can_setting(CAT_SAVE));
     }
 }
+static bool circle_look;       /* Now Playing is laid out over the full-circle art */
+static uint64_t circle_wait;   /* that art went with its track: how long the layout waits for the next decode */
+#define CIRCLE_WAIT_MS 3000u
 static void render_playing(bool np) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     hidden(now_panel,!np);
@@ -371,7 +456,24 @@ static void render_playing(bool np) {
     /* Settings' full-circle look: the darkened 360 px decode behind everything. Until it arrives (or if it failed) the
      * square cover shows: the 148 px one stretched 2.4x over the glass was a full-screen transform on every repaint */
     art_entry *backdrop=np&&album_art==ART_CIRCLE?art_find_now_side(360):NULL;
-    bool full=backdrop!=NULL;
+    /* Across a track change the full-circle layout stays (the ring, the fades, the square cover box do not flip to the
+     * square look and back). The last song's art stays only while the last song's name does (np_hold: between songs, or
+     * art_wait), so art never stands for a song it is not; once the new name shows without its decode the glass is black
+     * until that decode lands, and it falls back to the square cover once that decode failed or nothing arrives within
+     * CIRCLE_WAIT_MS. art_kept is the cache's own entry, released here and pruned once nothing shows it. */
+    if(backdrop) art_kept=backdrop;
+    else if(np&&album_art==ART_CIRCLE&&np_hold) backdrop=art_kept;
+    else art_kept=NULL;
+    uint64_t now=sp_now_ms();
+    if(!np||album_art!=ART_CIRCLE) circle_look=false;
+    else if(backdrop) { circle_look=true;circle_wait=0; }
+    else if(circle_look) {
+        const cat_art_ref *ref=art_now_ref();
+        if(np_hold||!circle_wait) circle_wait=now+CIRCLE_WAIT_MS;
+        bool coming=np_hold||(ref&&!art_failed_match_kind(true,false,360,ref)&&now<circle_wait+CIRCLE_WAIT_MS)||now<circle_wait;
+        if(!coming) { circle_look=false;circle_wait=0; }
+    }
+    bool full=circle_look;
     art_show(now_backdrop,NULL,backdrop);
     hidden(now_cover,full);
     art_show(now_image,now_glyph,np&&!full?art_find_now_side(148):NULL);
@@ -386,24 +488,34 @@ static void render_playing(bool np) {
     /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
      * screen until native names the next one, instead of flashing a generic title and source */
     const cat_queue *qv=queue_view();
-    bool moving=s->reconnecting||(!failed&&(queue_wait!=CAT_STATUS||(qv&&qv->pending)||p->load_pending||!strcmp(p->phase,"loading")));
-    if(named()&&!failed) {
-        snprintf(held_title,sizeof held_title,"%s",named_title());snprintf(held_artist,sizeof held_artist,"%s",named_artist());
-    } else if(!moving) held_title[0]=held_artist[0]=0;
-    bool hold=!named()&&moving&&held_title[0];
-    label_text(now_title,named()?named_title():hold?held_title:s->reconnecting?"":failed?trouble_playback_title(p->failure):active?"Playing on DISC":playback_text());
-    label_text(now_artist,named()?named_artist():hold?held_artist:active?"Track details unavailable":"");
+    bool hold=np_hold;
+    /* between two songs (the held name, or native's own advance; not a reconnect, whose controls are native's): the
+     * controls keep their look rather than every button dimming for a second at each song's end; a tap there is refused
+     * by its own check (can_control, can_queue) and says to wait (between_refused) */
+    bool between=holding||art_wait||advance_since;
+    np_between=between;
+    label_text(now_title,hold?held_title:named()?named_title():s->reconnecting?"":failed?trouble_playback_title(p->failure):active?"Playing on DISC":playback_text());
+    label_text(now_artist,hold?held_artist:named()?named_artist():active?"Track details unavailable":"");
     const char *state=s->reconnecting||named()||active?playback_text():"";
     if(failed&&!retry&&named()) state=trouble_playback_title(p->failure);
     const cat_queue *q=queue_view();
-    if(queue_wait!=CAT_STATUS||(q&&q->pending)) state=queue_wait==CAT_QUEUE_PREVIOUS?"Going back...":"Skipping...";
+    if(queue_wait!=CAT_STATUS) state=queue_wait==CAT_QUEUE_PREVIOUS?"Going back...":"Skipping...";   /* the user's own step */
+    /* native's own advance to the next song is the ordinary end of a track: the held name and artist stay, quiet, and only
+     * a load that takes longer than HOLD_QUIET_MS says so */
+    else if(advance_since&&!failed) state=now-advance_since<HOLD_QUIET_MS?"":"Loading track...";
+    else if(q&&q->pending) state="Skipping...";
     else if(q&&q->error[0]&&(!strcmp(state,"Playing")||!strcmp(state,"Paused")||!strcmp(state,"Stopped")||!strcmp(state,"Track ended")||!state[0]))
         state=queue_message(q->error);
     bool plain=!strcmp(state,"Playing")||!strcmp(state,"Paused")||!state[0];
+    /* a notice from while SpotiDisc was hidden (sp_say): in place of the artist, in secondary grey, only while a song plays
+     * and the state line has nothing of its own to say (a live failure, load or skip wins; between songs it waits); asked
+     * only then, so its time starts when it shows */
+    const char *said=plain&&!failed&&!between?notice_live(now):NULL;
+    if(said) { state=said;plain=false; }
     label_text(now_state,state);
     /* green only while something is in progress ("Loading track...", "Skipping..."); a failure in the error colour;
-     * anything else (queue unavailable, stopped, ended) is plain secondary text */
-    size_t n=strlen(state);bool progress=n>3&&!strcmp(state+n-3,"...");
+     * anything else (queue unavailable, stopped, ended, a notice) is plain secondary text */
+    size_t n=strlen(state);bool progress=!said&&n>3&&!strcmp(state+n-3,"...");
     text_color(now_state,failed?SP_DANGER:progress?SP_GREEN:SP_TEXT2);
     hidden(now_state,plain);hidden(now_artist,!plain);
     bool paused=!strcmp(p->phase,"paused");
@@ -419,12 +531,12 @@ static void render_playing(bool np) {
     else { lv_obj_set_pos(stop_button,NP_LEFT_X-TARGET_S/2,NP_ROW_Y+(TARGET_P-TARGET_S)/2);lv_obj_set_size(stop_button,TARGET_S,TARGET_S);style_num(stop_button,LV_STYLE_BG_OPA,LV_OPA_TRANSP,0); }
     text_font(lv_obj_get_child(stop_button,0),gap?ICON_P:ICON_S);
     hidden(prev_button,!queue||s->reconnecting);hidden(next_button,!queue||s->reconnecting);
-    enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT));
+    if(!between) { enabled(prev_button,can_queue(CAT_QUEUE_PREVIOUS));enabled(next_button,can_queue(CAT_QUEUE_NEXT)); }
     hidden(stop_button,failed||(queue&&!gap&&!s->reconnecting));hidden(now_list,failed||(queue&&!s->reconnecting));
     /* no new track's length under the held old title; while reconnecting the position is frozen, so no ring or time
      * (a frozen green arc reads as a hung player and must not be scrubbed, #51) */
-    render_progress(failed||hold||s->reconnecting);
-    render_settings(failed);
+    render_progress(failed||s->reconnecting,between);
+    render_settings(failed,between);
     /* the end fades only while the title is too long and scrolls */
     const char *tt=lv_label_get_text(now_title);
     bool scrolls=lv_text_get_width(tt,(uint32_t)strlen(tt),lv_obj_get_style_text_font(now_title,0),0)>lv_obj_get_width(now_title);
@@ -432,7 +544,8 @@ static void render_playing(bool np) {
     hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
     hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
-    enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME));enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
+    if(!between) { enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME)); }
+    enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
 }
 static unsigned render_calls;   /* every render() (host tests count them per poll) */
 /* ---------------- what is wrong, on the glass (docs/ERROR-UX.md) ---------------- */
@@ -712,6 +825,7 @@ static void render(void) {
      * screens carry their own large mark */
     hidden(back_button,np||lyr_view||in_list||settings_view);hidden(header_logo,np||lyr_view||in_list||settings_view||auth||offline);
     hidden(list,!in_list);fades_update();
+    track_hold(np);
     render_home(home_view,showable);
     render_list(in_list);
     render_playing(np);
@@ -722,7 +836,7 @@ static void render(void) {
     lv_obj_set_width(pill_text,s->reconnecting?126:102);
     align_at(pill_text,LV_ALIGN_LEFT_MID,s->reconnecting?12:36,0);
     text_align(pill_text,s->reconnecting?LV_TEXT_ALIGN_CENTER:LV_TEXT_ALIGN_LEFT);
-    label_text(pill_text,s->reconnecting?"Reconnecting...":sw.active?"Switching...":playback_failed()?trouble_playback_short(s->playback.failure):named()?named_title():playback_text());
+    label_text(pill_text,s->reconnecting?"Reconnecting...":sw.active?"Switching...":playback_failed()?trouble_playback_short(s->playback.failure):named()?named_title():holding?held_title:playback_text());
     text_color(pill_text,s->reconnecting?SP_GREEN:playback_failed()?SP_DANGER:SP_TEXT);
     text_color(pill_note,playback_failed()?SP_DANGER:SP_GREEN);
 

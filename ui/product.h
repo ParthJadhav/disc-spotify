@@ -5,7 +5,7 @@
  * binaries, protocol fields): installed devices and the update path depend on them. */
 #ifndef DISC_PRODUCT_H
 #define DISC_PRODUCT_H
-#define PRODUCT_NAME "SpotiDisc"
+#define PRODUCT_NAME "Riffnook"
 #define PRODUCT_DISCLAIMER PRODUCT_NAME " is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. " \
     "Not affiliated with or endorsed by Spotify or FiiO."
 #endif

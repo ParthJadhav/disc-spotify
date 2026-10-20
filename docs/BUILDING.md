@@ -18,6 +18,12 @@ On macOS the Docker VM (colima) only sees paths under `$HOME`, so keep the check
 
     scripts/build-ui.sh [OUT]          # mq_ui + diskos-artdec, ~30 s
 
+This assumes a populated **soft-float** SDK (`disc-softfloat-sdk`) and a local
+builder image. The default native/helper SDK is hard-float and cannot build the
+UI. On a new machine, first follow [Fresh-machine setup](#fresh-machine-setup)
+below, including the separate soft-float SDK step. `DISC_FLOAT=hard` does not
+change the UI's ABI; its build always uses the soft-float compiler.
+
 The output is reproducible: the tree at the "build-7" commit rebuilds the installed UI `70d192c4` bit for bit.
 
 Host tests (no device, no Docker; needs a C compiler and Python with Pillow for the artdec test):
@@ -43,6 +49,8 @@ tree, frozen rlibs or prebuilt helper archive is needed. The helper's `build.rs`
 compiles its six C units. Output binaries, logs, Cargo targets and SHA256SUMS live
 under the selected output directory; nothing is installed on a device.
 
+### Fresh-machine setup
+
 The historical default builder is pinned by image ID
 `sha256:16305cc3fad13925f6cbc1ddf87e9fd4197102f30c3d72220a15baf16d9ebf2d`
 (the local `disc-devkit:phone-auth` image, Linux/arm64). This image ID is local;
@@ -50,14 +58,33 @@ it is not a public registry download. For a fresh machine, build the public-sour
 alternative (host fixture CI uses this Dockerfile too):
 
 ```sh
-docker --context colima-disc-browser build -t disc-spotify-rust - < firmware/mips/Dockerfile.rust
+# Use an existing Docker context. On Linux this is usually "default".
+export DOCKER_CONTEXT=colima-disc-browser
+docker --context "$DOCKER_CONTEXT" build -t disc-spotify-rust - < firmware/mips/Dockerfile.rust
 export DISC_BUILD_IMAGE=disc-spotify-rust
-# Only if the SDK volume has not already been populated; requires ample disk/time:
-scripts/build-mips-sdk.sh
+# Run each SDK creation only if its volume is not populated; both take substantial disk/time.
+DISC_FLOAT=hard scripts/build-mips-sdk.sh  # native/helper SDK
+DISC_FLOAT=soft scripts/build-mips-sdk.sh  # separate UI/integration SDK
 scripts/build-native.sh
 scripts/build-helper.sh
+scripts/build-ui.sh
 scripts/test-native.sh
 ```
+
+Do not export a shared `DISC_SDK_VOLUME` for these commands: leave it unset to
+select the two mode-specific defaults. If using custom volume names, supply the
+matching name separately for SDK creation and each component build.
+The integration builder uses explicit CLI options rather than these environment
+variables; pass `--docker-context "$DOCKER_CONTEXT" --image "$DISC_BUILD_IMAGE"`
+as shown in [INTEGRATING.md](INTEGRATING.md).
+
+Generate native/helper dependency notices with
+`scripts/generate-dependency-notices.sh`. It uses the same Docker settings,
+fetches a checksum-pinned reporting tool, then generates reports offline from
+the lockfiles. See [the notice tool guide](../scripts/notices/README.md) for
+cached-only operation, the required supplemental files and coverage limits.
+These reports are review inputs; release packaging and corresponding-source
+coverage remain separate work.
 
 On Linux use `DOCKER_CONTEXT=default`. Scripts accept `DISC_BUILD_IMAGE`,
 `DISC_SDK_VOLUME` (default `disc-softfloat-sdk` or `disc-hardfloat-sdk-fresh-20261018` by mode), `DISC_CARGO_CACHE` (default

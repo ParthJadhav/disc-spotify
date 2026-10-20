@@ -32,10 +32,10 @@ struct SearchMaybe<T>(Option<T>);
 trait SearchShape { const KIND:u8; }
 impl SearchShape for String { const KIND:u8=3; }
 impl<T> SearchShape for Vec<T> { const KIND:u8=2; }
-fn search_hits<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Vec<SearchMaybe<SearchHit>>,D::Error> {
-    struct Visitor;
-    impl<'de> serde::de::Visitor<'de> for Visitor {
-        type Value=Vec<SearchMaybe<SearchHit>>;
+fn search_hits<'de,D:serde::Deserializer<'de>,T:serde::Deserialize<'de>>(d:D)->std::result::Result<Vec<T>,D::Error> {
+    struct Visitor<T>(std::marker::PhantomData<T>);
+    impl<'de,T:serde::Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+        type Value=Vec<T>;
         fn expecting(&self,f:&mut std::fmt::Formatter)->std::fmt::Result {f.write_str("at most 20 search hits")}
         fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut seq:A)->std::result::Result<Self::Value,A::Error> {
             // Ignore untrusted size_hint: tiny objects can expand far beyond the body cap.
@@ -50,7 +50,15 @@ fn search_hits<'de,D:serde::Deserializer<'de>>(d:D)->std::result::Result<Vec<Sea
             Ok(items)
         }
     }
-    d.deserialize_seq(Visitor)
+    d.deserialize_seq(Visitor(std::marker::PhantomData))
+}
+#[derive(Default)]
+struct SearchArray<T>(Vec<T>);
+impl<T> SearchShape for SearchArray<T> {const KIND:u8=2;}
+impl<'de,T:serde::Deserialize<'de>> serde::Deserialize<'de> for SearchArray<T> {
+    fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error> {
+        search_hits(d).map(Self)
+    }
 }
 impl<'de,T:serde::Deserialize<'de>+SearchShape> serde::Deserialize<'de> for SearchMaybe<T> {
     fn deserialize<D:serde::Deserializer<'de>>(d:D)->std::result::Result<Self,D::Error> {
@@ -88,7 +96,7 @@ struct SearchName { name: SearchMaybe<String> }
 struct SearchArtist { profile: SearchMaybe<SearchName> }
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
-struct SearchArtists { items: SearchMaybe<Vec<SearchMaybe<SearchArtist>>> }
+struct SearchArtists { items: SearchMaybe<SearchArray<SearchMaybe<SearchArtist>>> }
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
 struct SearchOwner { data: SearchMaybe<SearchName> }
@@ -123,7 +131,7 @@ struct SearchEnvelope { #[serde(rename="searchV2")] results: Option<SearchResult
 struct SearchError { message: SearchMaybe<String> }
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
-struct SearchReply { data: SearchMaybe<SearchEnvelope>, errors: SearchMaybe<Vec<SearchMaybe<SearchError>>> }
+struct SearchReply { data: SearchMaybe<SearchEnvelope>, errors: SearchMaybe<SearchArray<SearchMaybe<SearchError>>> }
 impl SearchShape for SearchName { const KIND:u8=1; }
 impl SearchShape for SearchArtist { const KIND:u8=1; }
 impl SearchShape for SearchArtists { const KIND:u8=1; }
@@ -135,7 +143,7 @@ impl SearchShape for SearchEnvelope { const KIND:u8=1; }
 impl SearchShape for SearchError { const KIND:u8=1; }
 impl SearchReply {
     fn missing(&self)->bool {
-        self.errors.0.as_ref().is_some_and(|errors|errors.iter().any(|e|
+        self.errors.0.as_ref().is_some_and(|errors|errors.0.iter().any(|e|
             e.0.as_ref().and_then(|e|e.message.0.as_ref()).is_some_and(|m|m.contains("PersistedQueryNotFound"))))
     }
 }
@@ -243,7 +251,7 @@ fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
                 let artist=match entity {
                     "artist"=>None,
                     "playlist"=>data.owner.0.and_then(|o|o.data.0).and_then(|d|d.name.0),
-                    _=>data.artists.0.and_then(|a|a.items.0).and_then(|a|a.into_iter().next()).and_then(|a|a.0)
+                    _=>data.artists.0.and_then(|a|a.items.0).and_then(|a|a.0.into_iter().next()).and_then(|a|a.0)
                         .and_then(|a|a.profile.0).and_then(|p|p.name.0),
                 }.unwrap_or_default();
                 rows.push(Entry{owner:String::new(),uri,title:title(&name,entity),artist:text(&artist,96),art:Default::default(),duration_ms:None});

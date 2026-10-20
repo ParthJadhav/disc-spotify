@@ -187,7 +187,7 @@ Until signed/notarized, clearly label previews and show the Finder
 **right-click → Open** instructions in INSTALL.md. Acceptance still requires a
 browser-downloaded quarantined zip on a clean Mac without development Python,
 including launch, dialogs, tool execution and offline stapled-ticket assessment.
-`SpotiDisc Installer.app/Contents/MacOS/SpotiDisc Installer --self-check` is a
+`Riffnook Installer.app/Contents/MacOS/Riffnook Installer --self-check` is a
 host-only check of Tk, AES, component pins, bundled tool paths and libusb loading;
 it never starts the controller, enumerates USB or executes a flasher. A smoke
 check is not a real Gatekeeper or hardware qualification.

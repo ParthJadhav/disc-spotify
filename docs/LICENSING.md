@@ -1,5 +1,10 @@
 # Licensing, trademarks and commercial-sale analysis
 
+**Product decision, 20 October 2026:** free, open-source distribution with optional
+donations. The paid-client and paid-Pro-pack alternatives below are historical
+research, not the implementation plan. See [SUPPORT.md](SUPPORT.md). This decision
+does not itself change component licenses or third-party service permissions.
+
 > **NOT LEGAL ADVICE.** This is an engineering research memo written on 19 October 2026 to prepare for a
 > conversation with a lawyer. It summarises licence texts, public policies and the repository as it stands. It is
 > not a legal opinion. Laws differ by country (US, EU/UK and India are all plausible here). Spotify's terms change
@@ -22,7 +27,7 @@ combined with these **on the user's computer**.
 | SQLite, md5, jsmn, stb_image, musl | `ui/` | Public domain / public domain / MIT / MIT-or-PD / MIT | None | n/a | Keep notices (jsmn, musl, stb) |
 | Fonts (Montserrat, Source Han Sans, IBM Plex, Doto, Inter, DSEG, JetBrains Mono, Space Grotesk, Nunito, Courier Prime, Rubik Glitch, Noto Sans) | `ui/font_*.c`, `ui/licenses/` | **SIL OFL-1.1** | Font-only | n/a | Include OFL text + copyright. Do not sell fonts by themselves. Do not use Reserved Font Names ("Plex", "DSEG", ...) for modified/subset versions (diskOS already renamed them). |
 | Font Awesome Free glyphs (LVGL symbols) | `ui/font_icons_*.c`, LVGL | OFL-1.1 (font) + **CC-BY-4.0** (icons) | None | n/a | Attribution required. `ui/licenses/CC-BY-4.0.txt` and Font Awesome attribution now accompany the OFL font notices. |
-| Spotify logo (formerly `ui/spotify_brand_icon.h`), Spotify Green styling | `ui/spotify/` | **Spotify trademark/copyright. Not ours to license.** | n/a | n/a | **Logo removed (Oct 2026)**: replaced by an original SpotiDisc mark drawn from LVGL primitives (`ui/spotify/build.c`, `product_mark`). The accent green #1ED760 remains as a colour (section 3.6). |
+| Spotify logo (formerly `ui/spotify_brand_icon.h`), Spotify Green styling | `ui/spotify/` | **Spotify trademark/copyright. Not ours to license.** | n/a | n/a | **Logo removed (Oct 2026)**: replaced by an original Riffnook mark drawn from LVGL primitives (`ui/spotify/build.c`, `product_mark`). The accent green #1ED760 remains as a colour (section 3.6). |
 | Native player service `disc-resident-service`, `disc-trust` | `native/service`, `native/third_party/disc-trust` | MIT (sole author: Parth Jadhav, per git history) | None | **Yes**, for future versions. Copyright holder can relicense. No copyleft dependency forces it open (scan below). | Keep MIT/Apache/Unicode/BSD/Zlib notices. Publish source of MPL-2.0 files. |
 | librespot 0.8.0 (audio, core, metadata, oauth, playback, protocol), patched | `native/third_party/librespot` | **MIT** | None | Yes (modifications may be closed) | Keep MIT notice. Legal risk here is Spotify's, not the licence's (section 3). |
 | Symphonia 0.5.5 (incl. our patched `symphonia-format-ogg`) | crates.io + `native/third_party/symphonia-format-ogg` | **MPL-2.0** | **File-level** only | Larger work yes. Modified MPL files must stay MPL. | Make source of the MPL files (incl. our Ogg patch) available. Tell recipients where. |
@@ -97,7 +102,7 @@ bundle. The `license` field is self-declared, and C code vendored by `-sys` crat
     even though the combined updater only accepts our signature. Document that path explicitly.
 - **Spotify logo inside GPL source:** `ui/spotify_brand_icon.h` was generated from Spotify's brand SVG. We cannot
   license it under GPL. **Removed in October 2026** (with its generator, `tools/gen_brand_icon.py`). The UI now
-  draws an original SpotiDisc mark (a ring, a groove and a spindle) from LVGL primitives. It is still in git
+  draws an original Riffnook mark (a ring, a groove and a spindle) from LVGL primitives. It is still in git
   history, so a public release should start from a fresh history or accept that the old blob stays reachable.
 
 ### 2.2 GPL UI talking to a non-GPL service over IPC
@@ -328,6 +333,9 @@ Source: [Spotify Design & Branding Guidelines](https://developer.spotify.com/doc
     Spotify Premium accounts. Not affiliated with, endorsed or sponsored by Spotify AB."
   - Remove the Spotify logo from the UI, icons, marketing and the GPL source. Use a neutral music-note glyph and a
     text label. Avoid making Spotify Green plus black the product's own trade dress.
+- **Update (20 Oct 2026):** the owner chose **Riffnook**, replacing SpotiDisc. Current UI/installer branding and
+  public documentation use Riffnook; internal paths and compatibility identifiers stay unchanged. The earlier
+  SpotiDisc-specific naming concern below is historical. This rename does not constitute trademark clearance.
 - **Status (19 Oct 2026):** the owner chose the name **SpotiDisc**. The logo is gone and the disclaimer
   "SpotiDisc is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
   by Spotify or FiiO." is in the README, the installer output and the UI's Settings > About.
@@ -427,11 +435,17 @@ The UI↔native split must remain a clean IPC boundary (section 2.2).
 
 ## 6. Checklist: what we must do before selling (or even publicly releasing)
 
-Blocking for any public release:
+This is the historical commercial-research checklist. Use
+[PUBLICATION.md](PUBLICATION.md) for the current free/open-source delivery plan
+and verified status. The owner chose Riffnook (formerly SpotiDisc) and optional donations;
+this list is not authorization to rename the product, introduce paid features,
+or relicense components. Its unresolved legal questions remain research items.
+
+Historical recommendations:
 
 1. [ ] **Rename the product, repo and any domain.** Nothing with "Spotify"/"Spoti" or "DISC" as the brand. Use
    referential phrasing only, plus the non-affiliation disclaimer (Spotify AB, FiiO, SNOWSKY, Ingenic).
-   User-facing name is now **SpotiDisc** (owner's choice; it still contains "Spoti", see section 3.6). The repo
+   User-facing name is now **Riffnook** (owner choice, 20 Oct 2026; supersedes SpotiDisc, see section 3.6). The repo
    and internal identifiers keep `disc-spotify`.
 2. [x] **Remove the Spotify logo** (`ui/spotify_brand_icon.h`, uses in `ui/spotify/build.c` and `settings.c`).
    Done in October 2026. Spotify-Green accent styling remains; see section 3.6.
@@ -479,7 +493,7 @@ Blocking for any public release:
 |---|---|---|---|---|
 | 1 | **Spotify contractual, trademark and §1201 claims from selling an unauthorised streaming client** (C&D, DMCA takedowns, store and payment removal, possible suit) | Critical | High if paid; medium if free | Don't sell the Spotify client. Choose donationware or a partnership. Rename and drop the logo. |
 | 2 | **Product stops working** (new-account audio-key failures since Dec 2025, client-ID blocks, API breaks) causing refunds, chargebacks and consumer-law claims | High | Already occurring | Don't take money for Spotify playback. Disclose the limitation. Monitor librespot. Evaluate Soloist if a MIPS build appears. |
-| 3 | **Trademark: product name and Spotify logo** | High | Medium (logo removed; "SpotiDisc" still contains "Spoti") | Logo removed. Get a clearance opinion on SpotiDisc. Use plain-text referential use and disclaimers. |
+| 3 | **Trademark: product name and Spotify logo** | High | Unassessed for Riffnook (logo removed) | Owner chose Riffnook on 20 Oct; name clearance remains unverified. Use plain-text referential use and disclaimers. |
 | 4 | **User account bans** for buyers (Spotify ToS breach) causing reputational and consumer harm | High | Medium | Prominent warnings. Avoid behaviour that looks like abuse (rate limits, no caching or downloading). |
 | 5 | **GPL non-compliance** (private repo, missing notices, incomplete Corresponding Source) leading to licence termination (GPLv3 §8) and diskOS-contributor claims | Medium-High | Medium (gaps exist today) | Checklist items 5–8 |
 | 6 | **Device bricking liability** as a paid seller | Medium | Low-medium | Keep upstream safety gates. Restore-to-stock. Terms of sale. Insurance or entity. |

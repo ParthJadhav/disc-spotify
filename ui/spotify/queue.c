@@ -68,7 +68,7 @@ static void skip_notice(void) {
         char text[48];uint32_t n=q->skipped-skip_seen;
         if(n==1) snprintf(text,sizeof text,"Skipped an unavailable song");
         else snprintf(text,sizeof text,"Skipped %u unavailable songs",(unsigned)n);
-        ui_toast(text);
+        sp_say(text);
     }
     skip_seen=q->skipped;
 }
@@ -131,7 +131,7 @@ static bool now_showable(void) {
 static void cancel_switch(const char *why) {
     if(!sw.active) return;
     memset(&sw,0,sizeof sw);
-    if(why) ui_toast(why);
+    if(why) sp_say(why);
 }
 /* the switch may continue only while everything the tap was made against still holds */
 static bool switch_fenced(void) {

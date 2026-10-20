@@ -38,18 +38,21 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
          * a client-side fence (a stale identity, a refused query) asked nothing of the service and says nothing about it */
         bool link=trouble_link_code(client.error);
         if(link) trouble_link_failed(&link_trouble,client.error,now);
-        ownership_step(-1,now);release_cancel(PRODUCT_NAME " isn't responding. Try again");   /* no exchange happened: ambiguous */
+        bool releasing=rel.active&&command==CAT_STOP;   /* the hand-off's Stop: answered once, by spotify_release_begin */
+        ownership_step(-1,now);release_cancel(LOCAL_RETRY);   /* no exchange happened: ambiguous */
         valid=false;control_wait=CAT_STATUS;clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
         if(command==CAT_PAIRING) pair_failed(now);   /* the sign-in screen says so and retries by itself */
         restart_sent=false;
         if(command==CAT_LOGOUT) logout_pending=false;
         if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
         if(command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE) setting_wait=CAT_STATUS;
-        if(!poll_command(command)&&command!=CAT_PAIRING) ui_toast(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify..."
+        /* hidden, this was another screen's tap (Home, Quick Settings): its own -1 answers it, nothing waits */
+        if(!poll_command(command)&&command!=CAT_PAIRING&&!releasing) sp_answer(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify..."
             :link?PRODUCT_NAME " isn't responding. Try again":"That changed. Try again");
-    } else lv_timer_set_period(timer,20);
+    } else { sent_hidden=!visible;lv_timer_set_period(timer,20); }
     /* a read-only poll that went out changes nothing on the glass (its reply renders); anything else, or a failure, does */
     bool quiet=command==CAT_STATUS||command==CAT_QUEUE_STATUS||command==CAT_INFO||command==CAT_LYRICS;
+    if(!quiet&&visible) notice_forget();   /* the user acted on SpotiDisc: an older notice is no longer the news */
     if(started||!valid||!quiet) render();
 }
 /* one next/previous, fenced by instance and the current playback generation; settled by native's own views */
@@ -173,9 +176,10 @@ static void tick(lv_timer_t *unused) {
     /* Restart SpotiDisc: reaped here, never waited for; once it ends, look for the new service at once */
     if(trouble_restart_poll(&restart_job,now)) { last_poll=0;lv_timer_set_period(timer,tick_period());render(); }
     if(art_job.active) { art_collect();if(!art_job.active) render(); }
-    if(rel.active&&now>=rel.deadline) { release_cancel("Couldn't stop Spotify. Try again");render(); }   /* e.g. a queue that never disarms */
-    if(control_wait!=CAT_STATUS&&now>=control_deadline) { control_wait=CAT_STATUS;valid=false;cancel_switch("Couldn't switch tracks");release_cancel("Couldn't stop Spotify. Try again");render(); }
+    if(rel.active&&now>=rel.deadline) { release_cancel(LOCAL_RETRY);render(); }   /* e.g. a queue that never disarms */
+    if(control_wait!=CAT_STATUS&&now>=control_deadline) { control_wait=CAT_STATUS;valid=false;cancel_switch("Couldn't switch tracks");release_cancel(LOCAL_RETRY);render(); }
     local_pause_step(now);
+    if(notice_until&&now>=notice_until) { notice_forget();render(); }   /* a notice's inline time is over: its line goes back to native's state */
     if(shown_code[0]&&now>=code_deadline) { clear_code();render(); }
     if(cat_busy(&client)) {
         bool was_recovering=recovering();
@@ -195,9 +199,9 @@ static void tick(lv_timer_t *unused) {
         if(result>0&&command==CAT_INFO&&client.has_uptime) trouble_process_seen(&native_process,client.uptime_ms,now,restart_job.started);
         if(result<0) ownership_step(result,now);
         if(command==CAT_INFO) {
-            if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel(PRODUCT_NAME " restarted. Try again");
+            if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel(LOCAL_RETRY);
             if(result>0&&strcmp(pinned_instance,client.native_instance)) {   /* a different native: no earlier failure applies */
-                memset(art_failed,0,sizeof art_failed);art_failed_next=0;
+                memset(art_failed,0,sizeof art_failed);art_failed_next=0;notice_forget();
                 snprintf(pinned_instance,sizeof pinned_instance,"%s",client.native_instance);
             }
             if(result>0&&!client.queue_capable) queue_hold_latch=false;
@@ -254,8 +258,12 @@ static void tick(lv_timer_t *unused) {
             last_poll=now;lv_timer_set_period(timer,tick_period());render();return;
         }
         valid=result>0;
+        if(valid&&!client.state.grant_present) notice_forget();   /* signed out or the sign-in lost: an older failure is moot */
         if(valid&&recovering()&&!was_recovering) { control_wait=CAT_STATUS;control_generation=control_deadline=0;clear_page();clear_code();code_fetched=false; }
-        if(!valid||!client.state.grant_present||client.state.busy||(client.state.error[0]&&!retained_window())) clear_page();
+        /* native is busy with a track (a Select, next/previous, the queue's own advance, a seek or a Like) while the catalog
+         * rows and generation stay exactly as they were (CONTRACT-v8 Select): the window stays laid out, its rows only
+         * disabled. Tearing it down there blanked the list and scrolled it to the top on every track change. */
+        if(!valid||!client.state.grant_present||catalog_busy()||(client.state.error[0]&&!retained_window())) clear_page();
         else page_visible=true;
         bool control=command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP;
         bool stop_settled=control_wait==CAT_STOP&&result>0&&client.ok&&!client.state.playback.failed&&control_confirmed()
@@ -278,7 +286,7 @@ static void tick(lv_timer_t *unused) {
             if(result>0&&(!client.ok||!client.accepted)) { forget_now();if(view==VIEW_PLAYING) view=playing_return; }
             else now_accepted=true;
         }
-        if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
+        if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();notice_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
         bool queue_command=command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS;
         if(queue_command&&(result<0||!client.ok||!client.accepted)) queue_wait=CAT_STATUS;   /* refused or unanswered: nothing queued */
         bool setting=command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE;
@@ -287,6 +295,7 @@ static void tick(lv_timer_t *unused) {
         queue_settle(now);
         update_now();
         if(result>0) ownership_step(result,now);
+        bool release_stop=rel.active&&command==CAT_STOP;   /* the hand-off's Stop: its failure is said once, by release_cancel */
         release_step(command,result);
         bool fire=switch_step(command,result,stop_settled);
         if(!valid) { clear_code();code_fetched=false; }
@@ -297,14 +306,16 @@ static void tick(lv_timer_t *unused) {
         if(restart) restart_sent=false;
         if(valid&&!signin_error()) restart_refused=false;
         /* Restart sign-in refused: native cannot restart its sign-in from here; the screen offers Restart SpotiDisc */
-        if(restart&&result>0&&!client.ok) { restart_refused=true;ui_toast("Couldn't restart sign-in"); }
-        else if(result<0&&command!=CAT_STATUS) ui_toast(PRODUCT_NAME " didn't answer. Try again");
+        if(restart&&result>0&&!client.ok) { restart_refused=true;sp_reply("Couldn't restart sign-in"); }
+        else if(release_stop) {}   /* release_cancel told the stock screen where the local play was tapped */
+        else if(result<0&&command!=CAT_STATUS) sp_reply(PRODUCT_NAME " didn't answer. Try again");
         /* a refused Try again means native moved on (a new attempt, a new instance): nothing went wrong */
-        else if(result>0&&!client.ok&&command!=CAT_STATUS) ui_toast(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":refusal_message(command,client.error));
+        else if(result>0&&!client.ok&&command!=CAT_STATUS) sp_reply(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":refusal_message(command,client.error));
+        else if(result>0&&client.ok&&client.accepted&&!poll_command(command)) notice_forget();   /* an accepted action is the news now */
         last_poll=now;lv_timer_set_period(timer,tick_period());render();
         if(fire) {
             unsigned index=sw.index;memset(&sw,0,sizeof sw);
-            if(can_select()) start_select(index); else ui_toast("Couldn't switch tracks");
+            if(can_select()) start_select(index); else sp_say("Couldn't switch tracks");
             return;
         }
         if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline&&now>=code_retry_at) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
@@ -337,7 +348,7 @@ static void filter_reopen(void) {
 }
 static void on_filter(const char *value) {
     if(!value||!can_act()||!filter_root_name()||!client.filter_capable) return;
-    if(strlen(value)>96) { ui_toast("Use a shorter search"); return; }
+    if(strlen(value)>96) { sp_say("Use a shorter search"); return; }
     snprintf(filter_query,sizeof filter_query,"%s",value);filtering=true;
     filter_reopen();filter_begin();
 }
@@ -371,7 +382,7 @@ static void library_action(cat_command command,unsigned index) {
 }
 static void on_query(const char *value) {
     if(!value||!can_act()) return;
-    if(strlen(value)>96) { ui_toast("Use a shorter search"); return; }
+    if(strlen(value)>96) { sp_say("Use a shorter search"); return; }
     keyboard_remember(value);
     snprintf(query,sizeof query,"%s",value); lv_label_set_text(query_label,query);
     clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
@@ -488,6 +499,7 @@ static void row_tap(lv_event_t *event) {
     if(index>=client.state.count) return;
     if(can_select()) select_row(index);
     else if(can_switch()) begin_switch(index);
+    else if(track_wait()) sp_say("Wait for the track to start");
 }
 /* hold a row to read its whole title: only that row scrolls, and the release does not select */
 static void row_peek(lv_event_t *event) {
@@ -538,9 +550,9 @@ static void retry_recovery(lv_event_t *event) {
 static void restart_service(void) {
     uint64_t now=sp_now_ms();
     if(!service_restart_available()) { disc_restart();return; }
-    if(!trouble_restart_ready(&restart_job,now)) { ui_toast(restart_job.pid?"Already restarting...":"Just restarted. Wait a moment");return; }
+    if(!trouble_restart_ready(&restart_job,now)) { sp_say(restart_job.pid?"Already restarting...":"Just restarted. Wait a moment");return; }
     cancel_switch(NULL);local_pause_cancel(NULL);sheet=SHEET_NONE;
-    if(trouble_restart_begin(&restart_job,now)) ui_toast("Couldn't restart " PRODUCT_NAME);   /* S-22 on the service screen */
+    if(trouble_restart_begin(&restart_job,now)) sp_say("Couldn't restart " PRODUCT_NAME);   /* S-22 on the service screen */
     last_poll=now;lv_timer_set_period(timer,tick_period());render();
 }
 /* the service screen's two pills: what each one does is the screen's current choice (render_service) */
@@ -583,9 +595,13 @@ static void cancel_authorization(lv_event_t *event) {
     if(!clicked(event)||!can_cancel_auth()) return;
     clear_code();code_fetched=true;begin(CAT_CANCEL_AUTH,NULL,0,0,0);
 }
+/* between two songs Now Playing's buttons keep their look (render_playing); a tap native cannot take yet says so, on
+ * its own toast, without re-laying out the screen */
+static void between_refused(void) { if(np_between) sp_say("Wait for the track to start"); }
 static void playback_control(lv_event_t *event) {
     cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);
-    if(!clicked(event)||!can_control(command)) return;
+    if(!clicked(event)) return;
+    if(!can_control(command)) { between_refused();return; }
     cancel_switch(NULL);
     control_wait=command;control_generation=client.state.playback.generation;control_deadline=sp_now_ms()+15000;
     begin(command,NULL,0,control_generation,0);
@@ -693,7 +709,10 @@ static void ring_scrub(lv_event_t *event) {
 static void setting_control(lv_event_t *event) {
     cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);
     const cat_queue *q=queue_now();
-    if(!clicked(event)||!q||!can_setting(command)) return;
+    if(!clicked(event)) return;
+    /* art_wait: the glass still shows the last song, whose heart this is not; between songs without a queue view nothing
+     * is named to set: either way it says to wait instead of acting on (or silently refusing) a song not on the glass */
+    if(art_wait||!q||!can_setting(command)) { between_refused();return; }
     int value=command==CAT_SHUFFLE?!q->shuffle:command==CAT_REPEAT?(int)next_repeat(q):!q->saved;
     setting_wait=command;setting_value=value;setting_deadline=sp_now_ms()+6000;
     begin(command,NULL,0,client.state.playback.generation,(unsigned)value);
@@ -702,7 +721,8 @@ static void setting_control(lv_event_t *event) {
 }
 static void queue_control(lv_event_t *event) {
     cat_command command=(cat_command)(uintptr_t)lv_event_get_user_data(event);
-    if(!clicked(event)||!can_queue(command)) return;
+    if(!clicked(event)) return;
+    if(!can_queue(command)) { between_refused();return; }
     cancel_switch(NULL);
     queue_send(command);
 }

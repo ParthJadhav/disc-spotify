@@ -193,7 +193,7 @@ enum PlayerCommand {
     FixtureSinkPacket(Vec<f64>, oneshot::Sender<()>),
     FixtureDecoder(AudioItem, Vec<FixtureDecoderStep>, oneshot::Sender<Result<(), ()>>),
     FixtureReuseDecoder(Vec<FixtureDecoderStep>, oneshot::Sender<Result<(), ()>>),
-    FixtureStrictOgg(AudioItem, Vec<u8>, u64, u32, bool, oneshot::Sender<Result<(), ()>>),
+    FixtureStrictOgg(AudioItem, Vec<u8>, u64, u32, bool, Option<FixtureSeekSource>, oneshot::Sender<Result<(), ()>>),
     FixtureReuseStrictOgg(Vec<u8>, u64, oneshot::Sender<Result<(), ()>>),
     Seek(u32),
     SetSession(Session),
@@ -315,12 +315,59 @@ fn fixture_decoder_host_guard() -> bool {
 }
 
 fn fixture_strict_decoder(bytes:Vec<u8>,logical_length:u64)->Result<SymphoniaDecoder,()> {
+    fixture_strict_decoder_source(bytes,logical_length,None)
+}
+
+/// Synthetic source throttling, accepted only through the guarded offline fixture.
+#[derive(Clone, Default)]
+pub struct FixtureSeekSource {
+    token: LoadCancellation,
+    delay_ms: Arc<AtomicUsize>,
+    reads: Arc<AtomicUsize>,
+}
+impl FixtureSeekSource {
+    pub fn throttle(&self, delay_ms: usize) {self.delay_ms.store(delay_ms,Ordering::SeqCst);}
+    pub fn reads(&self)->usize {self.reads.load(Ordering::SeqCst)}
+    pub fn cancelled(&self)->bool {self.token.is_cancelled()}
+}
+struct FixtureSeekMedia {
+    source: Subfile<io::Cursor<Vec<u8>>>,
+    control: FixtureSeekSource,
+}
+impl Read for FixtureSeekMedia {
+    fn read(&mut self,out:&mut [u8])->io::Result<usize> {
+        self.control.reads.fetch_add(1,Ordering::SeqCst);
+        let started=Instant::now();
+        loop {
+            if self.control.token.is_cancelled() {
+                return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+            }
+            if started.elapsed()>=Duration::from_millis(self.control.delay_ms.load(Ordering::SeqCst) as u64) {break;}
+            thread::sleep(Duration::from_millis(5));
+        }
+        let length=if self.control.delay_ms.load(Ordering::SeqCst)>0 {out.len().min(1024)}else{out.len()};
+        let bytes=self.source.read(&mut out[..length])?;
+        self.control.token.record_read(bytes);
+        Ok(bytes)
+    }
+}
+impl Seek for FixtureSeekMedia {
+    fn seek(&mut self,pos:SeekFrom)->io::Result<u64> {self.source.seek(pos)}
+}
+impl MediaSource for FixtureSeekMedia {
+    fn is_seekable(&self)->bool {true}
+    fn byte_len(&self)->Option<u64> {self.source.byte_len()}
+}
+fn fixture_strict_decoder_source(bytes:Vec<u8>,logical_length:u64,control:Option<FixtureSeekSource>)->Result<SymphoniaDecoder,()> {
     // Synthetic prefix exercises the same logical Ogg span as the remote Spotify loader.
     let physical_length=logical_length.checked_add(SPOTIFY_OGG_HEADER_END).ok_or(())?;
     let mut physical=vec![0u8;SPOTIFY_OGG_HEADER_END as usize];
     physical.extend_from_slice(&bytes);
     let source=Subfile::new(io::Cursor::new(physical),SPOTIFY_OGG_HEADER_END,physical_length).map_err(|_|())?;
-    SymphoniaDecoder::new_strict(source).map_err(|_|())
+    match control {
+        Some(control)=>SymphoniaDecoder::new_strict(FixtureSeekMedia {source,control}).map_err(|_|()),
+        None=>SymphoniaDecoder::new_strict(source).map_err(|_|()),
+    }
 }
 
 fn fixture_script_valid(steps:&[FixtureDecoderStep]) -> bool {
@@ -873,7 +920,7 @@ impl Player {
         if !fixture_decoder_host_guard() || bytes.is_empty() || bytes.len()>4*1024*1024 || declared_len==0 || declared_len>4*1024*1024 {
             let _=tx.send(Err(()));return rx;
         }
-        self.command(PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,paused,tx));rx
+        self.command(PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,paused,None,tx));rx
     }
 
     pub fn fixture_reuse_strict_ogg(&self,bytes:Vec<u8>,declared_len:u64)->oneshot::Receiver<Result<(),()>> {
@@ -886,6 +933,20 @@ impl Player {
 
     pub fn seek(&self, position_ms: u32) {
         self.command(PlayerCommand::Seek(position_ms));
+    }
+
+    pub fn fixture_strict_ogg_controlled(&self,item:AudioItem,bytes:Vec<u8>,declared_len:u64,
+        position_ms:u32,paused:bool,source:FixtureSeekSource)->oneshot::Receiver<Result<(),()>> {
+        let (tx,rx)=oneshot::channel();
+        if !fixture_decoder_host_guard() {let _=tx.send(Err(()));return rx;}
+        self.command(PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,paused,Some(source),tx));
+        rx
+    }
+
+    /// Source-consumption heartbeat for the resident seek watchdog.
+    pub fn seek_read_progress(&self) -> Option<u32> {
+        self.load_cancellations.current.lock().ok()?.as_ref()?
+            .upgrade().map(|token| token.read_progress())
     }
 
     pub fn set_session(&self, session: Session) {
@@ -2880,11 +2941,22 @@ impl PlayerInternal {
         }
 
         let seek_result = self.state.decoder().map(|decoder|decoder.seek(position_ms));
+        // Stop/Load/close cancels source I/O before its queued command is handled.
+        // A cancelled seek must not publish Seeked, ReadFailure or a natural end.
+        if self.load_cancellations.current_cancelled() {
+            return Ok(());
+        }
         if let Some(result) = seek_result {
             match result {
                 Ok(new_position_ms) => {
                     if self.sink_status == SinkStatus::Running && self.sink.flush().is_err() {
                         self.finish_track(TerminalReason::SinkFailure);
+                        return Ok(());
+                    }
+                    // Stop/Load/close may arrive while synchronous FLUSH waits
+                    // for its ACK. The queued command owns cancellation even
+                    // when that FLUSH succeeds; do not publish a late rebase.
+                    if self.load_cancellations.current_cancelled() {
                         return Ok(());
                     }
                     if let PlayerState::Playing {
@@ -2919,8 +2991,8 @@ impl PlayerInternal {
             error!("Player::seek called from invalid state: {:?}", self.state);
         }
 
-        // ensure we have a bit of a buffer of downloaded data
-        self.preload_data_before_playback()?;
+        // Subsequent decoder reads fetch on demand. Blocking read-ahead here,
+        // after Seeked, strands controls outside the resident seek watchdog.
 
         if let PlayerState::Playing {
             ref mut reported_nominal_start_time,
@@ -2993,7 +3065,7 @@ impl PlayerInternal {
                 let _=completed.send(Ok(()));
             }
 
-            PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,paused,completed)=>{
+            PlayerCommand::FixtureStrictOgg(item,bytes,declared_len,position_ms,paused,source,completed)=>{
                 if !fixture_decoder_host_guard() || bytes.is_empty() || bytes.len()>4*1024*1024 || declared_len==0 || declared_len>4*1024*1024 ||
                     !matches!(self.state,PlayerState::Stopped|PlayerState::EndOfTrack {..}) || self.sink_status==SinkStatus::Running {
                     let _=completed.send(Err(()));return Ok(());
@@ -3005,7 +3077,9 @@ impl PlayerInternal {
                     AudioFileFormat::OGG_VORBIS_160,self.config.passthrough);
                 self.send_event(PlayerEvent::PlayRequestIdChanged {play_request_id});
                 self.send_event(PlayerEvent::Loading {play_request_id,track_id:track_id.clone(),position_ms});
-                let decoder=match fixture_strict_decoder(bytes,declared_len) {
+                let token=source.as_ref().map(|s|s.token.clone());
+                if let Some(token)=&token {self.load_cancellations.register(token);}
+                let decoder=match fixture_strict_decoder_source(bytes,declared_len,source) {
                     Ok(decoder)=>decoder,
                     Err(())=>{
                         self.state=PlayerState::Stopped;
@@ -3017,7 +3091,7 @@ impl PlayerInternal {
                 };
                 self.start_playback(track_id,play_request_id,PlayerLoadedTrackData {
                     decoder:Box::new(decoder),normalisation_data:NormalisationData::default(),
-                    stream_loader_controller:StreamLoaderController::from_local_file(declared_len),
+                    stream_loader_controller:match token {Some(token)=>StreamLoaderController::from_cancellable_local_file(declared_len,token),None=>StreamLoaderController::from_local_file(declared_len)},
                     audio_item:item,bytes_per_second:176400,duration_ms,stream_position_ms:position_ms,is_explicit:false,
                 },!paused);
                 let _=completed.send(if self.state.is_playing() || (paused && matches!(self.state,PlayerState::Paused {..})) {Ok(())}else{Err(())});
@@ -3259,27 +3333,7 @@ impl PlayerInternal {
         .fuse()
     }
 
-    fn preload_data_before_playback(&mut self) -> PlayerResult {
-        if let PlayerState::Playing {
-            bytes_per_second,
-            ref mut stream_loader_controller,
-            ..
-        } = self.state
-        {
-            let read_ahead_during_playback = AudioFetchParams::get().read_ahead_during_playback;
-            // Request our read ahead range
-            let request_data_length =
-                (read_ahead_during_playback.as_secs_f32() * bytes_per_second as f32) as usize;
 
-            // Request the part we want to wait for blocking. This effectively means we wait for the previous request to partially complete.
-            let wait_for_data_length =
-                (read_ahead_during_playback.as_secs_f32() * bytes_per_second as f32) as usize;
-
-            stream_loader_controller.fetch_next_and_wait(request_data_length, wait_for_data_length)
-        } else {
-            Ok(())
-        }
-    }
 }
 
 fn reap_finished_loaders(
@@ -3350,7 +3404,7 @@ impl fmt::Debug for PlayerCommand {
             PlayerCommand::FixtureSinkPacket(_, _) => f.debug_tuple("GeneratedSinkFixture").finish(),
             PlayerCommand::FixtureDecoder(_, _, _) => f.debug_tuple("GeneratedDecoderFixture").finish(),
             PlayerCommand::FixtureReuseDecoder(_, _) => f.debug_tuple("GeneratedDecoderReuseFixture").finish(),
-            PlayerCommand::FixtureStrictOgg(_, _, _, _, _, _) => f.debug_tuple("GeneratedStrictOggFixture").finish(),
+            PlayerCommand::FixtureStrictOgg(_, _, _, _, _, _, _) => f.debug_tuple("GeneratedStrictOggFixture").finish(),
             PlayerCommand::FixtureReuseStrictOgg(_, _, _) => f.debug_tuple("GeneratedStrictOggReuseFixture").finish(),
             PlayerCommand::Seek(position) => f.debug_tuple("Seek").field(&position).finish(),
             PlayerCommand::SetSession(_) => f.debug_tuple("SetSession").finish(),

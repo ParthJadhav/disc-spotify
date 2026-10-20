@@ -1,0 +1,7 @@
+{
+  "id": "diskos-disco",
+  "base": "fiio-disc-v2.57",
+  "bin_dir": "/opt/diskos/bin",
+  "selected": "/opt/diskos/bin/diskos-selected",
+  "ready": "/tmp/.diskos_ready"
+}

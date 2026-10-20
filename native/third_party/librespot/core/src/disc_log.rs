@@ -53,6 +53,11 @@ pub fn write_line(fd: libc::c_int, args: fmt::Arguments<'_>) {
 }
 
 fn write_nonblocking(fd: libc::c_int, bytes: &[u8]) -> bool {
+    // Sockets cannot be reopened through procfs. Per-call flags preserve the
+    // supervisor's descriptor flags, including when /proc is unavailable.
+    let sent=unsafe {libc::send(fd,bytes.as_ptr().cast(),bytes.len(),libc::MSG_DONTWAIT|libc::MSG_NOSIGNAL)};
+    if sent>=0 {return sent==bytes.len() as isize;}
+    if std::io::Error::last_os_error().raw_os_error()!=Some(libc::ENOTSOCK) {return false;}
     // dup/fcntl would change the supervisor's shared open file description too.
     // Linux procfs open creates a separate description; O_NONBLOCK applies only
     // here. O_APPEND also preserves earlier output when stdout is a regular file.
@@ -60,13 +65,23 @@ fn write_nonblocking(fd: libc::c_int, bytes: &[u8]) -> bool {
     let Ok(path)=std::ffi::CString::new(format!("/proc/self/fd/{fd}")) else {return false;};
     unsafe {
         let output=libc::open(path.as_ptr(),libc::O_WRONLY|libc::O_NONBLOCK|libc::O_CLOEXEC|libc::O_APPEND);
-        if output<0 {return false;}
+        if output<0 {return write_existing_nonblocking(fd,bytes);}
         let written=libc::write(output,bytes.as_ptr().cast(),bytes.len());
         libc::close(output);
         written==bytes.len() as isize
     }
 }
 
+fn write_existing_nonblocking(fd:libc::c_int,bytes:&[u8])->bool {
+    // Without procfs a blocking pipe cannot safely be made nonblocking without
+    // modifying its shared open-file description. Already nonblocking outputs
+    // remain usable; never trade an omitted diagnostic for a stuck event loop.
+    unsafe {
+        let flags=libc::fcntl(fd,libc::F_GETFL);
+        if flags<0 || flags&libc::O_NONBLOCK==0 {return false;}
+        libc::write(fd,bytes.as_ptr().cast(),bytes.len())==bytes.len() as isize
+    }
+}
 #[macro_export]
 macro_rules! disc_println {
     ($($arg:tt)*) => { $crate::disc_log::write_line(1, format_args!($($arg)*)) };
@@ -81,6 +96,25 @@ mod tests {
     use super::*;
     use std::{io::Read, os::fd::{AsRawFd, FromRawFd, OwnedFd}};
     static LOCK:std::sync::Mutex<()>=std::sync::Mutex::new(());
+
+    #[test]
+    fn sockets_and_proc_less_nonblocking_outputs_preserve_flags_and_do_not_stall() {
+        let _guard=LOCK.lock().unwrap();DROPPED.store(0,Ordering::Relaxed);
+        let (mut reader,writer)=std::os::unix::net::UnixStream::pair().unwrap();
+        let fd=writer.as_raw_fd();let flags=unsafe {libc::fcntl(fd,libc::F_GETFL)};
+        write_line(fd,format_args!("socket"));
+        let mut line=[0;7];reader.read_exact(&mut line).unwrap();assert_eq!(&line,b"socket\n");
+        while write_nonblocking(fd,&[b'x';LINE_BYTES]) {}
+        assert_eq!(unsafe {libc::fcntl(fd,libc::F_GETFL)},flags);
+        drop(reader);assert!(!write_nonblocking(fd,b"closed\n"));
+        let (mut reader,writer)=pipe();let fd=writer.as_raw_fd();
+        assert!(!write_existing_nonblocking(fd,b"blocking"));
+        assert_eq!(unsafe {libc::fcntl(fd,libc::F_SETFL,libc::O_NONBLOCK)},0);
+        assert!(write_existing_nonblocking(fd,b"fallback\n"));
+        let mut line=[0;9];reader.read_exact(&mut line).unwrap();assert_eq!(&line,b"fallback\n");
+        while write_existing_nonblocking(fd,&[b'x';LINE_BYTES]) {}
+        assert_ne!(unsafe {libc::fcntl(fd,libc::F_GETFL)}&libc::O_NONBLOCK,0);
+    }
 
     fn pipe()->(std::fs::File,OwnedFd) {
         let mut fds=[-1;2];

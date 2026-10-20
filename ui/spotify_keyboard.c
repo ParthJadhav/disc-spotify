@@ -6,13 +6,13 @@
  * empty, three letter rows where the chord is widest and one action row with the only confirm, Search.
  *
  * Key cells tile each row with no gap, so a touch between two keycaps still lands on a key; a 2 px canvas-black border
- * draws the gap (the visible keycap is the cell less 2 px a side). Cell corners against the glass (geometry_test.c
- * measures the built objects):
- *   row 1  y 154-194  q..p              10 x 34       x 10-350   8.1 px  (10 x 36 cannot fit: 8 px inside the glass
+ * draws the gap (the visible keycap is the cell less 2 px a side). Radial clearance of the outer cell corners from the
+ * glass (geometry_test.c measures the built objects):
+ *   row 1  y 154-194  q..p              10 x 34       x 10-350   8.0 px  (10 x 36 cannot fit: 8 px inside the glass
  *                                                                          the widest 40 px band is 341 px)
- *   row 2  y 194-234  a..l               9 x 36       x 18-342   9.7 px
- *   row 3  y 234-274  z..m, Backspace    7 x 36, 38   x 35-325   8.5 px
- *   row 4  y 274-314  123, space, Search 52, 76, 96   x 68-292   8.2 px
+ *   row 2  y 194-234  a..l               9 x 36       x 18-342   9.2 px
+ *   row 3  y 234-274  z..m, Backspace    7 x 36, 36   x 36-324   8.0 px
+ *   row 4  y 274-314  123, space, Search 52, 66, 96   x 73-287   8.5 px
  *   recents 36 tall at y 112 inside x 24-336; Close 44 x 44 at 158,14; the field (no target) 256 x 44 at 52,64. */
 #include "spotify_keyboard.h"
 #include <strings.h>
@@ -28,7 +28,7 @@
 enum { KB_HINT=0x6A6A6A }; /* placeholder grey on the white field */
 static const char *const kb_letters[3]={"qwertyuiop","asdfghjkl","zxcvbnm"};
 static const char *const kb_symbols[3]={"1234567890","-/:;()$&@",".,?!'#+"};
-static const struct { int16_t x,y,w; } kb_rows[3]={{10,154,34},{18,194,36},{35,234,36}};
+static const struct { int16_t x,y,w; } kb_rows[3]={{10,154,34},{18,194,36},{36,234,36}};
 static lv_obj_t *kb_panel,*kb_field,*kb_text,*kb_caret,*kb_close,*kb_backspace,*kb_page,*kb_page_label,*kb_space,*kb_search;
 static lv_obj_t *kb_keys[KB_KEYS],*kb_key_labels[KB_KEYS],*kb_chips[3],*kb_chip_labels[3];
 /* the query being typed and the last three searches: RAM only, this boot; both are wiped on close and sign-out */
@@ -220,14 +220,14 @@ static void keyboard_build(lv_obj_t *root) {
         kb_keys[i]=kb_key(kb_rows[row].x+(int)kb_col(i)*kb_rows[row].w,kb_rows[row].y,kb_rows[row].w,SP_RAISED,kb_type,(void*)(uintptr_t)i,"spotify.keyboard.key");
         kb_key_labels[i]=glyph(kb_keys[i],"",ui_face(16),SP_TEXT);
     }
-    kb_backspace=kb_key(35+7*36,234,38,SP_SURFACE,kb_erase,NULL,"spotify.keyboard.backspace");
+    kb_backspace=kb_key(36+7*36,234,36,SP_SURFACE,kb_erase,NULL,"spotify.keyboard.backspace");
     lv_obj_add_event_cb(kb_backspace,kb_erase,LV_EVENT_LONG_PRESSED,NULL);
     glyph(kb_backspace,LV_SYMBOL_BACKSPACE,ui_face(16),SP_TEXT);
-    kb_page=kb_key(68,274,52,SP_SURFACE,kb_flip,NULL,"spotify.keyboard.page");
+    kb_page=kb_key(73,274,52,SP_SURFACE,kb_flip,NULL,"spotify.keyboard.page");
     kb_page_label=glyph(kb_page,"123",ui_face(16),SP_TEXT);
-    kb_space=kb_key(120,274,76,SP_RAISED,kb_type_space,NULL,"spotify.keyboard.space");
+    kb_space=kb_key(125,274,66,SP_RAISED,kb_type_space,NULL,"spotify.keyboard.space");
     glyph(kb_space,"space",ui_face(14),SP_TEXT2);
-    kb_search=primary(kb_panel,196,274,96,KB_ROW_H,"Search",kb_submit,NULL,"spotify.keyboard.search");
+    kb_search=primary(kb_panel,191,274,96,KB_ROW_H,"Search",kb_submit,NULL,"spotify.keyboard.search");
     lv_obj_set_style_border_width(kb_search,2,0);lv_obj_set_style_border_color(kb_search,sp(SP_BG),0);
     hidden(kb_panel,true);
 }

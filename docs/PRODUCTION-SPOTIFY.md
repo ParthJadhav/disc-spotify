@@ -378,7 +378,7 @@ We meet none of these. It isn't a near-term path.
   and that using it may break Spotify's User Guidelines and risk the account. Give no warranty. Keep it free; see
   LICENSING.md §3 and BUSINESS.md.
 - **Branding.** The Spotify logo (`ui/spotify_brand_icon.h`) was removed in October 2026. The UI shows the original
-  SpotiDisc mark instead. Show the full square cover inside the circle. Keep "Spotify" in descriptive use only.
+  Riffnook mark instead. Show the full square cover inside the circle. Keep "Spotify" in descriptive use only.
 
 ### 4.4 Premium checks and error UX
 

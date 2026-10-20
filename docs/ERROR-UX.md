@@ -6,7 +6,7 @@ circle is invisible. Every screen here keeps touch targets ≥8 px inside the gl
 
 ## Why this exists
 
-On a real DISC, a UI bug broke the UI's local link to the SpotiDisc player service (the empty socket path in
+On a real DISC, a UI bug broke the UI's local link to the Riffnook player service (the empty socket path in
 `980542e`). For minutes the screen said "Spotify isn't responding / Retrying automatically". That was wrong three ways:
 
 - **Wrong cause.** Spotify was fine. The DISC's own link had failed.
@@ -24,10 +24,10 @@ This page defines how every failure is said and handled:
 
 | Word | Means | Never means |
 |---|---|---|
-| **SpotiDisc** (`PRODUCT_NAME`) | The app and its player service on this DISC (the native service behind the catalog socket) | Spotify's servers |
+| **Riffnook** (`PRODUCT_NAME`) | The app and its player service on this DISC (the native service behind the catalog socket) | Spotify's servers |
 | **DISC** | The device: its Wi-Fi, its clock, restarting it | The app |
 | **Spotify** | Spotify's service and the Spotify account only | The local service ("Spotify isn't responding" for a local fault is the bug this page fixes) |
-| **Restart SpotiDisc** | Stop and start the player service (below) | Rebooting |
+| **Restart Riffnook** | Stop and start the player service (below) | Rebooting |
 | **Restart DISC** | The safe reboot from Settings (drains SD writers, syncs, confirms) | Restarting the service |
 | **Restart sign-in** | Ask native to retry the saved sign-in (`recovery_retry`, or Authorize) | Restarting anything |
 | **Try now / Try again** | Do the automatic check or request right now | A promise that it will work |
@@ -45,10 +45,10 @@ Every layer follows the same clock. The thresholds are in `ui/spotify/trouble.h`
 | Stage | When | What the user sees | Actions |
 |---|---|---|---|
 | GRACE | 0-2 s after the first failure, if a good screen was ever shown | The last good screen stays. Its actions are disabled. No error, and no flash on wake | None new |
-| CONNECTING | 2-12 s, or from the start with no last screen, or while uptime < 90 s (boot), or for 20 s after a Restart SpotiDisc | "Starting SpotiDisc" plus the reason: "One moment...", "DISC is still starting up.", "It restarted. Connecting...", "This is taking longer than usual..." | Try now, once it has lasted 12 s |
-| FAILED | 12 s, or at once after three unreadable replies (S-14) | An honest title, the cause, a real countdown "Checking again in 5 s" (the poll slows to every 5 s), and the code | Restart SpotiDisc (green), Try now |
-| RESTARTING | While the Restart SpotiDisc child runs. The check is every second on screen, every 5 s hidden or with the panel off | "Restarting SpotiDisc", "This can take a minute.", "N s so far" | Try now |
-| STUCK | 3 min; a restart that failed, ran past 120 s, or finished without the service coming back within 20 s; a setup fault (S-16) that outlasted boot and 12 s; or, right after GRACE, a crash loop (S-17, below) | What fixes it: "Restart DISC to fix this.", the countdown that keeps going, and the code | Restart DISC (green); Restart SpotiDisc if not yet tried this time (never for S-16 or S-17), else Try now |
+| CONNECTING | 2-12 s, or from the start with no last screen, or while uptime < 90 s (boot), or for 20 s after a Restart Riffnook | "Starting Riffnook" plus the reason: "One moment...", "DISC is still starting up.", "It restarted. Connecting...", "This is taking longer than usual..." | Try now, once it has lasted 12 s |
+| FAILED | 12 s, or at once after three unreadable replies (S-14) | An honest title, the cause, a real countdown "Checking again in 5 s" (the poll slows to every 5 s), and the code | Restart Riffnook (green), Try now |
+| RESTARTING | While the Restart Riffnook child runs. The check is every second on screen, every 5 s hidden or with the panel off | "Restarting Riffnook", "This can take a minute.", "N s so far" | Try now |
+| STUCK | 3 min; a restart that failed, ran past 120 s, or finished without the service coming back within 20 s; a setup fault (S-16) that outlasted boot and 12 s; or, right after GRACE, a crash loop (S-17, below) | What fixes it: "Restart DISC to fix this.", the countdown that keeps going, and the code | Restart DISC (green); Restart Riffnook if not yet tried this time (never for S-16 or S-17), else Try now |
 
 A restart that finishes OK always gets its 20 s of CONNECTING, even when it ends past the 3 min mark. The screen only
 redraws when its visible text changes: CONNECTING shows no number, so it does not redraw between checks.
@@ -62,7 +62,7 @@ that does not count attempts escalates on time alone, as before.
 
 Codes are in the last column. Each row lists the signal that identifies the failure today.
 
-### S: the SpotiDisc player service (local link)
+### S: the Riffnook player service (local link)
 
 **Signal:** a `cat_client` exchange fails (`cat_step` < 0, or `cat_begin_*` refuses before sending). `client.error` holds
 the code from `catalog_ipc.c fail()`. Any parsed reply proves the link (`trouble_link_ok`), even a refusal, with one
@@ -74,18 +74,18 @@ Client-side fences are not link failures and never start the clock: `stale_selec
 
 | Code | `client.error` | Meaning | FAILED words |
 |---|---|---|---|
-| S-10 | `catalog_unavailable` | No socket: the service is not running, or it is between its recovery epochs or a respawn (the S99 supervisor respawns it within about 1 s; a crash loop backs off up to 30 s) | "SpotiDisc isn't responding / Part of it stopped running." |
+| S-10 | `catalog_unavailable` | No socket: the service is not running, or it is between its recovery epochs or a respawn (the S99 supervisor respawns it within about 1 s; a crash loop backs off up to 30 s) | "Riffnook isn't responding / Part of it stopped running." |
 | S-11 | `wrong_or_unavailable_peer` | Connection refused, or the peer is not the same-UID owner | same as S-10 |
-| S-12 | `request_timeout` | Connected, but no complete reply in 1.5 s: hung or overloaded | "SpotiDisc isn't responding / Part of it stopped answering." |
+| S-12 | `request_timeout` | Connected, but no complete reply in 1.5 s: hung or overloaded | "Riffnook isn't responding / Part of it stopped answering." |
 | S-13 | `catalog_restarted` | A new socket inode: the service restarted (usually a one-poll miss, then the new INFO) | same as S-10 |
-| S-14 | `invalid_response` ×3 in a row | A reply this UI cannot parse: a UI/native version mismatch or a bug, **not** a network problem | "SpotiDisc hit a problem / It got a reply it can't read." (FAILED at once) |
+| S-14 | `invalid_response` ×3 in a row | A reply this UI cannot parse: a UI/native version mismatch or a bug, **not** a network problem | "Riffnook hit a problem / It got a reply it can't read." (FAILED at once) |
 | S-15 | `socket_failed`, `request_failed`, `response_incomplete`, `response_too_large` | The connection broke mid-exchange | same as S-10 |
-| S-17 | — (v8.8 `info.uptime_ms`) | A crash loop: two unexpected respawns of the service whose starts are within 2 min (below). Its supervisor already restarts it, so neither waiting nor Restart SpotiDisc helps | "SpotiDisc keeps stopping / Restart DISC to fix this." (STUCK right after GRACE, even during boot) |
-| S-16 | `invalid_socket_path`, `private_socket_required` | This DISC's socket setup or a UI bug (the incident's class). The service may be playing fine, so Restart SpotiDisc is never offered | "SpotiDisc hit a problem / Restart DISC to fix this." (STUCK once it outlasts boot and 12 s: on a first boot after a flash, S99 creates `/usr/data/disc-spotify` while the UI already looks for it, and that ENOENT reads as `private_socket_required`) |
+| S-17 | — (v8.8 `info.uptime_ms`) | A crash loop: two unexpected respawns of the service whose starts are within 2 min (below). Its supervisor already restarts it, so neither waiting nor Restart Riffnook helps | "Riffnook keeps stopping / Restart DISC to fix this." (STUCK right after GRACE, even during boot) |
+| S-16 | `invalid_socket_path`, `private_socket_required` | This DISC's socket setup or a UI bug (the incident's class). The service may be playing fine, so Restart Riffnook is never offered | "Riffnook hit a problem / Restart DISC to fix this." (STUCK once it outlasts boot and 12 s: on a first boot after a flash, S99 creates `/usr/data/disc-spotify` while the UI already looks for it, and that ENOENT reads as `private_socket_required`) |
 | S-19 | anything else, or an empty code | Unknown link failure | same as S-10 |
-| S-20 | — | Restart SpotiDisc still running after 120 s | "Restart is taking too long" |
-| S-21 | — | The restart's script exited non-zero | "Couldn't restart SpotiDisc" |
-| S-22 | — | The restart could not start (no executable `/etc/init.d/S99disc_spotify`, or fork failed) | "Couldn't restart SpotiDisc" |
+| S-20 | — | Restart Riffnook still running after 120 s | "Restart is taking too long" |
+| S-21 | — | The restart's script exited non-zero | "Couldn't restart Riffnook" |
+| S-22 | — | The restart could not start (no executable `/etc/init.d/S99disc_spotify`, or fork failed) | "Couldn't restart Riffnook" |
 
 **Surface.** In GRACE the last screen holds. A list shows a calm "Reconnecting..." card, with no action and no error
 colour. From CONNECTING on, the whole glass is the service screen.
@@ -111,19 +111,19 @@ drives both. A check in flight says "Checking now...". A good reply ends it all,
 
 - A start more than 3 s later than the one known is a new process. A session epoch rebinds the socket (a new instance,
   S-13) but keeps the start: it is not a respawn.
-- The first process to start within 120 s after a Restart SpotiDisc is the one the user asked for. It resets the count.
+- The first process to start within 120 s after a Restart Riffnook is the one the user asked for. It resets the count.
 - Two unexpected respawns whose starts are within 2 min are a crash loop, while the newest of them is under 2 min old.
   While the service answers between crashes nothing shows; the next failure goes STUCK with S-17 as soon as GRACE ends.
 - The suspicion ends once the newest process answers 30 s after its start (`trouble_process_alive`): a crash-looping
-  service dies within seconds. A later brief miss is then an ordinary one, and FAILED offers Restart SpotiDisc again.
+  service dies within seconds. A later brief miss is then an ordinary one, and FAILED offers Restart Riffnook again.
 - A native without `process_uptime`, or one whose detail INFO is unreadable or keeps going unanswered (discovery then
   stops at the plain v8 INFO for this UI's lifetime), gives no uptime: the stages are as before.
 
 **Elsewhere.**
 
-- Home's stock card shows "Reconnecting..." during GRACE and CONNECTING, "SpotiDisc isn't responding" from FAILED on,
-  and "Restarting SpotiDisc..." during a restart.
-- Toasts say "SpotiDisc didn't answer. Try again" (a request lost on the link) and "SpotiDisc isn't responding. Try again"
+- Home's stock card shows "Reconnecting..." during GRACE and CONNECTING, "Riffnook isn't responding" from FAILED on,
+  and "Restarting Riffnook..." during a restart.
+- Toasts say "Riffnook didn't answer. Try again" (a request lost on the link) and "Riffnook isn't responding. Try again"
   (nothing could be sent). They never say "Spotify".
 
 ### W: the DISC's Wi-Fi
@@ -202,8 +202,8 @@ Signals: v8.7 `auth_reason` refusals in `signed_out`; vault states (`vault_faile
 | A-09 | Any other signed-out error | "Sign-in needs a restart" | Restart sign-in |
 
 **Restart sign-in refused.** This replaces the old "Turn DISC off and on again". The toast says "Couldn't restart
-sign-in". The hint becomes "Couldn't restart sign-in. Restart SpotiDisc to fix it.", and the same button becomes
-**Restart SpotiDisc**. That is exactly what native's refusal needs: a fresh service. Without the init script, the button
+sign-in". The hint becomes "Couldn't restart sign-in. Restart Riffnook to fix it.", and the same button becomes
+**Restart Riffnook**. That is exactly what native's refusal needs: a fresh service. Without the init script, the button
 is Restart DISC.
 
 ### P: playback (inline, no screen)
@@ -225,7 +225,7 @@ words do not ask for it. A control's reply (no opt-in) keeps the last reported f
 The other surfaces are unchanged:
 
 - Toasts: "This song isn't available", "Skipped an unavailable song", "Couldn't pause. Try again".
-- The busy refusals: "SpotiDisc is busy. Try again" and "Stop the current track first".
+- The busy refusals: "Riffnook is busy. Try again" and "Stop the current track first".
 
 **A track being restored** across a lost session (`reconnecting`) says why it waits in Now Playing's state line, from
 v8.8 `state.reconnecting_reason`. No Wi-Fi link comes first, as on the recovery screen:
@@ -257,15 +257,15 @@ The mini-player keeps "Reconnecting..." (its 126 px).
 
 | Code or path | Words |
 |---|---|
-| `stale_instance` | "SpotiDisc restarted. Try again" |
-| `busy` | "SpotiDisc is busy. Try again" |
-| `operation_limit` | "SpotiDisc needs a moment. Try again soon" |
-| `catalog_terminal` | "SpotiDisc can't browse right now. Try again later" |
+| `stale_instance` | "Riffnook restarted. Try again" |
+| `busy` | "Riffnook is busy. Try again" |
+| `operation_limit` | "Riffnook needs a moment. Try again soon" |
+| `catalog_terminal` | "Riffnook can't browse right now. Try again later" |
 | `recovery_required` | "Reconnecting to Spotify. Try again soon" |
-| A request with no answer | "SpotiDisc didn't answer. Try again" |
-| A request that could not be sent | "SpotiDisc isn't responding. Try again" (link), "Still connecting to Spotify..." (while recovering), "That changed. Try again" (a client-side fence) |
+| A request with no answer | "Riffnook didn't answer. Try again" |
+| A request that could not be sent | "Riffnook isn't responding. Try again" (link), "Still connecting to Spotify..." (while recovering), "That changed. Try again" (a client-side fence) |
 
-## Restart SpotiDisc
+## Restart Riffnook
 
 `firmware/init/S99disc_spotify` knows only `start` and `stop`:
 
@@ -305,7 +305,7 @@ for c in $("$s" capabilities 2>/dev/null); do [ "$c" = restart ] && exec "$s" re
   restart past 120 s is reported (S-20, with Restart DISC offered) and still reaped when it ends.
 - **Not lost to a theme reload.** `ui_theme_reload()` re-execs the UI, which would leave the child unreaped, reset the
   rate limit and let a second restart overlap the first (stranding the stop marker). It refuses while the child runs:
-  "SpotiDisc is restarting - try again in a minute".
+  "Riffnook is restarting - try again in a minute".
 - **Rate-limited.** One at a time, and at most one start a minute (`RESTART_MIN_GAP_MS`). A failed spawn counts too.
 - **Offered only where it helps:**
   - the FAILED service screen;
@@ -318,7 +318,7 @@ for c in $("$s" capabilities 2>/dev/null); do [ "$c" = restart ] && exec "$s" re
 
 **After a restart:**
 
-- **OK exit.** The UI looks for the new INFO at once ("Starting SpotiDisc / It restarted. Connecting..."). If the
+- **OK exit.** The UI looks for the new INFO at once ("Starting Riffnook / It restarted. Connecting..."). If the
   service has not answered 20 s after the restart finished, the screen goes STUCK.
 - **Non-zero exit.** STUCK with S-21.
 
@@ -326,7 +326,7 @@ for c in $("$s" capabilities 2>/dev/null); do [ "$c" = restart ] && exec "$s" re
 
 - **`ui/spotify/trouble.{h,c}`** is pure C, included into `spotify_catalog.c`'s translation unit. It holds the layer
   classification, the escalation stages, the reference codes, the recovery cause (Wi-Fi, internet, clock, Spotify,
-  signing in), the account codes, and the Restart SpotiDisc child.
+  signing in), the account codes, and the Restart Riffnook child.
 - **`ui/spotify/render.c`:**
   - `render_service()` draws the service screen;
   - `render_recovery()` draws the per-cause sign-in recovery;
@@ -338,7 +338,7 @@ for c in $("$s" capabilities 2>/dev/null); do [ "$c" = restart ] && exec "$s" re
   - the FAILED and RESTARTING cadence;
   - the countdown redraw;
   - restart reaping;
-  - Try now, Restart SpotiDisc and Restart DISC.
+  - Try now, Restart Riffnook and Restart DISC.
 - **Copy.** Every misattributed "Spotify" is fixed in `spotify_catalog.c`, `ownership.c`, `queue.c` and `lyrics.c`.
 - **v8.8 diagnostics.** `trouble.c` maps native's reasons to the recovery causes and codes (N-02..N-04), escalates on
   attempts (`trouble_escalated`), keeps Spotify's requested wait (`trouble_wait_*`), detects crash loops
@@ -411,13 +411,13 @@ UI calls it Restart sign-in. Please update that line when the contract is next b
 4. **Log rotation before a restart** (platform-review P3-2). Keep `native.log.1` so a user restart does not erase the
    evidence of the crash it recovers from.
 5. **Optionally, a UI restart path for S-16.** The incident's class of fault is in the UI itself, so restarting the
-   service cannot fix it. A supervised UI (respawn on exit) would let the UI offer "Restart SpotiDisc" for S-16 too.
+   service cannot fix it. A supervised UI (respawn on exit) would let the UI offer "Restart Riffnook" for S-16 too.
    Until then, S-16 says Restart DISC.
 
 ## Not covered yet
 
-- Restart SpotiDisc and every screen here are **host-tested only**. The root session needs to check them on a device:
-  - `kill -STOP` the native: S-12, FAILED at 12 s, then Restart SpotiDisc;
+- Restart Riffnook and every screen here are **host-tested only**. The root session needs to check them on a device:
+  - `kill -STOP` the native: S-12, FAILED at 12 s, then Restart Riffnook;
   - delete the default route: W-02;
   - boot with no Wi-Fi: W-01, then T-01.
 
