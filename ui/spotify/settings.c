@@ -43,7 +43,7 @@ static void art_choose(lv_event_t *event) {
     art_style chosen=(art_style)(uintptr_t)lv_event_get_user_data(event);
     if(chosen==album_art) return;
     album_art=chosen;
-    if(!settings_save()) ui_toast("Couldn't save the setting");
+    if(!settings_save()) sp_say("Couldn't save the setting");
     render();
 }
 static void open_settings(lv_event_t *event) {

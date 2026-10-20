@@ -365,7 +365,9 @@ static void no_fake_progress(const char *scene, lv_obj_t *o) {
     CHECK(!progress || o == now_ring, "%s: a progress-style widget exists", scene);
     if(o == now_ring || o == now_time) {
         uint64_t at, length;
-        CHECK(!shown(o) || progress_numbers(&at, &length), "%s: progress shown without a native duration", scene);
+        /* between two songs the ring stays where the last one left it, untouchable, with no time (render_progress) */
+        CHECK(!shown(o) || progress_numbers(&at, &length) || (o == now_ring && ring_frozen && !lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && !shown(now_time)),
+              "%s: progress shown without a native duration", scene);
     }
     if(lv_obj_check_type(o, &lv_label_class) && shown(o) && o != auth_time && o != now_time) {
         const char *t = lv_label_get_text(o);
@@ -1204,7 +1206,8 @@ static void global_flows(void) {
     CHECK(spotify_transport(SPOTIFY_TOGGLE) == 1 && sent[before] == CAT_RESUME, "toggle resumes");
     respond(1, true, true, NULL, &play); hstatus(&play);
     before = sent_count; int t0 = toasts;
-    CHECK(spotify_transport(SPOTIFY_NEXT) == -1 && spotify_transport(SPOTIFY_PREV) == -1 && sent_count == before && toasts == t0 + 2, "next/prev refused, nothing sent");
+    /* hidden (the firmware Home on the glass): refused truthfully, nothing sent, and no Spotify popup over Home */
+    CHECK(spotify_transport(SPOTIFY_NEXT) == -1 && spotify_transport(SPOTIFY_PREV) == -1 && sent_count == before && toasts == t0 && !notice[0], "next/prev refused, nothing sent, no popup on Home");
     /* the Home card opens Spotify Now Playing, and it survives the screen becoming visible (re-pin, valid=false) */
     screen_show_reveals = true; spotify_open_now_playing(); screen_show_reveals = false;
     CHECK(last_screen == SCR_SPOTIFY && view == VIEW_PLAYING && playing_return == VIEW_HOME, "card opens Spotify Now Playing");
@@ -1305,8 +1308,10 @@ static void global_flows(void) {
     /* a failed Player is held (its flags may be stale), refused truthfully, never handed to local */
     cat_state broke = idle; playback(&broke, "failed", 7, false); broke.playback.failed = true;
     hstatus(&broke);
-    CHECK(spotify_owns_audio() && lh_gate(&d) == 0 && !lh_pending() && !strcmp(last_toast, "Playback failed; retry Spotify"), "failed native: local refused with the truthful message");
-    CHECK(spotify_transport(SPOTIFY_TOGGLE) == -1 && !strcmp(last_toast, "Playback failed; retry Spotify"), "failed native: Home toggle refused");
+    /* the local tap is answered once, where it was made, in neutral words: no Spotify error over the firmware screens */
+    CHECK(spotify_owns_audio() && lh_gate(&d) == 0 && !lh_pending() && !strcmp(last_toast, LOCAL_RETRY), "failed native: local refused, neutral words (%s)", last_toast);
+    t0 = toasts;
+    CHECK(spotify_transport(SPOTIFY_TOGGLE) == -1 && toasts == t0 && !notice[0], "failed native: Home toggle refused, no popup over Home, nothing kept");
     for(int i = 0; i < 5; i++) { fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL); }
     CHECK(spotify_owns_audio(), "failed then unreachable: still held");
     fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);
@@ -1369,7 +1374,7 @@ static void global_flows(void) {
     for(int i = 0; i < 4; i++) status(&stuck);
     CHECK(count_sent(CAT_SELECT, before) == 1 && count_sent(CAT_STOP, before) == 0, "refused (queued control): no automatic Select or Stop");
     lh_intent e = { .kind = LH_LIST, .list_type = 1, .pos = 1 };
-    CHECK(spotify_owns_audio() && lh_gate(&e) == 0 && !lh_pending() && !strcmp(last_toast, "Playback failed; retry Spotify"), "local hand-off still refused");
+    CHECK(spotify_owns_audio() && lh_gate(&e) == 0 && !lh_pending() && !strcmp(last_toast, LOCAL_RETRY), "local hand-off still refused");
     /* output flags without a grant: an account change is not output retirement */
     cat_state nogrant = idle; nogrant.grant_present = false; nogrant.count = 0; snprintf(nogrant.phase, sizeof nogrant.phase, "signed_in");
     playback(&nogrant, "stopped", 21, true);
@@ -2038,10 +2043,11 @@ static void queue_flows(void) {
     /* Home transport: next through native, previous refused truthfully when not allowed */
     cat_queue q3n = q3; q3n.can_previous = false; qpoll(&play3, &q3n, true);
     before = sent_count; int t0 = toasts;
-    CHECK(spotify_transport(SPOTIFY_PREV) == -1 && sent_count == before && toasts == t0 + 1 && !strcmp(last_toast, "No previous track"), "Home previous refused: no history");
+    CHECK(spotify_transport(SPOTIFY_PREV) == -1 && sent_count == before && toasts == t0, "Home previous refused: no history, no popup on Home");
     CHECK(spotify_transport(SPOTIFY_NEXT) == 1 && sent[before] == CAT_QUEUE_NEXT && sent_generation[before] == 23, "Home next goes to native, hidden");
     respond(1, false, false, "playback_busy", &play3);
-    CHECK(queue_wait == CAT_STATUS, "a refused Next queues nothing");
+    /* Home's own tap: answered there (the -1 and its card), never a popup over Home nor a notice kept for SpotiDisc */
+    CHECK(queue_wait == CAT_STATUS && toasts == t0 && !notice[0], "a refused Next queues nothing; no popup on Home, nothing waits for SpotiDisc");
     if(cat_busy(&client)) { fake_queue = q3n; respond(1, true, false, NULL, NULL); }
     /* radio unavailable at the end, Stop disarmed: released */
     spotify_catalog_visibility(true); view = VIEW_PLAYING;
@@ -3267,6 +3273,420 @@ static void perf_flows(void) {
     spotify_catalog_visibility(true); qpoll(&idle, &none, false); view = VIEW_HOME; render();
     fake_queue_cap = fake_v8 = fake_art = false; fake_page = 0; lv_anim_delete_all();
 }
+
+/* ---------------- a track change is an incremental update, never a rebuild ----------------
+ * PHYSICALLY CIRCULAR 360x360 GLASS. Native's own advance to the next song (and a Select, next or previous) makes
+ * STATUS busy with a load while the catalog rows stay native's; then a new playback generation; then the queue view
+ * names the new song; then its art lands. Each step may write only what differs: no object is created or deleted, no
+ * key widget is replaced, the title is set once (its marquee is not restarted by the polls in between), the full-circle
+ * layout does not flip to the square look and back, the list keeps its rows and scroll, and the stock Home card changes
+ * once. Every pixel LVGL is asked to redraw is counted (INVALIDATE_AREA), per step, inside the circle. */
+static int tree_count(lv_obj_t *o) { int n = 1; for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) n += tree_count(lv_obj_get_child(o, i)); return n; }
+static long glass_total;
+static long inv_glass(void) {
+    long n = 0, all = 0;
+    for(int y = 0; y < 360; y++) for(int x = 0; x < 360; x++) {
+        double dx = x + .5 - 180, dy = y + .5 - 180;
+        if(dx * dx + dy * dy > 180.0 * 180.0) continue;
+        all++; n += inv_map[y * 360 + x];
+    }
+    glass_total = all; return n;
+}
+/* what one step changed on the watched objects: label words, image sources, shown/hidden */
+#define TW_MAX 16
+static struct { lv_obj_t *o; char text[160]; const void *src; bool shown; int texts, srcs, flips; } tw[TW_MAX];
+static int tw_count;
+static void tw_watch(lv_obj_t *o) {
+    if(tw_count >= TW_MAX) return;
+    tw[tw_count].o = o; tw[tw_count].texts = tw[tw_count].srcs = tw[tw_count].flips = 0; tw_count++;
+}
+static void tw_take(bool count) {
+    for(int i = 0; i < tw_count; i++) {
+        lv_obj_t *o = tw[i].o; bool label = lv_obj_check_type(o, &lv_label_class), image = lv_obj_check_type(o, &lv_image_class);
+        const char *t = label ? text(o) : ""; const void *src = image ? lv_image_get_src(o) : NULL; bool sh = shown(o);
+        if(count) { tw[i].texts += label && strcmp(t, tw[i].text); tw[i].srcs += image && src != tw[i].src; tw[i].flips += sh != tw[i].shown; }
+        snprintf(tw[i].text, sizeof tw[i].text, "%s", t); tw[i].src = src; tw[i].shown = sh;
+    }
+}
+static int tw_find(lv_obj_t *o) { for(int i = 0; i < tw_count; i++) if(tw[i].o == o) return i; return 0; }
+/* one step of the advance: the px it repaints inside the circle, whether that is (nearly) the whole glass, and whether the
+ * title's marquee was restarted (a restarted LONG_SCROLL_CIRCULAR animation starts over from act_time <= 0) */
+
+static int marquee_restarts;
+static long step_px[8]; static int full_steps, steps;
+static uint64_t step_art[8];   /* the playback generation of the full-circle art on the glass after each step (0: none) */
+static uint64_t backdrop_generation(void) {
+    const void *src = shown(now_backdrop) ? lv_image_get_src(now_backdrop) : NULL;
+    for(unsigned k = 0; src && k < ART_SLOTS; k++) if(art_cache[k].used && src == &art_cache[k].dsc) return art_cache[k].playback_generation;
+    return 0;
+}
+static void advance_step(const char *name, const cat_state *s, const cat_queue *q, bool art) {
+    lv_anim_t *a = lv_anim_get(now_title, NULL); if(a) a->act_time = 777;
+    inv_reset();
+    if(art) { answer(SPOTIFY_ART_DONE, art_job.side, art_pattern(art_job.side)); render(); }
+    else qpoll(s, q, false);
+    lv_obj_update_layout(screen);
+    long px = inv_glass(); if(steps < 8) { step_px[steps] = px; step_art[steps] = backdrop_generation(); } steps++;
+    if(px * 10 >= glass_total * 9) full_steps++;
+    a = lv_anim_get(now_title, NULL);
+    if(view == VIEW_PLAYING && !dimmed && (!a || a->act_time < 777)) marquee_restarts++;
+    tw_take(true);
+    printf("  track change %-28s %6ld px (%3ld%% of the glass)\n", name, px, px * 100 / (glass_total ? glass_total : 1));
+}
+static void track_change_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME; album_art = ART_CIRCLE;
+    fake_queue_cap = true; fake_v8 = true; fake_page = 20; fake_art = true;
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
+    cat_state idle = base_state(); with_tracks(&idle, 20, 0, true, NULL); with_art(&idle, 9, 0x900, -1, 0, 0);
+    respond(1, true, false, NULL, &idle); fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL);
+    /* song one plays, named by the queue, its full-circle art decoded */
+    cat_state one = idle; playback(&one, "playing", 71, true); with_art(&one, 9, 0x900, -1, 71, 0x971);
+    one.playback.has_position = one.playback.has_duration = true; one.playback.position_ms = 236000; one.playback.duration_ms = 241000;
+    cat_queue q1 = qview("album", 71, "The First Song Has A Title Far Too Long For The Glass", true, true, false, true);
+    qpoll(&one, &q1, false); view = VIEW_PLAYING; playing_return = VIEW_HOME; render();
+    for(int k = 0; k < 30 && art_job.active; k++) { answer(SPOTIFY_ART_DONE, art_job.side, art_pattern(art_job.side)); render(); }
+    qpoll(&one, &q1, false); render(); lv_obj_update_layout(screen);
+    CHECK(showing(now_backdrop) && !shown(now_cover) && lv_anim_get(now_title, NULL), "advance: song one over its full-circle art, its title scrolling");
+    /* the advance: native's own end of song one */
+    cat_state ending = one; ending.busy = true; ending.load_queued = true; snprintf(ending.playback.phase, sizeof ending.playback.phase, "ended");
+    ending.playback.sink_running = false; ending.playback.position_ms = 241000;
+    cat_queue q1p = q1; q1p.pending = true;
+    cat_state loading = ending; loading.load_queued = false; playback(&loading, "loading", 72, false); loading.playback.load_pending = true;
+    loading.playback.has_position = true; loading.playback.has_duration = false; loading.playback.position_ms = 0;
+    cat_state two = idle; playback(&two, "playing", 72, true); with_art(&two, 9, 0x900, -1, 72, 0x972);
+    two.playback.has_position = two.playback.has_duration = true; two.playback.position_ms = 400; two.playback.duration_ms = 198000;
+    cat_queue q2 = qview("album", 72, "And The Second Song Also Has A Title Far Too Long", true, true, false, true);
+    int objects = tree_count(panel);
+    lv_obj_t *keys[] = { now_panel, now_title, now_artist, now_state, now_ring, now_time, now_backdrop, now_cover, now_image, title_fade_l, title_fade_r,
+                         pause_button, prev_button, next_button, home_card, card_title, list, rows[0], titles[0], pill };
+    lv_obj_t *kept[sizeof keys / sizeof *keys]; memcpy(kept, keys, sizeof keys);
+    tw_count = 0; tw_watch(now_title); tw_watch(now_artist); tw_watch(now_state); tw_watch(now_ring); tw_watch(now_time); tw_watch(now_backdrop);
+    tw_watch(now_cover); tw_watch(title_fade_l); tw_watch(pause_button); tw_watch(next_button); tw_take(false);
+    int home_calls = home_np.calls; marquee_restarts = 0; full_steps = 0; steps = 0;
+    advance_step("1 song one ends (busy)", &ending, &q1p, false);
+    scene("Y1-advance-ending-circle");
+    advance_step("2 song two loads", &loading, &q1p, false);
+    scene("Y2-advance-loading-circle");
+    advance_step("3 song two named", &two, &q2, false);
+    scene("Y3-advance-named-circle");
+    CHECK(art_job.active && art_job.now && art_job.side == 360, "advance: song two's full-circle art is asked for");
+    /* named, its art still decoding: the last song's name stays with the last song's art (never one song's art under the
+     * other's name), and the ring stays where song one ended */
+    CHECK(art_wait && !strcmp(text(now_title), q1.title) && step_art[1] == 71 && step_art[2] == 71, "advance: song one's name and art stay together while song two's art decodes (art %llu/%llu)",
+          (unsigned long long)step_art[1], (unsigned long long)step_art[2]);
+    advance_step("4 its art lands", NULL, NULL, true);
+    CHECK(step_art[3] == 72 && !strcmp(text(now_title), q2.title), "advance: song two's name and art arrive in one frame (art %llu)", (unsigned long long)step_art[3]);
+    advance_step("5 next poll", &two, &q2, false);
+    scene("Y4-advance-art-circle");
+    int ti = tw_find(now_title), ai = tw_find(now_artist), si = tw_find(now_state), ri = tw_find(now_ring), bi = tw_find(now_backdrop), ci = tw_find(now_cover);
+    CHECK(tree_count(panel) == objects && !memcmp(kept, keys, sizeof keys), "advance: no Spotify object created, deleted or replaced (%d objects)", objects);
+    CHECK(tw[ti].texts == 1 && !strcmp(text(now_title), q2.title), "advance: the title is set once, old to new (%d sets)", tw[ti].texts);
+    CHECK(tw[ai].texts == 0 && tw[ai].flips == 0 && tw[si].flips == 0, "advance: the artist line stays, no state words flash between songs (artist %d/%d, state %d)",
+          tw[ai].texts, tw[ai].flips, tw[si].flips);
+    CHECK(tw[ri].flips == 0, "advance: the ring (a band round the whole glass) never hides and re-shows (%d)", tw[ri].flips);
+    CHECK(tw[ci].flips == 0 && tw[tw_find(title_fade_l)].flips == 0, "advance: the full-circle layout never flips to the square look (cover %d)", tw[ci].flips);
+    CHECK(tw[bi].flips == 0 && step_art[0] == 71, "advance: the backdrop never leaves the glass between the two songs' art (%d)", tw[bi].flips);
+    CHECK(tw[tw_find(pause_button)].flips == 0 && tw[tw_find(next_button)].flips == 0, "advance: the transport row never flickers");
+    CHECK(marquee_restarts == 1, "advance: the title marquee restarts only for the new title (%d)", marquee_restarts);
+    CHECK(full_steps == 1, "advance: one whole-glass repaint, old art to new (%d)", full_steps);
+    CHECK(step_px[0] * 10 < glass_total && step_px[1] * 10 < glass_total && step_px[2] * 10 < glass_total,
+          "advance: the end, the load and the naming each repaint under a tenth of the glass (%ld / %ld / %ld px)", step_px[0], step_px[1], step_px[2]);
+    CHECK(step_px[4] <= 4000, "advance: the poll after repaints only the ring and time (%ld px)", step_px[4]);
+    CHECK(home_np.calls == home_calls + 1 && !strcmp(home_np.title, q2.title), "advance: the stock Home card (behind SpotiDisc) is written once, with the new song (%d)", home_np.calls - home_calls);
+
+    /* square cover: only the 148 px cover box and the words change */
+    album_art = ART_SQUARE; render(); qpoll(&two, &q2, false); for(int k = 0; k < 30 && art_job.active; k++) { answer(SPOTIFY_ART_DONE, art_job.side, art_pattern(art_job.side)); render(); }
+    cat_state ending2 = two; ending2.busy = true; ending2.load_queued = true; snprintf(ending2.playback.phase, sizeof ending2.playback.phase, "ended"); ending2.playback.sink_running = false;
+    cat_queue q2p = q2; q2p.pending = true;
+    cat_state loading3 = ending2; loading3.load_queued = false; playback(&loading3, "loading", 73, false); loading3.playback.load_pending = true;
+    cat_state three = idle; playback(&three, "playing", 73, true); with_art(&three, 9, 0x900, -1, 73, 0x973);
+    three.playback.has_position = three.playback.has_duration = true; three.playback.duration_ms = 200000;
+    cat_queue q3 = qview("album", 73, "Third", true, true, false, true);
+    qpoll(&two, &q2, false); tw_take(false); full_steps = 0; steps = 0;
+    advance_step("square 1 ends", &ending2, &q2p, false);
+    advance_step("square 2 loads", &loading3, &q2p, false);
+    advance_step("square 3 named", &three, &q3, false);
+    scene("Y5-advance-named-square");
+    advance_step("square 4 art lands", NULL, NULL, true);
+    CHECK(full_steps == 0 && tree_count(panel) == objects, "advance (square): no whole-glass repaint (%d)", full_steps);
+    CHECK(tw[tw_find(now_ring)].flips == 0 && tw[tw_find(now_artist)].flips == 0, "advance (square): the ring and artist line stay");
+    long most = 0; for(int i = 0; i < 4; i++) if(step_px[i] > most) most = step_px[i];
+    CHECK(most * 2 < glass_total, "advance (square): every step repaints under half the glass (worst %ld px)", most);
+
+    /* the list under a playing song: a track load (busy) keeps the rows, their words and the scroll position */
+    view = VIEW_LIST; root_kind = ROOT_LIKED; filtering = false; owned_serial = list_serial; render();
+    qpoll(&three, &q3, false); lv_obj_update_layout(screen);
+    lv_obj_scroll_to_y(list, 300, LV_ANIM_OFF); lv_obj_update_layout(screen); int32_t y0 = lv_obj_get_scroll_y(list);
+    CHECK(shown(rows[6]) && y0 > 0, "list: rows shown and scrolled (%d)", (int)y0);
+    tw_count = 0; for(unsigned i = 0; i < 8; i++) tw_watch(titles[i]); tw_watch(rows[6]); tw_take(false);
+    cat_state ending3 = three; ending3.busy = true; ending3.load_queued = true; snprintf(ending3.playback.phase, sizeof ending3.playback.phase, "ended"); ending3.playback.sink_running = false;
+    cat_queue q3p = q3; q3p.pending = true;
+    cat_state loading4 = ending3; loading4.load_queued = false; playback(&loading4, "loading", 74, false); loading4.playback.load_pending = true;
+    cat_state four = three; playback(&four, "playing", 74, true); with_art(&four, 9, 0x900, -1, 74, 0x974); four.playback.has_duration = true; four.playback.duration_ms = 100000;
+    cat_queue q4 = qview("album", 74, "Fourth", true, true, false, true);
+    full_steps = 0; steps = 0;
+    advance_step("list 1 ends (busy)", &ending3, &q3p, false);
+    scene("Y6-list-during-load");
+    advance_step("list 2 loads", &loading4, &q3p, false);
+    advance_step("list 3 named", &four, &q4, false);
+    int changed = 0; for(int i = 0; i < tw_count; i++) changed += tw[i].texts + tw[i].flips;
+    CHECK(changed == 0 && lv_obj_get_scroll_y(list) == y0 && page_visible && rendered, "list: a track load keeps every row, its words and the scroll (%d changes, y %d -> %d)",
+          changed, (int)y0, (int)lv_obj_get_scroll_y(list));
+    most = 0; for(int i = 0; i < 3; i++) if(step_px[i] > most) most = step_px[i];
+    CHECK(most * 4 < glass_total && full_steps == 0, "list: a track change repaints under a quarter of the glass (worst %ld px)", most);
+    CHECK(!lv_obj_has_state(rows[6], LV_STATE_DISABLED), "list: rows are tappable again once the new song plays");
+
+    /* the stock Home (SpotiDisc hidden): one card change per song, never "Spotify" / "Loading track..." / a play glyph in between */
+    view = VIEW_HOME; render(); spotify_catalog_visibility(false);
+    cat_state ending4 = four; ending4.busy = true; ending4.load_queued = true; snprintf(ending4.playback.phase, sizeof ending4.playback.phase, "ended"); ending4.playback.sink_running = false;
+    cat_queue q4p = q4; q4p.pending = true;
+    cat_state loading5 = ending4; loading5.load_queued = false; playback(&loading5, "loading", 75, false); loading5.playback.load_pending = true;
+    cat_state five = four; playback(&five, "playing", 75, true); five.playback.duration_ms = 90000;
+    cat_queue q5 = qview("album", 75, "Fifth", true, true, false, true);
+    qpoll(&four, &q4, true);
+    int calls = home_np.calls, qs = qs_refreshes; bool generic = false, paused_glyph = false;
+    const cat_state *seq[] = { &ending4, &loading5, &loading5, &five }; const cat_queue *qs_seq[] = { &q4p, &q4p, &q4p, &q5 };
+    for(int i = 0; i < 4; i++) {
+        qpoll(seq[i], qs_seq[i], true);
+        generic |= !strcmp(home_np.title, "Spotify") || !strcmp(home_np.artist, "Loading track...") || !strcmp(home_np.artist, "Track ended");
+        paused_glyph |= !home_np.playing;
+    }
+    CHECK(home_np.calls - calls == 1 && !strcmp(home_np.title, "Fifth") && !generic && !paused_glyph && qs_refreshes - qs <= 1,
+          "stock Home: one card update per song, no generic words or play glyph between songs (%d updates)", home_np.calls - calls);
+    spotify_catalog_visibility(true); qpoll(&five, &q5, false); render();
+
+    /* a failure while SpotiDisc is hidden: no popup over Home; said inline once SpotiDisc is back, then gone */
+    view = VIEW_PLAYING; render(); spotify_catalog_visibility(false);
+    int t0 = toasts; int before = sent_count;
+    CHECK(spotify_transport(SPOTIFY_TOGGLE) == 1 && sent[before] == CAT_PAUSE, "hidden failure: Home's pause goes to native");
+    respond(1, false, false, "operation_limit", &five);
+    /* Home's own tap is answered on Home (its -1, the card showing native's state): nothing pops up, nothing is kept */
+    CHECK(toasts == t0 && !notice[0], "hidden failure: a refused Home pause is no popup over Home and waits for nothing (%s)", notice);
+    if(cat_busy(&client)) { fake_queue = q5; respond(1, true, false, NULL, NULL); }
+    q5.skipped = 1; qpoll(&five, &q5, true);
+    CHECK(toasts == t0 && !strcmp(notice, "Skipped an unavailable song"), "hidden: a skipped song is not a popup over Home; its words wait");
+    spotify_catalog_visibility(true); qpoll(&five, &q5, false); render();
+    CHECK(shown(now_state) && !strcmp(text(now_state), "Skipped an unavailable song") && lv_color_eq(lv_obj_get_style_text_color(now_state, 0), sp(SP_TEXT2)),
+          "hidden failure: said inline on Now Playing's state line, in secondary grey (%s)", text(now_state));
+    scene("Y7-notice-now-playing");
+    fake_now += NOTICE_SHOW_MS + 100; tick(NULL); render();
+    CHECK(!notice[0] && !shown(now_state), "hidden failure: the inline words go after %u s", NOTICE_SHOW_MS / 1000);
+    {   /* the list never shows it (a note would push every row under the finger); SpotiDisc Home's card does */
+        view = VIEW_LIST; render(); lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF); lv_obj_update_layout(screen); int32_t row_y = lv_obj_get_y(rows[0]);
+        spotify_catalog_visibility(false); sp_say("Couldn't pause. Try again"); spotify_catalog_visibility(true); qpoll(&five, &q5, false);
+        lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF); render(); lv_obj_update_layout(screen);
+        CHECK(notice[0] && !notice_until && !(shown(note_label) && !strcmp(text(note_label), "Couldn't pause. Try again")) && lv_obj_get_y(rows[0]) == row_y,
+              "hidden failure: the list inserts nothing (rows stay put); the words wait for Now Playing or Home");
+        scene("Y8-notice-list-waits");
+        notice_forget(); view = VIEW_HOME; render();
+        spotify_catalog_visibility(false); sp_say("Couldn't pause. Try again"); spotify_catalog_visibility(true); qpoll(&five, &q5, false); render();
+        CHECK(shown(card_artist) && !strcmp(text(card_artist), "Couldn't pause. Try again") && lv_color_eq(lv_obj_get_style_text_color(card_artist, 0), sp(SP_TEXT2)),
+              "hidden failure: said inline on SpotiDisc Home's card, in secondary grey");
+        CHECK(lv_label_get_long_mode(card_artist) == (lv_text_get_width("Couldn't pause. Try again", 25, lv_obj_get_style_text_font(card_artist, 0), 0) > lv_obj_get_width(card_artist)
+              ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT), "hidden failure: words too wide for the card scroll instead of losing their end");
+        scene("Y9-notice-home");
+        notice_forget();
+        spotify_catalog_visibility(false); sp_say("Old news"); fake_now += NOTICE_KEEP_MS + 1000; spotify_catalog_visibility(true); qpoll(&five, &q5, false); render();
+        CHECK(!notice[0] && strcmp(text(card_artist), "Old news"), "hidden failure: a notice older than a minute is dropped");
+        view = VIEW_PLAYING; render(); view = VIEW_HOME; render(); fake_now += NOTICE_SHOW_MS + 100; tick(NULL); render();
+        CHECK(lv_label_get_long_mode(card_artist) == LV_LABEL_LONG_DOT, "hidden failure: the card line stops scrolling with its notice");
+    }
+    /* on the glass a failure stays Spotify's own toast */
+    t0 = toasts; sp_say("Couldn't pause. Try again"); CHECK(toasts == t0 + 1 && !notice[0], "visible: a failure is Spotify's own toast");
+    album_art = ART_SQUARE; view = VIEW_HOME; render();
+    fake_queue_cap = fake_v8 = fake_art = false; fake_page = 0; lv_anim_delete_all();
+}
+/* ---------------- between two songs: each way a song changes, and what the notices may (not) do ----------------
+ * PHYSICALLY CIRCULAR 360x360 GLASS. The user's own next/previous, a Select from the list, native's quiet advance and its
+ * 2.5 s word, a reconnect under a held name, the armed gap's Stop, the full-circle art bound, and the notice's limits:
+ * dropped by a new native, a sign-out and an accepted action, never over native's live words, never twice. */
+static cat_state tc_song(const cat_state *idle, uint64_t generation, bool art) {
+    cat_state s = *idle; playback(&s, "playing", generation, true);
+    if(art) with_art(&s, 9, 0x900, -1, generation, 0x900 + (unsigned)generation);
+    s.playback.has_position = s.playback.has_duration = true; s.playback.position_ms = 1000; s.playback.duration_ms = 200000;
+    return s;
+}
+static cat_state tc_loading(const cat_state *from, uint64_t generation) {
+    cat_state s = *from; playback(&s, "loading", generation, false); s.playback.load_pending = true;
+    s.playback.has_duration = false; s.playback.position_ms = 0; return s;
+}
+static void tc_art(void) { for(int k = 0; k < 30 && art_job.active; k++) { answer(SPOTIFY_ART_DONE, art_job.side, art_pattern(art_job.side)); render(); } }
+static void between_flows(void) {
+    hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME; album_art = ART_CIRCLE; notice_forget();
+    fake_queue_cap = true; fake_v8 = true; fake_page = 20; fake_art = true;
+    fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
+    fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL);
+    cat_state idle = base_state(); with_tracks(&idle, 20, 0, true, NULL); with_art(&idle, 9, 0x900, -1, 0, 0);
+    respond(1, true, false, NULL, &idle); fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL);
+    char title[64];
+
+    /* the full-circle bound: the next song's art never lands. Its name waits ART_HOLD_MS with the last song's art, then
+     * shows over a black glass: never the last song's art under the new name */
+    cat_state s81 = tc_song(&idle, 81, true); cat_queue q81 = qview("album", 81, "Eighty One", true, true, false, true);
+    q81.has_saved = true; q81.saved = true;   /* song 81's heart is on the glass while 82's art decodes */
+    qpoll(&s81, &q81, false); view = VIEW_PLAYING; playing_return = VIEW_HOME; render(); tc_art(); qpoll(&s81, &q81, false);
+    CHECK(backdrop_generation() == 81, "bound: song 81 over its own full-circle art");
+    cat_queue q81p = q81; q81p.pending = true; cat_state l82 = tc_loading(&s81, 82); cat_state s82 = tc_song(&idle, 82, true);
+    cat_queue q82 = qview("album", 82, "Eighty Two", true, true, false, true);
+    cat_queue q82s = q82; q82s.has_saved = true;   /* 82 not liked: a heart tap now would like 82 under 81's name */
+    qpoll(&l82, &q81p, false); qpoll(&s82, &q82s, false);
+    CHECK(art_wait && !strcmp(text(now_title), "Eighty One") && backdrop_generation() == 81, "bound: named, art decoding: the last name stays with its art");
+    /* the glass still shows 81: its heart, shuffle, repeat and lyrics act on nothing of 82's; each says to wait */
+    {
+        lv_obj_t *fenced[] = { like_button, shuffle_button, repeat_button, lyrics_button };
+        const char *names[] = { "heart", "shuffle", "repeat", "lyrics" };
+        for(unsigned k = 0; k < 4; k++) {
+            int b = sent_count, t = toasts;
+            click(fenced[k]);
+            CHECK(sent_count == b && toasts == t + 1 && !strcmp(last_toast, "Wait for the track to start") && view == VIEW_PLAYING && setting_wait == CAT_STATUS,
+                  "bound: a %s tap under the last song's name sends nothing and says to wait (%s)", names[k], last_toast);
+        }
+        CHECK(!strcmp(text(like_glyph), "\xEF\x80\x84") && art_wait, "bound: the heart still shows the last song's, untouched");
+    }
+    fake_now += ART_HOLD_MS; qpoll(&s82, &q82, false);
+    CHECK(!art_wait && !strcmp(text(now_title), "Eighty Two") && backdrop_generation() != 81 && !shown(now_cover),
+          "bound: after %u ms the new name shows, the old art is gone and the layout stays (art %llu)", ART_HOLD_MS, (unsigned long long)backdrop_generation());
+    scene("Y10-art-bound-black");
+    tc_art(); qpoll(&s82, &q82, false);
+    CHECK(backdrop_generation() == 82, "bound: the late art lands under its own name");
+
+    /* the user's Next: "Skipping..." under the held name, the buttons keep their look; a tap native cannot take yet says
+     * to wait, with no re-layout */
+    album_art = ART_SQUARE; render();
+    int before = sent_count; click(next_button);
+    CHECK(sent[before] == CAT_QUEUE_NEXT && queue_wait == CAT_QUEUE_NEXT, "next: one queue_next sent");
+    fake_queue = q82; fake_queue.pending = true; respond(1, true, true, NULL, &s82);
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) respond(1, true, false, NULL, NULL);
+    cat_queue q82p = q82; q82p.pending = true; cat_state l83 = tc_loading(&s82, 83);
+    qpoll(&l83, &q82p, false);
+    CHECK(holding && !strcmp(text(now_title), "Eighty Two") && shown(now_state) && !strcmp(text(now_state), "Skipping..."), "next: the held name, Skipping... (%s)", text(now_state));
+    /* next dimmed at the tap itself (the user's step is under way) and stays so; pause keeps its look */
+    CHECK(shown(pause_button) && !lv_obj_has_state(pause_button, LV_STATE_DISABLED) && lv_obj_has_state(next_button, LV_STATE_DISABLED), "next: the controls keep their look between songs");
+    scene("Y11-next-held");
+    int t0 = toasts; unsigned renders = render_calls; before = sent_count;
+    click(pause_button);
+    CHECK(sent_count == before && toasts == t0 + 1 && !strcmp(last_toast, "Wait for the track to start") && render_calls == renders,
+          "next: a pause native cannot take yet says to wait, sends nothing, re-lays out nothing (%s)", last_toast);
+    cat_state s83 = tc_song(&idle, 83, false); cat_queue q83 = qview("album", 83, "Eighty Three", true, true, false, true);
+    qpoll(&s83, &q83, false);
+    CHECK(!holding && !strcmp(text(now_title), "Eighty Three") && !shown(now_state) && queue_wait == CAT_STATUS, "next: the new song named, its state line plain");
+    CHECK(can_control(CAT_PAUSE) && !lv_obj_has_state(pause_button, LV_STATE_DISABLED) && !lv_obj_has_state(next_button, LV_STATE_DISABLED), "next: once it plays, its controls are live again");
+
+    /* the user's Previous: "Going back..." */
+    before = sent_count; click(prev_button);
+    CHECK(sent[before] == CAT_QUEUE_PREVIOUS, "previous: one queue_previous sent");
+    fake_queue = q83; fake_queue.pending = true; respond(1, true, true, NULL, &s83);
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) respond(1, true, false, NULL, NULL);
+    cat_queue q83p = q83; q83p.pending = true; cat_state l84 = tc_loading(&s83, 84); qpoll(&l84, &q83p, false);
+    CHECK(holding && !strcmp(text(now_title), "Eighty Three") && !strcmp(text(now_state), "Going back..."), "previous: the held name, Going back... (%s)", text(now_state));
+    cat_state s84 = tc_song(&idle, 84, false); cat_queue q84 = qview("album", 84, "Eighty Four", true, true, false, true);
+    qpoll(&s84, &q84, false);
+    CHECK(!strcmp(text(now_title), "Eighty Four") && !shown(now_state), "previous: the earlier song named");
+
+    /* native's own advance: quiet for HOLD_QUIET_MS, then "Loading track..." */
+    cat_queue q84p = q84; q84p.pending = true; cat_state l85 = tc_loading(&s84, 85);
+    qpoll(&l85, &q84p, false);
+    CHECK(advance_since && holding && !shown(now_state) && shown(now_artist), "advance: quiet under the held name at first");
+    CHECK(!lv_obj_has_state(next_button, LV_STATE_DISABLED), "advance: next keeps its look");
+    t0 = toasts; renders = render_calls; before = sent_count; click(next_button);
+    CHECK(sent_count == before && toasts == t0 + 1 && !strcmp(last_toast, "Wait for the track to start") && render_calls == renders, "advance: a next native cannot take yet says to wait");
+    /* no queue view names the next song yet: shuffle and repeat keep their look and say to wait, never refuse silently */
+    CHECK(!queue_now() && np_between && shown(shuffle_button) && shown(repeat_button), "advance: between songs with no queue view");
+    for(unsigned k = 0; k < 2; k++) {
+        int b = sent_count, t = toasts; click(k ? repeat_button : shuffle_button);
+        CHECK(sent_count == b && toasts == t + 1 && !strcmp(last_toast, "Wait for the track to start") && setting_wait == CAT_STATUS,
+              "advance: a %s tap with no queue view sends nothing and says to wait", k ? "repeat" : "shuffle");
+    }
+    fake_now += HOLD_QUIET_MS; qpoll(&l85, &q84p, false);
+    CHECK(shown(now_state) && !strcmp(text(now_state), "Loading track...") && !strcmp(text(now_title), "Eighty Four"), "advance: after %u ms it says Loading track... (%s)", HOLD_QUIET_MS, text(now_state));
+
+    /* a reconnect under the held name: Now Playing keeps the title; both Home cards say what native says, with its glyph */
+    cat_state rec = l85; rec.reconnecting = true; playback(&rec, "paused", 85, false); rec.playback.load_pending = false;
+    qpoll(&rec, &q84, false);
+    CHECK(np_hold && !holding && !np_between && !strcmp(text(now_title), "Eighty Four") && shown(now_state), "reconnect: Now Playing keeps the name, says why (%s)", text(now_state));
+    snprintf(title, sizeof title, "%s", playback_text());
+    view = VIEW_HOME; render();
+    /* the held name, as on Now Playing; the line under it is the live reconnect (never the old song's artist) */
+    CHECK(!strcmp(text(card_artist), title) && !strcmp(text(card_title), "Eighty Four") && strcmp(text(card_title), "Playing on DISC"),
+          "reconnect: SpotiDisc Home's card keeps the held name and shows the recovery (%s / %s)", text(card_title), text(card_artist));
+    CHECK(!strcmp(home_np.title, "Eighty Four") && strcmp(home_np.artist, "Queue Band"), "reconnect: the stock Home card keeps the held name, not the old artist (%s / %s)", home_np.title, home_np.artist);
+    CHECK(!home_np.playing, "reconnect: the stock Home card's glyph is native's (paused), not the held one");
+    scene("Y12-reconnect-home");
+    view = VIEW_PLAYING; render();
+
+    /* the armed gap (progression armed, nothing playing, nothing pending): the centre button is Stop, live */
+    cat_state s86 = tc_song(&idle, 86, false); cat_queue q86 = qview("album", 86, "Eighty Six", true, true, false, true);
+    qpoll(&s86, &q86, false);
+    cat_state gap = s86; playback(&gap, "stopped", 86, false); qpoll(&gap, &q86, false);
+    CHECK(!np_between && shown(stop_button) && !lv_obj_has_state(stop_button, LV_STATE_DISABLED) && !shown(pause_button), "armed gap: Stop shows, enabled");
+    before = sent_count; click(stop_button);
+    CHECK(sent[before] == CAT_STOP, "armed gap: Stop disarms it");
+    respond(1, true, true, NULL, &gap); if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = q86; respond(1, true, false, NULL, NULL); }
+    qpoll(&s86, &q86, false);
+
+    /* a Select from the list: the rows stay; a tap while it loads says to wait */
+    cat_state stop86 = s86; playback(&stop86, "stopped", 86, false); cat_queue qn = qview("none", 0, NULL, false, false, false, false);
+    view = VIEW_LIST; root_kind = ROOT_LIKED; filtering = false; owned_serial = list_serial; render(); qpoll(&stop86, &qn, false);
+    before = sent_count; click(rows[2]);
+    CHECK(sent[before] == CAT_SELECT && now_known && view == VIEW_PLAYING, "select: one Select, Now Playing opens");
+    cat_state l87 = tc_loading(&stop86, 87); l87.load_queued = true; l87.busy = true;
+    respond(1, true, true, NULL, &l87); if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = qn; respond(1, true, false, NULL, NULL); }
+    qpoll(&l87, &qn, false);
+    CHECK(!strcmp(text(now_title), idle.tracks[2].title) && shown(now_state) && !strcmp(text(now_state), "Loading track..."), "select: the picked name, Loading track... (%s)", text(now_state));
+    view = VIEW_LIST; render();
+    CHECK(page_visible && shown(rows[5]) && !lv_obj_has_state(rows[5], LV_STATE_DISABLED), "select: the list keeps its rows while the track loads");
+    t0 = toasts; before = sent_count; click(rows[5]);
+    CHECK(sent_count == before && toasts == t0 + 1 && !strcmp(last_toast, "Wait for the track to start"), "select: a row tap while loading says to wait");
+    cat_state s87 = tc_song(&idle, 87, false); cat_queue q87 = qview("album", 87, idle.tracks[2].title, true, true, false, true);
+    qpoll(&s87, &q87, false); qpoll(&s87, &q87, false);
+
+    /* notices: a new native, a sign-out and an accepted action drop one; native's live words win over it */
+    view = VIEW_PLAYING; render();
+    spotify_catalog_visibility(false); sp_say("Couldn't save the setting"); CHECK(notice[0], "notice: kept while hidden");
+    snprintf(fake_instance, sizeof fake_instance, "aaaabbbbccccddddaaaabbbbccccdddd");
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);
+    CHECK(!notice[0], "notice: a new native instance drops it");
+    hstatus(&s87); if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = q87; respond(1, true, false, NULL, NULL); }
+    sp_say("Couldn't save the setting");
+    cat_state out = s87; out.grant_present = false; playback(&out, "idle", 87, false); snprintf(out.phase, sizeof out.phase, "signed_out"); out.count = 0;
+    hstatus(&out); if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
+    CHECK(!notice[0], "notice: signed out (the sign-in gone) drops it");
+    hstatus(&s87); if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = q87; respond(1, true, false, NULL, NULL); }
+    sp_say("Couldn't save the setting");
+    before = sent_count;
+    CHECK(spotify_transport(SPOTIFY_TOGGLE) == 1 && sent[before] == CAT_PAUSE, "notice: Home's pause goes to native");
+    cat_state p87 = s87; playback(&p87, "paused", 87, false); p87.playback.has_position = p87.playback.has_duration = true;
+    respond(1, true, true, NULL, &p87);
+    CHECK(!notice[0], "notice: an accepted action is the news now; the older failure is dropped");
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = q87; respond(1, true, false, NULL, NULL); }
+    CHECK(control_wait == CAT_STATUS, "notice: the pause settled");
+    sp_say("Couldn't save the setting");
+    cat_queue q87p = q87; q87p.pending = true; cat_state l88 = tc_loading(&s87, 88);
+    spotify_catalog_visibility(true); view = VIEW_PLAYING; qpoll(&l88, &q87p, false); fake_now += HOLD_QUIET_MS; qpoll(&l88, &q87p, false);
+    CHECK(!strcmp(text(now_state), "Loading track...") && notice[0] && !notice_until, "notice: native's live words win; the notice waits, its time not started (%s)", text(now_state));
+    cat_state s88 = tc_song(&idle, 88, false); cat_queue q88 = qview("album", 88, "Eighty Eight", true, true, false, true);
+    qpoll(&s88, &q88, false);
+    CHECK(!strcmp(text(now_state), "Couldn't save the setting") && lv_color_eq(lv_obj_get_style_text_color(now_state, 0), sp(SP_TEXT2)), "notice: then said, in grey, once the line is plain");
+    fake_now += NOTICE_SHOW_MS + 100; tick(NULL); render();
+    CHECK(!notice[0] && !shown(now_state), "notice: gone after its time");
+
+    /* the hand-off's Stop refused: the local tap is answered once, on its own screen; nothing waits for SpotiDisc */
+    spotify_catalog_visibility(false); hstatus(&s88); if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = q88; respond(1, true, false, NULL, NULL); }
+    lh_intent intent = { .kind = LH_LIST, .list_type = 1, .pos = 1 };
+    before = sent_count; CHECK(lh_gate(&intent) == 0 && lh_pending() && sent[before] == CAT_STOP, "hand-off: one Stop for the local play");
+    t0 = toasts; respond(1, false, false, "playback_busy", &s88);
+    CHECK(!lh_pending() && toasts == t0 + 1 && !strcmp(last_toast, LOCAL_RETRY) && !notice[0], "hand-off: a refused Stop says %s once, nothing kept (%d toasts)", LOCAL_RETRY, toasts - t0);
+    if(cat_busy(&client) && client.command == CAT_QUEUE_STATUS) { fake_queue = q88; respond(1, true, false, NULL, NULL); }
+    before = sent_count; CHECK(lh_gate(&intent) == 0 && sent[before] == CAT_STOP, "hand-off: again");
+    t0 = toasts; fake_now += poll_gap(1100); respond(-1, false, false, "request_timeout", NULL);
+    CHECK(!lh_pending() && toasts == t0 + 1 && !strcmp(last_toast, LOCAL_RETRY) && !notice[0], "hand-off: an unanswered Stop says it once too (%d toasts)", toasts - t0);
+
+    snprintf(fake_instance, sizeof fake_instance, "0123456789abcdef0123456789abcdef");
+    fake_now += poll_gap(1100); tick(NULL); respond(-1, false, false, "catalog_restarted", NULL); fake_now += poll_gap(1100); tick(NULL); respond(1, true, false, NULL, NULL);
+    spotify_catalog_visibility(true); qpoll(&idle, &q88, false); album_art = ART_SQUARE; view = VIEW_HOME; render(); notice_forget();
+    fake_queue_cap = fake_v8 = fake_art = false; fake_page = 0; lv_anim_delete_all();
+}
 static void pass(void) {
     lv_obj_clean(screen); action_count = 0; sent_count = 0; toasts = 0;
     static uint8_t texel[4]; static lv_image_dsc_t texture = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_XRGB8888, .w = 1, .h = 1, .stride = 4 }, .data_size = 4, .data = texel };
@@ -3331,6 +3751,8 @@ static void pass(void) {
     error_ux_flows();
     diagnostic_flows();
     lv_anim_delete_all(); perf_flows();
+    track_change_flows();
+    between_flows();
 }
 
 int main(void) {

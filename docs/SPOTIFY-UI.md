@@ -49,7 +49,26 @@ The Home collection tiles use diagonal gradients, from top-left to bottom-right:
 While the Spotify screen is on the glass, `ui_toast` draws Spotify's own toast (`ui_toast_route`, `build_toast` in
 `ui/spotify/build.c`): a #2A2A2A pill with a #3E3E3E hairline, Montserrat 14, centred at y 40, at most 216 px wide. It
 sits in the upper chord, above sheets and the keyboard, and never covers play/pause, the transport row, Home's
-mini-player or a list's Now Playing pill. Taps pass through; it hides after 2.2 s. Hidden, the stock toast is used.
+mini-player or a list's Now Playing pill. Taps pass through; it hides after 2.2 s.
+
+While SpotiDisc is hidden, background messages do not open a stock Home popup. A message is retained for up to
+60 s and can appear inline in secondary grey for 6 s on Now Playing or SpotiDisc Home's card, while a track plays
+and no live state message needs that line. Lists never move to make room for a notice. Refusals and delayed failure
+replies for commands sent from firmware Home are dropped. A new native instance, sign-out, lost sign-in or an
+accepted action clears the old notice. The full sign-in and recovery screens remain actionable.
+
+A failed user request to switch to local music gets one neutral answer: "Couldn't play. Try again".
+
+## Track transitions
+
+Loading a track preserves the catalog rows and scroll position. Only a catalog replacement, such as a search or
+library load, clears the list. Now Playing keeps its layout and controls stable and refreshes metadata once per
+track. In Full circle, the old backdrop stays with the old title; a new title may wait up to 1.5 s for its artwork so
+both arrive in one repaint. At that limit the new title appears without the old track's artwork. Artwork is never
+retained across a native instance or playback epoch. The seek ring stays visible but cannot be dragged during the
+transition. A transport tap that cannot yet be accepted says "Wait for the track to start".
+Heart, shuffle, repeat and lyrics also refuse during the artwork wait, so they cannot act on a different song from
+the one displayed. While reconnecting, the cards retain the last known title but show the live reconnect state.
 
 ## Sign-in problems
 

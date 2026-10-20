@@ -106,6 +106,7 @@ static void lyrics_scrolled(lv_event_t *event) {
 }
 static void open_lyrics(lv_event_t *event) {
     if(!clicked(event)||!client.lyrics_capable) return;
+    if(art_wait) { between_refused();return; }   /* the glass still names the last song: not the next one's words under it */
     view=VIEW_LYRICS;lyr.user_until=0;lyr.current=-1;
     lyrics_request(sp_now_ms());render();
 }

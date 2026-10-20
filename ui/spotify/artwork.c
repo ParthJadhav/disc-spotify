@@ -32,6 +32,9 @@ static struct { bool used, now, wide, ctx; unsigned side; char instance[33], ima
 static unsigned art_failed_next;
 static char pinned_instance[33];   /* the INFO instance the failure table was last reset for */
 static bool art_in_list, art_np, art_home;
+/* the full-circle decode Now Playing still shows for the last song's held name (render_playing): kept through its
+ * playback's end only while it shows, and never across an instance or epoch; freeing it releases it (art_free) */
+static art_entry *art_kept;
 static bool art_usable(void) {
     const cat_state *s=&client.state;
     return valid&&client.native_pinned&&client.art_capable&&s->grant_present&&s->art.present;
@@ -101,6 +104,7 @@ static void art_free(art_entry *e) {
     if(card_image&&lv_image_get_src(card_image)==&e->dsc) art_show(card_image,card_note,NULL);
     if(head_image&&lv_image_get_src(head_image)==&e->dsc) art_show(head_image,head_glyph,NULL);
     if(now_backdrop&&lv_image_get_src(now_backdrop)==&e->dsc) art_show(now_backdrop,NULL,NULL);
+    if(e==art_kept) art_kept=NULL;
     lv_image_cache_drop(&e->dsc);
     if(e->baked) lv_free(e->pixels); else spotify_art_free(e->pixels);
     memset(e,0,sizeof *e);
@@ -124,8 +128,9 @@ static void art_prune(void) {
     for(unsigned k=0;k<ART_SLOTS;k++) {
         art_entry *e=&art_cache[k];
         if(!e->used) continue;
-        bool gone=strcmp(e->instance,client.native_instance)||(s->art.present&&e->epoch!=s->art.epoch)
-            ||(!e->now&&e->generation!=s->generation)
+        bool foreign=strcmp(e->instance,client.native_instance)||(s->art.present&&e->epoch!=s->art.epoch);
+        if(e==art_kept&&!foreign) continue;   /* still on the glass with its own song's name */
+        bool gone=foreign||(!e->now&&e->generation!=s->generation)
             ||(e->now&&s->art.present&&s->art.has_now&&e->playback_generation!=s->art.now_playback_generation)
             ||(e->now&&s->playback.generation!=e->playback_generation);
         if(gone) art_free(e);

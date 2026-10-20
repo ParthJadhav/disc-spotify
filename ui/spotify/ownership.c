@@ -39,7 +39,7 @@ static void release_cancel(const char *why) {
     uint64_t serial=rel.serial;memset(&rel,0,sizeof rel);
     ui_local_intent_cancel(serial,why);
 }
-static void local_pause_cancel(const char *why) { if(!lp.active) return;memset(&lp,0,sizeof lp);if(why) ui_toast(why); }
+static void local_pause_cancel(const char *why) { if(!lp.active) return;memset(&lp,0,sizeof lp);if(why) sp_say(why); }
 /* after every reply: only a valid status changes the verdict; a failed exchange keeps the last one */
 static void ownership_step(int result,uint64_t now) {
     (void)now;
@@ -62,30 +62,30 @@ static bool release_settled(void) {
 static void release_step(cat_command command,int result) {
     if(!rel.active) return;
     if(command==CAT_STOP) {
-        if(result<0||!client.ok||!client.accepted) { release_cancel("Couldn't stop Spotify. Try again");return; }
+        if(result<0||!client.ok||!client.accepted) { release_cancel(LOCAL_RETRY);return; }
         rel.acked=true;rel.ack_reads=queue_reads;
-    } else if(result<0) { release_cancel(PRODUCT_NAME " didn't answer. Try again");return; }
-    if(!release_fenced()) { release_cancel("Spotify changed. Try again");return; }
-    if(playback_failed()) { release_cancel("Playback failed; retry Spotify");return; }
-    if(client.state.playback.generation!=rel.generation) { release_cancel("Spotify started something else. Try again");return; }
+    } else if(result<0) { release_cancel(LOCAL_RETRY);return; }
+    /* every way the hand-off ends without a settled stop is the same answer to that local tap (LOCAL_RETRY) */
+    if(!release_fenced()||playback_failed()||client.state.playback.generation!=rel.generation) { release_cancel(LOCAL_RETRY);return; }
     if(release_settled()) {
         uint64_t serial=rel.serial;memset(&rel,0,sizeof rel);
         owner_seen=false;home_spotify=false;
         ui_local_intent_ready(serial);
     }
 }
+/* asked by a stock screen's own play (local hand-off): its refusal answers that tap there, once, as the stock toast, in
+ * neutral words (no Spotify error over the firmware screens) */
 uint64_t spotify_release_begin(void) {
     if(rel.active) return rel.serial;
-    if(!valid||!client.native_pinned) { ui_toast(PRODUCT_NAME " isn't responding. Try again");return 0; }
-    if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return 0; }   /* native Stop refuses a failed Player */
-    if(!can_control(CAT_STOP)) { ui_toast(PRODUCT_NAME " is busy. Try again");return 0; }
+    /* unreachable, a failed Player (native Stop refuses it) or busy: the local play cannot start yet */
+    if(!valid||!client.native_pinned||playback_failed()||!can_control(CAT_STOP)) { ui_toast(LOCAL_RETRY);return 0; }
     cancel_switch(NULL);local_pause_cancel(NULL);
     memset(&rel,0,sizeof rel);
     rel.active=true;rel.recovering=recovering();rel.serial=++rel_serials;rel.generation=client.state.playback.generation;rel.deadline=sp_now_ms()+15000;
     snprintf(rel.instance,sizeof rel.instance,"%s",client.native_instance);
     control_wait=CAT_STOP;control_generation=rel.generation;control_deadline=rel.deadline;
     begin(CAT_STOP,NULL,0,control_generation,0);
-    if(!(cat_busy(&client)&&client.command==CAT_STOP)) { memset(&rel,0,sizeof rel);control_wait=CAT_STATUS;return 0; }
+    if(!(cat_busy(&client)&&client.command==CAT_STOP)) { memset(&rel,0,sizeof rel);control_wait=CAT_STATUS;ui_toast(LOCAL_RETRY);return 0; }
     return rel.serial;
 }
 /* Home / Quick Settings play-pause while Spotify is the source; next/prev/seek have no Spotify meaning here */
@@ -93,24 +93,24 @@ int spotify_transport(int which) {
     if(!spotify_home_source()) return SPOTIFY_TRANSPORT_LOCAL;
     if(which!=SPOTIFY_TOGGLE) {
         cat_command command=which==SPOTIFY_NEXT?CAT_QUEUE_NEXT:CAT_QUEUE_PREVIOUS;
-        if(!queue_view()) { ui_toast("Not available for Spotify");return -1; }
-        if(rel.active) { ui_toast("Stopping Spotify...");return -1; }
-        if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return -1; }
+        if(!queue_view()) { sp_answer("Not available for Spotify");return -1; }
+        if(rel.active) { sp_answer("Stopping Spotify...");return -1; }
+        if(playback_failed()) { sp_answer("Playback failed; retry Spotify");return -1; }
         if(!can_queue(command)) {
             const cat_queue *q=queue_now();
-            ui_toast(!q?"Not available for Spotify":q->pending||queue_wait!=CAT_STATUS||control_wait!=CAT_STATUS?"Please wait"
+            sp_answer(!q?"Not available for Spotify":q->pending||queue_wait!=CAT_STATUS||control_wait!=CAT_STATUS?"Please wait"
                 :command==CAT_QUEUE_NEXT?"No next track":"No previous track");
             return -1;
         }
         return queue_send(command)?1:-1;
     }
-    if(!valid) { ui_toast(spotify_owns_audio()?PRODUCT_NAME " isn't responding":connecting()?"Still connecting to Spotify...":PRODUCT_NAME " isn't ready yet");return -1; }
-    if(rel.active) { ui_toast("Stopping Spotify...");return -1; }
+    if(!valid) { sp_answer(spotify_owns_audio()?PRODUCT_NAME " isn't responding":connecting()?"Still connecting to Spotify...":PRODUCT_NAME " isn't ready yet");return -1; }
+    if(rel.active) { sp_answer("Stopping Spotify...");return -1; }
     const cat_playback *p=&client.state.playback;
     cat_command command=!strcmp(p->phase,"paused")?CAT_RESUME:CAT_PAUSE;
-    if(playback_failed()) { ui_toast("Playback failed; retry Spotify");return -1; }
-    if(!spotify_owns_audio()) { ui_toast("Choose a song in " PRODUCT_NAME);return -1; }
-    if(!can_control(command)) { ui_toast(control_wait!=CAT_STATUS||p->control_pending?"Please wait":"Spotify is starting");return -1; }
+    if(playback_failed()) { sp_answer("Playback failed; retry Spotify");return -1; }
+    if(!spotify_owns_audio()) { sp_answer("Choose a song in " PRODUCT_NAME);return -1; }
+    if(!can_control(command)) { sp_answer(control_wait!=CAT_STATUS||p->control_pending?"Please wait":"Spotify is starting");return -1; }
     control_wait=command;control_generation=p->generation;control_deadline=sp_now_ms()+15000;
     begin(command,NULL,0,control_generation,0);
     if(!(cat_busy(&client)&&client.command==command)) { control_wait=CAT_STATUS;return -1; }
@@ -121,6 +121,8 @@ static bool named(void) { return queue_now()||now_known; }
 static const char *named_title(void) { const cat_queue *q=queue_now();return q?(q->title[0]?q->title:"Untitled"):now_track; }
 static const char *named_artist(void) { const cat_queue *q=queue_now();return q?q->artist:now_by; }
 /* Home's card: the named track, else native's state words; never invented */
+static bool holding;   /* render.c: the last named song stays on every surface between two songs */
+static uint64_t advance_since;   /* render.c: when native's own move to the next song began (0: none) */
 static char pub_title[129], pub_artist[97];
 static bool pub_shown, pub_playing;
 static void publish_home(void) {
@@ -129,7 +131,10 @@ static void publish_home(void) {
         if(pub_shown) { pub_shown=false;pub_title[0]=pub_artist[0]=0;ui_stock_now_playing_resync(); }
         return;
     }
-    const char *title=named()?named_title():"Spotify";
+    /* between two songs (render's track_hold) the card keeps the last one's name, artist and play glyph: the stock Home
+     * changes once per song, never through "Spotify" / "Loading track..." and back */
+    /* a reconnect keeps the held name too (as SpotiDisc's own card does); its artist line and glyph stay native's */
+    const char *title=named()?named_title():holding||(client.state.reconnecting&&held_title[0])?held_title:"Spotify";
     const char *artist;
     const char *state=playback_text();
     bool plain=!strcmp(state,"Playing")||!strcmp(state,"Paused");
@@ -138,8 +143,8 @@ static void publish_home(void) {
     if(!valid) artist=!spotify_owns_audio()?"Spotify":stage==TROUBLE_RESTARTING?"Restarting " PRODUCT_NAME "..."
         :stage>=TROUBLE_FAILED?PRODUCT_NAME " isn't responding":"Reconnecting...";
     else if(rel.active) artist="Stopping Spotify...";
-    else artist=named()&&plain?named_artist():state;
-    bool playing=spotify_home_playing();
+    else artist=named()&&(plain||advance_since)?named_artist():holding?held_artist:state;
+    bool playing=(holding||advance_since)&&pub_shown?pub_playing:spotify_home_playing();
     if(pub_shown&&playing==pub_playing&&!strcmp(title,pub_title)&&!strcmp(artist,pub_artist)) return;
     bool first=!pub_shown;
     pub_shown=true;pub_playing=playing;
@@ -175,18 +180,18 @@ static void local_pause_step(uint64_t now) {
         return;
     }
     unsigned index=lp.index;memset(&lp,0,sizeof lp);
-    if(can_select()) start_select(index); else ui_toast("Couldn't start Spotify. Tap the song again");
+    if(can_select()) start_select(index); else sp_say("Couldn't start Spotify. Tap the song again");
 }
 static void select_row(unsigned index) {
-    if(!ui_spotify_source_ok()) { ui_toast("Return DISC to local playback first");return; }
+    if(!ui_spotify_source_ok()) { sp_say("Return DISC to local playback first");return; }
     if(!ui_local_audio_playing()) { start_select(index);return; }
     if(lp.active) return;
-    if(ui_local_pause()<0) { ui_toast("Couldn't pause local music");return; }
+    if(ui_local_pause()<0) { sp_say("Couldn't pause local music");return; }
     const cat_state *s=&client.state;
     memset(&lp,0,sizeof lp);
     lp.active=true;lp.index=index;lp.catalog_generation=s->generation;lp.offset=s->offset;lp.root=root_kind;lp.deadline=sp_now_ms()+4000;
     snprintf(lp.instance,sizeof lp.instance,"%s",client.native_instance);snprintf(lp.uri,sizeof lp.uri,"%s",s->tracks[index].uri);
-    ui_toast("Pausing local music...");
+    sp_say("Pausing local music...");
     if(timer) lv_timer_set_period(timer,100);
 }
 
