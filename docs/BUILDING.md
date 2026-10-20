@@ -78,6 +78,14 @@ The integration builder uses explicit CLI options rather than these environment
 variables; pass `--docker-context "$DOCKER_CONTEXT" --image "$DISC_BUILD_IMAGE"`
 as shown in [INTEGRATING.md](INTEGRATING.md).
 
+Generate native/helper dependency notices with
+`scripts/generate-dependency-notices.sh`. It uses the same Docker settings,
+fetches a checksum-pinned reporting tool, then generates reports offline from
+the lockfiles. See [the notice tool guide](../scripts/notices/README.md) for
+cached-only operation, the required supplemental files and coverage limits.
+These reports are review inputs; release packaging and corresponding-source
+coverage remain separate work.
+
 On Linux use `DOCKER_CONTEXT=default`. Scripts accept `DISC_BUILD_IMAGE`,
 `DISC_SDK_VOLUME` (default `disc-softfloat-sdk` or `disc-hardfloat-sdk-fresh-20261018` by mode), `DISC_CARGO_CACHE` (default
 `disc-spotify-cargo`, Docker registry-cache volume), and `DISC_SKIP_FETCH=1`

@@ -10,6 +10,10 @@ license. The Mozilla/curl CA data retains its MPL-2.0 provenance. `disc-trust`
 and the service are MIT. `helper/` retains GPL-3.0-or-later bridge/control/C notices
 and `helper/COPYING`; OpenSSL remains Apache-2.0. Each Cargo.lock pins the other
 registry dependencies, whose upstream notices accompany crates.io sources.
+Use [the dependency notice generator](scripts/notices/README.md) to collect
+the native/helper Cargo reports and original supplemental notices. Its output
+records unresolved generic-license fallbacks and excludes Rust/SDK, UI and
+installer coverage; it does not replace the remaining release source inventory.
 The receiver PEM is a derived **public** key; no FiiO executable, private key,
 account state or firmware payload is included. Historical research paths below
 describe that archive and are not additional build inputs for this repository.

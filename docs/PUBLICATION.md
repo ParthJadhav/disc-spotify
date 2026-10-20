@@ -32,6 +32,10 @@ it does not resolve the service-policy or trademark questions in that memo.
   crate license texts, statically included C dependency notices, Rust/SDK source
   coverage and frozen installer dependencies must accompany the relevant
   distributions. Lockfiles are inputs to this work, not replacements for it.
+  The [Cargo report generator](../scripts/notices/README.md) now collects the
+  native/helper graph and supplemental notices. Generic-license fallback
+  review, the remaining components, source delivery and packager integration
+  are still pending.
 
 ## Before an installable firmware release
 
