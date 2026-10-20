@@ -59,6 +59,26 @@ fn rebased_position(samples:u64,baseline:u64,base:u64,duration:Option<u32>)->u64
     let position=base.saturating_add(audible_position(samples.saturating_sub(baseline),None));
     duration.map_or(position,|d|position.min(d as u64))
 }
+
+// Below the strict reader's 60-second replay guard, with room to acknowledge Stop.
+// Use Tokio's monotonic clock so policy boundaries can be tested without wall sleeps.
+struct SeekWatchdog {
+    started: tokio::time::Instant,
+    progressed: tokio::time::Instant,
+    bytes: Option<u32>,
+}
+impl SeekWatchdog {
+    fn new(bytes: Option<u32>) -> Self {
+        let now=tokio::time::Instant::now();
+        Self {started:now,progressed:now,bytes}
+    }
+    fn expired(&mut self,bytes:Option<u32>)->bool {
+        let now=tokio::time::Instant::now();
+        if bytes!=self.bytes {self.bytes=bytes;self.progressed=now;}
+        now.duration_since(self.started)>=Duration::from_secs(55)
+            || now.duration_since(self.progressed)>=Duration::from_secs(5)
+    }
+}
 /// Separate read-only evidence. Decoder exhaustion does not certify container integrity.
 #[derive(Clone,Copy,Serialize)]
 pub struct CompletionView {
@@ -392,7 +412,10 @@ impl PlaybackHandle {
                 if result.is_ok(){model.native_id=Some(*play_request_id);}result.map(|_|())
             },
             PlayerEvent::Seeked {play_request_id,track_id,position_ms} => {
-                if model.seek_pending.is_some_and(|fence|sequence>fence) && matches!(model.controller.snapshot().phase,Phase::Playing|Phase::Paused)
+                let current=model.controller.snapshot();
+                // Stop admission and this callback share the model lock. A
+                // Seeked already in flight cannot rebase after Stop wins it.
+                if !current.stop_pending && model.seek_pending.is_some_and(|fence|sequence>fence) && matches!(current.phase,Phase::Playing|Phase::Paused)
                     && model.native_id==Some(*play_request_id)
                     && track_id.to_uri().ok().as_deref()==Some(model.track.as_str()) {
                     model.position_base=*position_ms as u64;
@@ -491,7 +514,12 @@ impl PlaybackHandle {
                     },
                 };
                 let unavailable=matches!(event,NativeEvent::Failed{..});
+                let stopped=matches!(event,NativeEvent::Stopped{..});
                 let result=model.controller.observe(sequence,event);
+                if matches!(result,Ok(Observation::Applied)) && stopped {
+                    model.seek_pending=None;
+                    model.seek_completed=false;
+                }
                 if matches!(result,Ok(Observation::Applied)) && unavailable {
                     // Player's legacy Unavailable also covers CDN/decoder-open
                     // errors. Metadata's explicit track_unavailable is classified
@@ -623,6 +651,10 @@ impl ResidentPlayer {
         self.enqueue_strict_ogg_fixture_inner(bytes,declared_len,true,0,false)
     }
     pub(crate) fn enqueue_strict_ogg_fixture_inner(&self,bytes:Vec<u8>,declared_len:Option<u64>,reuse:bool,position_ms:u32,paused:bool)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
+        self.enqueue_strict_ogg_source_fixture(bytes,declared_len,reuse,position_ms,paused,None)
+    }
+    pub(crate) fn enqueue_strict_ogg_source_fixture(&self,bytes:Vec<u8>,declared_len:Option<u64>,reuse:bool,position_ms:u32,paused:bool,
+        source:Option<librespot_playback::player::FixtureSeekSource>)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
         use librespot_metadata::{audio::{AudioFileFormat,AudioFiles,AudioItem,UniqueFields},artist::ArtistsWithRole};
         crate::host_only(true)?;
         let declared_len=declared_len.unwrap_or(bytes.len() as u64);
@@ -644,7 +676,8 @@ impl ResidentPlayer {
         let item=AudioItem {track_id:track,uri:uri.into(),files:AudioFiles([(AudioFileFormat::OGG_VORBIS_160,file)].into_iter().collect()),
             name:"synthetic".into(),covers:vec![],language:vec![],duration_ms:30000,is_explicit:false,availability:Ok(()),alternatives:None,
             unique_fields:UniqueFields::Track {artists:ArtistsWithRole(vec![]),album:"synthetic".into(),album_artists:vec![],popularity:0,number:1,disc_number:1}};
-        Ok(if reuse {player.fixture_reuse_strict_ogg(bytes,declared_len)}else{player.fixture_strict_ogg_restore(item,bytes,declared_len,position_ms,paused)})
+        Ok(if let Some(source)=source {player.fixture_strict_ogg_controlled(item,bytes,declared_len,position_ms,paused,source)}
+            else if reuse {player.fixture_reuse_strict_ogg(bytes,declared_len)}else{player.fixture_strict_ogg_restore(item,bytes,declared_len,position_ms,paused)})
     }
     /// Host-only access to the actual production seek command, with no public IPC route.
     pub fn fixture_seek(&self,position_ms:u32)->Result<()> {
@@ -808,14 +841,30 @@ impl ResidentPlayer {
             if view.sink_running {self.handle.output.interrupt().map_err(|_|failure())?;}
             self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?.seek(position_ms);
         }
-        let result=bounded("resident_seek",10,async {
+        let player=self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?;
+        let mut watchdog=SeekWatchdog::new(player.seek_read_progress());
+        let result=async {
             loop {
                 let view=self.handle.snapshot()?;
                 if view.failed||!matches!(view.phase,"playing"|"paused"|"stopped") {return Err(failure());}
                 if self.handle.model.lock().map_err(|_|failure())?.seek_pending.is_none(){return Ok(());}
-                changed.changed().await.map_err(|_|failure())?;
+                let cancelled=tokio::select! {
+                    biased;
+                    _=&mut *cancellation=>true,
+                    change=changed.changed()=>{change.map_err(|_|failure())?;false},
+                    _=tokio::time::sleep(Duration::from_millis(100))=>false,
+                };
+                // A Seeked/Stopped callback owns completion even at a deadline.
+                if self.handle.model.lock().map_err(|_|failure())?.seek_pending.is_none(){continue;}
+                if cancelled || watchdog.expired(player.seek_read_progress()) {
+                    // Cancellation wakes the actual source reader before Stop is
+                    // queued. Drain using an independent bound even if the caller
+                    // cancellation has fired; only a confirmed Stop is recoverable.
+                    let mut drain:Cancellation=Box::pin(std::future::pending());
+                    return self.stop(&mut drain).await;
+                }
             }
-        },cancellation).await;
+        }.await;
         if result.is_err(){self.handle.latch_failure();}
         result
     }
@@ -828,7 +877,13 @@ impl ResidentPlayer {
         self.handle.wait_for("playing", 5, cancellation).await
     }
     pub async fn stop(&self, cancellation: &mut Cancellation) -> Result<()> {
-        let state = self.handle.snapshot()?;
+        let (state,stop_pending,_) = self.handle.observation()?;
+        // A user Stop may take over the seek watchdog's drain after during()
+        // drops that future. Join its existing fenced callback, never enqueue
+        // another control against the controller's Pending::Stop.
+        if stop_pending {
+            return self.handle.wait_for("stopped",5,cancellation).await;
+        }
         if matches!(state.phase, "idle" | "stopped")
             && !state.failed
             && !state.control_pending

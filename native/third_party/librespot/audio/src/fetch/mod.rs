@@ -6,7 +6,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom},
     sync::{
         Arc, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     sync::{Condvar, Mutex},
     time::Duration,
@@ -43,6 +43,7 @@ impl WeakLoadCancellation {
 }
 struct LoadCancellationInner {
     cancelled: AtomicBool,
+    read_progress: AtomicU32,
     changed: Notify,
     streams: Mutex<Vec<Weak<AudioFileShared>>>,
 }
@@ -62,6 +63,7 @@ impl LoadCancellation {
     pub fn new() -> Self {
         Self(Arc::new(LoadCancellationInner {
             cancelled: AtomicBool::new(false),
+            read_progress: AtomicU32::new(0),
             changed: Notify::new(),
             streams: Mutex::new(Vec::new()),
         }))
@@ -71,6 +73,14 @@ impl LoadCancellation {
     }
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Acquire)
+    }
+    /// Wrapping byte counter, sampled only for change, never a completion witness.
+    /// Counts consumed source bytes, not unrelated background download activity.
+    pub fn read_progress(&self) -> u32 {
+        self.0.read_progress.load(Ordering::Relaxed)
+    }
+    pub fn record_read(&self, bytes: usize) {
+        self.0.read_progress.fetch_add(bytes as u32, Ordering::Relaxed);
     }
     pub fn cancel(&self) {
         if self.0.cancelled.swap(true, Ordering::AcqRel) {
@@ -452,6 +462,10 @@ impl StreamLoaderController {
             stream_shared: None,
             file_size: file_size as usize,
         }
+    }
+
+    pub fn from_cancellable_local_file(file_size: u64, cancellation: LoadCancellation) -> Self {
+        Self { cancellation: Some(cancellation), ..Self::from_local_file(file_size) }
     }
 }
 
@@ -888,6 +902,7 @@ impl Read for AudioFileStreaming {
         self.shared.cancellation.check_io()?;
         self.position += read_len as u64;
         self.shared.set_read_position(self.position);
+        self.shared.cancellation.record_read(read_len);
 
         Ok(read_len)
     }
@@ -949,6 +964,7 @@ impl Read for AudioFile {
                 cancel.check_io()?;
                 let bytes = file.read(output)?;
                 cancel.check_io()?;
+                cancel.record_read(bytes);
                 Ok(bytes)
             }
             AudioFile::Streaming(ref mut file) => file.read(output),

@@ -643,9 +643,16 @@ Resume starts a fresh stream at the new decoder position.
 
 A single 30ms-debounced pending slot coalesces bursts; the latest target wins.
 Requests arriving during the current seek replace that slot rather than
-creating additional workers or an unbounded command queue. Other load/control
-pending requests remain refused. A seek failure or 10-second acknowledgement
-timeout latches playback failure; it does not invent a successful rebase.
+creating additional workers or an unbounded command queue. Stop and Logout can
+interrupt an active seek; other load/control pending requests remain refused.
+The resident watchdog allows up to 55 seconds while source bytes are being
+consumed, with a five-second no-progress limit sampled every 100ms. Expiry or
+caller cancellation cancels source I/O and waits up to five seconds for a real
+Stop acknowledgement. Confirmed Stop clears seek pending state and disarms
+progression, retaining a usable player for subsequent selection. It does not
+invent a successful rebase or natural end. Failed Stop/cleanup, genuine decoder
+errors and sink failures still fail closed. This corrects the former fixed
+ten-second acknowledgement failure without changing the wire schema.
 The helper's old 16-FLUSH qualification cap is replaced by checked u64 counters.
 No DACP paths change. The stock receiver source research supports the FLUSH
 control path but does not establish audible buffer clearing on hardware;
@@ -664,13 +671,12 @@ decoder exhaustion, the current request/proof epoch, positive admitted PCM,
 legal EOS, drained actual decoder packet queue, full declared-source span and
 EOF proof, plus matching sink/helper STOP ACKs. The strict reader replays and
 validates pages from BOS during seek but does not decode the skipped prefix.
-Replay is now capped at 4 MiB, 256 pages, 100,000 acquired packets, and five
-seconds checked between source operations (at most one page/read-ahead beyond
-the byte threshold). Initial position restore uses the same bound. A source
-read already in progress still obeys the spool's existing download timeout;
-this is not an interruptible five-second I/O deadline. Exceeding a bound fails
-the seek/restore without a success acknowledgement; the existing ten-second
-actor confirmation bound and playback-failure behavior remain. A verified page
+Replay retains the strict source limits (32 MiB, 8192 pages, 1,000,000 acquired
+packets) and a 60-second cooperative decoder guard, including initial restore.
+Resident in-stream seeks apply the earlier watchdog described above.
+Cancellation wakes streaming-source condition-variable waits and is checked
+between cached/source reads; it cannot preempt a filesystem syscall or an
+individual decoder CPU operation. A verified page
 index is deferred: restarting requires retained Vorbis header, continuation and
 overlap state, plus separate suffix-span evidence, not just granule offsets.
 Its `prefix_verified:false` / `complete_for():false` negative evidence remains

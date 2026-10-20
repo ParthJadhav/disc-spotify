@@ -1,0 +1,225 @@
+# Seek resilience — issue #65
+
+Implementation on `feat/portable-spotidisc-reliability`, 2026-10-20.
+Issue: https://github.com/ParthJadhav/disc-spotify/issues/65
+
+## Behavior and bounds
+
+Strict Ogg seeking still validates a replay from BOS. This patch does not add an
+index or eliminate prefix CRC/decryption cost. Instead the resident player
+observes consumed source bytes through a wrapping `AtomicU32` heartbeat on the
+existing load cancellation token. Background downloads alone do not count as
+progress. Successful streaming and cached reads advance the heartbeat; zero-byte
+reads do not. There are no 64-bit atomics or additional track-sized buffers.
+
+An in-stream seek may run for 55 seconds while consuming bytes. Five seconds
+without consumption triggers recovery, sampled every 100ms. The absolute bound
+does not reset on progress. Both precede the strict reader's 60-second guard.
+Recovery cancels the existing load token (waking its condition-variable reader),
+enqueues Stop and awaits its actual callback/sink acknowledgement with a separate
+five-second bound. On confirmation the player is stopped and reusable. The worker
+discards coalesced pending targets and disarms automatic progression when no
+genuine terminal completion was observed. A successful near-end seek may reach
+certified EOF before the worker is scheduled again; that completion remains
+eligible for its one natural queue advance. Cleanup
+failure still fails closed. Filesystem syscalls and individual decoder operations
+are cooperatively cancellable only between calls; no hard real-time claim is made.
+
+Stop and Logout are admitted while a seek is pending. Stop drops the seek future,
+cancels source I/O and drains through the normal control path. A cancelled native
+seek emits neither Seeked nor TrackTerminated. The stopped callback clears pending
+seek state. Only a genuine Seeked callback can rebase position. No recovery
+manufactures EOF, structural proof, PCM, or natural queue advancement.
+
+The one-slot 30ms debounce remains: replacements during replay overwrite the
+pending target and are applied after the current attempt. They do not spawn
+parallel decoders or allocate a command backlog. If that attempt times out, the
+track stops and queued targets are discarded; the user can select a track again.
+Post-seek blocking prefetch was removed: subsequent decoder reads fetch on demand,
+so an acknowledgement cannot hide another synchronous wait from the watchdog.
+Successful seek, pause/resume, FLUSH and completion proof rules stay intact.
+
+The issue's secondary parser finding is also addressed: nested artist arrays and
+GraphQL errors are limited to 20 elements during deserialization, using the same
+bounded visitor as search hits. Socket diagnostics use per-call nonblocking,
+no-SIGPIPE sends. If procfs reopening fails, an already nonblocking descriptor can
+still be written without changing shared flags. A blocking pipe without procfs
+still drops diagnostics: safely changing its shared open-file description is not
+possible here, and blocking the event loop is unacceptable.
+
+## Pre-review verification
+
+All host commands use the existing `scripts/rust-build-common.sh` Docker
+settings, offline/locked dependencies, `--network none`, `--cap-drop ALL` and
+`--security-opt no-new-privileges:true`. Final service/script evidence uses
+`build/native-tests-seek65`; the earlier library evidence uses
+`build/native-tests/seek-libraries.log`.
+
+- Final focused service filter `seek`: **13 passed**, including live-helper
+  drain/fresh transport and delayed-worker natural EOF. The added EOF test also
+  passed alone. Log: `build/native-tests-seek65/focused.log`.
+- Core `disc_log::tests`: **3 passed**, including socket and procfs-free
+  nonblocking-descriptor behavior, full output and closed peers.
+- Vendored libraries: **13 playback**, **14 strict Ogg**, **5 audio/scratch**
+  tests passed. Includes 160/320-kbit/s generated long-track seek/restore at 90%.
+- `DISC_SKIP_FETCH=1 scripts/test-native.sh build/native-tests-seek65`:
+  **exit 0**. **327 service tests passed, zero failed, one ignored** (the
+  opt-in `status_poll_cost` microbenchmark); five scratch tests; five trust
+  tests; helper suites **30 and 26 passed**; helper self-check **2,495 checks**;
+  volume checks **one Python and four Rust tests passed**.
+  Log: `build/native-tests-seek65/tests.log`.
+- `DISC_SKIP_FETCH=1 scripts/build-native.sh build/native-seek65`: **passed**.
+  The build used a copy-on-write clone of the existing native target cache.
+  Static MIPS32r2/O32 hard-float, FP ABI 6, ELF flags `0x70001407`, no setuid/setgid.
+  Binary size: **10,925,184 bytes**. Logs/ABI proof:
+  `build/native-seek65/build.log`, `build/native-seek65/abi-check.txt`.
+  Candidate: `build/native-seek65/disc-resident-service`.
+  SHA-256: `183b5c021bf5e660d340e3f60a6f9aa68dc7a5b6be8ba16aa885432d4fdaccc0`.
+  This supersedes the earlier `937aebcd...` candidate, adding the near-end
+  natural-completion correction. Final native diff snapshot:
+  `build/native-seek65/native.patch`, SHA-256
+  `736ddc5ffc434b9d64fd07eee82f2750d6af4b588fe7e1d8abeb389836d0e955`.
+- `git diff --check -- native docs/research/seek-resilience.md`: passed.
+
+Exact Cargo commands inside the host container:
+
+```sh
+cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test seek -- --test-threads=1
+cargo test --offline --locked -p disc-resident-service -p librespot-core --features offline-native-catalog-test disc_log::tests -- --test-threads=1
+cargo test --offline --locked -p disc-resident-service -p librespot-playback -p librespot-audio -p symphonia-format-ogg --features offline-native-catalog-test --lib -- --test-threads=1
+```
+
+The first full service run had 322 passes, three failures and one ignored test.
+All three failures were `ENOENT` while launching `current_exe()` in subprocess
+tests: a concurrent focused-test rebuild had replaced that running executable
+in the shared Cargo target directory. That run is not passing suite evidence.
+Its log is retained as `build/native-tests/seek-full-interrupted.log`.
+The final focused tests and full script run sequentially in their own
+`build/native-tests-seek65` target directory, copied before final compilation.
+
+An independent read-only review required by repository AGENTS.md completed
+before root's request to coordinate review slots. It found a user Stop racing
+watchdog Stop drain. `ResidentPlayer::stop` now joins an existing pending Stop
+instead of issuing a second control; the delayed helper ACK regression covers
+this case. No further independent review was started by that implementation agent.
+
+The delayed-progress regression uses the committed 176,130-byte synthetic
+`highpacket.ogg` (132,352 frames, about three seconds of audio), actual strict
+Ogg demux/Vorbis decode, and the native Player thread. After an initial paused
+load, its in-memory source limits reads to 1024 bytes and delays each read by
+90ms. A 2.9-second seek stays pending past the old ten-second deadline, while
+the Tokio timer remains responsive, and then completes with a genuine rebase.
+The stall source delays reads by 60 seconds but checks cancellation every 5ms.
+These source delays are deterministic fault injection, not a shaped TCP/CDN
+download. They do not exercise TLS, HTTP ranges, Spotify AES decryption,
+real Wi-Fi throughput, or target CPU cost.
+
+The helper-drain regression additionally uses the production HelperSink over a
+local Unix socket with a synthetic DSCP peer. It confirms START, nonempty DATA
+and STOP on the interrupted stream, holds its STOP ACK for 200ms to exercise
+a concurrent user Stop joining watchdog recovery, then requires a higher
+playback generation and a second START/nonempty DATA/STOP exchange after
+seek/resume/pause. This establishes fresh transport after recovery on the host;
+the peer does not implement the real helper's RTSP/RTP or the receiver/DAC.
+A separate regression holds FLUSH ACK for 100ms and leaves the seek-worker
+future unpolled until genuine suffix completion arrives (a four-second test
+bound). Tokio's timers keep running while the native thread publishes Seeked,
+finishes the suffix and obtains STOP ACK. The worker must preserve exactly one
+natural advance rather than mistake the stopped phase for watchdog recovery.
+
+## Independent-review P2 repair: Stop during FLUSH
+
+The coordinating root's independent review found one additional race: Stop can
+cancel a seek while the native thread waits synchronously for the helper FLUSH
+ACK. A successful FLUSH previously published `Seeked` despite that cancellation,
+and the resident callback could retain the canceled position after Stopped.
+
+The native player now rechecks cancellation after successful FLUSH, before
+updating stream position or publishing `Seeked`. The resident callback also
+checks `stop_pending` under the same model mutex that admits Stop, fencing a
+callback already in flight. The acknowledged Stopped callback still clears
+pending seek state. No timeout, EOF proof, Stop-join, transport protocol, or
+memory/atomic-width policy changed.
+
+`seek_stop_during_flush_ack_suppresses_late_rebase_and_reuses_helper` uses real
+strict Ogg decoding and the production HelperSink against a synthetic Unix
+socket peer. It holds FLUSH ACK, admits Stop, then releases FLUSH. It requires
+no native `Seeked`/terminal event, no position rebase, and no premature Stop
+completion. It separately holds STOP ACK, injects a late matching `Seeked`
+callback while Stop is pending, and requires the position and pending seek to
+remain unchanged. Current-thread Tokio timers must remain responsive during both
+held ACKs. After actual STOP ACK, the player must be stopped and reusable, with
+no terminal/structural completion. A higher generation then seeks, resumes,
+pauses and stops using a fresh helper connection with START, nonempty DATA and
+STOP acknowledgements.
+
+The regression failed before repair on the actual late `Seeked` event at
+2,879ms. With only the native cancellation recheck, it failed on the injected
+callback consuming pending seek state. With both changes it passed:
+
+- `build/native-tests-seek65-flush/regression-before.log`: expected failure,
+  actual late native event.
+- `build/native-tests-seek65-flush/regression-native-only.log`: expected
+  failure, resident callback still accepted while Stop pending.
+- `build/native-tests-seek65-flush/regression-after.log`: **1 passed**.
+- `build/native-tests-seek65-flush/relevant-tests.log`: **14 seek tests passed**,
+  **9 additional resident-player tests passed**, **8 sink/native-player tests
+  passed**, and **13 playback-library tests passed**. The seek filter includes
+  genuine near-end EOF, delayed-worker natural advancement, slow source replay,
+  watchdog recovery and pending Stop joining.
+
+All commands ran sequentially in the isolated
+`build/native-tests-seek65-flush/target`, cloned from the prior host cache.
+The existing full-script **327-pass** result above predates this repair; it was
+not rerun or claimed as a fresh result. No other native paths changed.
+Exact Cargo commands, with the same offline Docker settings described above:
+
+```sh
+cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test seek_stop_during_flush_ack -- --test-threads=1 --nocapture
+cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test seek -- --test-threads=1
+cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test resident_player:: -- --test-threads=1 --skip seek
+cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test native_player:: -- --test-threads=1
+cargo test --offline --locked -p disc-resident-service -p librespot-playback --features offline-native-catalog-test --lib -- --test-threads=1
+```
+
+After host tests completed, the isolated MIPS build also passed:
+`DISC_SKIP_FETCH=1 scripts/build-native.sh build/native-seek65-flush`.
+Its target cache was cloned before compilation; no test executable was rebuilt
+while running. Candidate `build/native-seek65-flush/disc-resident-service`
+supersedes `183b5c02...` above. It is **10,925,184 bytes**, static MIPS32r2/O32
+hard-float, FP ABI 6, flags `0x70001407`, with no setuid/setgid.
+SHA-256:
+`25c31d903a568bc03d6077093a7789c7ad893b047d3e41d37744ebb538d6745a`.
+Build and ABI logs: `build/native-seek65-flush/build.log` and
+`build/native-seek65-flush/abi-check.txt`.
+
+The complete native diff snapshot is `build/native-seek65-flush/native.patch`,
+SHA-256 `9bbb1b4c1e5459eeaa94d687c4a5b222bc273baa85c308d93fabe8954c97568b`;
+its hash still matched the working native diff after the build.
+The narrow production/test repair for re-review is
+`build/native-seek65-flush/review-fix.patch`, SHA-256
+`ddf6ac4b10fcc9d749df0435b12cb5bb7fbcb432b21a59a3678a9b4fd8566b86`.
+`git apply --reverse --check` verified that repair patch against the current
+sources without applying it. `git diff --check -- native
+docs/research/seek-resilience.md` passed.
+
+Independent re-review of the narrow repair was clear. It verified the post-FLUSH
+cancellation return, the pending-Stop callback fence under the admission mutex,
+the withheld-ACK regression and subsequent transport, and the candidate/diff
+hashes. Existing passing logs were reused; no redundant test run was needed.
+Physical helper/receiver, acoustic output and slow-network device checks remain
+pending.
+Root owns the narrowly scoped re-review. This implementation agent created no
+children or commits, pushed nothing, and accessed no device or accounts.
+
+## Remaining qualification
+
+No device, account, network playback, flashing, or acoustic checks were performed.
+Host fixtures do not establish device behavior. The cost of a 90%-seek on a
+12-minute 320-kbit/s track on MIPS with incomplete download remains unmeasured.
+Prefix replay remains O(prefix bytes); indexing requires a separate design that
+preserves Vorbis continuation/overlap and suffix structural evidence.
+The coordinating root reports that `/sbin/tc` exists on the device but qdisc
+dump returns `Operation not supported`; no traffic-control changes were made.
+This is root-provided context, not a device observation by this implementation
+agent. Root may separately test ordinary and long-track seeks.

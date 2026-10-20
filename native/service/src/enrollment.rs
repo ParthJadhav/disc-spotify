@@ -1037,7 +1037,8 @@ fn dispatch(
                 state.work,
                 WorkKind::Restore | WorkKind::Auth | WorkKind::Vault | WorkKind::Logout
             ) || state.control_queued
-                || state.playback.control_pending
+                || (state.playback.control_pending
+                    && !(state.work==WorkKind::Seek && matches!(request.command,Command::Stop|Command::Logout)))
             {
                 return Err("busy");
             }

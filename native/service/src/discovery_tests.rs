@@ -310,6 +310,24 @@ fn search_contract_body_limit_includes_ignored_presentation_data() {
 }
 
 #[test]
+fn search_nested_artists_and_errors_are_bounded_during_deserialization() {
+    for count in [ROWS,ROWS+1,10_000] {
+        let artists=serde_json::json!({"items":vec![serde_json::json!({});count]});
+        let errors=serde_json::json!({"errors":vec![serde_json::json!({});count]});
+        let artists=serde_json::from_slice::<SearchArtists>(&serde_json::to_vec(&artists).unwrap());
+        let errors=serde_json::from_slice::<SearchReply>(&serde_json::to_vec(&errors).unwrap());
+        assert_eq!(artists.is_ok(),count<=ROWS);
+        assert_eq!(errors.is_ok(),count<=ROWS);
+    }
+    for value in ["null","false","{}","42"] {
+        let body=format!("{{\"errors\":{value}}}");
+        assert!(serde_json::from_str::<SearchReply>(&body).is_ok());
+        let body=format!("{{\"items\":{value}}}");
+        assert!(serde_json::from_str::<SearchArtists>(&body).is_ok());
+    }
+}
+
+#[test]
 fn search_categories_reject_the_twenty_first_item_during_deserialization() {
     for count in [21,100_000] {
         let body=pathfinder(vec![("track",vec![json!({});count])]);
