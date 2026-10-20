@@ -521,9 +521,14 @@ static bool filter_window(void) {
     return r&&l->present&&!strcmp(l->view,"filter")&&!strcmp(l->filter_root,r);
 }
 /* list_serial counts opened lists. A library window is this list's own only after one of its requests was accepted
- * (loading_serial) and native then settled on a window with no error (owned_serial): native keeps the last good
- * window through loading and errors, and Search's "albums" category looks like saved Albums (#46) */
-static uint64_t list_serial, loading_serial, owned_serial;
+ * (loading_serial, on loading_instance at the catalog generation it advanced to) and the first state that settled it
+ * (not busy, at or after that generation) showed a window with no error (owned_serial): native keeps the last good
+ * window through loading and errors, and Search's "albums" category looks like saved Albums (#46). An admission
+ * settles once: a later state that merely clears the error (any admitted Pause or Save does) owns nothing. Ownership
+ * is per native instance. */
+static uint64_t list_serial, loading_serial, loading_generation, owned_serial;
+static bool admission_pending;
+static char loading_instance[33];
 static bool containers(void) { return cat_library_is_container(library()); }
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
@@ -536,7 +541,7 @@ static bool family_ok(void) {
         for(unsigned i=0;l->present&&i<sizeof views/sizeof *views;i++) if(!strcmp(l->view,views[i])) return true;
         return false;
     }
-    if(root_kind==ROOT_SEARCH) return !l->present&&s->query[0];
+    if(root_kind==ROOT_SEARCH) return !l->present&&s->query[0]&&!strcmp(s->query,query);   /* this query's tracks */
     if(!l->present) return false;
     if(root_kind==ROOT_RECENT) return !strcmp(l->view,"recent")||!strcmp(l->view,"track");
     return root_kind==ROOT_ALBUMS?(!strcmp(l->view,"albums")||!strcmp(l->view,"album")):(!strcmp(l->view,"playlists")||!strcmp(l->view,"playlist"));
