@@ -3,6 +3,14 @@
 Short record of what was checked on a real DISC, newest first. Screenshots stay on the development Mac
 (`artifacts/device-testing/<date>/<label>` in the research tree); this log keeps the outcome.
 
+## 2026-10-20
+
+| What | Build | Result |
+|---|---|---|
+| Final candidate reachability | Native `25c31d90`, UI `93cf9dad` remain host artifacts | SSH still times out. Target-only route check uses `en0`; ARP for the DISC is incomplete and one ping receives no reply. This is a local-network reachability failure before authentication, not evidence of a bad password. Requested wake/Wi-Fi reconnection and Debug availability. No candidate installed or flashed. |
+| Candidate validation connection check | Installed baseline unchanged; candidate UI `7d051f66` not deployed | Later SSH check and one saved-credential reconnect attempt both timed out on port 22. No candidate deployed and no device validation claimed. Continue host work; retry access before the next device check. |
+| Baseline before seek/UI/portability work | Installed native `cc932be8`, helper `1022fe9e`, UI `72b677b1` | SSH restored with the existing saved credential. Hashes match the 19 October firmware. At ~7 min uptime: ~49 MiB available RAM, ~50 MiB free userdata. Paused Spotify session responds to catalog status; screenshot after waking shows the existing immersive Now Playing screen. No firmware flash or account/library changes. |
+
 ## 2026-10-16
 
 | What | Build | Result |

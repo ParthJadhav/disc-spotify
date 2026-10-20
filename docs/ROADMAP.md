@@ -1,18 +1,42 @@
 # Roadmap to the first public release
 
-Updated 16 October 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
+Updated 20 October 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
 done after it was seen working on a real DISC (screenshots/taps over SSH, or a person listening).
 
 ## Where we are
 
-Working on a real DISC today (UI build-7, native `6102d875`, helper `1803d1aa`, all run from RAM, not yet in firmware):
-sign-in once with a phone (spotify.com/pair), saved login across service restarts, Liked Songs, Albums, Playlists,
-Search, artwork, Play/Pause/Next/Previous, automatic progression, audible output on 3.5 mm, hand-off to and from the
-local player.
+The 19 October device record confirms installed firmware from `7c13cbc`,
+native `cc932be8`, helper `1022fe9e`, UI `72b677b1` and art decoder `9e6920e8`.
+Saved sign-in, library playback, categorized search, a 90% seek on the tested
+track, and Wi-Fi-loss detection/resume passed. On 20 October SSH inspection
+confirmed the same running native/helper/UI hashes. See [DEVICE-LOG.md](DEVICE-LOG.md).
 
-Not yet shippable: the build only exists as hand-deployed RAM binaries; the firmware image does not contain the
-fixed startup; the installer bundles FiiO firmware (not redistributable) and only runs on one Mac; and the UI has
-rough edges listed below.
+The portable installer now builds from the user's own FiiO zip. The test device
+uses a development SSH image; that image must not be distributed. Production
+release qualification, a fresh-account test (#61), and macOS signing/notarization
+remain separate work.
+
+## Current delivery
+
+The reviewed native seek changes are committed as `fad050d` and pushed in
+[draft PR #66](https://github.com/ParthJadhav/disc-spotify/pull/66). The pinned
+adapters/runtime package are committed as `cc3bcf5`, and the free/open-source
+support policy as `ecb2bdb`. A real unsigned Disco runtime bundle was built and
+verified from a clean checkout: [evidence](research/portable-runtime-validation.md).
+Final UI changes are committed as `6f266be`, and both adapter MIPS rebuilds
+with that UI passed. Device qualification remains pending.
+
+| Work | State / acceptance |
+|---|---|
+| Slow-link far seek (#65) | Stop-during-FLUSH review finding repaired and independent re-review clear. Final candidate `25c31d90` passes 14 seek, 9 additional resident-player, 8 sink/native-player and 13 playback-library tests plus MIPS build. Initial full service suite passed 327 tests before this repair. Device check pending; slow-link evidence is synthetic source throttling. [Report](research/seek-resilience.md). |
+| Quiet background errors | Review findings repaired and checked: hidden Home replies are dropped, old notices clear on state changes, and local-action failures use one neutral answer. Final host suite passes; device check pending. |
+| Incremental Now Playing | Final UI `93cf9dad` passes 513 scenes / 405,464 checks, sanitizers and MIPS build. Settings/lyrics cannot act on a new song under old metadata; reconnect titles stay consistent. Final narrow repair reviewed. One full repaint per track in host tests; device check pending. [Measured results](research/ui-incremental-player.md). |
+| Portable app and Disco (#60) | Pinned diskOS 1.2.1 and Disco 2.5.9 source adapters pass 13 host tests and both MIPS builds. Shared unsigned runtime packaging passes 6 focused tests and independent review, including source archive provenance repairs. Flavor rendering, receiver transitions, and host image/update integration remain unqualified. [Integration guide](INTEGRATING.md). |
+| Open source with donations | Product decision accepted. No paywall or in-app donation prompts. [Support plan](SUPPORT.md); donation destination and publication audit remain pending. |
+
+The milestone tables below are the original issue inventory, not a statement
+that every historical item is still unimplemented. Consult each issue and its
+linked evidence before repeating a test.
 
 ## Milestone 1: a UI people enjoy (beta on our own device)
 
