@@ -341,7 +341,7 @@ fn advisory_bytes(duration_ms: u32, format: AudioFileFormat) -> Option<u64> {
 }
 fn scratch_refused(bytes: u64, format: AudioFileFormat, error: &std::io::Error) {
     librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_scratch_refused_v1",
-        "bytes":bytes,"format":bitrate(format),
+        "stage":"advisory","bytes":bytes,"format":bitrate(format),
         "mem_available":librespot_audio::scratch::available_bytes().unwrap_or(0),
         "errno":error.raw_os_error().unwrap_or(0)}));
 }
@@ -366,7 +366,29 @@ where
     M: FnMut(SpotifyUri) -> MF, MF: std::future::Future<Output=std::result::Result<AudioItem, librespot_core::Error>>,
     K: FnMut(SpotifyId, FileId) -> KF, KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
 {
-    prepare_audio_admitted(uri, metadata, |id, file, _| key(id, file), advisory_admit).await
+    prepare_audio_admitted(uri, metadata, |id, file, _| {
+        let request = key(id, file);
+        async move { request.await.map_err(CandidateError::Key) }
+    }, advisory_admit).await
+}
+enum CandidateError {
+    Key(librespot_core::Error),
+    File(librespot_core::Error),
+}
+
+async fn prepare_candidate<K, KF, S, SF, T>(key: K, open: S)
+    -> std::result::Result<(librespot_core::audio_key::AudioKey, T), CandidateError>
+where
+    K: FnOnce() -> KF,
+    KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
+    S: FnOnce() -> SF,
+    SF: std::future::Future<Output=std::result::Result<T, librespot_core::Error>>,
+{
+    // A rejected key must never start a fetch: its writer may retain a RAM
+    // reservation until cancellation is polled, blocking the next bitrate.
+    let key = key().await.map_err(CandidateError::Key)?;
+    let spool = open().await.map_err(CandidateError::File)?;
+    Ok((key, spool))
 }
 fn advisory_admit(bytes: u64, format: AudioFileFormat) -> std::io::Result<()> {
     let result = librespot_audio::scratch::check_available(bytes);
@@ -378,7 +400,7 @@ async fn prepare_audio_admitted<M, MF, K, KF>(uri: &str, mut metadata: M, mut ke
     -> Result<librespot_playback::player::PreparedAudio>
 where
     M: FnMut(SpotifyUri) -> MF, MF: std::future::Future<Output=std::result::Result<AudioItem, librespot_core::Error>>,
-    K: FnMut(SpotifyId, FileId, AudioFileFormat) -> KF, KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
+    K: FnMut(SpotifyId, FileId, AudioFileFormat) -> KF, KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, CandidateError>>,
 {
     let expected = SpotifyUri::from_uri(uri).map_err(|_| Failure::new("metadata", 3))?;
     let original = match metadata(expected.clone()).await {
@@ -427,9 +449,10 @@ where
             let result = key(source_id, file, format).await;
             let outcome = match &result {
                 Ok(_) => "key_accepted",
-                Err(e) if e.error.downcast_ref::<std::io::Error>().is_some_and(librespot_audio::scratch::is_refusal) => "scratch_refused",
-                Err(e) if classify_audio_key(e).refusal_code_received || classify_audio_key(e).cause == "legacy_refused" => "key_refused",
-                Err(_) => "key_error",
+                Err(CandidateError::File(e)) if e.error.downcast_ref::<std::io::Error>().is_some_and(librespot_audio::scratch::is_refusal) => "scratch_refused",
+                Err(CandidateError::Key(e)) if classify_audio_key(e).refusal_code_received || classify_audio_key(e).cause == "legacy_refused" => "key_refused",
+                Err(CandidateError::Key(_)) => "key_error",
+                Err(CandidateError::File(_)) => "file_error",
             };
             librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
                 "format":match format { AudioFileFormat::OGG_VORBIS_160=>160, AudioFileFormat::OGG_VORBIS_96=>96, _=>320 },
@@ -443,8 +466,9 @@ where
                     return Ok(librespot_playback::player::PreparedAudio {requested:expected, item, format, file, key, spool:None});
                 },
                 Err(_) if outcome == "scratch_refused" => { scratch_refusal = true; },
-                Err(e) if outcome == "key_refused" => { audio_key_failure(e); },
-                Err(e) => return Err(audio_key_failure(e)),
+                Err(CandidateError::Key(e)) if outcome == "key_refused" => { audio_key_failure(e); },
+                Err(CandidateError::Key(e)) => return Err(audio_key_failure(e)),
+                Err(CandidateError::File(e)) => return Err(Failure::core("audio_file", e)),
             }
         }
     }
@@ -517,13 +541,12 @@ pub(crate) async fn preflight_timed(session:&Session,uri:&str,retry_key_timeout:
             let measured = &measured;
             async move {
                 let rate = (bitrate(format) * 1024 / 8) as usize;
-                let (opened, key) = tokio::join!(
-                    async {let start=Instant::now();let result=librespot_playback::player::PreparedSpool::open(session,file,rate).await;
+                let (key, opened) = prepare_candidate(
+                    || async {let start=Instant::now();let result=request_audio_key(||session.audio_key().request(id,file),retry_key_timeout).await;
+                        measured.lock().unwrap().key_ms+=millis(start);result},
+                    || async {let start=Instant::now();let result=librespot_playback::player::PreparedSpool::open(session,file,rate).await;
                         measured.lock().unwrap().stream_ms+=millis(start);result},
-                    async {let start=Instant::now();let result=request_audio_key(||session.audio_key().request(id,file),retry_key_timeout).await;
-                        measured.lock().unwrap().key_ms+=millis(start);result});
-                let opened = opened?;
-                let key = key?;
+                ).await?;
                 *spool.lock().unwrap() = Some(opened);
                 Ok(key)
             }
@@ -1098,7 +1121,7 @@ mod unplayable_tests {
             let mut error=Some(error);
             // Restore calls this shared resolver without an internal key retry.
             let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
-                |_,_,_|ready(Err(error.take().unwrap())),|_,_|Ok(())).await;
+                |_,_,_|ready(Err(CandidateError::Key(error.take().unwrap()))),|_,_|Ok(())).await;
             let error=result.err().unwrap();assert_eq!(error.phase,"audio_key");assert_eq!(error.kind,10);
         }
     }
@@ -1128,14 +1151,75 @@ mod unplayable_tests {
             let calls=RefCell::new(vec![]);
             let p=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),|_,file,_| {
                 calls.borrow_mut().push(file);
-                ready(if file==FileId([1;20]) {Err(std::io::Error::from_raw_os_error(errno).into())}else{Ok(AudioKey([7;16]))})
+                ready(if file==FileId([1;20]) {Err(CandidateError::File(std::io::Error::from_raw_os_error(errno).into()))}else{Ok(AudioKey([7;16]))})
             },|_,_|Ok(())).await.ok().unwrap();
             assert_eq!(*calls.borrow(),vec![FileId([1;20]),FileId([2;20])]);
             assert_eq!(p.format,AudioFileFormat::OGG_VORBIS_96);assert_eq!(select_file(&p.item),Some(p.file));
             let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
-                |_,_,_|ready(Err(std::io::Error::from_raw_os_error(errno).into())),|_,_|Ok(())).await;
+                |_,_,_|ready(Err(CandidateError::File(std::io::Error::from_raw_os_error(errno).into()))),|_,_|Ok(())).await;
             assert_eq!(result.err().unwrap().phase,"scratch_memory");
         }
+    }
+    #[tokio::test]
+    async fn refused_key_does_not_reserve_spool_before_bitrate_fallback() {
+        use std::cell::Cell;
+        let mut a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,2)]);
+        a.duration_ms=12*60*1000;
+        let reserved=Cell::new(0u64);
+        let opened=RefCell::new(vec![]);
+        let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),|_,file,format| {
+            let reserved=&reserved;let opened=&opened;
+            async move {
+                let (key,())=prepare_candidate(
+                    || ready(if file==FileId([1;20]) {Err(AudioKeyError::Refused(2).into())} else {Ok(AudioKey([7;16]))}),
+                    || { opened.borrow_mut().push(file);
+                        // Models a fetch writer retaining its reservation until cancellation is polled.
+                        reserved.set(estimated_spool_bytes(12*60*1000,bitrate(format)));
+                        ready(Ok(())) },
+                ).await?;
+                Ok(key)
+            }
+        },|_,_|if reserved.get()==0 {Ok(())}else{Err(std::io::Error::from_raw_os_error(libc::ENOMEM))}).await;
+        assert!(result.is_ok(),"refused key must not block the lower-bitrate candidate");
+        assert_eq!(result.ok().unwrap().format,AudioFileFormat::OGG_VORBIS_96);
+        assert_eq!(*opened.borrow(),vec![FileId([2;20])]);
+    }
+    #[tokio::test]
+    async fn key_errors_and_cancellation_never_start_spool() {
+        use std::cell::Cell;
+        for error in [AudioKeyError::Timeout,AudioKeyError::Channel,AudioKeyError::Sequence(3)] {
+            let opened=Cell::new(false);
+            let result=prepare_candidate(||ready(Err(error.into())),
+                ||{opened.set(true);ready(Ok(()))}).await;
+            assert!(matches!(result,Err(CandidateError::Key(_))));
+            assert!(!opened.get());
+        }
+        let opened=Cell::new(false);
+        let candidate=prepare_candidate(
+            ||std::future::pending::<std::result::Result<AudioKey,librespot_core::Error>>(),
+            ||{opened.set(true);ready(Ok(()))});
+        tokio::pin!(candidate);
+        tokio::select! {biased;
+            _=&mut candidate=>panic!("pending key unexpectedly completed"),
+            _=ready(())=>{},
+        }
+        assert!(!opened.get());
+    }
+    #[tokio::test]
+    async fn spool_failures_keep_file_origin_and_do_not_try_another_asset() {
+        let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,2)]);
+        let calls=RefCell::new(vec![]);
+        let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),|_,file,_|{
+            calls.borrow_mut().push(file);
+            async {
+                prepare_candidate(||ready(Ok(AudioKey([7;16]))),
+                    ||ready(Err::<(),_>(librespot_core::Error::aborted("SYNTHETIC-SECRET-NOT-FOR-OUTPUT"))))
+                    .await.map(|(key,())|key)
+            }
+        },|_,_|Ok(())).await;
+        let error=result.err().unwrap();
+        assert_eq!(error.phase,"audio_file");assert_eq!(error.kind,10);
+        assert_eq!(*calls.borrow(),vec![FileId([1;20])]);
     }
     #[tokio::test]
     async fn unknown_duration_uses_exact_admission_only() {
