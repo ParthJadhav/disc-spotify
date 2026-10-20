@@ -33,9 +33,9 @@ it does not resolve the service-policy or trademark questions in that memo.
   coverage and frozen installer dependencies must accompany the relevant
   distributions. Lockfiles are inputs to this work, not replacements for it.
   The [Cargo report generator](../scripts/notices/README.md) now collects the
-  native/helper graph and supplemental notices. Generic-license fallback
-  review, the remaining components, source delivery and packager integration
-  are still pending.
+  native/helper graph and supplemental notices. All 21 observed native fallback cases
+  have pinned, reviewed supplements; verified report reuse rejects notice inventory changes.
+  Remaining component coverage, source delivery and packager integration are still pending.
 
 ## Before an installable firmware release
 

@@ -26,6 +26,13 @@ dbus license election. The native report must elect MPL-2.0 for priority-queue.
 
 `provenance.json` records the tool checksum, builder reference, configuration
 and manifest/lockfile hashes, package counts, and generic SPDX fallback cases.
+`fallback-notices.json` maps the reviewed fallback packages to exact license
+files and source-notice excerpts. Sources, versions, upstream commits, excerpt
+ranges and SHA-256 values appear in `reviewed_fallback_notice_coverage`.
+Two upstream licenses are retained under `upstream/`; their immutable URLs and
+verified hashes are in the mapping. No network access is needed to assemble them.
+Source-tree fingerprints also protect the reviewed nested-notice inventories.
+Unknown fallbacks, changed sources, missing files and stale mappings fail closed.
 `SHA256SUMS` is written only after both reports and their required supplemental
 files succeed; it certifies generation completion, **not release clearance**.
 It is removed before a rerun, including before preparation. Intermediate
@@ -37,11 +44,33 @@ This is not an exact inventory of code linked into the custom MIPS binaries.
 Rust `build-std`, compiler runtimes, musl, the SDK, standalone C sources, UI and
 installer dependencies require their own notice/source coverage.
 
-Before release packaging, review `generic_spdx_fallbacks_requiring_review`:
-cargo-about can succeed with generic SPDX text that omits a crate's copyright
-attribution. A supplemental original notice may resolve an individual case,
-but successful generation does not clear that review. Resolve missing upstream
-notices with pinned, reviewed cargo-about clarifications where necessary.
+The original `generic_spdx_fallbacks_requiring_review` diagnostic is preserved:
+cargo-about can succeed with generic SPDX text that omits copyright attribution.
+The separate reviewed-coverage field records which specific evidence supplies
+each fallback's notices. All 21 current native cases have mapped evidence;
+helper has no fallback cases. This includes libm's nested BSD/Sun/MIT notices,
+not merely its top-level license. See the
+[fallback audit](../../docs/research/dependency-notice-fallback-audit.md).
+
+For a supplemental-only repair, reuse existing validated reports instead of
+rerunning cargo-about:
+
+```sh
+source scripts/rust-build-common.sh
+docker_run --network none -v "$ROOT/build/dependency-notices:/out" "$IMAGE" \
+  python3 /source/scripts/notices/finish.py --reuse-reports /source /out
+```
+
+This verifies the previous completion manifest and unchanged report-generation
+inputs, invalidates completion, and reassembles supplemental files and provenance.
+It also requires the original supplemental source inventory and bytes to match
+the authenticated prior bundle: deleted, added or changed cached notice files
+stop reuse. The same checks run before copying, and copied bytes are checked
+again. `original_supplemental_sources` records each source path and SHA-256.
+The package metadata used for assembly comes from the hashed cargo-about JSON.
+Changes to the lockfiles, manifests, about configuration or report template
+require a fresh full generation. Assembly inputs may change only with review.
+
 Keep the resulting notices with binary downloads and separately provide the
 required corresponding source and build instructions. This tooling does not
 change firmware or installer packaging, publish sources, or satisfy that

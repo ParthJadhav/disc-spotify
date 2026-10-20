@@ -26,21 +26,31 @@ using the existing registry cache and checksum-verified reporting tool:
 - Native: 21 package cases use generic SPDX fallback text; helper: zero.
 - All four cargo-about generation diagnostic logs were empty.
 
-Five focused tests passed, including missing notices, wrong license election,
-failed preparation and interrupted completion-manifest writes. Root review
-verified all 503 output hashes and all recorded source-input hashes. The final
-`SHA256SUMS` digest is
-`b578395905cfe3515a242736d01ab9c8e50205bae28a5717950f96c4137e84c6`.
+Fifteen focused tests now pass, including missing/changed/added cached notices, mutation after initial verification,
+wrong license election, report tampering and interrupted completion publication. The four original JSON/text reports
+were reused byte-for-byte; cargo-about was not rerun for supplemental assembly.
 
-Output is ignored under `build/dependency-notices/`; `provenance.json` records
-input hashes and the unresolved fallback cases. Reuse it when source manifests,
-lockfiles and reporting inputs match; do not repeat generation solely because
-a new agent takes over.
+The [fallback audit](dependency-notice-fallback-audit.md) maps all 21 native fallback cases to pinned original
+license/copyright evidence. The original diagnostic remains at 21; a separate coverage record identifies the reviewed
+supplements. This does not imply full release or legal clearance.
+
+Independent review caught a reuse bug that could silently drop a missing cached license. The repaired code verifies
+the exact original notice inventory and hashes before replacement, rechecks during assembly, and verifies the bytes
+being copied. Targeted independent re-review reproduced rejection of the deleted-license case and found no further
+material issue in this change.
+
+Root verified all **548 output hashes** and recorded source-input hashes. Provenance includes **494 original
+supplemental source records**. The completion `SHA256SUMS` digest is
+`4c61301ae827964eb2978b8677f6297a4fa43150385b7af29366b1a488459679`.
+The earlier 503-file manifest is superseded.
+
+Output remains ignored under `build/dependency-notices/`. Reuse completed reports only through the verified
+`--reuse-reports` path when generation inputs and the original notice inventory match. Do not repeat generation
+merely because a new agent takes over.
 
 ## Remaining work
 
-Review the 21 fallback cases against retained original notices; a generic
-license text may omit attribution. The reported graph is not an exact inventory
+The 21 observed fallback cases now have reviewed supplements. The reported graph is not an exact inventory
 of code in the linked binary. Rust build-std, compiler runtimes, the SDK,
 standalone C sources, UI and installer dependencies remain outside this report.
 Corresponding-source delivery and packager integration are still pending.

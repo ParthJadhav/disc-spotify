@@ -33,6 +33,7 @@ class NoticeTests(unittest.TestCase):
     def fixture(self, directory):
         source = directory / "source"
         output = directory / "out"
+        mapping = {"schema": 1, "components": {}}
         for name in (
             "LICENSE", "native/Cargo.lock", "helper/Cargo.lock", "helper/Cargo.toml",
             "native/third_party/librespot/LICENSE", "scripts/generate-dependency-notices.sh",
@@ -68,9 +69,20 @@ class NoticeTests(unittest.TestCase):
                     "used_by": [{"crate": package}],
                 })
             (component_output / "metadata.json").write_text(json.dumps({"packages": packages}))
-            (component_output / "licenses.json").write_text(json.dumps({"licenses": licenses}))
+            (component_output / "licenses.json").write_text(json.dumps({
+                "licenses": licenses, "crates": [{"package": package} for package in packages],
+            }))
+            mapping["components"][component] = [{
+                "package": f"{package['name']}@{package['version']}",
+                "license": license["id"],
+                "evidence": [{
+                    "origin": "source", "path": "LICENSE",
+                    "sha256": FINISH.sha256(source / "LICENSE"),
+                }],
+            } for package, license in zip(packages, licenses)]
             for name in ("THIRD_PARTY_NOTICES.txt", "generate-json.log", "generate-text.log"):
                 (component_output / name).write_text("")
+        (source / "scripts/notices/fallback-notices.json").write_text(json.dumps(mapping))
         return source, output
 
     @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
@@ -89,9 +101,121 @@ class NoticeTests(unittest.TestCase):
             provenance = json.loads((output / "provenance.json").read_text())
             self.assertEqual(provenance["reported_package_counts"], {"native": 2, "helper": 2})
             self.assertEqual(len(provenance["generic_spdx_fallbacks_requiring_review"]["native"]), 2)
+            self.assertEqual(len(provenance["reviewed_fallback_notice_coverage"]["native"]), 2)
             for line in (output / "SHA256SUMS").read_text().splitlines():
                 digest, relative = line.split("  ", 1)
                 self.assertEqual(digest, FINISH.sha256(output / relative))
+
+    def test_missing_fallback_mapping_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            path = source / "scripts/notices/fallback-notices.json"
+            mapping = json.loads(path.read_text())
+            mapping["components"]["native"].pop()
+            path.write_text(json.dumps(mapping))
+            with self.assertRaisesRegex(ValueError, "mapping does not match"):
+                FINISH.finish(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+
+    def test_changed_notice_invalidates_prior_completion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            (output / "SHA256SUMS").write_text("previous completion\n")
+            (source / "LICENSE").write_text("Changed attribution\n")
+            with self.assertRaisesRegex(ValueError, "notice source changed"):
+                FINISH.finish(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+
+    def test_added_source_file_requires_review(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            tree = Path(temporary) / "registry/priority-queue/src"
+            tree.mkdir()
+            (tree / "lib.rs").write_text("// Original copyright\n")
+            path = source / "scripts/notices/fallback-notices.json"
+            mapping = json.loads(path.read_text())
+            mapping["components"]["native"][1]["source_tree_sha256"] = FINISH.source_tree_sha256(tree)
+            path.write_text(json.dumps(mapping))
+            (tree / "new.rs").write_text("// Newly imported copyright\n")
+            with self.assertRaisesRegex(ValueError, "reviewed source tree changed"):
+                FINISH.finish(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_reuse_preserves_report_bytes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            before = (output / "native/licenses.json").read_bytes()
+            completion = (output / "SHA256SUMS").read_bytes()
+            reused = FINISH.reuse_report_environment(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+            FINISH.finish(source, output, reused)
+            self.assertEqual((output / "native/licenses.json").read_bytes(), before)
+            self.assertEqual((output / "SHA256SUMS").read_bytes(), completion)
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_reuse_rejects_missing_cached_notice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            original_copy = (output / "native/supplemental/openssl-src-1/LICENSE").read_bytes()
+            (Path(temporary) / "registry/openssl-src/LICENSE").unlink()
+            with self.assertRaisesRegex(ValueError, "source inventory changed"):
+                FINISH.reuse_report_environment(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+            self.assertEqual((output / "native/supplemental/openssl-src-1/LICENSE").read_bytes(), original_copy)
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_reuse_rejects_changed_cached_notice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            (Path(temporary) / "registry/openssl-src/LICENSE").write_text("Lost attribution\n")
+            with self.assertRaisesRegex(ValueError, "original supplemental source changed"):
+                FINISH.reuse_report_environment(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_reuse_rejects_added_cached_notice(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            (Path(temporary) / "registry/openssl-src/NOTICE").write_text("New upstream terms\n")
+            with self.assertRaisesRegex(ValueError, "source inventory changed"):
+                FINISH.reuse_report_environment(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_reuse_rechecks_cached_notice_before_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            reused = FINISH.reuse_report_environment(source, output)
+            (Path(temporary) / "registry/openssl-src/LICENSE").write_text("Changed after validation\n")
+            with self.assertRaisesRegex(ValueError, "original supplemental source changed"):
+                FINISH.finish(source, output, reused)
+            self.assertFalse((output / "SHA256SUMS").exists())
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_reuse_rejects_report_tampering(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            (output / "native/licenses.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "previous output changed"):
+                FINISH.reuse_report_environment(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_reuse_rejects_changed_generation_input(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            (source / "scripts/notices/about.toml").write_text("changed policy")
+            with self.assertRaisesRegex(ValueError, "report generation input changed"):
+                FINISH.reuse_report_environment(source, output)
+            self.assertFalse((output / "SHA256SUMS").exists())
 
     def test_wrong_priority_queue_election_fails(self):
         with tempfile.TemporaryDirectory() as temporary:

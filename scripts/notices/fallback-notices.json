@@ -1,0 +1,567 @@
+{
+  "components": {
+    "helper": [],
+    "native": [
+      {
+        "evidence": [
+          {
+            "origin": "package",
+            "path": "LICENSE-APACHE",
+            "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+          },
+          {
+            "also_in": [
+              "src/d2s.rs",
+              "src/d2s_full_table.rs",
+              "src/d2s_intrinsics.rs",
+              "src/d2s_small_table.rs",
+              "src/digit_table.rs",
+              "src/f2s.rs",
+              "src/f2s_intrinsics.rs"
+            ],
+            "end_line": 19,
+            "origin": "package",
+            "path": "src/common.rs",
+            "sha256": "cae347e97fc30c50a964f80425e8c3e69ece2b8ab81f9b81b9baa7fcec64a001",
+            "start_line": 4
+          }
+        ],
+        "license": "Apache-2.0",
+        "package": "ryu@1.0.23",
+        "source_tree_sha256": "a9186fe438192d713c91f5491f66547f57b035c2a914dc32ea3db642ee59a0b8",
+        "upstream_commit": "f0b52bb194befe6fd242154f2182fafd43a819b8"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "package",
+            "path": "LICENSE",
+            "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+          },
+          {
+            "end_line": 15,
+            "origin": "package",
+            "path": "src/lib.rs",
+            "sha256": "81898bdb0429273524efb125b8b5d3b0fc0fea0e134946b366f043708dc07b83",
+            "start_line": 2
+          }
+        ],
+        "license": "Apache-2.0",
+        "package": "sync_wrapper@1.0.2",
+        "source_tree_sha256": "bd0a48b2bfa8a25fc4b42854268d8990ba7fdb833089998d3cd913f2d7470795",
+        "upstream_commit": "55413956c36aeab47feb8c04d1b7a044d6df336a"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "LICENSE",
+            "sha256": "17adbccb86a58d3693ace124124397931a4f4fa2ab093bd3e306bd198d167850"
+          }
+        ],
+        "license": "MIT",
+        "package": "disc-resident-service@0.1.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "LICENSE",
+            "sha256": "17adbccb86a58d3693ace124124397931a4f4fa2ab093bd3e306bd198d167850"
+          }
+        ],
+        "license": "MIT",
+        "package": "disc-trust@0.1.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "native/third_party/librespot/LICENSE",
+            "sha256": "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+          }
+        ],
+        "license": "MIT",
+        "package": "librespot-audio@0.8.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "native/third_party/librespot/LICENSE",
+            "sha256": "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+          }
+        ],
+        "license": "MIT",
+        "package": "librespot-core@0.8.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "native/third_party/librespot/LICENSE",
+            "sha256": "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+          }
+        ],
+        "license": "MIT",
+        "package": "librespot-metadata@0.8.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "native/third_party/librespot/LICENSE",
+            "sha256": "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+          }
+        ],
+        "license": "MIT",
+        "package": "librespot-oauth@0.8.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "native/third_party/librespot/LICENSE",
+            "sha256": "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+          }
+        ],
+        "license": "MIT",
+        "package": "librespot-playback@0.8.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "native/third_party/librespot/LICENSE",
+            "sha256": "b6e979ad38c429c5811e9eb6930040a984619786f55ebc60660db05df5325ed6"
+          }
+        ],
+        "license": "MIT",
+        "package": "librespot-protocol@0.8.0"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "package",
+            "path": "LICENSE.txt",
+            "sha256": "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831"
+          }
+        ],
+        "license": "MIT",
+        "package": "chrono@0.4.45",
+        "upstream_commit": "170338250e836976a211e64728ec956e45e78a39"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/governor-0.10.4-LICENSE",
+            "sha256": "2248fdedb215c73b6431d4c0419c6476c0aa19621fa94041aa7c5a3ce952e5cc",
+            "url": "https://raw.githubusercontent.com/boinkor-net/governor/9f3a79dd47dd32acd589c562b8d4fefe99b93372/LICENSE"
+          }
+        ],
+        "license": "MIT",
+        "package": "governor@0.10.4",
+        "upstream_commit": "9f3a79dd47dd32acd589c562b8d4fefe99b93372"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "package",
+            "path": "LICENSE.txt",
+            "sha256": "3823dda7cf046602f4b4e77ec8e227863dc4736037cc85bb33d9f19febe16bb7"
+          },
+          {
+            "also_in": [
+              "src/math/asin.rs",
+              "src/math/j0.rs",
+              "src/math/j1.rs",
+              "src/math/jn.rs",
+              "src/math/log.rs",
+              "src/math/log10.rs",
+              "src/math/log2.rs",
+              "src/math/rem_pio2_large.rs"
+            ],
+            "end_line": 11,
+            "origin": "package",
+            "path": "src/math/acos.rs",
+            "sha256": "efd83a6138061209867f06421c6a756b8ca3aab5c6c0a85c4aba31bedb299da5",
+            "start_line": 4
+          },
+          {
+            "also_in": [
+              "src/math/asinf.rs",
+              "src/math/atan.rs",
+              "src/math/atan2f.rs",
+              "src/math/atanf.rs",
+              "src/math/cbrtf.rs",
+              "src/math/cosf.rs",
+              "src/math/erf.rs",
+              "src/math/erff.rs",
+              "src/math/expf.rs",
+              "src/math/expm1.rs",
+              "src/math/expm1f.rs",
+              "src/math/j0f.rs",
+              "src/math/j1f.rs",
+              "src/math/jnf.rs",
+              "src/math/k_cosf.rs",
+              "src/math/k_sinf.rs",
+              "src/math/lgammaf_r.rs",
+              "src/math/log10f.rs",
+              "src/math/log1p.rs",
+              "src/math/log1pf.rs",
+              "src/math/log2f.rs",
+              "src/math/logf.rs",
+              "src/math/powf.rs",
+              "src/math/rem_pio2f.rs",
+              "src/math/sincos.rs",
+              "src/math/sincosf.rs",
+              "src/math/sinf.rs",
+              "src/math/tanf.rs"
+            ],
+            "end_line": 14,
+            "origin": "package",
+            "path": "src/math/acosf.rs",
+            "sha256": "c5c9c74d267725bbe5f9319e6f4a396af6ce46c890b601d3f963a5d74d12e4c3",
+            "start_line": 7
+          },
+          {
+            "also_in": [
+              "src/math/lgamma_r.rs"
+            ],
+            "end_line": 12,
+            "origin": "package",
+            "path": "src/math/atan2.rs",
+            "sha256": "7d028d4d397f7484b8feed7b228eda65b84acac94d27729d236d5df95e38d8f0",
+            "start_line": 4
+          },
+          {
+            "end_line": 5,
+            "origin": "package",
+            "path": "src/math/cbrt.rs",
+            "sha256": "1ed98a0943c46ca48e32af54b6baeb80b6e8da5dda550005711fcb26bfcf12c2",
+            "start_line": 1
+          },
+          {
+            "also_in": [
+              "src/math/sin.rs",
+              "src/math/tan.rs"
+            ],
+            "end_line": 10,
+            "origin": "package",
+            "path": "src/math/cos.rs",
+            "sha256": "6e81752899c471bd42d04bdf08e0b22bc10a29f92fa2a343281b995fd342f035",
+            "start_line": 4
+          },
+          {
+            "also_in": [
+              "src/math/pow.rs"
+            ],
+            "end_line": 10,
+            "origin": "package",
+            "path": "src/math/exp.rs",
+            "sha256": "1d486e847e1752fb9ce74a714096a11adcac935dacd4f17625ff63819103a80d",
+            "start_line": 4
+          },
+          {
+            "also_in": [
+              "src/math/exp2f.rs"
+            ],
+            "end_line": 25,
+            "origin": "package",
+            "path": "src/math/exp2.rs",
+            "sha256": "e7270f15a682b69a49e042c80503c206d37c6c895f2c63da59a5e2431fa5fedc",
+            "start_line": 3
+          },
+          {
+            "also_in": [
+              "src/math/k_sin.rs"
+            ],
+            "end_line": 10,
+            "origin": "package",
+            "path": "src/math/k_cos.rs",
+            "sha256": "d4867527877c846aa8e2a0b43cf06f03e2d94c321a548acaf8d5171c09ff4057",
+            "start_line": 4
+          },
+          {
+            "end_line": 9,
+            "origin": "package",
+            "path": "src/math/k_tan.rs",
+            "sha256": "dc3f8ece9187bbd65792a7d1068e676092e9c2a0886f28c80579f9bd94d744b7",
+            "start_line": 4
+          },
+          {
+            "end_line": 10,
+            "origin": "package",
+            "path": "src/math/k_tanf.rs",
+            "sha256": "3381d2d4865bfc98e87aadb96bd8986f7691a389569a58fb1cb8db74fb5d9c20",
+            "start_line": 4
+          },
+          {
+            "end_line": 12,
+            "origin": "package",
+            "path": "src/math/rem_pio2.rs",
+            "sha256": "5a040ab09dc356bca6d57712327151ed43003e2bac156553e3eb87d1cdefd2d1",
+            "start_line": 4
+          }
+        ],
+        "license": "MIT",
+        "package": "libm@0.2.16",
+        "source_tree_sha256": "17451feaff3502486f30a0314a18fae2e7973b1f1d6a6033b146522e6d38d8c3",
+        "upstream_commit": "dfd2203a4d6110820ad7bb65cafe1bf331a03a3d"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "package",
+            "path": "LICENSE.txt",
+            "sha256": "ea240b0b1a772a073d2f8941f2145dd8f0b5b2d83c700107a84a1f7eb8ac7af1"
+          }
+        ],
+        "license": "MIT",
+        "package": "protobuf-parse@3.7.2",
+        "upstream_commit": "4cb84f305c05f0376ff51b555a2740c5251c1280"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/symphonia-0.5.5-LICENSE",
+            "sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
+            "url": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE"
+          },
+          {
+            "also_in": [
+              "src/demuxer.rs",
+              "src/frame.rs",
+              "src/lib.rs",
+              "src/parser.rs",
+              "src/validate.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/decoder.rs",
+            "sha256": "2aa694a4669341a0733a2f00d2bdf936d685767010e604e9af95f175d7636e26",
+            "start_line": 2
+          }
+        ],
+        "license": "MPL-2.0",
+        "package": "symphonia-bundle-flac@0.5.5",
+        "source_tree_sha256": "76c6cd4646a6565b1413f461c2f9ab6e38a20a5212aec302a804c37d619a0a4b",
+        "upstream_commit": "6d533f26150953a882a6a111ebd13f0abf7129d5"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/symphonia-0.5.5-LICENSE",
+            "sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
+            "url": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE"
+          },
+          {
+            "also_in": [
+              "src/decoder.rs",
+              "src/demuxer.rs",
+              "src/header.rs",
+              "src/layer1/mod.rs",
+              "src/layer12.rs",
+              "src/layer2/mod.rs",
+              "src/layer3/bitstream.rs",
+              "src/layer3/codebooks.rs",
+              "src/layer3/common.rs",
+              "src/layer3/hybrid_synthesis.rs",
+              "src/layer3/mod.rs",
+              "src/layer3/requantize.rs",
+              "src/layer3/stereo.rs",
+              "src/lib.rs",
+              "src/synthesis.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/common.rs",
+            "sha256": "b5f4eb767c51fcf289927f4dfc592c2ade7fc05b2650c7a937bd119f77c6624f",
+            "start_line": 2
+          }
+        ],
+        "license": "MPL-2.0",
+        "package": "symphonia-bundle-mp3@0.5.5",
+        "source_tree_sha256": "52cd7995d6108766dd95bbbbad7be0a6cdf782211d61b1d0e77c0d1bea7cb46f",
+        "upstream_commit": "6d533f26150953a882a6a111ebd13f0abf7129d5"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/symphonia-0.5.5-LICENSE",
+            "sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
+            "url": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE"
+          },
+          {
+            "also_in": [
+              "src/common.rs",
+              "src/dsp.rs",
+              "src/floor.rs",
+              "src/lib.rs",
+              "src/residue.rs",
+              "src/window.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/codebook.rs",
+            "sha256": "c492da42ffbfd71d039a644d5303ed9000f3895393a6254bebc493b135044fd9",
+            "start_line": 2
+          }
+        ],
+        "license": "MPL-2.0",
+        "package": "symphonia-codec-vorbis@0.5.5",
+        "source_tree_sha256": "1093cadd787a97394cc97b74b400bbcbd9e5cb06a1347a44f91913d8e829518b",
+        "upstream_commit": "6d533f26150953a882a6a111ebd13f0abf7129d5"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/symphonia-0.5.5-LICENSE",
+            "sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
+            "url": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE"
+          },
+          {
+            "also_in": [
+              "src/checksum/crc16.rs",
+              "src/checksum/crc32.rs",
+              "src/checksum/crc8.rs",
+              "src/checksum/md5.rs",
+              "src/checksum/mod.rs",
+              "src/codecs.rs",
+              "src/conv.rs",
+              "src/dsp/complex.rs",
+              "src/dsp/fft.rs",
+              "src/dsp/mdct/mod.rs",
+              "src/dsp/mod.rs",
+              "src/errors.rs",
+              "src/formats.rs",
+              "src/io/bit.rs",
+              "src/io/buf_reader.rs",
+              "src/io/media_source_stream.rs",
+              "src/io/mod.rs",
+              "src/io/monitor_stream.rs",
+              "src/io/scoped_stream.rs",
+              "src/lib.rs",
+              "src/meta.rs",
+              "src/probe.rs",
+              "src/sample.rs",
+              "src/units.rs",
+              "src/util.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/audio.rs",
+            "sha256": "1f2944423229cb974f28fae8c635a8b0137bff7301c4b7fd9aaf0fb1ed802265",
+            "start_line": 2
+          },
+          {
+            "also_in": [
+              "src/dsp/mdct/simd.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/dsp/mdct/no_simd.rs",
+            "sha256": "ee29dc6e892581ded40609a1da84b0594bb9d09c77c34739c147accd97834361",
+            "start_line": 2
+          }
+        ],
+        "license": "MPL-2.0",
+        "package": "symphonia-core@0.5.5",
+        "source_tree_sha256": "bfb13a31da392a67952f10812f109524e414c5be34ad21f258e45dc0d0f37b88",
+        "upstream_commit": "6d533f26150953a882a6a111ebd13f0abf7129d5"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/symphonia-0.5.5-LICENSE",
+            "sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
+            "url": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE"
+          },
+          {
+            "also_in": [
+              "src/vorbis.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/flac.rs",
+            "sha256": "d06200d517cca7988d3dbb1f3bf4544db11209b0b277dccde242a4b9d70a4afe",
+            "start_line": 2
+          },
+          {
+            "also_in": [
+              "src/id3v2/frames.rs",
+              "src/id3v2/mod.rs",
+              "src/id3v2/unsync.rs",
+              "src/itunes.rs",
+              "src/lib.rs",
+              "src/riff.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/id3v1.rs",
+            "sha256": "a81c11e452e52c3544ba87f4ea6c2acc5dfab461188b9595187539cfd78ff3cf",
+            "start_line": 2
+          }
+        ],
+        "license": "MPL-2.0",
+        "package": "symphonia-metadata@0.5.5",
+        "source_tree_sha256": "9f8c13f59bc4e23de6ec641f9829c969403d82b96157a46c18fafe44d3801c72",
+        "upstream_commit": "6d533f26150953a882a6a111ebd13f0abf7129d5"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/symphonia-0.5.5-LICENSE",
+            "sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
+            "url": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE"
+          },
+          {
+            "also_in": [
+              "src/flac/mod.rs",
+              "src/lib.rs",
+              "src/vorbis/mod.rs"
+            ],
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/flac/metadata.rs",
+            "sha256": "f814dbd7bbba8c17c4f28a0768880e9319a2b44dcb38a597e1f2361896ae4d84",
+            "start_line": 2
+          }
+        ],
+        "license": "MPL-2.0",
+        "package": "symphonia-utils-xiph@0.5.5",
+        "source_tree_sha256": "267d3dfe036a00bc42351f473c42f470634c1cbb95a73f3d8113335817957fc6",
+        "upstream_commit": "6d533f26150953a882a6a111ebd13f0abf7129d5"
+      },
+      {
+        "evidence": [
+          {
+            "origin": "source",
+            "path": "scripts/notices/upstream/symphonia-0.5.5-LICENSE",
+            "sha256": "c76f740d1521b9bed9ca7a04ad526c310493c62621b1341d623b431736533b30",
+            "url": "https://raw.githubusercontent.com/pdeljanov/Symphonia/6d533f26150953a882a6a111ebd13f0abf7129d5/LICENSE"
+          },
+          {
+            "end_line": 6,
+            "origin": "package",
+            "path": "src/lib.rs",
+            "sha256": "15b7e839868e8f7f0236d01517d64153f6e2f5afd1a97665e3766c7496c13995",
+            "start_line": 2
+          }
+        ],
+        "license": "MPL-2.0",
+        "package": "symphonia@0.5.5",
+        "source_tree_sha256": "25aa6db800617eff131f36f185875ff467f3ad541881af62eea915364c5c8c02",
+        "upstream_commit": "6d533f26150953a882a6a111ebd13f0abf7129d5"
+      }
+    ]
+  },
+  "schema": 1
+}
