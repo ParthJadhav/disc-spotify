@@ -1065,15 +1065,24 @@ pub struct PreparedAudio {
 /// Owns the preflight fetch until it is transferred to the player's load token.
 /// Dropping a cancelled preflight also cancels its fetch task and reservation.
 pub struct PreparedSpool {
+    file_id: crate::core::FileId,
     file: Option<AudioFile>,
     cancellation: LoadCancellation,
     transferred: bool,
 }
 impl PreparedSpool {
     pub async fn open(session: &Session, file: crate::core::FileId, rate: usize) -> Result<Self, Error> {
-        let mut spool = Self { file: None, cancellation: LoadCancellation::new(), transferred: false };
+        let mut spool = Self { file_id: file, file: None, cancellation: LoadCancellation::new(), transferred: false };
         spool.file = Some(AudioFile::open_cancellable(session, file, rate, spool.cancellation.clone()).await?);
         Ok(spool)
+    }
+    fn take_for(mut self, expected: crate::core::FileId) -> Result<AudioFile, Error> {
+        if self.file_id != expected {
+            return Err(Error::failed_precondition("prepared spool identity mismatch"));
+        }
+        let file = self.file.take().ok_or_else(|| Error::failed_precondition("prepared spool missing file"))?;
+        self.transferred = true;
+        Ok(file)
     }
 }
 impl Drop for PreparedSpool {
@@ -1592,9 +1601,8 @@ impl PlayerTrackLoader {
                 self.cancellation.clone(),
             );
 
-            let opened = if let Some(mut prepared) = spool.take() {
-                prepared.transferred = true;
-                Ok(prepared.file.take().expect("prepared spool"))
+            let opened = if let Some(prepared) = spool.take() {
+                prepared.take_for(file_id)
             } else { encrypted_file.await };
             let encrypted_file = match opened {
                 Ok(encrypted_file) => encrypted_file,
@@ -3673,6 +3681,21 @@ mod tests {
     use crate::core::{Error, SpotifyUri, audio_key::AudioKeyError};
 
     #[test]
+    fn prepared_spool_requires_matching_file_before_transfer() {
+        let file_id=crate::core::FileId([1;20]);
+        for (expected,present,success) in [
+            (file_id,true,true),(crate::core::FileId([2;20]),true,false),(file_id,false,false),
+        ] {
+            let token=super::LoadCancellation::new();
+            let spool=super::PreparedSpool {file_id,
+                file:if present {Some(super::AudioFile::Cached(std::fs::File::open("/dev/null").unwrap()))}else{None},
+                cancellation:token.clone(),transferred:false};
+            assert_eq!(spool.take_for(expected).is_ok(),success);
+            assert_eq!(token.is_cancelled(),!success);
+        }
+    }
+
+    #[test]
     fn prepared_load_keeps_source_asset_and_registers_cancellation_before_dispatch() {
         let requested=SpotifyUri::from_uri("spotify:track:0000000000000000000001").unwrap();
         let source=SpotifyUri::from_uri("spotify:track:0000000000000000000002").unwrap();
@@ -3692,7 +3715,7 @@ mod tests {
         let player=super::Player {commands:Some(sender),thread_handle:None,
             load_cancellations:std::sync::Arc::new(super::LoadCancellations::default())};
         let token=super::LoadCancellation::new();
-        let spool=super::PreparedSpool {file:None,cancellation:token.clone(),transferred:false};
+        let spool=super::PreparedSpool {file_id:file,file:None,cancellation:token.clone(),transferred:false};
         player.load_prepared(super::PreparedAudio {requested:requested.clone(),item,format,file,
             key:crate::core::audio_key::AudioKey([7;16]),spool:Some(spool)});
         player.stop();
@@ -3833,16 +3856,22 @@ pub async fn cancellation_fixture_checks() -> Result<u32, Error> {
     // A preflight dropped before dispatch must retire its fetch; transferring
     // it to the loader must preserve the same cancellation token.
     let token = LoadCancellation::new();
-    drop(PreparedSpool {file:None,cancellation:token.clone(),transferred:false});
+    let file_id = crate::core::FileId([1;20]);
+    drop(PreparedSpool {file_id,file:None,cancellation:token.clone(),transferred:false});
     check(token.is_cancelled(), &mut checks)?;
     let token = LoadCancellation::new();
-    let mut spool = PreparedSpool {file:Some(AudioFile::Cached(std::fs::File::open("/dev/null")?)),
+    let spool = PreparedSpool {file_id,file:Some(AudioFile::Cached(std::fs::File::open("/dev/null")?)),
         cancellation:token.clone(),transferred:false};
-    spool.transferred=true;
-    let file=spool.file.take();
-    drop(spool);
-    check(!token.is_cancelled() && file.is_some(), &mut checks)?;
+    let file=spool.take_for(file_id);
+    check(!token.is_cancelled() && file.is_ok(), &mut checks)?;
     token.cancel();
+    for (expected, present) in [(crate::core::FileId([2;20]),true),(file_id,false)] {
+        let token=LoadCancellation::new();
+        let spool=PreparedSpool {file_id,
+            file:if present {Some(AudioFile::Cached(std::fs::File::open("/dev/null")?))}else{None},
+            cancellation:token.clone(),transferred:false};
+        check(spool.take_for(expected).is_err() && token.is_cancelled(), &mut checks)?;
+    }
     let workers = Mutex::new(HashMap::new());
     for _ in 0..8 {
         let worker = thread::spawn(|| {});

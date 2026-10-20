@@ -20,13 +20,26 @@ remain separate work.
 
 ## Current delivery
 
+PR #66 is merged at `03025ba`, and PR #67 at `3b11de4` adds exact-query and
+library-request ownership fixes (including a missed-failure/Pause race).
+PR #34 was closed as superseded. PR #35 remains a draft: its older audio
+experiments are not qualified for adoption.
+
+A personal-preview V2.57 image and macOS installer were built from `03025ba`.
+They exclude PR #67 and subsequent work, use development update trust and have
+not been qualified as a public release.
+
+The track-preparation scratch fallback patch (#50) passes 345 host tests and the
+MIPS build, with independent review clear; device validation remains outstanding.
+See [design and regression scope](research/scratch-fallback.md).
+
 The public-brand rename to **Riffnook** updates the UI, installer and documentation. Host UI checks pass
 (513 scenes / 405,374 assertions, plus sanitizers) and the MIPS UI builds successfully. Installer (39), integration
 (14), firmware (66) and dependency-notice (15) tests pass. Independent circular UI review passed. The renamed build has not been deployed to the DISC. Changing the
 notice-report title invalidates the prior template hash; regenerate reports for the next release candidate.
 
 The reviewed native seek changes are committed as `fad050d` and pushed in
-[draft PR #66](https://github.com/ParthJadhav/disc-spotify/pull/66). The pinned
+[merged PR #66](https://github.com/ParthJadhav/disc-spotify/pull/66). The pinned
 adapters/runtime package are committed as `cc3bcf5`, and the free/open-source
 support policy as `ecb2bdb`. A real unsigned Disco runtime bundle was built and
 verified from a clean checkout: [evidence](research/portable-runtime-validation.md).
