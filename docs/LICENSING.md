@@ -1,5 +1,10 @@
 # Licensing, trademarks and commercial-sale analysis
 
+**Product decision, 20 October 2026:** free, open-source distribution with optional
+donations. The paid-client and paid-Pro-pack alternatives below are historical
+research, not the implementation plan. See [SUPPORT.md](SUPPORT.md). This decision
+does not itself change component licenses or third-party service permissions.
+
 > **NOT LEGAL ADVICE.** This is an engineering research memo written on 19 October 2026 to prepare for a
 > conversation with a lawyer. It summarises licence texts, public policies and the repository as it stands. It is
 > not a legal opinion. Laws differ by country (US, EU/UK and India are all plausible here). Spotify's terms change

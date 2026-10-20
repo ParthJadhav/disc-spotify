@@ -11,6 +11,10 @@ DISC's local music player.
 > Status: **pre-release.** Playback, Liked Songs, Albums, Playlists, Search, artwork and Next/Previous work on real
 > hardware. See [docs/ROADMAP.md](docs/ROADMAP.md) for what remains before the first public release.
 
+SpotiDisc is being prepared for a **free, open-source release supported by optional donations**.
+All features remain available without donating. Support and contributions:
+[docs/SUPPORT.md](docs/SUPPORT.md).
+
 ## How it fits together
 
 | Component | Path | Language | What it does |
@@ -32,6 +36,15 @@ make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # host tests, renders ever
 ```
 
 Firmware image and portable installer: [installation](docs/INSTALL.md), [release workflow](docs/RELEASING.md).
+
+## Integrating with another firmware
+
+Firmware maintainers can reuse the native player and audio helper, then compile
+the SpotiDisc screens into their UI through a host adapter. Start with
+[docs/INTEGRATING.md](docs/INTEGRATING.md) and the
+[runtime build package](firmware/app/README.md). The supported audio platform is
+currently FiiO DISC V2.57. This is a source integration, not a universal binary
+plugin: the host still owns navigation, audio handoff and signed updates.
 
 ## Naming
 
