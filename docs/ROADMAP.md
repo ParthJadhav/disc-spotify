@@ -29,9 +29,14 @@ A personal-preview V2.57 image and macOS installer were built from `03025ba`.
 They exclude PR #67 and subsequent work, use development update trust and have
 not been qualified as a public release.
 
-The track-preparation scratch fallback patch (#50) passes 345 host tests and the
+The track-preparation scratch fallback patch (#50), merged in PR #68, passes 345 host tests and the
 MIPS build, with independent review clear; device validation remains outstanding.
 See [design and regression scope](research/scratch-fallback.md).
+
+Packaging follow-ups from #57 now select native/helper ABIs from artifact labels,
+preserve them in installers, and restore the pinned-manifest tampering test.
+The OTA schema and device startup profiling remain separate outstanding work:
+[scope and evidence](research/artifact-float-packaging.md).
 
 The public-brand rename to **Riffnook** updates the UI, installer and documentation. Host UI checks pass
 (513 scenes / 405,374 assertions, plus sanitizers) and the MIPS UI builds successfully. Installer (39), integration

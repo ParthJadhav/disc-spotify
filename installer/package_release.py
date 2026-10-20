@@ -133,6 +133,11 @@ def stage_components(stage, manifest, source):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)
+        if 'float' in info:
+            mode = info['float']
+            if mode not in ('soft', 'hard'):
+                raise ValueError('invalid component float mode')
+            (destination.parent / 'FLOAT').write_text(mode + '\n')
     check_development_ssh(stage, manifest)
     for relative in source_files():
         if relative.parts[0] not in {'firmware', 'installer', 'docs'}:

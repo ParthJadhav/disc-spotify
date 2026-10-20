@@ -11,7 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'firmware/image'))
-from mips_elf import check as check_mips_elf
+from mips_elf import check_artifact as check_mips_artifact
 import update_trust
 
 COMPAT = 'disc-spotify-v2-fiio257-mipsel'
@@ -43,7 +43,7 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'missing regular build output: {relative}')
         if path.name in ('disc-resident-service', 'disc-audio'):
-            check_mips_elf(path, os.environ.get('DISC_FLOAT', 'hard'))
+            check_mips_artifact(path)
         data = path.read_bytes()
         if len(data) < 20 or data[:6] != b'\x7fELF\x01\x01' or data[18:20] != b'\x08\x00':
             raise ValueError(f'not ELF32 little-endian MIPS: {relative}')
