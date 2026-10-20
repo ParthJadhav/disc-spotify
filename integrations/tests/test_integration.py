@@ -164,6 +164,28 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn('g_dying > 0', disco)
         self.assertIn('spotify_audio_observed_free()', disco)
 
+    def test_flavor_launcher_and_theme_hooks(self):
+        def added(flavor, path):
+            # '+' lines of one file's hunks in a flavor hook patch
+            lines, inside = [], False
+            for line in (ROOT / 'integrations/flavors' / flavor / 'hooks.patch').read_text().splitlines():
+                if line.startswith('--- '):
+                    inside = line == f'--- a/{path}'
+                elif inside and line.startswith('+') and not line.startswith('+++'):
+                    lines.append(line[1:])
+            return lines
+        # diskOS: the Apps grid must actually create the SpotiDisc tile (a defined, never-used callback left first-use
+        # users with no way in)
+        apps = added('diskos', 'ui/apps.c')
+        self.assertTrue(any('spotify_row_cb' in l and 'static void' in l for l in apps))
+        self.assertTrue(any(l.strip().startswith('spotify_launcher_tile(g_list, spotify_row_cb,') for l in apps))
+        # Disco: forced Ring/Squash and Null styling passes must skip the SpotiDisc tree (kit_keep() alone is bypassed)
+        kit = added('disco', 'ui/theme_kit.c')
+        self.assertIn('    if(o == media_scope || o == screen_get_root(SCR_SPOTIFY)) return;', kit)
+        manifest = json.loads((ROOT / 'integrations/flavors/disco/flavor.json').read_text())
+        self.assertIn('ui/theme_kit.c', manifest['preimages'])
+        self.assertIn('ui/theme_kit.c', manifest['postimages'])
+
     def test_catalog_waits_for_queue_after_stopped_status(self):
         # Compile the real adapter wrapper with a tiny catalog state fixture.
         # INFO -> stopped STATUS -> delayed armed queue -> retired queue.

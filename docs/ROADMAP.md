@@ -23,16 +23,19 @@ The reviewed native seek changes are committed as `fad050d` and pushed in
 adapters/runtime package are committed as `cc3bcf5`, and the free/open-source
 support policy as `ecb2bdb`. A real unsigned Disco runtime bundle was built and
 verified from a clean checkout: [evidence](research/portable-runtime-validation.md).
-Final UI changes are committed as `6f266be`, and both adapter MIPS rebuilds
-with that UI passed. On the DISC, temporary native `25c31d90` and UI `93cf9dad`
+Incremental UI changes are committed as `6f266be`, and both initial adapter MIPS rebuilds
+with that UI passed. Actual-flavor rendering subsequently exposed missing
+launcher/theme/drawer integration and an inaccurate clearance metric; fixes and
+final validation are tracked in [flavor UI validation](research/flavor-ui-validation.md).
+On the DISC, temporary native `25c31d90` and UI `93cf9dad`
 passed the initial runtime checks below. These updates were not flashed.
 
 | Work | State / acceptance |
 |---|---|
 | Slow-link far seek (#65) | Stop-during-FLUSH review finding repaired and independent re-review clear. Final candidate `25c31d90` passes 14 seek, 9 additional resident-player, 8 sink/native-player and 13 playback-library tests plus MIPS build. Initial full service suite passed 327 tests before this repair. Device: 90% seek, immediate 80% seek in a 7-minute track, seek then Stop, fresh Play and transport controls passed protocol/PCM checks. Slow-link/held-FLUSH evidence remains synthetic host testing; audibility unverified this round. [Report](research/seek-resilience.md). |
 | Quiet background errors | Review findings repaired and checked: hidden Home replies are dropped, old notices clear on state changes, and local-action failures use one neutral answer. Final host suite passes; device check pending. |
-| Incremental Now Playing | Final UI `93cf9dad` passes 513 scenes / 405,464 checks, sanitizers and MIPS build. Settings/lyrics cannot act on a new song under old metadata; reconnect titles stay consistent. Final narrow repair reviewed. One full repaint per track in host tests. Device screenshots confirm circular Home/Now Playing, real artwork and a scrolled library retaining its rows/position across Next. Continuous flicker measurement and error-path checks remain pending. [Measured results](research/ui-incremental-player.md). |
-| Portable app and Disco (#60) | Pinned diskOS 1.2.1 and Disco 2.5.9 source adapters pass 13 host tests and both MIPS builds. Shared unsigned runtime packaging passes 6 focused tests and independent review, including source archive provenance repairs. Flavor rendering, receiver transitions, and host image/update integration remain unqualified. [Integration guide](INTEGRATING.md). |
+| Incremental Now Playing | UI `93cf9dad` passes 513 scenes / 405,464 checks, sanitizers and MIPS build; its historical horizontal-clearance metric did not prove radial glass margins. The reviewed replacement layout passes 513 scenes / 405,476 checks, sanitizers and a fresh MIPS build; it is not yet device-tested. Settings/lyrics cannot act on a new song under old metadata; reconnect titles stay consistent. One full repaint per track in host tests. Device screenshots confirm Home/Now Playing, real artwork and a scrolled library retaining its rows/position across Next. Continuous flicker measurement and error-path checks remain pending. [Measured results](research/ui-incremental-player.md). |
+| Portable app and Disco (#60) | Pinned diskOS 1.2.1 and Disco 2.5.9 source adapters pass 14 host tests. Initial MIPS builds passed; the updated launcher/theme/drawer hooks pass actual-flavor host assertions across 23 theme/font cases. Final radial renders pass 4,389 checks and both final MIPS builds pass; source/build evidence is recorded. Shared unsigned runtime packaging passes 6 focused tests and independent review, including source archive provenance repairs. Physical flavor UI, receiver transitions, and host image/update integration remain unqualified. [Integration guide](INTEGRATING.md). |
 | Open source with donations | Product decision accepted. No paywall or in-app donation prompts. Fresh-machine setup corrected; native/helper notice reports generated (256/29 packages), with 21 native fallback cases still requiring review. [Notice evidence](research/dependency-notices.md), [publication checklist](PUBLICATION.md) and [support plan](SUPPORT.md). Source coverage, packaging, publication audit and donation destination remain pending. |
 
 PR #66's GitHub Actions jobs did not start because GitHub reported failed account

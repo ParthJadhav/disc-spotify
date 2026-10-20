@@ -24,9 +24,11 @@
     "ui/ma.h": "1465f29d5d5d4b898b0efaeb114b27a33035f32130170f82e87d3962bce85e9f",
     "ui/main.c": "0737e073304b0ef02ff7587c470cf3526ec637ac784ebf8a8d51079c79f8278c",
     "ui/modes.c": "0b9b9c3855776ad78a958d428115fd02547194a400e9bf91d7b8a3546194f47b",
+    "ui/null_theme.c": "ca2e5511c5dc601e1a5a13c5210ab47988ffbfdeaf2af9fade34cefdbb67950a",
     "ui/screenmgr.c": "a61119edf4f58545595729d2efc93c36ac563a72d935d5ba9ce4cf7290d24a60",
     "ui/screens.h": "5542ea377b2224c950cf6079d184904fb16b21f94d0075bb099fbd7af133f321",
     "ui/theme.c": "f1a6ba232a7941ada7504aee63460e93a522f196eeeeb8267bffb6fcde9c7826",
+    "ui/theme_kit.c": "0bb7b5934600b11f90c0a504495914ab8908be62ffd0062948fe7554d3ed3123",
     "ui/toast.c": "5f9af565943d3ecbc337c05aa7a9786b9d2dad3b62398d87da5772550394e19a",
     "ui/ui.c": "045e221023199435f3f7790659ccd08fce2bdc0ab2a9201e6503d11b28fe5692"
   },
@@ -43,13 +45,15 @@
     "ui/ma.h": "7d663e7ced27ad622e2b24f1136a1b72a9c77580b01c3f9cd1f4950929ddcfdf",
     "ui/main.c": "98c727e16a70493c6842303500887a20e33a1e2a805624cb2d0350b672448906",
     "ui/modes.c": "9a53ae62cb62efed20a54f3f24d35f9ed5db7ca208277208572070a55c49a44c",
+    "ui/null_theme.c": "fd37c4bc082a769050b075fc3ee7029c50e5fa355f1ac30a4af410ade9672284",
     "ui/screenmgr.c": "b2e720a3ec15cf2ef4f3d370858ade1d68d42d7faf6e3e44a296c474352ca454",
     "ui/screens.h": "163e177f737ad94cbf2154cce3aad8c5339c093d129d626aa081f7a4cbe8d518",
     "ui/theme.c": "c7d22337aeb8dc507212f6a2bfcb10e66737cb752fd7ad1c305b541a9227a482",
+    "ui/theme_kit.c": "272f9ab4491afedc6af7c0277d1f7cc22fa2b6526874d6d88f8646613f42dd91",
     "ui/toast.c": "c1f05257d4fc1e9c0ad4f3f21ae325c83d30fff1cf38a43528105819a88b4a4c",
     "ui/ui.c": "8b1a00fa151cefa2e1facd3222ed69cece3deecaf32119b36f9cc6ef00f045b1"
   },
-  "patch_sha256": "e8e200bd5d9fc9ab0e63f136f8bbb161a88f4ee6260567d93ec47b96872da2c9",
+  "patch_sha256": "8f2dd6f6e2eee643a947f1f534bcb8fa5718977402aca9742a8cfef6aefc70f7",
   "required_artifact": "disc-spotify-artdec",
   "trust": "host-signed-rootfs-only; no upstream UI-only updater may replace the integrated mq_ui"
 }

@@ -12,8 +12,8 @@
 #include <sys/stat.h>
 
 /* ---------------- fixtures for the screen's few external calls ---------------- */
-static int failures, checks;
-#define CHECK(cond, ...) do { checks++; if(!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while(0)
+static int failures, checks; static bool check_quiet;   /* check_quiet: a probe expected to fail (radial_rule) prints nothing */
+#define CHECK(cond, ...) do { checks++; if(!(cond)) { failures++; if(!check_quiet) { printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while(0)
 
 static int font_size_setting = 1;   /* 0 Small, 1 Medium (default), 2 Large, as theme_font_size() */
 /* theme.c sized_role(): the user's font-size setting steps these roles (copied: the test owns no theme.c) */
@@ -288,18 +288,16 @@ static uint32_t tick_ms(void) { return (uint32_t)fake_now; }
 static lv_obj_t *screen;
 
 /* ---------------- the glass ---------------- */
-/* half the visible width at row y: the ui_round_width() formula (ui.c), in floating point */
-static double half_chord(double y) { double d = fabs(y - 180.0); return d >= 180.0 ? 0.0 : sqrt(180.0 * 180.0 - d * d); }
-/* signed clearance of a pixel rect [x1,x2]x[y1,y2] from the circle: the worst of its outer edges */
+/* Signed RADIAL clearance of a pixel rect [x1,x2]x[y1,y2] from the glass: 180 minus the distance from the centre
+ * (180,180) to its farthest point. Pixel edges: the rect covers x1..x2+1, y1..y2+1, and the farthest point of a rect is
+ * one of those outer corners. Clearance >= c is the rect lying inside the inset circle of radius 180 - c (172 for
+ * touch, 174 for text). The old measure (the horizontal gap to the chord at the top and bottom rows) overstated every
+ * corner: Back at 84,34 44x44 read 9.3 px, but its outer corner (84,34) is hypot(96,146) = 174.7 from the centre, 5.3 px
+ * inside the glass. */
 static double clearance(const lv_area_t *a) {
-    double worst = 1e9;
-    double ys[2] = { a->y1, a->y2 + 1.0 };
-    for(int i = 0; i < 2; i++) {
-        double h = half_chord(ys[i]);
-        double left = a->x1 - (180.0 - h), right = (180.0 + h) - (a->x2 + 1.0);
-        if(left < worst) worst = left; if(right < worst) worst = right;
-    }
-    return worst;
+    double dx = fmax(fabs(a->x1 - 180.0), fabs(a->x2 + 1.0 - 180.0));
+    double dy = fmax(fabs(a->y1 - 180.0), fabs(a->y2 + 1.0 - 180.0));
+    return 180.0 - hypot(dx, dy);
 }
 static bool shown(lv_obj_t *o) {
     for(; o; o = lv_obj_get_parent(o)) if(lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) return false;
@@ -318,6 +316,19 @@ static bool visible_area(lv_obj_t *o, lv_area_t *out) {
     }
     return true;
 }
+/* the part of o a finger can reach: its click area (coords grown by any ext_click_area) clipped by every ancestor's
+ * coords, as lv_indev_search_obj() only descends into a parent the point lies on (an OVERFLOW_VISIBLE parent does not
+ * clip, which can only make the measured area larger). The 8 px rule is enforced on this hit area, not only the drawn
+ * rect: an ext_click_area margin that reaches toward the rim counts. */
+static bool touch_area(lv_obj_t *o, lv_area_t *out) {
+    lv_obj_get_click_area(o, out);
+    for(lv_obj_t *p = lv_obj_get_parent(o); p; p = lv_obj_get_parent(p)) {
+        if(lv_obj_has_flag(p, LV_OBJ_FLAG_OVERFLOW_VISIBLE)) continue;
+        lv_area_t pa; lv_obj_get_coords(p, &pa);
+        if(!clip(out, &pa)) return false;
+    }
+    return true;
+}
 static double worst_touch = 1e9, worst_text = 1e9; static int smallest_target = 1000, smallest_key = 1000;
 static bool under_sheet(lv_obj_t *o) {
     if(sheet == SHEET_NONE) return false;
@@ -328,7 +339,7 @@ static void audit(const char *scene, lv_obj_t *o) {
     if(!shown(o)) return;
     lv_area_t a;
     const char *act = action_of(o);
-    if(act && visible_area(o, &a)) {
+    if(act && touch_area(o, &a)) {
         double c = clearance(&a);
         if(c < worst_touch) worst_touch = c;
         CHECK(c >= 8.0, "%s: touch target %s at %d,%d..%d,%d clears the glass by %.1f px (< 8)", scene, act, a.x1, a.y1, a.x2, a.y2, c);
@@ -465,10 +476,37 @@ static void sign_in_flows(void) {
     scene("C3-recovering-confirm");
     spotify_catalog_back(); CHECK(sheet == SHEET_NONE, "Back dismisses the confirmation");
 }
+/* The radial rule on the real Home scene (#60). Back at 84,34 44x44 passed the earlier measure, the horizontal gap to the
+ * chord at its top row (9.3 px), yet its outer corner is hypot(96,146) = 174.7 from the centre: 5.3 px inside the glass,
+ * and its 4 px ext_click_area extended about 0.3 px past the rim. The scene audit must fail exactly that target there (as built
+ * before, with the extension), and pass the shipped Back, whose whole hit area lies inside the 172 px touch circle. */
+static void radial_rule(const char *name) {
+    double wt = worst_touch, wx = worst_text; int st = smallest_target, f0 = failures, c0 = checks;
+    int32_t ext = back_button->spec_attr ? back_button->spec_attr->ext_click_pad : 0;
+    lv_area_t a = { 84, 34, 84 + 43, 34 + 43 };
+    double half = sqrt(180.0 * 180.0 - 146.0 * 146.0), chord = a.x1 - (180.0 - half);   /* the superseded measure */
+    check_quiet = true;
+    lv_obj_set_pos(back_button, 84, 34); lv_obj_set_ext_click_area(back_button, 4); lv_obj_update_layout(screen); audit(name, screen);
+    int old_failed = failures - f0; failures = f0;
+    lv_obj_set_pos(back_button, BACK_X, BACK_Y); lv_obj_update_layout(screen); audit(name, screen);
+    int extension_failed = failures - f0; failures = f0;
+    lv_area_t drawn, extended; bool areas = visible_area(back_button, &drawn) && touch_area(back_button, &extended);
+    lv_obj_set_pos(back_button, BACK_X, BACK_Y); lv_obj_set_ext_click_area(back_button, ext); lv_obj_update_layout(screen); audit(name, screen);
+    int new_failed = failures - f0; failures = f0; checks = c0; check_quiet = false;
+    worst_touch = wt; worst_text = wx; smallest_target = st;
+    lv_area_t b; CHECK(touch_area(back_button, &b), "%s: Back reachable", name);
+    CHECK(chord >= 8.0 && clearance(&a) < 8.0 && fabs(clearance(&a) - 5.265) < 0.01 && old_failed == 1,
+          "%s: Back at 84,34 (chord %.1f px, radial %.2f px) fails the scene audit once (%d)", name, chord, clearance(&a), old_failed);
+    CHECK(areas && clearance(&drawn) >= 8.0 && clearance(&extended) < 8.0 && extension_failed == 1,
+          "%s: safe drawn Back with unsafe 4 px extension fails the audit once (%d)", name, extension_failed);
+    CHECK(new_failed == 0 && clearance(&b) >= 8.0 && hypot(fmax(180.0 - b.x1, b.x2 + 1.0 - 180.0), 180.0 - b.y1) <= 172.0,
+          "%s: Back's hit area %d,%d..%d,%d is inside the 172 px touch circle (%.2f px, %d failures)", name, b.x1, b.y1, b.x2, b.y2, clearance(&b), new_failed);
+}
 static void home_flows(void) {
     cat_state s = base_state();
     status(&s);
     scene("H1-home-idle");
+    radial_rule("H1-home-idle");
     CHECK(view == VIEW_HOME && shown(home_search) && shown(home_liked) && shown(home_albums) && shown(home_playlists) && shown(home_settings), "Home controls");
     CHECK(shown(home_idle) && !shown(home_card) && !shown(card_toggle) && !shown(pill) && !strcmp(text(idle_title), "Nothing playing"), "idle slot, no pill");
     CHECK(shown(back_button) && shown(header_logo), "own header");
@@ -1831,7 +1869,7 @@ static void v82_flows(void) {
     fake_now += poll_gap(600); tick(NULL); respond(-1, false, false, "catalog_unavailable", NULL);
     fake_now += poll_gap(600); tick(NULL); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &idle);
     if(cat_busy(&client)) { fake_queue = qview("none", 0, NULL, false, false, false, false); respond(1, true, false, NULL, NULL); }
-    status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_settings) == 143, "legacy: no Recently played, Account centred");
+    status(&idle); view = VIEW_HOME; render(); lv_obj_update_layout(screen); CHECK(!shown(home_recent) && lv_obj_get_x(home_settings) == 144, "legacy: no Recently played, Account centred");
 }
 /* v8.5 search inside a library list (native/CONTRACT-v8.md): the "< Title" header with a search pill, the matches under
  * it with the query and a clear (x), opening a match and Back through native, and Liked Songs' matches selectable and
@@ -3766,7 +3804,7 @@ int main(void) {
     screen = lv_screen_active();
     mkdir("frames", 0700);
     for(font_size_setting = 0; font_size_setting <= 2; font_size_setting++) pass();
-    printf("scenes %d, checks %d, failures %d; worst touch clearance %.1f px, worst text clearance %.1f px, smallest target %d px, smallest key cell %d x 40 px\n",
+    printf("scenes %d, checks %d, failures %d; worst touch (hit area) clearance %.1f px, worst text clearance %.1f px (radial), smallest target %d px, smallest key cell %d x 40 px\n",
            scenes, checks, failures, worst_touch, worst_text, smallest_target, smallest_key);
     printf(failures ? "FAIL\n" : "PASS\n");
     return failures ? 1 : 0;

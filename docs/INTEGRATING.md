@@ -66,6 +66,26 @@ writes `SHA256SUMS` and `build.json`. It neither runs target binaries nor instal
 anything. A build receipt is provenance for those input bytes, not a signature
 or hardware qualification.
 
+## Check the host's UI integration
+
+Run the circular-screen renderer against the same prepared tree. It needs
+Python with Pillow on the development machine and uses the selected Linux
+builder for compilation:
+
+```sh
+python3 integrations/tests/flavor_render/run.py \
+  --flavor disco --prepared build/disco-source --out build/disco-render \
+  --docker-context "$DOCKER_CONTEXT" --image "$DISC_BUILD_IMAGE"
+```
+
+For diskOS, select `--flavor diskos` and its prepared tree. The output directory
+must be new. The runner uses the flavor's real LVGL, fonts, theme passes,
+launcher and screen hooks. It checks the launcher path and SpotiDisc geometry,
+and saves screenshots for visual review. Native replies, admission and time
+are scripted; artwork decoding and the device hardware loop do not run.
+Passing this check does not qualify audio ownership, playback or physical
+touch behavior. See [the recorded results](research/flavor-ui-validation.md).
+
 ## Add the runtime to the host image
 
 The shared runtime builder and host contract are documented in

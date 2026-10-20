@@ -34,21 +34,23 @@
 #include "spotify/trouble.c"
 
 /* PHYSICALLY CIRCULAR 360x360 GLASS. Anything outside the chord is invisible and untappable. Every
- * touch target clears the circle by at least 8 px, text by 6 px; tests/geometry_test.c measures the
- * built objects. Screen coordinates throughout (the panel covers the whole glass).
+ * touch target clears the circle by at least 8 px, text by 6 px, measured RADIALLY: a target's farthest corner lies
+ * within 172 px of (180,180), text within 174 (tests/geometry_test.c measures the built objects). Screen coordinates throughout (the panel covers the whole glass).
  * Rects follow circular-experience/touch-geometry.md (H1/H2, L*, B*, P*, N*, C*, A*). */
-#define BACK_X 84       /* own header: the kit Back at 72,24 has its top-left corner off the glass */
+#define BACK_X 90       /* own header: the kit Back at 72,24 has its top-left corner off the glass; at 84,34 the corner
+                         * was hypot(96,146) = 174.7 from the centre, only 5.3 px inside; at 90,34 it clears by 8.5 */
 #define BACK_Y 34
-#define COL_X 52        /* the one scroller: 52..308 x 88..296, corners clear by 9.6 px */
+#define COL_X 52        /* the one scroller: 52..308 x 88..294, its bottom corners clear by 8.6 px */
 #define COL_Y 88
 #define COL_W 256
-#define COL_H 208
+#define COL_H 206
 #define ROW_H 52        /* 3 whole rows under the title; the swipe guard drops a tap after 16 px */
 #define PAGE_H 44
 #define HEAD_H 44
-/* List header (every list view): "< Title" as one centred back button at the top of the glass. 38..78 tall, at most
- * 204 wide (x >= 78 keeps its top corners 8 px inside the circle); the chevron and the title are centred as a group. */
-#define TITLE_Y 38
+/* List header (every list view): "< Title" as one centred back button at the top of the glass. 42..82 tall, at most
+ * 204 wide; at y 42, x >= 78 keeps its top corners 8.4 px inside the circle (at y 38 they were only 5.2 px inside).
+ * The chevron and the title are centred as a group. */
+#define TITLE_Y 42
 #define TITLE_H 40
 #define TITLE_MAX_W 204
 #define TITLE_PAD 12

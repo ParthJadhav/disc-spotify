@@ -343,7 +343,7 @@ static void render_home(bool home_view,bool showable) {
     enabled(home_settings,!logout_pending);   /* the page is the UI's own; its account entry checks sign-out itself */
     /* Recently played only from a native that keeps it; alone, Settings is centred */
     hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
-    lv_obj_set_x(home_settings,client.recent_capable?184:143);
+    lv_obj_set_x(home_settings,client.recent_capable?184:144);
     hidden(home_card,!showable);hidden(home_idle,showable);
     bool paused=!strcmp(s->playback.phase,"paused");
     bool toggle=showable&&!playback_failed()&&(!strcmp(s->playback.phase,"playing")||paused);

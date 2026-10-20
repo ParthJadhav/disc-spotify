@@ -1,8 +1,15 @@
 # Incremental player updates and inline errors (UI)
 
-Status: host-tested candidate, not yet seen on the device. The display is **PHYSICALLY CIRCULAR 360x360, NOT SQUARE**:
-targets stay ≥ 36 px, ≥ 8 px from the glass edge, and text ≥ 6 px from it. `geometry_test` enforces these limits on
-every scene below at all three font sizes.
+Status: host-tested candidate with partial device validation on 20 October;
+see [DEVICE-LOG.md](../DEVICE-LOG.md). The display is **PHYSICALLY CIRCULAR
+360x360, NOT SQUARE**: targets must be ≥36 px, ≥8 px from the glass edge,
+and text ≥6 px from it. Review of the flavor harness found that the shared
+geometry test measured horizontal chord clearance rather than radial clearance.
+The historical clearance results below therefore do not prove those margins.
+The [radial-clearance repair](radial-clearance.md) corrects the metric, including
+extended hit areas, and moves affected controls inward. Its shared suite passes
+513 scenes / 405,476 checks plus sanitizers. Those new layouts have not yet been
+installed on the device.
 
 ## What the user saw
 
@@ -95,8 +102,9 @@ latest Y10–Y12 renders at all three font sizes.
 
 The new action regression fails against the pre-repair code and passes with
 the guards. The final full UI suite reports **513 scenes, 405,464 checks,
-zero failures**, including ASan/UBSan and gates. Minimum touch clearance is
-8.1 px, text clearance 10.2 px, and target size 36 px. Outputs:
+zero failures**, including ASan/UBSan and gates. The old horizontal metric
+reported minimum touch clearance 8.1 px and text clearance 10.2 px; these are
+not radial edge-clearance results. Minimum target size was 36 px. Outputs:
 `build/ui-repair-r3-all` and `build/ui-repair-r3-png`.
 
 Final MIPS `build/ui-repair-r3-mips/mq_ui` SHA-256:
@@ -109,10 +117,12 @@ baseline; the action guards have behavioral assertions rather than new pixels.
 
 ## Open
 
-- Device check (root): next, previous and auto-advance in Full circle and Square; the list during an advance; the
+- Remaining device check (root): full transition coverage in Full circle and Square; the
   stock Home card while SpotiDisc is hidden; a hidden failure, then reopening SpotiDisc. In Full circle, check that
   the next song's name appearing up to 1.5 s late with its art reads as one change, and how long the 360 px decode
-  actually takes on the X2000.
+  actually takes on the X2000. The 20 October checks covered transport commands,
+  natural advance, real artwork screenshots and scrolled-list preservation across
+  Next, but did not measure continuous flicker or every error path.
 - `home.c` `home_set_now_playing()` still rewrites both labels on every call. Local playback calls it on every player
   frame. The gate test pins `home.c` to Spotify-only deltas from the snapshot, so the dedupe was not made there. The
   Spotify path writes it once per song.

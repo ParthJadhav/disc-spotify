@@ -789,6 +789,18 @@
          g_pending_mode = m;
          mark_pending(m);      /* async switch in flight: show "switching", not a confirmed selection */
          if(g_settle) lv_timer_del(g_settle);
+--- a/ui/null_theme.c
++++ b/ui/null_theme.c
+@@ -1081,7 +1081,8 @@
+         kit_restyle(root);
+     if(which==SCR_SAVER)null_art_changed();
+     onboarding_screen(which,nav_open);
+-    int hidden = which == SCR_QUICK || which == SCR_SAVER || which == SCR_NOWPLAYING ||
++    /* SpotiDisc has its own Home/back; the right-rim drawer edge (312,152..359,207) sat over its Playlists tile */
++    int hidden = which == SCR_QUICK || which == SCR_SAVER || which == SCR_NOWPLAYING || which == SCR_SPOTIFY ||
+                  which == SCR_SPHERE || which == SCR_SETTINGS || which == SCR_SETLIST ||
+                  which == SCR_SETTING_DETAIL || which == SCR_QSCONFIG || which == SCR_SCCONFIG ||
+                  which == SCR_COLORPICK || which == SCR_DATETIME || which == SCR_EQ || which == SCR_EQ_EDITOR;
 --- a/ui/screenmgr.c
 +++ b/ui/screenmgr.c
 @@ -1,3 +1,4 @@
@@ -870,6 +882,18 @@
  }
  int theme_trait(theme_trait_t t){ return (unsigned)t < THEME_TRAIT_COUNT && (g_traits >> t & 1u); }
  
+--- a/ui/theme_kit.c
++++ b/ui/theme_kit.c
+@@ -145,7 +145,8 @@
+ static lv_obj_t *media_scope;
+ void kit_media_scope(lv_obj_t *root){ media_scope=root; }
+ static void pass(lv_obj_t *o, kit_role_t parent_role, int is_root, int on_top, int force){
+-    if(o == media_scope) return;
++    /* SpotiDisc styles itself: forced Ring/Squash and Null passes would bypass its kit_keep() marks */
++    if(o == media_scope || o == screen_get_root(SCR_SPOTIFY)) return;
+     if(th_null()&&(o==screen_get_root(SCR_BT)||o==screen_get_root(SCR_WIFI)||o==screen_get_root(SCR_SONGINFO)||o==screen_get_root(SCR_STATS)||o==screen_get_root(SCR_SPHERE)||o==screen_get_root(SCR_ROULETTE)||o==screen_get_root(SCR_ROULETTE_SPIN)))return;
+     void (*style)(lv_obj_t *, kit_role_t) = theme_kit()->style;
+     kit_role_t r = classify(o, parent_role, is_root, on_top);
 --- a/ui/toast.c
 +++ b/ui/toast.c
 @@ -12,6 +12,8 @@

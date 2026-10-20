@@ -29,9 +29,15 @@ receipt after static ELF verification.
 
 Validation on 2026-10-20: both pinned hosts cross-compiled `mq_ui` and the
 dedicated decoder; all four outputs passed static MIPS32r2/O32/NaN2008 soft-float
-ELF checks. The 13 integration fixtures passed. Independent correctness review
+ELF checks. The 14 integration fixtures passed. Independent correctness review
 and a targeted re-review of the ownership fixes found no outstanding findings.
-These are build/host checks, not a device or visual qualification.
+Actual-flavor host renders subsequently found and repaired a missing diskOS
+launcher tile, Disco theme passes restyling the module, and Null's drawer
+covering its controls. The updated hooks pass 23 theme/font cases for navigation,
+styling isolation and drawer visibility. Final r7 renders pass 4,389 assertions using radial hit-area
+clearance, and both final MIPS builds pass. Historical chord-based margins are superseded.
+See [flavor UI validation](research/flavor-ui-validation.md). These are host
+checks, not device qualification.
 
 ## What is integrated
 

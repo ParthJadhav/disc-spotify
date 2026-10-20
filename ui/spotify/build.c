@@ -81,7 +81,9 @@ lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *acti
     lv_obj_set_style_bg_color(tile,sp(SP_INK),0);lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
     lv_obj_set_style_border_width(tile,1,0);lv_obj_set_style_border_color(tile,sp(SP_RAISED),0);
     lv_obj_set_style_border_color(tile,sp(SP_GREEN),LV_STATE_PRESSED);lv_obj_set_style_border_width(tile,2,LV_STATE_PRESSED);
-    lv_obj_set_ext_click_area(tile,4);lv_obj_clear_flag(tile,LV_OBJ_FLAG_SCROLLABLE);
+    /* no ext_click_area: the 128x108 tile is target enough, and in the Apps grid (44,74 272x252) the old 4 px extension put
+     * the hit area's top-right corner within 8 px of the round glass */
+    lv_obj_clear_flag(tile,LV_OBJ_FLAG_SCROLLABLE);
     ui_on(tile,cb,LV_EVENT_CLICKED,NULL,action,UI_CORE);
     product_mark(tile,44,16,40);
     lv_obj_t *label=lv_label_create(tile);lv_label_set_text(label,PRODUCT_NAME);
@@ -134,16 +136,16 @@ static lv_obj_t *tile(lv_obj_t *parent,int x,const char *name,const char *symbol
 }
 static void build_header(lv_obj_t *root) {
     back_button=lv_button_create(root);lv_obj_remove_style_all(back_button);
-    lv_obj_set_pos(back_button,BACK_X,BACK_Y);lv_obj_set_size(back_button,44,44);lv_obj_set_ext_click_area(back_button,4);
+    lv_obj_set_pos(back_button,BACK_X,BACK_Y);lv_obj_set_size(back_button,44,44);lv_obj_set_ext_click_area(back_button,0);   /* any reach toward the rim ends < 8 px inside the glass */
     lv_obj_set_style_radius(back_button,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_color(back_button,sp(SP_RAISED),LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(back_button,LV_OPA_COVER,LV_STATE_PRESSED);
     ui_on(back_button,header_back,LV_EVENT_CLICKED,NULL,"nav.back",UI_CORE);
     glyph(back_button,LV_SYMBOL_LEFT,ui_face(20),SP_TEXT);
     header_logo=product_mark(root,168,44,24);
     /* every list's header: "< Title" as one back button, centred at the top of the glass (render sizes it) */
-    title_back=button(root,78,TITLE_Y,TITLE_MAX_W,TITLE_H,NULL,header_back,NULL,"spotify.list.back");
+    title_back=button(root,(360-TITLE_MAX_W)/2,TITLE_Y,TITLE_MAX_W,TITLE_H,NULL,header_back,NULL,"spotify.list.back");
     lv_obj_set_style_radius(title_back,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(title_back,LV_OPA_TRANSP,0);
-    lv_obj_set_style_bg_opa(title_back,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(title_back,4);
+    lv_obj_set_style_bg_opa(title_back,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(title_back,0);   /* hit area = drawn, 8.4 px inside */
     title_chevron=glyph(title_back,LV_SYMBOL_LEFT,theme_font_base(18),SP_TEXT);
     title_label=lv_label_create(title_back);lv_label_set_long_mode(title_label,LV_LABEL_LONG_DOT);lv_label_set_text(title_label,"");
     lv_obj_set_style_text_font(title_label,ui_face(20),0);lv_obj_set_style_text_color(title_label,sp(SP_TEXT),0);
@@ -162,14 +164,14 @@ static void build_home(lv_obj_t *root) {
     home_albums=tile(home,130,"Albums",LV_SYMBOL_IMAGE,ROOT_ALBUMS,"spotify.catalog.albums");
     home_playlists=tile(home,236,"Playlists",LV_SYMBOL_LIST,ROOT_PLAYLISTS,"spotify.catalog.playlists");
     /* the now-playing slot is always there, so nothing moves when playback starts */
-    home_idle=box(home,56,242,248,52,R_CARD,SP_SURFACE);   /* the same slot as the mini-player */
+    home_idle=box(home,56,241,248,52,R_CARD,SP_SURFACE);   /* the same slot as the mini-player */
     lv_obj_t *idle_art=box(home_idle,8,6,40,40,R_ART,SP_RAISED);glyph(idle_art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
     idle_title=caption(home_idle,56,6,180,user_face(16)->line_height,user_face(16),SP_TEXT,"Nothing playing");
     lv_obj_set_style_text_align(idle_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_title,LV_LABEL_LONG_DOT);
     idle_note=caption(home_idle,56,28,180,user_face(14)->line_height,user_face(14),SP_TEXT2,"Pick a song to start");
     lv_obj_set_style_text_align(idle_note,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(idle_note,LV_LABEL_LONG_DOT);
     /* the card spans the toggle too (a mini-player), so the toggle no longer floats beside it */
-    home_card=button(home,56,242,248,52,NULL,open_playing,NULL,"spotify.nowplaying.open");
+    home_card=button(home,56,241,248,52,NULL,open_playing,NULL,"spotify.nowplaying.open");
     lv_obj_set_style_bg_color(home_card,sp(SP_SURFACE),0);lv_obj_set_style_radius(home_card,R_CARD,0);
     lv_obj_t *card_art=box(home_card,8,6,40,40,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(card_art,true,0);
     card_note=glyph(card_art,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);
@@ -181,18 +183,19 @@ static void build_home(lv_obj_t *root) {
     lv_obj_set_style_text_align(card_title,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(card_title,LV_LABEL_LONG_DOT);
     card_artist=caption(home_card,56,28,132,user_face(14)->line_height,user_face(14),SP_TEXT2,"");
     lv_obj_set_style_text_align(card_artist,LV_TEXT_ALIGN_LEFT,0);lv_label_set_long_mode(card_artist,LV_LABEL_LONG_DOT);
-    card_toggle=button(home,256,246,44,44,NULL,card_toggle_cb,NULL,"spotify.playback.toggle");
+    card_toggle=button(home,256,245,44,44,NULL,card_toggle_cb,NULL,"spotify.playback.toggle");
     lv_obj_set_style_radius(card_toggle,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(card_toggle,LV_OPA_TRANSP,0);
     lv_obj_set_style_bg_opa(card_toggle,LV_OPA_COVER,LV_STATE_PRESSED);
     card_glyph=glyph(card_toggle,LV_SYMBOL_PAUSE,ui_face(20),SP_TEXT);
     /* the bottom of the circle is narrow: two small labelled pills, Recent and Settings (icons alone were ambiguous, #45);
-     * 6 px under the card and 8 px apart, their 2 px touch margins never reach the card or each other. Settings holds the
-     * album-art look, the account (sign out) and the build. */
-    home_recent=outline(home,102,302,74,36,"Recent",browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");
-    home_settings=outline(home,184,302,74,36,"Settings",open_settings,NULL,"spotify.settings.open");
+     * 5 px under the card and 8 px apart, with no touch margin: their hit areas are the drawn 104..256 x 298..334, whose
+     * outer corners are 8.3 px inside the glass. Settings holds the album-art look, the account (sign out) and
+     * the build. */
+    home_recent=outline(home,104,298,72,36,"Recent",browse,(void*)(uintptr_t)ROOT_RECENT,"spotify.recent.open");
+    home_settings=outline(home,184,298,72,36,"Settings",open_settings,NULL,"spotify.settings.open");
     for(lv_obj_t *b=home_recent;b;b=b==home_recent?home_settings:NULL) {
         lv_obj_t *t=lv_obj_get_child(b,0);lv_obj_set_style_text_font(t,user_face(14),0);lv_obj_set_style_text_color(t,sp(SP_TEXT2),0);
-        lv_obj_set_ext_click_area(b,2);
+        lv_obj_set_ext_click_area(b,0);
     }
 }
 static lv_obj_t *page_button(const char *text,bool forward,const char *action,int width) {
@@ -289,9 +292,10 @@ static void build_list(lv_obj_t *root) {
     footer_label=lv_label_create(list); lv_obj_set_width(footer_label,COL_W); lv_label_set_text(footer_label,"");
     lv_obj_set_style_text_font(footer_label,user_face(14),0); lv_obj_set_style_text_color(footer_label,sp(SP_TEXT2),0);
     lv_obj_set_style_text_align(footer_label,LV_TEXT_ALIGN_CENTER,0); lv_obj_set_style_pad_ver(footer_label,8,0);
-    /* the bottom slot under the column (114..246 x 300..344) opens Now Playing; it never covers rows */
-    pill=button(root,105,296,150,40,NULL,open_playing,NULL,"spotify.nowplaying.open");   /* below the column, wide enough for a title */
-    lv_obj_set_style_radius(pill,LV_RADIUS_CIRCLE,0);lv_obj_set_ext_click_area(pill,4);
+    /* the bottom slot right under the column (105..254 x 294..333, 8.5 px inside the glass) opens Now Playing; it never
+     * covers rows */
+    pill=button(root,105,294,150,40,NULL,open_playing,NULL,"spotify.nowplaying.open");   /* below the column, wide enough for a title */
+    lv_obj_set_style_radius(pill,LV_RADIUS_CIRCLE,0);lv_obj_set_ext_click_area(pill,0);   /* hit area = drawn, 8.5 px inside */
     pill_note=glyph(pill,LV_SYMBOL_AUDIO,ui_face(16),SP_GREEN);lv_obj_align(pill_note,LV_ALIGN_LEFT_MID,14,0);
     pill_text=lv_label_create(pill); lv_obj_set_size(pill_text,102,user_face(14)->line_height); lv_label_set_long_mode(pill_text,LV_LABEL_LONG_DOT); lv_label_set_text(pill_text,"");   /* one line: the dots need a fixed height */
     lv_obj_set_style_text_font(pill_text,user_face(14),0); lv_obj_set_style_text_color(pill_text,sp(SP_TEXT),0); lv_obj_align(pill_text,LV_ALIGN_LEFT_MID,36,0);
@@ -327,7 +331,7 @@ static void build_playing(lv_obj_t *root) {
     /* the way back down to the list: a small chevron, no text or logo (Back swipe and the List button also return) */
     now_collapse=button(now_panel,158,16,TARGET_S,36,NULL,leave_playing,NULL,"spotify.nowplaying.collapse");
     lv_obj_set_style_radius(now_collapse,LV_RADIUS_CIRCLE,0);lv_obj_set_style_bg_opa(now_collapse,LV_OPA_TRANSP,0);
-    lv_obj_set_style_bg_opa(now_collapse,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(now_collapse,6);
+    lv_obj_set_style_bg_opa(now_collapse,LV_OPA_COVER,LV_STATE_PRESSED);lv_obj_set_ext_click_area(now_collapse,5);   /* 6 reached 7.7 px from the rim */
     glyph(now_collapse,LV_SYMBOL_DOWN,theme_font_base(18),SP_TEXT2);
     /* the progress ring hugs the glass (radius 166..170), drawn first so everything else sits on top of it */
     now_ring=lv_arc_create(now_panel);lv_obj_remove_style_all(now_ring);
@@ -439,12 +443,12 @@ static void build_auth(lv_obj_t *root) {
     recovery_signout=outline(auth_panel,RECOVERY_RIGHT_X,RECOVERY_Y,104,48,"Sign out",ask_logout,NULL,"spotify.recovery.signout");
     /* the service screen (SpotiDisc's own player not answering, docs/ERROR-UX.md): the stage's main action as a green pill
      * that grows to its words (214..262), a second one as an outline pill under it (272..312), the reference code under
-     * both (318..336, > 18 px inside the glass). Every other error screen shows its code under its pills (TROUBLE_CODE_Y). */
+     * both (up to y 339 at the largest font, with radial clearance checked by the host suite). Every other error screen shows its code under its pills (TROUBLE_CODE_Y). */
     trouble_primary=primary(auth_panel,100,TROUBLE_PRIMARY_Y,160,48,"Restart " PRODUCT_NAME,trouble_tap,(void*)(uintptr_t)0,"spotify.trouble.primary");
     trouble_primary_label=lv_obj_get_child(trouble_primary,0);hidden(trouble_primary,true);
     trouble_secondary=outline(auth_panel,116,TROUBLE_SECONDARY_Y,128,40,"Try now",trouble_tap,(void*)(uintptr_t)1,"spotify.trouble.secondary");
     trouble_secondary_label=lv_obj_get_child(trouble_secondary,0);hidden(trouble_secondary,true);
-    trouble_code=caption(auth_panel,110,TROUBLE_CODE_Y,140,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");hidden(trouble_code,true);
+    trouble_code=caption(auth_panel,120,TROUBLE_CODE_Y,120,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");hidden(trouble_code,true);
 }
 /* a sheet is the whole glass: no card (a rounded rectangle reads wrong on round glass), its content centred on it */
 static lv_obj_t *sheet_page(lv_obj_t *parent) {
