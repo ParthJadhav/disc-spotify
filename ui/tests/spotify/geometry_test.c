@@ -1887,11 +1887,13 @@ static void v82_flows(void) {
     CHECK(!shown(rows[0]) && shown(state_card) && !strcmp(text(state_label), "Couldn't load your library"), "#46: saved Albums never shows a search category");
     /* PR #34 port: an admission settles once. Any later admitted job (a Pause, a Save) clears native's error while the
      * search's Albums category is still the window on file: that settled state is not this list's answer */
-    cat_state paused = cat_albums; paused.error[0] = 0; paused.busy = true; snprintf(paused.phase, sizeof paused.phase, "ready");
+    /* (a Pause or Save only clears the error: native's phase stays "error" and the generation stays the same) */
+    cat_state paused = cat_albums; paused.error[0] = 0; paused.busy = true; snprintf(paused.phase, sizeof paused.phase, "error");
     vstatus(&paused); paused.busy = false; before = sent_count; vstatus(&paused);
     CHECK(!shown(rows[0]), "stale root admission: an error cleared later never adopts the search's Albums category");
-    if(!cat_busy(&client)) { click(state_button); }
-    CHECK(sent[sent_count - 1] == CAT_LIBRARY_ALBUMS && cat_busy(&client), "Albums asks native again (sent %d)", sent[sent_count - 1]);
+    /* nothing shows and no error is left to offer Try again: the list asks native again by itself, exactly once */
+    CHECK(count_sent(CAT_LIBRARY_ALBUMS, before) == 1 && sent[sent_count - 1] == CAT_LIBRARY_ALBUMS && cat_busy(&client),
+          "Albums asks native again by itself, once (sent %d)", sent[sent_count - 1]);
     cat_state own_loading = admitted(&paused); respond(1, true, true, NULL, &own_loading);
     cat_state own = own_loading; with_library(&own, "albums", "Albums", 5, 0, false, false); vstatus(&own);
     CHECK(shown(rows[0]) && !strncmp(text(titles[0]), "Synthetic Album 1", 17), "its own answer shows");
@@ -1909,6 +1911,23 @@ static void v82_flows(void) {
     cat_state other_loading = admitted(&other); respond(1, true, true, NULL, &other_loading);
     cat_state other_own = other_loading; with_library(&other_own, "albums", "Albums", 5, 0, false, false); vstatus(&other_own);
     CHECK(shown(rows[0]), "the new native's own answer shows");
+    /* the same race with the failure never seen: Albums is admitted (G+1) and fails (phase "error",
+     * library_unavailable, the search's Albums category kept), then a Pause or Save is admitted before the next poll.
+     * The first state this list sees is settled, error-free and at G+1, but its phase is still "error": that window
+     * is not this list's answer, and its rows must never be adopted */
+    view = VIEW_HOME; render(); before = sent_count; click(home_albums);
+    CHECK(sent[before] == CAT_LIBRARY_ALBUMS && root_kind == ROOT_ALBUMS && cat_busy(&client), "unseen failure: Albums opens its root");
+    cat_state race_window = other_own; lib_window(&race_window, "albums", "Albums", 3, "album", true);
+    cat_state race_loading = admitted(&race_window); respond(1, true, true, NULL, &race_loading);
+    cat_state race_cleared = library_failed(&race_loading, "library_unavailable"); race_cleared.error[0] = 0;
+    before = sent_count; vstatus(&race_cleared);
+    CHECK(!shown(rows[0]), "unseen failure: a settled error-free state still in phase error never adopts the retained window");
+    CHECK(count_sent(CAT_LIBRARY_ALBUMS, before) == 1 && cat_busy(&client), "unseen failure: the list asks native again by itself, once");
+    cat_state race_reload = admitted(&race_cleared); respond(1, true, true, NULL, &race_reload);
+    cat_state race_own = race_reload; with_library(&race_own, "albums", "Albums", 5, 0, false, false);
+    before = sent_count; vstatus(&race_own); vstatus(&race_own);
+    CHECK(shown(rows[0]) && !strncmp(text(titles[0]), "Synthetic Album 1", 17) && count_sent(CAT_LIBRARY_ALBUMS, before) == 0,
+          "unseen failure: the true root then shows, with no further ask");
     snprintf(fake_instance, sizeof fake_instance, "0123456789abcdef0123456789abcdef");
     /* back to the legacy native the next font pass starts from */
     fake_v8 = false; fake_page = 0; fake_queue_cap = false; view = VIEW_HOME; search_lib = false;

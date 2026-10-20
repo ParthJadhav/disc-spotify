@@ -286,7 +286,9 @@ static void tick(lv_timer_t *unused) {
         if(valid&&admission_pending&&(loading_serial!=list_serial||strcmp(loading_instance,client.native_instance))) admission_pending=false;
         if(valid&&admission_pending&&!client.state.busy&&client.state.generation>=loading_generation) {
             admission_pending=false;
-            if(!client.state.error[0]&&library()->present) owned_serial=list_serial;
+            /* only a committed window is this list's answer: native's Ok(Job::Library) sets phase "ready". A failed one
+             * leaves "error", and a Pause or Save admitted before this poll clears the error but not the phase */
+            if(!client.state.error[0]&&!strcmp(client.state.phase,"ready")&&library()->present) owned_serial=list_serial;
         }
         if(command==CAT_SELECT&&now_known) {
             /* refused: nothing started, so nothing is playing under this name. Unconfirmed (no
