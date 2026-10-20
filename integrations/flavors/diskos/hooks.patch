@@ -1,0 +1,908 @@
+--- a/ui/Makefile
++++ b/ui/Makefile
+@@ -30,7 +30,7 @@
+ LDLIBS  := $(NUI)/third_party/out/mipsel/libfreetype.a -lm -lrt
+ 
+ LVGL_SRCS := $(sort $(shell find $(LVGL)/src -name "*.c"))   # sorted: find order depends on the disk, link order must not
+-APP_SRCS  := $(APP)/main.c $(APP)/sdio.c $(APP)/fontft.c $(APP)/font_cjk_extra_16.c $(APP)/playstate.c $(APP)/fb_pan.c $(APP)/ipc.c $(APP)/ui.c $(APP)/art.c $(APP)/screenmgr.c $(APP)/home.c $(APP)/library.c $(APP)/musicdb.c $(APP)/settings.c $(APP)/power.c $(APP)/controls.c $(APP)/config.c $(APP)/anim.c $(APP)/search.c $(APP)/saver.c $(APP)/quicksettings.c $(APP)/songinfo.c $(APP)/npmenus.c $(APP)/eqcustom.c $(APP)/apps.c $(APP)/kbinput.c $(APP)/playlistview.c $(APP)/folderbrowser.c $(APP)/books.c $(APP)/upnext.c $(APP)/datetime.c $(APP)/i18n.c $(APP)/i18n_tables.c $(APP)/theme.c $(APP)/theme_kit.c $(APP)/theme_defs.c $(APP)/theme_kits.c $(APP)/theme_validate.c $(APP)/theme_store.c $(APP)/artcache.c $(APP)/colorpick.c $(APP)/albumwall.c $(APP)/debug_ui.c $(APP)/modes.c $(APP)/wifi.c $(APP)/bt.c $(APP)/weather.c $(APP)/lyrics.c $(APP)/netart.c $(APP)/toast.c $(APP)/lastfm.c $(APP)/lastfm_ui.c $(APP)/splash.c $(APP)/md5.c $(APP)/scanner.c $(APP)/opustitle.c $(APP)/opustitle_worker.c $(APP)/system.c $(APP)/ota.c $(APP)/fwcaps.c $(APP)/font_icons_28.c $(APP)/font_icons_20.c $(APP)/font_weather16.c $(APP)/font_intl_14.c $(APP)/font_intl_16.c $(APP)/font_intl_18.c $(APP)/font_intl_20.c $(APP)/font_mono_14.c $(APP)/font_mono_16.c $(APP)/font_mono_18.c $(APP)/font_mono_20.c $(APP)/font_mono_24.c $(APP)/font_mono_bold_12.c $(APP)/font_dot_18.c $(APP)/font_dot_28.c $(APP)/font_bauh_bold_22.c $(APP)/font_bauh_bold_32.c $(APP)/font_bauh_clk_140.c $(APP)/font_bauh_clk_96.c $(APP)/font_bauh_ui_12.c $(APP)/font_bauh_ui_14.c $(APP)/font_bauh_ui_16.c $(APP)/font_bauh_ui_18.c $(APP)/font_bauh_ui_20.c $(APP)/font_bauh_ui_24.c $(APP)/font_blue_clk_56.c $(APP)/font_blue_sans_14.c $(APP)/font_blue_sans_16.c $(APP)/font_blue_sans_18.c $(APP)/font_blue_sans_20.c $(APP)/font_hifi_seg_20.c $(APP)/font_hifi_seg_64.c $(APP)/font_hifi_ui_12.c $(APP)/font_hifi_ui_14.c $(APP)/font_hifi_ui_16.c $(APP)/font_hifi_ui_18.c $(APP)/font_hifi_ui_20.c $(APP)/font_hifi_ui_24.c $(APP)/font_stone_clk_64.c $(APP)/font_stone_ui_12.c $(APP)/font_stone_ui_14.c $(APP)/font_stone_ui_16.c $(APP)/font_stone_ui_18.c $(APP)/font_stone_ui_20.c $(APP)/font_stone_ui_24.c $(APP)/font_term_clk_72.c $(APP)/font_term_ui_12.c $(APP)/font_term_ui_14.c $(APP)/font_term_ui_16.c $(APP)/font_term_ui_18.c $(APP)/font_term_ui_20.c $(APP)/font_term_ui_24.c $(APP)/font_zine_bold_16.c $(APP)/font_zine_bold_20.c $(APP)/font_zine_clk_50.c $(APP)/font_zine_glitch_26.c $(APP)/font_zine_ui_12.c $(APP)/font_zine_ui_14.c $(APP)/font_zine_ui_16.c $(APP)/font_zine_ui_18.c $(APP)/font_zine_ui_20.c $(APP)/font_zine_ui_24.c $(APP)/font_brand_disk_32.c $(APP)/font_brand_os_32.c
++APP_SRCS  := $(APP)/spotidisc_host.c $(APP)/spotify.c $(APP)/spotify_ipc.c $(APP)/catalog_ipc.c $(APP)/spotidisc_catalog.c $(APP)/main.c $(APP)/sdio.c $(APP)/fontft.c $(APP)/font_cjk_extra_16.c $(APP)/playstate.c $(APP)/fb_pan.c $(APP)/ipc.c $(APP)/ui.c $(APP)/art.c $(APP)/screenmgr.c $(APP)/home.c $(APP)/library.c $(APP)/musicdb.c $(APP)/settings.c $(APP)/power.c $(APP)/controls.c $(APP)/config.c $(APP)/anim.c $(APP)/search.c $(APP)/saver.c $(APP)/quicksettings.c $(APP)/songinfo.c $(APP)/npmenus.c $(APP)/eqcustom.c $(APP)/apps.c $(APP)/kbinput.c $(APP)/playlistview.c $(APP)/folderbrowser.c $(APP)/books.c $(APP)/upnext.c $(APP)/datetime.c $(APP)/i18n.c $(APP)/i18n_tables.c $(APP)/theme.c $(APP)/theme_kit.c $(APP)/theme_defs.c $(APP)/theme_kits.c $(APP)/theme_validate.c $(APP)/theme_store.c $(APP)/artcache.c $(APP)/colorpick.c $(APP)/albumwall.c $(APP)/debug_ui.c $(APP)/modes.c $(APP)/wifi.c $(APP)/bt.c $(APP)/weather.c $(APP)/lyrics.c $(APP)/netart.c $(APP)/toast.c $(APP)/lastfm.c $(APP)/lastfm_ui.c $(APP)/splash.c $(APP)/md5.c $(APP)/scanner.c $(APP)/opustitle.c $(APP)/opustitle_worker.c $(APP)/system.c $(APP)/ota.c $(APP)/fwcaps.c $(APP)/font_icons_28.c $(APP)/font_icons_20.c $(APP)/font_weather16.c $(APP)/font_intl_14.c $(APP)/font_intl_16.c $(APP)/font_intl_18.c $(APP)/font_intl_20.c $(APP)/font_mono_14.c $(APP)/font_mono_16.c $(APP)/font_mono_18.c $(APP)/font_mono_20.c $(APP)/font_mono_24.c $(APP)/font_mono_bold_12.c $(APP)/font_dot_18.c $(APP)/font_dot_28.c $(APP)/font_bauh_bold_22.c $(APP)/font_bauh_bold_32.c $(APP)/font_bauh_clk_140.c $(APP)/font_bauh_clk_96.c $(APP)/font_bauh_ui_12.c $(APP)/font_bauh_ui_14.c $(APP)/font_bauh_ui_16.c $(APP)/font_bauh_ui_18.c $(APP)/font_bauh_ui_20.c $(APP)/font_bauh_ui_24.c $(APP)/font_blue_clk_56.c $(APP)/font_blue_sans_14.c $(APP)/font_blue_sans_16.c $(APP)/font_blue_sans_18.c $(APP)/font_blue_sans_20.c $(APP)/font_hifi_seg_20.c $(APP)/font_hifi_seg_64.c $(APP)/font_hifi_ui_12.c $(APP)/font_hifi_ui_14.c $(APP)/font_hifi_ui_16.c $(APP)/font_hifi_ui_18.c $(APP)/font_hifi_ui_20.c $(APP)/font_hifi_ui_24.c $(APP)/font_stone_clk_64.c $(APP)/font_stone_ui_12.c $(APP)/font_stone_ui_14.c $(APP)/font_stone_ui_16.c $(APP)/font_stone_ui_18.c $(APP)/font_stone_ui_20.c $(APP)/font_stone_ui_24.c $(APP)/font_term_clk_72.c $(APP)/font_term_ui_12.c $(APP)/font_term_ui_14.c $(APP)/font_term_ui_16.c $(APP)/font_term_ui_18.c $(APP)/font_term_ui_20.c $(APP)/font_term_ui_24.c $(APP)/font_zine_bold_16.c $(APP)/font_zine_bold_20.c $(APP)/font_zine_clk_50.c $(APP)/font_zine_glitch_26.c $(APP)/font_zine_ui_12.c $(APP)/font_zine_ui_14.c $(APP)/font_zine_ui_16.c $(APP)/font_zine_ui_18.c $(APP)/font_zine_ui_20.c $(APP)/font_zine_ui_24.c $(APP)/font_brand_disk_32.c $(APP)/font_brand_os_32.c
+ # bundled SQLite amalgamation (compiled in-process; replaces popen sqlite3 CLI)
+ SQLITE_FLAGS := -Os -pipe -static -ffunction-sections -fdata-sections -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION \
+   -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED $(REPRO_FLAGS) $(FP_FLAGS)
+@@ -43,7 +43,9 @@
+ # (address or copy; LV_FONT_DECLARE lines are fine). Known limits: a colour laundered through a macro, a decimal or
+ # computed-index pixel write, or an unrelated struct field named red/green/blue are not told apart.
+ .DEFAULT_GOAL := mq_ui   # plain `make` builds the UI (check-theme runs inside it)
+-THEME_SRCS := $(filter-out $(APP)/theme.c $(APP)/font_%,$(APP_SRCS))
++# Translation units #include their parts (spotify/*.c, spotify_keyboard.c, spotify_art.c): checked like sources.
++APP_PARTS := $(sort $(wildcard $(APP)/spotify/*.c)) $(APP)/spotify_keyboard.c $(APP)/spotify_art.c
++THEME_SRCS := $(filter-out $(APP)/theme.c $(APP)/font_%,$(APP_SRCS)) $(APP_PARTS)
+ THEME_HDRS  = $(filter-out $(APP)/theme.h $(APP)/sqlite3%,$(shell find $(APP) -name '*.h' -not -path '$(APP)/lvgl/*' -not -name 'stb_image.h'))   # stb_image.h: vendored decoder, not UI
+ THEME_COLOUR_RE := lv_color(32|16)?_(hex|hex3|make|white|black|mix|mix32|16_16_mix|lighten|darken|hsv_to_rgb|from_int|to_hsv|premultiply)[[:space:]]*\(|lv_color(32|16)_t[[:space:]]+[A-Za-z_0-9]+[[:space:]]*=[[:space:]]*\{|\(lv_color(32|16)_t\)[[:space:]]*\{|lv_palette_[a-z]+[[:space:]]*\(|LV_COLOR_MAKE[[:space:]]*\(|theme_(color|accent)_from_(rgb|hsv)[[:space:]]*\([[:space:]]*(0x|[0-9])|\(lv_color_t\)[[:space:]]*\{|lv_color_t[[:space:]]+[A-Za-z_0-9]+[[:space:]]*=[[:space:]]*\{|(\.|->)(red|green|blue)[[:space:]]*=[^=]|\[[0-2]\][[:space:]]*=[[:space:]]*0x[0-9A-Fa-f]{2}
+ check-theme:
+@@ -125,3 +127,7 @@
+ clean:
+ 	rm -f $(OBJS) $(OBJS:.o=.d) mq_ui mq_ui.debug mq_ui.manifest ipodos-ui diskos-bootprobe diskos-artdec
+ -include $(OBJS:.o=.d)
++
++# Standalone bounded Spotify decoder; host decoder unchanged.
++disc-spotify-artdec: $(APP)/tools/disc_spotify_artdec.c $(APP)/tools/stb_image.h
++	$(CC) -O2 -static -Wall -Wextra -Werror $(REPRO_FLAGS) $(FP_FLAGS) -o $@ $< -lm
+--- a/ui/apps.c
++++ b/ui/apps.c
+@@ -4,6 +4,7 @@
+ #include "theme.h"
+ #include "theme_kit.h"
+ #include "anim.h"
++#include "spotify_catalog.h"
+ #include <stdint.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -57,10 +58,11 @@
+     if(i>=0 && i<g_napps) app_launch(g_apps[i].exec);
+ }
+ static void lastfm_row_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) lastfm_open(); }
++static void spotify_row_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) screen_show(SCR_SPOTIFY); }
+ static void settings_row_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) screen_show(SCR_SETTINGS); }
+ 
+ /* one app tile in the 2-wide grid (g_list is ROW_WRAP): a big glyph over a small caption */
+-static void make_tile(const char *icon, const lv_font_t *ifont, const char *name, lv_event_cb_t cb, void *ud){
++static void make_tile(const char *icon, const lv_font_t *ifont, const char *name, lv_event_cb_t cb, void *ud, const char *action){
+     lv_obj_t *r = lv_button_create(g_list);
+     lv_obj_remove_style_all(r);
+     lv_obj_set_size(r, 128, 108);
+@@ -70,7 +72,7 @@
+     lv_obj_set_style_bg_color(r, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+     lv_obj_set_ext_click_area(r, 4);
+     lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+-    ui_on(r, cb, LV_EVENT_CLICKED, ud, "apps.cb", UI_CORE);
++    ui_on(r, cb, LV_EVENT_CLICKED, ud, action, UI_CORE);
+     lv_obj_t *ic = lv_label_create(r);
+     lv_label_set_text(ic, icon);
+     lv_obj_set_style_text_font(ic, ifont, 0);
+@@ -89,11 +91,11 @@
+     scan_apps();
+     /* Weather is not a tile here anymore - it opens by tapping the home weather glance (glance->detail). */
+     /* built-in: Last.fm scrobbling (the FA lastfm brand glyph) */
+-    make_tile(LFM_ICON, TF(ICON_28), "Last.fm", lastfm_row_cb, NULL);
++    make_tile(LFM_ICON, TF(ICON_28), "Last.fm", lastfm_row_cb, NULL, "apps.cb");
+     /* homebrew apps from /usr/data/apps */
+-    for(int i=0;i<g_napps;i++) make_tile(LV_SYMBOL_FILE, TF(ICON_28), g_apps[i].name, app_row_cb, (void*)(uintptr_t)i);
++    for(int i=0;i<g_napps;i++) make_tile(LV_SYMBOL_FILE, TF(ICON_28), g_apps[i].name, app_row_cb, (void*)(uintptr_t)i, "apps.cb");
+     /* built-in: Settings */
+-    make_tile(LV_SYMBOL_SETTINGS, TF(ICON_28), "Settings", settings_row_cb, NULL);
++    make_tile(LV_SYMBOL_SETTINGS, TF(ICON_28), "Settings", settings_row_cb, NULL, "apps.cb");
+ }
+ 
+ void apps_create(lv_obj_t *root){
+--- a/ui/art.c
++++ b/ui/art.c
+@@ -409,3 +409,83 @@
+     sd_io_end();
+     return result;
+ }
++
++/* ---- Spotify artwork: an isolated live child with its own cancel token ----
++ * Shares g_pid_mu and the child registry with the local decodes (so art_kill_all reaches it and leftovers are
++ * reaped), but neither cancel path reaches the other: art_cancel() bumps g_cancel_gen and kills g_live_pid only. */
++static volatile unsigned g_spotify_gen = 0;
++static volatile pid_t    g_spotify_pid = 0;
++unsigned art_spotify_gen(void){
++    unsigned g; pthread_mutex_lock(&g_pid_mu); g = g_spotify_gen; pthread_mutex_unlock(&g_pid_mu); return g;
++}
++void art_spotify_cancel(void){
++    pthread_mutex_lock(&g_pid_mu);
++    g_spotify_gen++;
++    pid_t p = g_spotify_pid;
++    if(p > 0) kill(-p, SIGKILL);
++    pthread_mutex_unlock(&g_pid_mu);
++}
++static pthread_once_t g_spotify_path_once = PTHREAD_ONCE_INIT;
++static char g_spotify_path[256] = "/opt/diskos/bin/disc-spotify-artdec";
++static void art_spotify_resolve(void){
++    const char *path = getenv("DISC_SPOTIFY_ARTDEC_PATH");
++    struct stat st;
++    if(!path || path[0] != '/' || strlen(path) >= sizeof g_spotify_path) return;
++    if(lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != 0 || (st.st_mode & 022) || !(st.st_mode & 0100)) return;
++    snprintf(g_spotify_path, sizeof g_spotify_path, "%s", path);
++}
++const char *art_spotify_decoder(void){ pthread_once(&g_spotify_path_once, art_spotify_resolve); return g_spotify_path; }
++int art_make_spotify(const char *input, const char *outdir, int size, int64_t deadline_ms, unsigned gen0){
++    if(size != 64 && size != 300 && size != 360) return -1;
++    const char *decoder = art_spotify_decoder();
++    char *argv[] = { "diskos-artdec", size == 64 ? "spotify64" : size == 360 ? "spotify360" : "spotify300", (char *)input, (char *)outdir, NULL };
++    struct rlimit nof; int have_lim = getrlimit(RLIMIT_NOFILE, &nof) == 0;
++    int maxfd = (have_lim && nof.rlim_cur <= 65536) ? (int)nof.rlim_cur : 65536;
++    int fallback_complete = have_lim && nof.rlim_cur <= 65536;
++    pthread_mutex_lock(&g_pid_mu);
++    art_reap_leftovers_locked();
++    if(g_spotify_gen != gen0){ pthread_mutex_unlock(&g_pid_mu); return -2; }
++    if(art_now_ms() >= deadline_ms || !art_child_slot_free()){ pthread_mutex_unlock(&g_pid_mu); return -1; }
++    pid_t pid = fork();
++    if(pid < 0){ pthread_mutex_unlock(&g_pid_mu); return -1; }
++    if(pid == 0){
++        setpgid(0, 0);
++        if(art_child_close_fds(maxfd, fallback_complete) != 0) _exit(126);
++        execv(decoder, argv);
++        _exit(127);
++    }
++    setpgid(pid, pid);
++    g_spotify_pid = pid;
++    art_child_add(pid);
++    pthread_mutex_unlock(&g_pid_mu);
++    int status = 0, done = 0, lost = 0;
++    for(;;){
++        pthread_mutex_lock(&g_pid_mu);
++        pid_t w = waitpid(pid, &status, WNOHANG); int err = errno;
++        if(w == pid){ art_child_del_locked(pid); g_spotify_pid = 0; done = 1; }
++        else if(w < 0 && err != EINTR){ art_child_del_locked(pid); g_spotify_pid = 0; lost = 1; }   /* not ours to track */
++        int over = !done && !lost && (art_now_ms() >= deadline_ms || g_spotify_gen != gen0);
++        if(over){ kill(-pid, SIGKILL); kill(pid, SIGKILL); }
++        pthread_mutex_unlock(&g_pid_mu);
++        if(done || lost) break;
++        if(over){
++            int64_t rdl = art_now_ms() + 1000;                     /* bounded reap, as the local decodes */
++            while(!done && art_now_ms() < rdl){
++                pthread_mutex_lock(&g_pid_mu);
++                if(waitpid(pid, &status, WNOHANG) == pid){ art_child_del_locked(pid); done = 1; }
++                if(g_spotify_pid == pid) g_spotify_pid = 0;
++                pthread_mutex_unlock(&g_pid_mu);
++                if(!done) usleep(10 * 1000);
++            }
++            /* not collected: it stays registered, so kill sweeps and the next leftover reap still reach it;
++             * it never held SD, so no SD fault. Either way it was killed: never a result. */
++            return art_spotify_gen() != gen0 ? -2 : -1;
++        }
++        usleep(10 * 1000);
++    }
++    unsigned now_gen = art_spotify_gen();
++    if(now_gen != gen0) return -2;
++    if(!done || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return -1;
++    return art_now_ms() < deadline_ms ? 0 : -1;
++}
++
+--- a/ui/art.h
++++ b/ui/art.h
+@@ -27,4 +27,17 @@
+ void art_sidecar_signature(const char *track, uint64_t *h);
+ /* Vinyl saver cover: 360x360 top-down BGRA for the track (embedded, else sidecar). Blocking - worker threads only. */
+ int art_make_saver(const char *track, const char *out_raw, int64_t deadline_ms);   /* CLOCK_MONOTONIC ms */
++/* Spotify artwork (spotify_art.c). <input> is one already-downloaded 64x64 or 300x300 JPEG/PNG in a private tmpfs
++ * file; `diskos-artdec spotify64|spotify300|spotify360 <input> <outdir>` writes exactly <outdir>/s.bmp (42, 148 or
++ * 360 px; size 360 decodes the 300 px image for the full-circle Now Playing). No SD,
++ * tag, sidecar, netart or backdrop. Same owned-child lifecycle as the local decodes: own process group, every fd
++ * closed, registered for art_kill_all(), killed at deadline_ms (CLOCK_MONOTONIC ms) and reaped within ~1 s. Only
++ * art_spotify_cancel() cancels it: a local-music skip (art_cancel) never touches it and it never touches theirs.
++ * The caller holds ui_decode_lock() and owns outdir. Returns 0 done, -1 failed or timed out, -2 cancelled. */
++int art_make_spotify(const char *input, const char *outdir, int size, int64_t deadline_ms, unsigned gen0);
++unsigned art_spotify_gen(void);
++void art_spotify_cancel(void);
++/* The Spotify decoder: /opt/diskos/bin/diskos-artdec, or for development only DISC_SPOTIFY_ARTDEC_PATH when it is
++ * an absolute path to a root-owned regular file that is not group/world writable. Resolved once. */
++const char *art_spotify_decoder(void);
+ #endif
+--- a/ui/home.c
++++ b/ui/home.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ /* Copyright (C) 2026 diskOS contributors */
+ #include "screens.h"
++#include "spotify_catalog.h"
+ #include "i18n.h"
+ #include "theme.h"
+ #include "theme_kit.h"
+@@ -218,7 +219,9 @@
+ {
+     if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+     if (ui_press_travel() > HOME_TAP_SLOP) return;
+-    screen_show((int)(uintptr_t)lv_event_get_user_data(e));
++    int target = (int)(uintptr_t)lv_event_get_user_data(e);
++    if (target == SCR_NOWPLAYING && spotify_home_source()) { spotify_open_now_playing(); return; }   /* the card shows Spotify */
++    screen_show(target);
+ }
+ 
+ /* Tap the home weather glance -> open the full weather app (the natural glance->detail flow, so the
+@@ -248,7 +251,7 @@
+ {
+     if (lv_event_get_code(e) == LV_EVENT_CLICKED){
+         if(ui_press_travel() > HOME_TAP_SLOP) return;   /* a swipe across the key must not pause the music */
+-        if(ui_transport_command("0201000C0000") < 0) return;
++        if(ui_transport_command("0201000C0000") != 0) return;   /* refused, or Spotify took it and repaints the card itself */
+         if (g_np_state) ui_pp_glyph(g_np_state, ui_pp_icon_playing(ui_is_playing()));
+     }
+ }
+--- a/ui/ipc.c
++++ b/ui/ipc.c
+@@ -426,6 +426,24 @@
+ static void screen_new_generation(void){
+     g_generation++; g_scr_on = -1; g_scr_seq = g_aa03_seq = 0;
+ }
++/* BEGIN a715-volume-reply (host-tested by tests/volume_reply_test.c) */
++/* The stock player's answer to the cached logical-volume query 0714 (wired-route/SOURCE-MAP.md: V2.57 mq_player
++ * 0x4e97d4-0x4e97e8 -> sender 0x4ddaec, destination 1 = /ui, null payload, "%s%04X%04X"): exactly "a715000C<VVVV>",
++ * VVVV the cached volume BYTE as four hex digits. Returns the volume, or -1 (wrong tag/length, short, non-hex, > 0xFF).
++ * It is the same logical value the a714 report carries: never hardware gain or mute. */
++static int a715_volume(const char *buf, int n){
++    if(n < 12 || buf[0]!='a' || buf[1]!='7' || buf[2]!='1' || buf[3]!='5') return -1;
++    if(buf[4]!='0' || buf[5]!='0' || buf[6]!='0' || (buf[7]!='C' && buf[7]!='c')) return -1;
++    int v = 0;
++    for(int i = 8; i < 12; i++){
++        char c = buf[i]; int d = (c>='0'&&c<='9') ? c-'0' : (c>='a'&&c<='f') ? c-'a'+10 : (c>='A'&&c<='F') ? c-'A'+10 : -1;
++        if(d < 0) return -1;
++        v = v*16 + d;
++    }
++    return v <= 0xFF ? v : -1;
++}
++/* END a715-volume-reply */
++
+ static void parse_frame(const char*buf,int n){
+     if(n<8) return;
+     if(buf[0]=='a'&&buf[1]=='a'&&buf[2]=='2'&&buf[3]=='3' && n>=12){
+@@ -459,6 +477,11 @@
+         if(!all_hex(h,2)) return;    /* malformed -> keep last volume, don't reset to 0 */
+         int v=(int)strtol(h,0,16);
+         pthread_mutex_lock(&g_mu); g_state.volume=v; g_state.volume_seq++; pthread_mutex_unlock(&g_mu);
++    } else if(buf[0]=='a'&&buf[1]=='7'&&buf[2]=='1'&&buf[3]=='5'){
++        /* a715: the reply to a 0714 query; the same cached logical volume as a714, handled the same way */
++        int v = a715_volume(buf, n);
++        if(v < 0) return;            /* malformed -> keep last volume */
++        pthread_mutex_lock(&g_mu); g_state.volume=v; g_state.volume_seq++; pthread_mutex_unlock(&g_mu);
+     } else if(buf[0]=='a'&&buf[1]=='6'&&buf[2]=='0'&&buf[3]=='7' && n>=12){
+         /* "a607000C<MODE>" - the player's external/input mode, announced to /ui after a 0657 mode CHANGE.
+          * (A 0607 query's reply goes to the /player queue, NOT here, so we do NOT rely on soliciting it - see
+--- a/ui/lv_conf.h
++++ b/ui/lv_conf.h
+@@ -627,7 +627,7 @@
+ #if LV_USE_LABEL
+     #define LV_LABEL_TEXT_SELECTION 1 /*Enable selecting text of the label*/
+     #define LV_LABEL_LONG_TXT_HINT 1  /*Store some extra info in labels to speed up drawing of very long texts*/
+-    #define LV_LABEL_WAIT_CHAR_COUNT 3  /*The count of wait chart*/
++    #define LV_LABEL_WAIT_CHAR_COUNT 6  /*The count of wait chart: a clear gap between a scrolling title's end and start*/
+ #endif
+ 
+ #define LV_USE_LED        1
+--- a/ui/main.c
++++ b/ui/main.c
+@@ -31,6 +31,13 @@
+ #include "fb_pan.h"
+ #include "controls.h"
+ #include "screens.h"
++#include "spotify.h"
++#include "spotidisc_host.h"
++#include "spotify_catalog.h"
++#include "product.h"
++#include "spotify_keyboard.h"
++#include "local_handoff.h"
++#include "local_handoff.c"   /* joins this translation unit: the pinned Makefile is not edited */
+ #include "modes.h"
+ #include "anim.h"
+ #include "ipc.h"
+@@ -339,6 +346,7 @@
+     /* A seek drives the player's current (card-backed) track, so it is card access like any other: never
+      * before this boot's launch verdict qualified the player, and never while SD access is held. */
+     if(!ui_local_playback_allowed()) return -1;
++    if(spotify_home_source()) return -1;   /* Spotify is the source: there is no stock track to seek */
+     if(ms < 0) ms = 0;
+     char f[32]; snprintf(f, sizeof f, "01030010%08lX", (unsigned long)ms);
+     int rc = ipc_send_cmd(f);   /* 0 = queued OK, -1 = send failed */
+@@ -549,6 +557,7 @@
+ int ui_route_bt(const char *mac){
+     if(modes_output_busy()) return -1;                  /* an output switch is in flight or recovering: the auto-route poll retries */
+     if(!ui_local_playback_allowed()) return -1;
++    if(spotify_owns_audio()) return -1;                 /* never reroute under live Spotify: "not routed", the auto-route poll retries later */
+     if(!mac) return -1;
+     char norm[20]; route_uppercase(mac, norm, sizeof norm);
+     if((int)strlen(norm) != 17) return -1;             /* must be AA:BB:CC:DD:EE:FF */
+@@ -590,6 +599,7 @@
+ static int route_analog(int force){
+     if(modes_output_busy()) return -1;
+     if(!ui_local_playback_allowed()) return -1;
++    if(spotify_owns_audio()) return -1;
+     if(!force && !g_route_mac[0]){ route_state_remove(); return 0; }
+     track_state_t st; ipc_get_state(&st);
+     int was_playing = g_playing;   /* real play state (raw st.state reports 0 while playing) */
+@@ -756,6 +766,9 @@
+         if(scanner_active()){ ui_toast("Let the library scan finish first"); return -1; }
+         if(!storage_player_guarded()){ ui_toast("Storage protection is unavailable"); return -1; }
+         if(!storage_media_local()){ ui_toast("SD card is not ready"); return -1; }
++    }
++    { lh_intent in = { .kind = LH_SOURCE_MODE, .pos = mode }; if(!lh_gate(&in)) return lh_pending() ? -2 : -1; }   /* -2: queued behind the Spotify Stop */
++    if(mode == 3){
+         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+         ts.tv_nsec += 200000000L; if(ts.tv_nsec >= 1000000000L){ ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+         if(pthread_mutex_timedlock(&g_sd_mode_mu, &ts) != 0){ ui_toast("SD card is busy - try again"); return -1; }
+@@ -1287,6 +1300,42 @@
+     g_startup_route_checked = 1;
+     return 1;   /* route_analog logs the single recovery line */
+ }
++/* BEGIN spotify-receiver-guard (host-tested by tests/receiver_guard_test.c) */
++/* Native Spotify's audio helper switches the stock player to its receiver (0657 10) when it starts. It re-checks the
++ * receiver only at a START (and re-activates only if the receiver refuses the connection), so an asynchronous mode
++ * change while it is alive still breaks it. The local-init below (0666 + 0657 8) tears that receiver down, so
++ * it must not run while the helper is alive. Ownership is the helper PROCESS: /proc/PID/exe matched by kernel
++ * device+inode against the helper executable (the same identity as the S99 hook's -ef). Spotify screen visibility
++ * is not ownership (a UI restart starts hidden, and the catalog only polls while shown), and the socket files can be
++ * left behind by an interrupted run. No helper file, no matching process, or an unreadable /proc all mean
++ * "not owned", so local init runs exactly as before. */
++#define SPOTIFY_AUDIO_HELPER "/opt/diskos/bin/disc-audio"
++/* Development binding: a RAM-run helper (e.g. /tmp/.../disc-audio) is not the installed inode. DISC_AUDIO_HELPER_PATH,
++ * set only by the hot-replace launcher, names it instead when it is an absolute path to a regular file owned by
++ * `owner` (root on the device) and not group/world-writable. Unset or invalid means the installed default. */
++static const char *spotify_helper_path(const char *configured, uid_t owner){
++    struct stat s;
++    if(!configured || configured[0] != '/' || stat(configured, &s) != 0) return SPOTIFY_AUDIO_HELPER;
++    if(!S_ISREG(s.st_mode) || s.st_uid != owner || (s.st_mode & (S_IWGRP | S_IWOTH))) return SPOTIFY_AUDIO_HELPER;
++    return configured;
++}
++static int spotify_helper_running(const char *proc, const char *helper){
++    struct stat want;
++    if(stat(helper, &want) != 0 || !S_ISREG(want.st_mode)) return 0;
++    DIR *d = opendir(proc); if(!d) return 0;
++    struct dirent *e; int found = 0;
++    while(!found && (e = readdir(d))){
++        const char *c = e->d_name;
++        while(*c >= '0' && *c <= '9') c++;
++        if(c == e->d_name || *c) continue;                     /* PIDs only */
++        char p[320]; struct stat got;
++        if(snprintf(p, sizeof p, "%s/%s/exe", proc, e->d_name) >= (int)sizeof p) continue;
++        found = stat(p, &got) == 0 && got.st_dev == want.st_dev && got.st_ino == want.st_ino;
++    }
++    closedir(d);
++    return found;
++}
++/* END spotify-receiver-guard */
+ static void localplayer_workmode_cb(lv_timer_t *t){
+     /* These commands drive the player and its USB/card ownership, so they need the same admission as any
+      * other card access: a qualified launch verdict, SD not held, no decoder fault. A pending verdict waits
+@@ -1337,6 +1386,18 @@
+         fprintf(stderr,"v2.40 workmode: local-init skipped, already playing (gen %u)\n", gen); fflush(stderr);
+         return;
+     }
++    /* Spotify's helper owns the receiver: yield without marking this generation done, and look again one settle
++     * window later, so local init still runs once the helper has gone. Explicit local plays, routes and source
++     * switches send their own preamble and are not gated here. */
++    if(spotify_helper_running("/proc", spotify_helper_path(getenv("DISC_AUDIO_HELPER_PATH"), 0))){
++        static unsigned yield_gen = 0xFFFFFFFFu;
++        if(yield_gen != gen){
++            yield_gen = gen;
++            fprintf(stderr,"v2.40 workmode: local-init deferred, Spotify audio helper running (gen %u)\n", gen); fflush(stderr);
++        }
++        wait_start = now;
++        return;
++    }
+     /* USB gadget selector -> Local/no-export: tears down any mass-storage the stock player
+      * auto-bound from a persisted WORK_MODE=4 (recovers hand-deploys + belt-and-suspenders for
+      * the flashed boot gate). Sent past the settle window so the async mode-control thread can't
+@@ -1416,6 +1477,47 @@
+  * 1=playing while position advances, else 0). Exposed so lastfm/route logic share ONE source of
+  * truth instead of re-deriving play/pause from position deltas. */
+ int ui_is_playing(void){ return g_playing; }
++/* ---- Spotify <-> local hand-off seams (spotify_catalog.h, local_handoff.c) ---- */
++bool ui_local_audio_playing(void){ return g_playing && !spotify_home_source() && ui_local_playback_allowed(); }
++int ui_local_pause(void){ return ui_local_audio_playing() ? ipc_send_cmd("0201000C0000") : 0; }   /* the stock toggle, sent only while playing (as ui_route_bt) */
++bool ui_spotify_source_ok(void){
++    const sp_host_state state = { .ready = ipc_is_ready() && ui_local_playback_allowed(),
++        .source_mode = ui_get_source_mode(), .switch_pending = ui_source_switch_pending(),
++        .output_busy = modes_output_busy(), .other_receiver_busy = false };
++    return sp_host_can_acquire(&state);
++}
++static int g_np_resync;
++void ui_stock_now_playing_resync(void){ g_np_resync = 1; }
++/* BEGIN receiver-identity (host-tested by tests/local_metadata_test.c) */
++/* The stock state keeps the last a2 song that carried a path (ipc.c parse_a2). While Spotify owns the audio the
++ * player's receiver reports its own generic song ("Airplay Playing", artist "(null)", no duration), and after a hand-off
++ * to a local song that identity was seen to stay on Now Playing/Home (device wired-local-playing-1): either no a2 for
++ * the first local track arrived, or it repeated the receiver's song. Which one is not established. So, without inventing
++ * anything:
++ *  - a path that APPEARED while Spotify owned the audio (differs from the one shown when that ownership began) is the
++ *    receiver's identity;
++ *  - once Home is the stock player's again, that same path is shown as "Track info unavailable" (no artist/album);
++ *    the real path, position, duration and the six-second "Couldn't start playback" check are untouched;
++ *  - on the first observed local progress, ONE silent 02020008 (the existing request-current-state probe) asks the
++ *    player for its own identity, once per Spotify session;
++ *  - any a2 with a different path ends it at once. A UI restart forgets it (the old behaviour). */
++enum { RID_STALE = 1, RID_REFRESH = 2 };
++typedef struct { int in_session, armed, probed; char base[256], path[256]; } receiver_id_t;
++static int rid_step(receiver_id_t *r, int owns, int source, int have_track, const char *path, int playing){
++    if(owns){
++        if(!r->in_session){ r->in_session = 1; r->probed = 0; snprintf(r->base, sizeof r->base, "%s", have_track ? path : ""); }
++        else if(have_track && path[0] && strcmp(path, r->base) != 0){ snprintf(r->path, sizeof r->path, "%s", path); r->armed = 1; }
++        return 0;
++    }
++    r->in_session = 0;
++    if(source || !r->armed || !have_track) return 0;   /* Home still shows Spotify, nothing remembered, or no track shown */
++    if(strcmp(path, r->path) != 0){ r->armed = 0; return 0; }   /* the player reported another track: its own identity */
++    int out = RID_STALE;
++    if(playing && !r->probed){ r->probed = 1; out |= RID_REFRESH; }
++    return out;
++}
++/* END receiver-identity */
++static receiver_id_t g_rid;
+ /* Admission for an output-route switch (modes.c): NULL = go, else the toast reason. 0666 re-inits the output, so never
+  * during a start-up, a book, another source, a BT route or the post-restart settle. */
+ const char *ui_output_blocked(void){
+@@ -1468,6 +1570,12 @@
+  * inside the already-loaded list always uses pos1. */
+ /* Returns 1 if the play frame was sent, 0 if it was refused or the send failed. */
+ static int ui_play_list_ex(int list_type, const char *name, int pos1, int build_idx){
++    {   /* Spotify holds the audio path: keep this play, stop Spotify, run it once Spotify has really stopped */
++        lh_intent in = { .kind = LH_LIST, .list_type = list_type, .pos = pos1, .build_idx = build_idx };
++        if(name && strlen(name) >= sizeof in.text){ ui_toast("Couldn't play that list"); return 0; }
++        snprintf(in.text, sizeof in.text, "%s", name ? name : "");
++        if(!lh_gate(&in)) return 0;
++    }
+     if(modes_output_busy()){ ui_toast("Switching output - try again"); return 0; }   /* an output switch (0666 re-init) is in flight or recovering */
+     if(!ui_local_playback_allowed()){ ui_toast("Return to local playback first"); return 0; }
+     /* A music list play (not a custom playlist, type 5) makes the stock player build its queue from the
+@@ -1511,6 +1619,7 @@
+         if(ipc_send_cmd(f) == 0){
+             sent = 1;
+             play_note_sent();
++            spotify_note_local_play();
+             fprintf(stderr,"play(build) type=%d pos=%d name='%s' -> %s\n", list_type, pos1, name, f);
+             /* rebuild can take seconds - acknowledge + arm completion/timeout.
+              * Capture the current track path so we clear only on a REAL track change
+@@ -1537,6 +1646,7 @@
+ }
+ /* Play a custom playlist (list_type 5) by its id, from 1-based track pos. */
+ int ui_play_playlist(long pid, int pos){
++    { lh_intent in = { .kind = LH_PLAYLIST, .id = pid, .pos = pos }; if(!lh_gate(&in)) return 0; }   /* before the slot copy and the early 0657 */
+     /* diskOS's type-5 play always resolves to seq 0, so passing the playlist id as the name never
+      * targeted that playlist (and, once the book slot exists, it played the BOOK). Instead copy the
+      * playlist into the reserved slot and play seq 0 - isolated, and it finally plays the right list.
+@@ -1557,6 +1667,7 @@
+  * shuffle, device-verified). A type-0 jump: no rebuild, so the loaded scope stays valid. Refused while a rebuild is
+  * pending (the list being jumped in may not be the one on screen). Same local-play preamble rule as ui_play_list. */
+ int ui_queue_jump(int ord1){
++    { lh_intent in = { .kind = LH_JUMP, .pos = ord1 }; if(!lh_gate(&in)) return -1; }
+     if(modes_output_busy()){ ui_toast("Switching output - try again"); return -1; }
+     if(!ui_local_playback_allowed()){ ui_toast("Return to local playback first"); return -1; }
+     if(g_play_pending){ ui_toast("Queue is updating - try again"); return -1; }
+@@ -1569,7 +1680,7 @@
+     ui_note_transport_sent();
+     char f[24]; snprintf(f, sizeof f, "0100%04X%04X0000", 16, (ord1 - 1) & 0xFFFF);
+     int rc = ipc_send_cmd(f);
+-    if(rc == 0) play_note_sent();
++    if(rc == 0){ play_note_sent(); spotify_note_local_play(); }
+     fprintf(stderr, "queue jump pos=%d -> %s (rc=%d)\n", ord1, f, rc); fflush(stderr);
+     return rc;
+ }
+@@ -1577,6 +1688,14 @@
+  * holds exactly the visible songs, else the exact reserved-slot queue (type 5), whose real order is adopted before
+  * the position is taken. Returns 1 if a play was sent (0 when ui_play_list_ex refused it or the send failed). Never sends a position computed against a different list. */
+ int ui_play_plan(mdb_plan_t *plan, int song_id){
++    if(plan && plan->ids && plan->count > 0 && spotify_owns_audio()){   /* before materialize / play-mode / 0657: keep a private copy */
++        lh_intent in = { .kind = LH_PLAN, .list_type = plan->list_type, .id = song_id, .count = plan->count };
++        snprintf(in.text, sizeof in.text, "%s", plan->name);
++        if(plan->count <= LH_PLAN_MAX && (in.ids = malloc(sizeof(int) * (size_t)plan->count)))
++            memcpy(in.ids, plan->ids, sizeof(int) * (size_t)plan->count);
++        else in.count = 0;                                 /* refused by lh_gate */
++        if(!lh_gate(&in)) return 0;
++    }
+     /* every failure path toasts once (here or in ui_play_list_ex), so callers only return */
+     if(!plan || !plan->ids || plan->count <= 0){ ui_toast("Couldn't play that list"); return 0; }
+     if(plan->list_type == 5){
+@@ -1716,6 +1835,10 @@
+ 
+ /* Play an audiobook (v1: single-file .m4b) and resume at resume_ms (0 = start). */
+ int ui_play_book(const char *path, long resume_ms){
++    if(path && *path && strlen(path) < sizeof ((lh_intent *)0)->text){   /* before the slot set, the 0657 and Single mode */
++        lh_intent in = { .kind = LH_BOOK, .id = resume_ms }; snprintf(in.text, sizeof in.text, "%s", path);
++        if(!lh_gate(&in)) return 0;
++    }
+     if(modes_output_busy()){ ui_toast("Switching output - try again"); return 0; }
+     if(!ui_local_playback_allowed()){ ui_toast("Return to local playback first"); return 0; }
+     if(!path || !*path) return 0;
+@@ -1754,6 +1877,32 @@
+     g_book_deadline    = lv_tick_get() + 15000;             /* never loads in 15s -> give up (nothing was checkpointed) */
+     g_book_last_save   = lv_tick_get();
+     return 1;
++}
++/* The retained local intent, run once after Spotify has really stopped (local_handoff.c). Spotify's helper left the
++ * stock player in its receiver work-mode, so LOCALPLAYER (0657 8, the device-verified recipe ui_play_book uses) is
++ * re-asserted first, unless the entry point sends it itself (playlist, type-5 plan, book) or the V2.40 list preamble
++ * will (stopped player). Local source + analog only; never a BT route, never 0666 under a stream. */
++int ui_local_intent_run(const lh_intent *in){
++    if(in->kind == LH_SOURCE_MODE){
++        int ok = ui_set_source_mode(in->pos) == 0;
++        if(ok) modes_spotify_source_pending(in->pos); else modes_spotify_source_cancel();   /* refused after the Stop: real source again */
++        return ok;
++    }
++    int own_0657 = in->kind == LH_PLAYLIST || in->kind == LH_BOOK || (in->kind == LH_PLAN && in->list_type == 5);
++    if(!own_0657 && !fw_needs_localplayer_init() && ui_get_source_mode() == 0 && !g_route_mac[0]) ipc_send_cmd("0657000C0008");
++    switch(in->kind){
++        case LH_LIST:     return ui_play_list_ex(in->list_type, in->text, in->pos, in->build_idx);
++        case LH_PLAYLIST: return ui_play_playlist(in->id, in->pos);
++        case LH_JUMP:     return ui_queue_jump(in->pos) == 0;
++        case LH_BOOK:     return ui_play_book(in->text, in->id);
++        case LH_PLAN: {
++            mdb_plan_t plan; memset(&plan, 0, sizeof plan);
++            plan.list_type = in->list_type; snprintf(plan.name, sizeof plan.name, "%s", in->text);
++            plan.ids = in->ids; plan.count = in->count;          /* local_handoff.c frees the copy afterwards */
++            return ui_play_plan(&plan, (int)in->id);
++        }
++        default: return 0;
++    }
+ }
+ 
+ /* ~400ms: confirm the book loaded, apply resume once, then checkpoint + detect finish. */
+@@ -2354,6 +2503,7 @@
+         case SCR_PLVIEW:  return playlistview_scroller();
+         case SCR_SEARCH:  return search_scroller();
+         case SCR_APPS:    return apps_scroller();
++        case SCR_SPOTIFY: return spotify_scroller();
+         default:          return NULL;
+     }
+ }
+@@ -3089,6 +3239,8 @@
+  * marked close-on-exec, so this process keeps running and the change applies at the next start. */
+ int ui_theme_reload(const char *screen){
+     if(scanner_active()){ ui_toast("Library scan running - try again when it finishes"); return -1; }
++    /* the exec would orphan Restart SpotiDisc's child (unreaped, rate limit lost, a second restart could overlap it) */
++    if(spotify_service_restarting()){ ui_toast(PRODUCT_NAME " is restarting - try again in a minute"); return -1; }
+     art_kill_all();
+     if(g_bounded_pgid > 0) kill(-(pid_t)g_bounded_pgid, SIGKILL);
+     if(g_bounded_pid > 0) kill((pid_t)g_bounded_pid, SIGKILL);
+@@ -3360,6 +3512,7 @@
+     int sx=0, sy=0, lastx=0, lasty=0; uint32_t sms=0; int s_press_scr=SCR_HOME;   /* swipe tracking + the screen the press began on */
+     int cover_tap=0;   /* press landed on the NP cover -> LVGL's cover click opens full-screen art (not a seek) */
+     int fsart_touch=0; /* press began while full-screen art was up -> LVGL's overlay click closes it; we only swallow */
++    int scrub_touch=0; /* press began on the Spotify progress ring (scrubbing): LVGL owns the whole gesture */
+     int sleep_touch=0; /* press began while the sleep popover was up -> swallow the whole gesture (no ring seek) */
+     playstate_t g_ps = { -1, 0 }; int last_playing=-1;   /* play/pause inference (playstate.c, host-tested) */
+     char np_last_path[256] = "";   /* last track whose art/backdrop was pushed - so a mere position tick doesn't re-invalidate the 360px backdrop */
+@@ -3492,21 +3645,33 @@
+             }
+         }
+         ui_np_title_scroll(bl_state != 2);
+-        if(bl_state != 2 && (g_draw_dark || st.seq != last || playing != last_playing || ui_take_art_force())){
+-            last = st.seq; last_playing = playing;
+-            ui_update(&st);
+-            home_set_now_playing(st.have_track?ipc_display_title(&st):NULL,
+-                                 st.have_track?st.artist:NULL,
++        if(playing && !spotify_owns_audio()) spotify_note_local_play();
++        /* While Spotify is Home's source the stock receiver's generic track must not reach Home, the drawer or the
++         * saver (spotify_catalog.c publishes native's own state). Coming back, everything is pushed again once. */
++        int spotify_source = spotify_home_source();
++        /* the receiver's identity after a hand-off: shown neutrally, one silent state request (receiver-identity above) */
++        int rid = rid_step(&g_rid, spotify_owns_audio(), spotify_source, st.have_track, st.path, playing);
++        if(rid & RID_REFRESH) ipc_send_probe("02020008");   /* one silent request: the player's own current identity */
++        static int last_rid;
++        track_state_t neutral = st;
++        if(rid & RID_STALE){ snprintf(neutral.title, sizeof neutral.title, "Track info unavailable"); neutral.artist[0] = neutral.album[0] = 0; }
++        const track_state_t *show = (rid & RID_STALE) ? &neutral : &st;
++        if(!spotify_source && g_np_resync){ g_np_resync = 0; last = st.seq - 1; np_last_path[0] = 1; np_last_path[1] = 0; }
++        if(bl_state != 2 && !spotify_source && (g_draw_dark || (rid & RID_STALE) != last_rid || show->seq != last || playing != last_playing || ui_take_art_force())){
++            last = show->seq; last_playing = playing; last_rid = rid & RID_STALE;
++            ui_update(show);
++            home_set_now_playing(show->have_track?ipc_display_title(show):NULL,
++                                 show->have_track?show->artist:NULL,
+                                  ui_current_accent(), playing);
+             { void home_set_progress(int, int); int ui_np_progress(void);
+-              home_set_progress(ui_np_progress(), st.have_track); }
++              home_set_progress(ui_np_progress(), show->have_track); }
+             { void saver_set_playing(int); saver_set_playing(playing); }
+             /* The art + backdrop surfaces only change on a TRACK change (or when a decode completes -
+              * re-pushed below), NOT on every position tick. Re-setting the 360px backdrop image each
+              * second re-invalidated the whole screen and defeated partial rendering. Track identity is
+              * "" when nothing is playing (so stopping clears the art). */
+-            const char *idnow = st.have_track ? st.path : "";
+-            const char *tnow = st.have_track ? ipc_display_title(&st) : "", *anow = st.have_track ? st.artist : "";
++            const char *idnow = show->have_track ? show->path : "";
++            const char *tnow = show->have_track ? ipc_display_title(show) : "", *anow = show->have_track ? show->artist : "";
+             int art_changed = strcmp(idnow, np_last_path) != 0;
+             int song_changed = strcmp(tnow, np_last_title) != 0 || strcmp(anow, np_last_artist) != 0;
+             if(art_changed){
+@@ -3517,13 +3682,13 @@
+             if(art_changed || song_changed){
+                 snprintf(np_last_title, sizeof np_last_title, "%s", tnow);
+                 snprintf(np_last_artist, sizeof np_last_artist, "%s", anow);
+-                saver_set_track(st.have_track?ipc_display_title(&st):NULL,
+-                                st.have_track?st.artist:NULL,
+-                                ui_current_backdrop_src(), st.have_track?st.path:NULL);
++                saver_set_track(show->have_track?ipc_display_title(show):NULL,
++                                show->have_track?show->artist:NULL,
++                                ui_current_backdrop_src(), show->have_track?show->path:NULL);
+             }
+             quicksettings_refresh(playing);
+-            songinfo_set(&st);
+-            npmenu_set(st.have_track ? &st : NULL, playing, ui_current_thumb_src());
++            songinfo_set(show);
++            npmenu_set(show->have_track ? show : NULL, playing, ui_current_thumb_src());
+         }
+         if(bl_state != 2 && g_draw_dark){   /* waking: art that landed while dark, checked against the track set above */
+             ui_art_poll(NULL);
+@@ -3534,13 +3699,13 @@
+          * push above - re-push the art-dependent surfaces when a decode completes.
+          * Test bl_state FIRST so the one-shot flag is NOT consumed while the screen is
+          * off (bl_state==2): it stays set and is applied on wake, else art goes stale. */
+-        if(bl_state != 2 && ui_take_art_applied()){
++        if(bl_state != 2 && !spotify_source && ui_take_art_applied()){
+             home_set_art_src(ui_current_thumb_src());
+             home_set_backdrop(ui_current_backdrop_src());
+-            saver_set_track(st.have_track?ipc_display_title(&st):NULL,
+-                            st.have_track?st.artist:NULL,
+-                            ui_current_backdrop_src(), st.have_track?st.path:NULL);
+-            npmenu_set(st.have_track ? &st : NULL, playing, ui_current_thumb_src());
++            saver_set_track(show->have_track?ipc_display_title(show):NULL,
++                            show->have_track?show->artist:NULL,
++                            ui_current_backdrop_src(), show->have_track?show->path:NULL);
++            npmenu_set(show->have_track ? show : NULL, playing, ui_current_thumb_src());
+         }
+         /* spin the vinyl only while it's the visible, playing, lit Now Playing */
+         ui_vinyl_spin(playing && screen_current()==SCR_NOWPLAYING && bl_state==0);
+@@ -3589,8 +3754,8 @@
+         if(g_touch){
+             lv_indev_state_t ts = lv_indev_get_state(g_touch);
+             lv_point_t p; lv_indev_get_point(g_touch, &p);
+-            if(kbinput_active()){
+-                /* the modal keyboard owns all touch - don't run nav gestures */
++            if(kbinput_active() || spotify_keyboard_active()){
++                /* a modal keyboard (stock or Spotify search) owns all touch - don't run nav gestures */
+             } else if(ts==LV_INDEV_STATE_PRESSED && prev_ts==LV_INDEV_STATE_RELEASED){
+                 /* press edge: start of a potential swipe */
+                 last_activity = lv_tick_get();
+@@ -3605,6 +3770,7 @@
+                     s_press_scr=screen_current();   /* a gesture belongs to the screen it STARTED on */
+                     cover_tap = 0;
+                     fsart_touch = ui_np_fsart_active();   /* latch: overlay owns this whole gesture */
++                    scrub_touch = spotify_scrubbing();    /* latch: a ring scrub is never a back swipe or pull-down */
+                     sleep_touch = ui_np_overlay_active(); /* latch: the sleep popover owns this whole gesture */
+                     if(fsart_touch || sleep_touch){
+                         /* a modal overlay is up -> LVGL handles it; arm no ring seek / rim scroll here */
+@@ -3657,7 +3823,7 @@
+                      * it must still fall through to nav (back/hub). Order-independent: only LVGL
+                      * mutates fsart state, so there's no open/close race. */
+                     int cover_tap_gesture = cover_tap && adx < 20 && ady < 20;
+-                    int lvgl_owned = fsart_touch || cover_tap_gesture || sleep_touch;
++                    int lvgl_owned = fsart_touch || cover_tap_gesture || sleep_touch || scrub_touch;
+                     /* a committed seek on Now Playing consumes the gesture. Replay the (fused) final
+                      * position through the move handler first so the ring commits the release point, not
+                      * the last PRESSED sample. */
+@@ -3675,7 +3841,7 @@
+                     } else if(cur!=SCR_QUICK && cur!=SCR_SAVER && sy<40 &&
+                               vert && dy>0 && dy>=g_swipe_thresh && dt<700){
+                         screen_show(SCR_QUICK);              /* pull down from top edge */
+-                        quicksettings_refresh(playing);
++                        quicksettings_refresh(spotify_home_source() ? spotify_home_playing() : playing);
+                     } else if(cur==SCR_NOWPLAYING){
+                         /* On Now Playing a nav swipe must be a LONG, STRAIGHT,
+                          * horizontal slide (so it's not confused with a seek drag
+@@ -3704,8 +3870,9 @@
+                     } else if(horiz && dx>0 && adx>=g_swipe_thresh && dt<700 &&
+                               sx < BACK_START_MAX_X){
+                         fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",sx,dx,dy,dt); fflush(stderr);
+-                        /* inside Library, step through its sub-views first */
+-                        if(!(cur==SCR_LIBRARY && library_back())) screen_back();
++                        /* inside Library and Spotify, step through their sub-views first (Spotify: lyrics ->
++                         * Now Playing -> list -> its Home), exactly like their on-screen back arrows */
++                        if(!(cur==SCR_LIBRARY && library_back()) && !(cur==SCR_SPOTIFY && spotify_catalog_back())) screen_back();
+                     }
+                     }
+                 }
+@@ -3718,8 +3885,13 @@
+          * transiently wrong), disarm without toggling if already paused, and keep the timer armed if the
+          * pause command fails to send. */
+         int sleep_guarded = lv_tick_get() < g_sleep_seek_guard;
++        /* Spotify playing counts as playing: the timer pauses it through the same transport path as Home's play/pause
++         * (spotify_transport, a fenced native Pause), never the stock toggle. A refused pause (native busy or unreachable)
++         * keeps the timer armed and asks again at most every 3 s, so its toast does not repeat every loop. */
++        int spotify_playing = spotify_home_source() && spotify_home_playing();
++        static uint32_t sleep_spotify_retry;
+         /* sleep timer: pause when it elapses */
+-        switch(power_sleep_decide(g_sleep_ms, g_sleep_ms ? lv_tick_elaps(g_sleep_start) : 0, sleep_guarded, playing,
++        switch(power_sleep_decide(g_sleep_ms, g_sleep_ms ? lv_tick_elaps(g_sleep_start) : 0, sleep_guarded, playing || spotify_playing,
+                                   cfg_get_int("sleep_action", POWER_SLEEP_PAUSE))){
+         case PW_SLEEP_SHUTDOWN:        /* stock "sleep" powers off: close the card, sync, then the player's own power-off */
+             g_sleep_ms = 0; cfg_set_int("sleep_idx", 0);
+@@ -3727,7 +3899,12 @@
+             break;
+         case PW_SLEEP_DISARM: g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); break;                 /* already stopped -> just disarm */
+         case PW_SLEEP_PAUSE:
+-            if(ipc_send_cmd("0201000C0000") == 0){ g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); }  /* paused OK -> disarm */
++            if(spotify_playing){
++                if(!sleep_spotify_retry || lv_tick_elaps(sleep_spotify_retry) >= 3000){
++                    sleep_spotify_retry = lv_tick_get() | 1;
++                    if(spotify_transport(SPOTIFY_TOGGLE) == 1){ g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); sleep_spotify_retry = 0; }  /* Pause sent -> disarm */
++                }
++            } else if(ipc_send_cmd("0201000C0000") == 0){ g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); }  /* paused OK -> disarm */
+             /* else: send failed -> keep armed, retry next loop */
+             break;
+         case PW_SLEEP_WAIT: break;
+@@ -3855,7 +4032,7 @@
+                 if(screen_current() == SCR_SAVER) screen_back();
+             }
+         }
+-        if(kbinput_active()) last_activity = lv_tick_get();
++        if(kbinput_active() || spotify_keyboard_active()) last_activity = lv_tick_get();
+         power_tick(last_activity, playing);   /* AFTER all input is consumed (a pending touch must win the race): SD-safe shutdown, diskOS idle power-off, temperature notice */
+         int in_saver = (screen_current()==SCR_SAVER);
+         /* a manual Sleep request ends the moment the panel is woken (we leave SCR_SAVER) */
+@@ -3908,6 +4085,8 @@
+             }
+         }
+ 
++        spotify_screen_sleep(bl_state == 2);
++        spotify_catalog_dimmed(bl_state >= 1);
+         /* adaptive sleep: poll fast (5ms) while animating or finger-down for
+          * responsiveness, otherwise let the CPU idle longer (30ms) to save power.
+          * lv_timer_handler already returns a large 'wait' when nothing is pending. */
+--- a/ui/modes.c
++++ b/ui/modes.c
+@@ -4,6 +4,7 @@
+ #include "theme.h"
+ #include "theme_kit.h"
+ #include "modes.h"
++#include "spotify_catalog.h"
+ #include "config.h"
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -185,6 +186,8 @@
+     out_run();
+ }
+ static int out_switch(int target, int via_mode){
++    /* an output change re-initialises the player under the stream: not while Spotify holds the audio path */
++    if(spotify_owns_audio()){ ui_toast("Stop Spotify first"); return -1; }
+     if(target < OUT_INTERNAL || target > OUT_USB) return -1;
+     if(modes_output_busy()){ ui_toast("Switching..."); return -1; }
+     const char *why = ui_output_blocked();
+@@ -291,7 +294,12 @@
+         }
+         return;
+     }
+-    if(ui_set_source_mode(m) == 0){
++    { int r = ui_set_source_mode(m); if(r == 0) modes_spotify_source_pending(m); else if(r == -2){ g_pending_mode = m; mark_pending(m); } }   /* -2: waiting for the Spotify Stop (#54) */
++}
++void modes_spotify_source_cancel(void){ if(g_settle){ lv_timer_del(g_settle); g_settle = NULL; } g_pending_mode = -1; mark_selected(); }   /* Spotify Stop failed: show the real source */
++
++void modes_spotify_source_pending(int m){   /* same settled-selection feedback for a Spotify hand-off */
++    if(m >= 0 && m < N_MODES){   /* validate the retained Spotify hand-off mode */
+         g_pending_mode = m;
+         mark_pending(m);      /* async switch in flight: show "switching", not a confirmed selection */
+         if(g_settle) lv_timer_del(g_settle);
+@@ -309,7 +317,7 @@
+ }
+ 
+ void modes_open(void){
+-    if(g_settle && g_pending_mode >= 0) mark_pending(g_pending_mode);  /* a switch is still settling - keep showing it */
++    if(g_pending_mode >= 0) mark_pending(g_pending_mode);  /* still settling, or waiting for the Spotify Stop (#55) */
+     else mark_selected();
+     screen_show(SCR_WORKMODE);
+ }
+--- a/ui/screenmgr.c
++++ b/ui/screenmgr.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ /* Copyright (C) 2026 diskOS contributors */
+ #include "screens.h"
++#include "spotify.h"
+ #include "theme.h"
+ #include "theme_kit.h"
+ #include "folderbrowser.h"
+@@ -149,6 +150,7 @@
+ 
+     /* Any screen change dismisses transient lv_layer_top popups (e.g. the duplicate-add
+      * confirm dialog) so they can't survive onto another screen and act on stale state. */
++    spotify_visibility(to == SCR_SPOTIFY);
+     npmenu_close_transients();
+     ui_np_close_overlays();   /* dismiss the sleep-timer popover so it can't float onto another screen */
+ 
+@@ -331,6 +333,7 @@
+     s_roots[SCR_ALBUMWALL] = screen_make_root(parent);
+     s_roots[SCR_UPNEXT] = screen_make_root(parent);
+     s_roots[SCR_DATETIME] = screen_make_root(parent);
++    s_roots[SCR_SPOTIFY] = screen_make_root(parent);
+ 
+     /* depth scrim: a full-screen translucent-black overlay, created LAST so it sits above the
+      * roots in sibling order; re-parented in z during a transition to dim the screen beneath the
+@@ -371,6 +374,7 @@
+     chapters_create(s_roots[SCR_CHAPTERS]);
+     upnext_create(s_roots[SCR_UPNEXT]);
+     datetime_create(s_roots[SCR_DATETIME]);
++    spotify_create(s_roots[SCR_SPOTIFY]);
+     apps_create(s_roots[SCR_APPS]);
+     nphub_create(s_roots[SCR_NPHUB]);
+     plpick_create(s_roots[SCR_PLPICK]);
+--- a/ui/screens.h
++++ b/ui/screens.h
+@@ -5,13 +5,15 @@
+ #include "lvgl/lvgl.h"
+ #include "ipc.h"
+ #include <stdbool.h>
+-enum { SCR_HOME, SCR_LIBRARY, SCR_NOWPLAYING, SCR_SETTINGS, SCR_SETTING_DETAIL, SCR_SEARCH, SCR_SAVER, SCR_QUICK, SCR_SONGINFO, SCR_NPMENU, SCR_TUNE, SCR_EQ, SCR_APPS, SCR_NPHUB, SCR_PLPICK, SCR_PLVIEW, SCR_WIFI, SCR_WIFI_INFO, SCR_BT, SCR_BT_INFO, SCR_WEATHER, SCR_LYRICS, SCR_COLORPICK, SCR_LASTFM, SCR_WORKMODE, SCR_DEBUG, SCR_FOLDER, SCR_BOOKS, SCR_CHAPTERS, SCR_SETLIST, SCR_QSCONFIG, SCR_ALBUMWALL, SCR_UPNEXT, SCR_DATETIME, SCR_COUNT };
++enum { SCR_HOME, SCR_LIBRARY, SCR_NOWPLAYING, SCR_SETTINGS, SCR_SETTING_DETAIL, SCR_SEARCH, SCR_SAVER, SCR_QUICK, SCR_SONGINFO, SCR_NPMENU, SCR_TUNE, SCR_EQ, SCR_APPS, SCR_NPHUB, SCR_PLPICK, SCR_PLVIEW, SCR_WIFI, SCR_WIFI_INFO, SCR_BT, SCR_BT_INFO, SCR_WEATHER, SCR_LYRICS, SCR_COLORPICK, SCR_LASTFM, SCR_WORKMODE, SCR_DEBUG, SCR_FOLDER, SCR_BOOKS, SCR_CHAPTERS, SCR_SETLIST, SCR_QSCONFIG, SCR_ALBUMWALL, SCR_UPNEXT, SCR_DATETIME, SCR_SPOTIFY, SCR_COUNT };
+ void screens_init(void);
+ void screen_show(int which);
+ void screen_back(void);
+ void screen_set_anim(int on);
+ int  screen_current(void);
+ void ui_toast(const char *msg);
++/* a screen that draws its own toasts: show returns 1 when it showed msg (it is on the glass), 0 for the stock toast */
++void ui_toast_route(int (*show)(const char *msg));
+ void splash_start(void);
+ /* the "something" block-matrix clock (home.c): handle 0 = Home, 1 = screensaver */
+ int  mclock_new(int h, lv_obj_t *parent, int y);
+@@ -65,9 +67,11 @@
+ void colorpick_create(lv_obj_t *root);    /* accent colour picker screen */
+ void colorpick_open(void);                /* seed sliders from cfg + show */
+ void modes_create(lv_obj_t *root);        /* Working Mode (audio source) picker screen */
++void modes_spotify_source_pending(int mode); /* source frames queued after Spotify released */
++void modes_spotify_source_cancel(void);      /* the hand-off Stop failed: show the real source again */
+ void modes_open(void);                     /* refresh selection + show SCR_WORKMODE */
+ /* source/working mode: 0=Local 1=USB-DAC 2=BT-Receiving 3=USB-Storage */
+-int  ui_set_source_mode(int mode);         /* replay the stock V2.28 switch sequence; 0=ok -1=bad arg */
++int  ui_set_source_mode(int mode);         /* replay the stock V2.28 switch sequence; 0=ok -1=refused -2=after the Spotify Stop */
+ int  ui_get_source_mode(void);
+ int  ui_source_switch_pending(void);
+ int  ui_source_switch_failed(void);
+@@ -302,6 +306,7 @@
+ lv_obj_t *playlistview_scroller(void);
+ lv_obj_t *search_scroller(void);
+ lv_obj_t *apps_scroller(void);
++lv_obj_t *spotify_scroller(void);
+ void search_set_song_click_cb(library_song_click_cb_t cb);  /* tap a search result -> play it */
+ /* current album/artist/genre drill context (player list_type 3/2/10); 0 if flat */
+ int  library_drill_context(int *list_type, char *name, int cap);
+--- a/ui/theme.c
++++ b/ui/theme.c
+@@ -354,6 +354,7 @@
+     case 20: return &lv_font_montserrat_20;
+     case 22: return &lv_font_montserrat_22;
+     case 24: return &lv_font_montserrat_24;
++    case 26: return &lv_font_montserrat_26;
+     case 28: return &lv_font_montserrat_28;
+     case 32: return &lv_font_montserrat_32;
+     case 36: return &lv_font_montserrat_36;
+--- a/ui/theme.h
++++ b/ui/theme.h
+@@ -93,7 +93,8 @@
+ void        theme_screen_bg(lv_obj_t *root);       /* a screen root's background: canvas, plus the dot grid if any */
+ void        theme_screen_solid(lv_obj_t *root);    /* this screen is plain canvas even in a dot-grid theme */
+ const lv_font_t *theme_font_base(int px);          /* Montserrat 14/16/18/20: the symbol-carrying base of the
+-                                                    * international/CJK fallback chains (never themed) */
++                                                    * international/CJK fallback chains (never themed); 22/24/26/28
++                                                    * for glyph-only labels (the Spotify icon scale) */
+ lv_color_t  theme_color(theme_color_role_t role);
+ lv_color_t  theme_color_from_rgb(uint32_t rgb);     /* runtime colours: album accent, user-picked RGB */
+ lv_color_t  theme_on_color(lv_color_t bg);          /* readable text on a fill of bg (ON_ACCENT, else black/white) */
+--- a/ui/toast.c
++++ b/ui/toast.c
+@@ -9,6 +9,9 @@
+ 
+ static lv_obj_t   *g_toast;
+ static lv_timer_t *g_toast_timer;
++/* a screen that draws its own toasts (Spotify: above its controls, in its own palette) while it is on the glass */
++static int (*g_toast_route)(const char *msg);
++void ui_toast_route(int (*show)(const char *msg)) { g_toast_route = show; }
+ 
+ static void toast_hide_cb(lv_timer_t *t)
+ {
+@@ -29,6 +32,7 @@
+     msg = tr(msg);   /* the interface language; text with no entry (a name, a count) shows as given */
+     if(g_toast){ lv_obj_delete_async(g_toast); g_toast = NULL; }
+     if(g_toast_timer){ lv_timer_delete(g_toast_timer); g_toast_timer = NULL; }
++    if(g_toast_route && g_toast_route(msg)) return;   /* the screen on the glass showed it */
+ 
+     g_toast = lv_obj_create(lv_layer_top());
+     lv_obj_remove_style_all(g_toast);
+--- a/ui/ui.c
++++ b/ui/ui.c
+@@ -5,6 +5,7 @@
+ #include "theme_kit.h"
+ #include "lvgl/lvgl.h"
+ #include "art.h"
++#include "spotify_catalog.h"
+ #include "netart.h"
+ #include "ipc.h"
+ #include "musicdb.h"   /* persistent per-song accent cache */
+@@ -483,6 +484,10 @@
+     int is_prev = !strcmp(cmd, "0201000C0002");
+     int is_toggle = !strcmp(cmd, "0201000C0000");
+     if(!is_next && !is_prev && !is_toggle) return -1;
++    /* Spotify is the source: play/pause goes to native, next/prev are refused; never the stock player.
++     * 1 = Spotify took it (callers repaint from Spotify's own state push, not from ui_is_playing()). */
++    int sp = spotify_transport(is_toggle ? SPOTIFY_TOGGLE : is_next ? SPOTIFY_NEXT : SPOTIFY_PREV);
++    if(sp != SPOTIFY_TRANSPORT_LOCAL) return sp;
+     if(modes_output_busy()){ ui_toast("Switching output - try again"); return -1; }
+     if(!ui_local_playback_allowed()){
+         ui_toast("Return to local playback first"); return -1;

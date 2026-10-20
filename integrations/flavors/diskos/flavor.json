@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "diskos",
+  "status": "source-build-only",
+  "base": "fiio-disc-v2.57",
+  "upstream": {
+    "repository": "https://github.com/b0hemia/diskos.git",
+    "tag": "v1.2.1",
+    "commit": "4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9",
+    "ui_tree": "02aae1bc51cf96bd54be4536dcb261aa1e3b19dd"
+  },
+  "compat": "disc-spotify-v2-fiio257-mipsel-diskos",
+  "runtime_contract": "firmware/app/diskos.json",
+  "preimages": {
+    "ui/Makefile": "e9420b4df157987ffaedf81ca69ad5945a7e3efec6428eca05241c5c4a61b0c7",
+    "ui/apps.c": "beb8cfb0d01ba117a9f0a8b512af0050f408d098f2d7dc5731e2ae41631f4362",
+    "ui/art.c": "2487fc8bd1d21b2bb01e799e917cd7c0800f3e6fbe48fef0302f59596089ed08",
+    "ui/art.h": "36b3f252c2e12d0dc188f909c55ad61a1347131ad87452095a37d0e642df7640",
+    "ui/home.c": "88a7e799afe1dfe2cbc08d54b43d1b425902b545cfec0eb36778b614dd66f789",
+    "ui/ipc.c": "f1201424f33a4c9e7012f35e85539150bd747564a9f9c334d3f2122f0b03d667",
+    "ui/lv_conf.h": "136940cf5a5a2ec28bde5dc95586be41d6ccc1af78daa246b3fbc0c10fe9d60f",
+    "ui/main.c": "df66b89077000e4d9f37598bac6645adbea702a75c47a284735af6facd11ffc8",
+    "ui/modes.c": "f1b24c7aadb5552e9e116e0db9d7382e83cd06c97bbe88df71936d3031101ba5",
+    "ui/screenmgr.c": "0d2a99c73bb25a2c6a23c4c4064b48e292d9dba5b8f86027674a7a68bb4178d1",
+    "ui/screens.h": "b84fa6928397c4d45fce35837ac1a75ab37f4aa1849f20d00d074cc5343c557c",
+    "ui/theme.c": "6f2a2779ce8687fa5608048978d2065306679aff2fcdcaaf4a56ee77fef1b362",
+    "ui/theme.h": "d75449980e814edb88e702b6921a0a83e8b16e0e154ec12a6cae1f98e6c817f1",
+    "ui/toast.c": "79727bca94f4607bde933da34acedfded213f912605101b39bea2cb80d8d663f",
+    "ui/ui.c": "e03c1d6426d82da17bca75903412f502f17503768d2e44cfc04905fcb3b5a0cf"
+  },
+  "postimages": {
+    "ui/Makefile": "e437124993e274fb35f41af37c112f3e65c2d4e8adeccac20330400e4a437ebb",
+    "ui/apps.c": "c4432be6728d5f6300ce18e18be9112684288dd2a37d3970d07d6c416b2acc6b",
+    "ui/art.c": "4faa6c5c5352d0577b90255627bc759ffa73028f22359aace2bd257fd4799d4c",
+    "ui/art.h": "b071f39e844bce5f3cfabc04fcd9ed6dc9f41f5392bb995831103bd3244f8c86",
+    "ui/home.c": "d5732df18ccab7b2898d310e5e9b95a945a47a16ccd4b979ff79053d1b12c8f0",
+    "ui/ipc.c": "1d290290ebc134e45722e971da29b153a1e665838ecfb1ed3d5eff1bfb2f29a8",
+    "ui/lv_conf.h": "97eb2049cef45015e90f2a045171cbe33c5065e747a5fa0a2af98c6f4b541d75",
+    "ui/main.c": "a3cd5bcfa74c9ba974cd9a658c8092b45e844d4552f27dfcd2963c566ac901c1",
+    "ui/modes.c": "555431eb583375952af0ec1dc6d799e8f5445ee22432d278d76c1a48bec1df2d",
+    "ui/screenmgr.c": "a2cc7160ff7aae885fc1e310aa7bed77698887aeb1ab766f7f7a881afb5b064a",
+    "ui/screens.h": "279f1de908a8fff74e7d0379fbf43e14576790ee037fdae6594cec41b23abaf3",
+    "ui/theme.c": "fd6960e451537a096a19ce197c9dd10e1cfdddc8c8d9a2b0be450da4247d649f",
+    "ui/theme.h": "4c505c89bdcfa31150337325c50ee42ed1dec4b00f589f268b09332ecee6723c",
+    "ui/toast.c": "7aa46907c6c1a0fa6eb53f16f87da5aaf44702b2271daa5257d418dd0a4406d6",
+    "ui/ui.c": "e42e4e0691d667cc5c8fb166d3533d8ccd33afe05ad3f755bb4620524d2f238a"
+  },
+  "patch_sha256": "63504a8dfa0341976bc2c9c8fdb73035cbe29b1baaa3bde11b8326905b2df617",
+  "required_artifact": "disc-spotify-artdec",
+  "trust": "host-signed-rootfs-only; no upstream UI-only updater may replace the integrated mq_ui"
+}
