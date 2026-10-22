@@ -59,6 +59,8 @@ pub(super) struct Fixture {
     pub operstate:Option<String>,
     #[cfg(test)]
     pub clock_step_ms:i64,
+    #[cfg(test)]
+    pub clock_untrusted:bool,
     pub skip_player: bool,
     pub auto_players_constructed: u32,
     pub paging: bool,
@@ -324,8 +326,7 @@ impl Context {
     }
     pub fn reason(&self)->RecoveryReason {
         if !self.network_up(){return RecoveryReason::NoNetwork;}
-        // Synthetic tests never depend on the host's current wall time.
-        if self.fixture.is_none() && diagnostics::clock_untrusted(){return RecoveryReason::Clock;}
+        if self.clock_untrusted(){return RecoveryReason::Clock;}
         self.diagnostics.lock().unwrap_or_else(|e|e.into_inner()).0
     }
     pub fn detailed_hint(&self)->Hint {
@@ -460,6 +461,13 @@ impl Context {
         network_usable(&std::fs::read_to_string("/proc/net/route").unwrap_or_default(),
             |iface|std::fs::read_to_string(format!("/sys/class/net/{iface}/operstate")).ok())
     }
+    fn clock_untrusted(&self)->bool {
+        // Synthetic tests never depend on the host's current wall time.
+        #[cfg(test)]
+        if let Some(f)=&self.fixture {return f.lock().unwrap_or_else(|e|e.into_inner()).clock_untrusted;}
+        if self.fixture.is_some() {return false;}
+        diagnostics::clock_untrusted()
+    }
     // Wall minus monotonic time. Only its change matters: a step means the wall clock was set.
     fn skew_ms(&self)->i64 {
         #[cfg(test)]
@@ -471,6 +479,16 @@ impl Context {
     }
     pub async fn authenticate(&self, original: &Payload, cancel: &mut crate::Cancellation) -> Result<Authenticated> {
         // Session recovery is unlimited. Only playback restoration is bounded.
+        // Do not start a potentially 75 s exchange before DHCP/association or
+        // with the unset boot clock. Reuse the existing bounded backoff and its
+        // route/NTP wakes; no Session, TLS connector or credential clone yet.
+        let up=self.network_up();self.offline.store(!up,Ordering::Relaxed);
+        let reason=if !up {Some(RecoveryReason::NoNetwork)}
+            else if self.clock_untrusted() {Some(RecoveryReason::Clock)}else{None};
+        if let Some(reason)=reason {
+            let mut error=Failure::new("session_recovery",14);error.recovery_reason=reason;
+            return Err(error);
+        }
         // Never move the only reusable credential out of retained original Payload.
         let credentials=crate::persistence::OwnedCredentials::new(original.credentials.clone());
         if let Some(f)=&self.fixture {
@@ -927,7 +945,7 @@ mod wifi_resume_tests {
                         "offline"=>{fixture.transient_failures=3;fixture.restore_faults.push_back("audio_key");},
                         "pause_offline"|"stop_offline"=>fixture.transient_failures=3,
                         "expiry_auth"=>fixture.transient_failures=1000,
-                        "wake"=>{fixture.transient_failures=3;fixture.network=Some(false);},
+                        "wake"=>{fixture.network=Some(false);fixture.transient_failures=1;},
                         "retry_now"=>fixture.transient_failures=3,
                         "auth_refusal"=>fixture.refuse=true,
                         _=>{},
@@ -949,10 +967,14 @@ mod wifi_resume_tests {
                     assert!(!current_resume_pending(&f));return;
                 }
                 if matches!(case,"wake"|"retry_now") {
-                    // attempt 1 was the initial sign-in; 2 and 3 are failed recoveries
-                    until(||f.lock().unwrap().attempts>=3).await;
-                    if case=="wake" {f.lock().unwrap().network=Some(true);}
+                    if case=="wake" {
+                        until(||f.lock().unwrap().backoffs>=3).await;
+                        assert_eq!(f.lock().unwrap().attempts,1,"offline recovery must not start authentication");
+                        f.lock().unwrap().network=Some(true);
+                    }
                     else {
+                        // attempt 1 was the initial sign-in; 2 and 3 are failed recoveries
+                        until(||f.lock().unwrap().attempts>=3).await;
                         // The third backoff (4 s) is sleeping: STATUS shows it, recovery_retry ends it.
                         until(||current().is_some_and(|s|{let mut s=s.lock().unwrap();s.refresh();s.recovery.is_some_and(|h|h.retry_in_ms>1000)})).await;
                         let id=current().unwrap().lock().unwrap().instance.clone();
@@ -1174,6 +1196,48 @@ mod boot_recovery_tests {
         (Arc::new(Context::new(None,Duration::from_secs(delay),Some(f.clone()),global,local)),global_tx)
     }
     fn fixture(network:Option<bool>)->Arc<Mutex<Fixture>> {Arc::new(Mutex::new(Fixture{network,..Default::default()}))}
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_auth_does_not_start_before_network_and_clock_are_usable() {
+        let f=fixture(Some(false));f.lock().unwrap().clock_untrusted=true;
+        let(c,_global)=context(&f,30);
+        let original=fixture_payload();
+        let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
+        let start=Instant::now();
+        for reason in [RecoveryReason::NoNetwork,RecoveryReason::Clock] {
+            let error=c.authenticate(&original,&mut cancel).await.err().expect("boot prerequisite must defer auth");
+            assert!(retryable(&error));assert_eq!(error.recovery_reason,reason);
+            assert_eq!(start.elapsed(),Duration::ZERO,"no doomed network operation was polled");
+            assert_eq!(f.lock().unwrap().attempts,0);assert_eq!(f.lock().unwrap().sessions,0);
+            assert!(!original.credentials.auth_data.is_empty(),"reusable grant is retained");
+            f.lock().unwrap().network=Some(true);
+        }
+        f.lock().unwrap().clock_untrusted=false;
+        let auth=c.authenticate(&original,&mut cancel).await.ok().expect("usable prerequisites admit real authentication boundary");
+        assert_eq!(f.lock().unwrap().attempts,1);assert_eq!(f.lock().unwrap().sessions,1);
+        assert_eq!(start.elapsed(),Duration::from_millis(25));
+        assert_eq!(auth.payload.device_id,original.device_id);
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_clock_deferral_uses_ntp_wake_without_bypassing_retry_after() {
+        let f=fixture(Some(true));f.lock().unwrap().clock_untrusted=true;
+        let(c,_global)=context(&f,30);let mut c=Arc::try_unwrap(c).ok().unwrap();
+        c.min_delay=Duration::from_secs(10);let c=Arc::new(c);
+        let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
+        let error=c.authenticate(&fixture_payload(),&mut cancel).await.err().unwrap();
+        c.failed_attempt(&error);assert_eq!(c.detailed_hint().reason,Some(RecoveryReason::Clock));
+        let start=Instant::now();
+        let wait=tokio::spawn({let c=c.clone();async move{c.backoff().await.is_ok()}});
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        {let mut f=f.lock().unwrap();f.clock_untrusted=false;f.clock_step_ms=208_000_000_000;}
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert!(!wait.is_finished(),"NTP cannot bypass the provider floor");
+        assert!(wait.await.unwrap());assert_eq!(start.elapsed(),Duration::from_secs(10));
+        assert!(c.expedited());
+        assert!(c.authenticate(&fixture_payload(),&mut cancel).await.is_ok());
+        assert_eq!(f.lock().unwrap().attempts,1);
+        c.mark_authenticated();assert_eq!(c.detailed_hint().attempts,Some(0));
+        assert_eq!(c.reason(),RecoveryReason::Unknown);
+    }
     #[tokio::test(flavor="current_thread",start_paused=true)]
     async fn signed_in_wifi_drop_uses_operstate_with_debounce_and_no_idle_timer() {
         let f=fixture(None);
