@@ -50,7 +50,9 @@ elif name=='cat':sys.stdout.buffer.write(pathlib.Path(args[0]).read_bytes())
 elif name=='readlink':print(os.readlink(args[0]))
 elif name=='tr':sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b'\0',b'\n'))
 elif name=='sleep':
- import time;time.sleep(0.1)
+ # The hook's waits are poll budgets measured against real process start-up; each stub call here is itself a Python
+ # start-up. Keep every sleep a fixed fraction of the requested seconds so those budgets keep their proportions.
+ import time;time.sleep(float(args[0])*0.3)
 elif name=='mount':
  log(['mount']+args)
  assert args==['-t','mqueue','-o','nosuid,nodev,noexec','mqueue',str(r/'queues')]

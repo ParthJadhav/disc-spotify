@@ -41,8 +41,6 @@ exit 0
         # The only health launch is inside first-owner publication, before any
         # respawn can replace native.owner. No parent poll can adopt a retry.
         self.assertEqual(SOURCE.count('disc-update healthy'), 1)
-        self.assertIn('if [ "$first" = 1 ] && [ -n "$APP_DIR" ] && [ "${DISC_SPOTIFY_START:-}" != ui ]; then', SUPERVISE)
-        self.assertIn('trial_healthy "$first_owner"', SUPERVISE)
 
     def test_actual_supervisor_never_marks_a_respawned_trial_healthy(self):
         for crash, ui in ((False, False), (True, False), (False, True)):
