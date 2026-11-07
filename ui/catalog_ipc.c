@@ -557,6 +557,7 @@ static int query_json(const char *query,char *out,size_t cap) {
     if(!query||!query[0]||strnlen(query,97)>96) return -1;
     size_t length=strlen(query), used=0; bool nonblank=false;
     char checked[97]; jsmntok_t token={.type=JSMN_STRING,.start=0,.end=(int)length};
+    /* Escape before validating so a literal backslash is not mistaken for JSON. */
     for(size_t i=0;i<length;i++) {
         unsigned char ch=(unsigned char)query[i]; if(ch<32||ch==127) return -1;
         if(ch!=' ') nonblank=true;
