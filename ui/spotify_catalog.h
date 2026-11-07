@@ -42,8 +42,8 @@ void ui_local_intent_cancel(uint64_t serial, const char *why);
 /* local side, for Spotify Select: local music audibly playing on the local source; pause it once */
 bool ui_local_audio_playing(void);
 int ui_local_pause(void);
-bool ui_spotify_source_ok(void);
-void ui_stock_now_playing_resync(void);   /* Home returns to the stock player: push its metadata again */   /* DISC is on the local source with no source/output switch in flight */
+bool ui_spotify_source_ok(void);   /* DISC is on the local source with no source/output switch in flight */
+void ui_stock_now_playing_resync(void);   /* Home returns to the stock player: push its metadata again */
 /* the Apps launcher's SpotiDisc tile: its mark and PRODUCT_NAME (apps.c) */
 lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *action);
 #endif
