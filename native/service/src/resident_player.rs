@@ -990,7 +990,7 @@ pub async fn fixture_checks() -> Result<(u32, u64)> {
         if value { Ok(()) } else { Err(failure()) }
     };
     let config = SessionConfig {
-        client_id: "65b708073fc0480ea92a077233ca87bd".into(),
+        client_id: crate::protocol::CLIENT_ID.into(),
         proxy: None,
         autoplay: Some(false),
         ..Default::default()

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use zeroize::{Zeroize, Zeroizing};
 
-const CLIENT: &str = "65b708073fc0480ea92a077233ca87bd";
+use crate::protocol::CLIENT_ID as CLIENT;
 
 // Credentials in the frozen core have no zeroizing Drop. Guard all owned reusable
 // credentials across fallible Login5 and identity checks in this orchestration.

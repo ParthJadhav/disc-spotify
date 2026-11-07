@@ -15,7 +15,7 @@ use std::{
 use tokio::{task::JoinHandle, time::Instant};
 
 const CACHE_LIMIT: usize = 384 * 1024;
-const CHUNK: usize = 3072;
+pub(crate) const CHUNK: usize = 3072;
 const TEMPLATE: &str = "https://i.scdn.co/image/{file_id}";
 type ArtResult<T> = std::result::Result<T, &'static str>;
 

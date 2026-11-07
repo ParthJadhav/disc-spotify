@@ -45,7 +45,7 @@ fn disabled_art_preserves_base_capabilities_without_art() {
     assert_eq!(
         info(false),
         json!({"v":7,"ok":true,"accepted":false,"error":null,
-        "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
+        "info":{"client_id":CLIENT,"pairing_url":crate::protocol::PAIRING_URL,
         "backend":"native","instance_id":"a".repeat(32),"capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1}}})
     );
 }

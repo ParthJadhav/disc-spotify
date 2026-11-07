@@ -91,7 +91,7 @@ mod mips_abi_witness_v1 {
     field!(Transport, mode, 8, c_uint, 4);
 
     // Existing bridge constants named by C DISC_ALAC352_FRAMES/PCM_BYTES.
-    const _: () = assert!(super::FRAMES == 352 && super::PCM_BYTES == 1408);
+    const _: () = assert!(super::FRAMES == 352 && super::ALAC_PCM_BYTES == 1408);
 
     // The seven imported C functions; enum-returning ones return c_uint.
     const _: unsafe extern "C" fn(*const u8, usize, u32, *mut Response) -> c_uint =

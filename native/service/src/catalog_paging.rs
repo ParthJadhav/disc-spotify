@@ -681,7 +681,7 @@ mod offline_native_http_tests {
 
     const USER: &str = "disc-offline-account";
     const DEVICE: &str = "disc-offline-device";
-    const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
+    use crate::protocol::CLIENT_ID;
     const CLIENT_TOKEN: &str = "disc-synthetic-client-token";
     const ACCESS_TOKEN: &str = "disc-synthetic-access-token";
     const CREDENTIAL: &[u8] = b"disc-synthetic-credential";

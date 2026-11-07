@@ -6,8 +6,8 @@ compile_error!("The confined sender profile requires Linux.");
 
 #[path = "airplay_crypto.rs"]
 mod airplay_crypto;
-#[path = "audio_transport.rs"]
-mod audio_transport;
+#[path = "../../native/service/src/dscp_wire.rs"]
+mod dscp_wire;
 #[path = "dacp.rs"]
 mod dacp;
 
@@ -241,10 +241,10 @@ use std::{
     sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant},
 };
 use airplay_crypto::{ReceiverKey, ReceiverKeyEncoding, Session};
-use audio_transport::{START, DATA, FLUSH, STOP};
+use dscp_wire::{START, DATA, FLUSH, STOP};
 
 const FRAMES: usize = 352;
-const PCM_BYTES: usize = 1408;
+const ALAC_PCM_BYTES: usize = 1408;
 const IO_CAP: Duration = Duration::from_millis(750);
 const IDLE_CAP: Duration = Duration::from_secs(10);
 const ACTIVATION_CAP: Duration = Duration::from_millis(1500);
@@ -657,7 +657,7 @@ impl Accounting {
         self.requests=n;Ok(())
     }
     fn input(&mut self,bytes:usize)->Result<()> {
-        if !self.active || bytes==0 || bytes>4096 || bytes%4!=0 {return Err(Fault::Dscp);}
+        if !self.active || bytes==0 || bytes>dscp_wire::PCM_BYTES || bytes%4!=0 {return Err(Fault::Dscp);}
         let n=self.input.checked_add((bytes/4)as u64).ok_or(Fault::Bounds)?;
         self.input=n;Ok(())
     }
@@ -755,13 +755,13 @@ unsafe extern "C" fn emit_wire(ctx:*mut c_void,body:*const u8,n:usize,frames:usi
 }
 fn request_shape(op:u8,n:usize)->Result<()> {
     match op {
-        START if n==8=>Ok(()),DATA if n>0&&n<=4096&&n%4==0=>Ok(()),
+        START if n==8=>Ok(()),DATA if n>0&&n<=dscp_wire::PCM_BYTES&&n%4==0=>Ok(()),
         FLUSH|STOP if n==0=>Ok(()),_=>Err(Fault::Dscp),
     }
 }
 fn request(stream:&UnixStream,idle_end:Instant,
     control:Option<&control::ControlSession>)->Result<(u8,Vec<u8>,Instant,Instant)> {
-    let mut h=[0u8;12];
+    let mut h=[0u8;dscp_wire::HEADER];
     helper_read(stream,&mut h[..1],idle_end,&CANCEL,control).map_err(|e|
         if control.is_some() && matches!(e,Fault::Deadline) {Fault::StreamIdle}else{e})?;
     let first=Instant::now();
@@ -769,7 +769,7 @@ fn request(stream:&UnixStream,idle_end:Instant,
     helper_read(stream,&mut h[1..],end,&CANCEL,control)?;
     let op=h[5];let n=u32::from_le_bytes(h[8..12].try_into().map_err(|_|Fault::Dscp)?)as usize;
     request_shape(op,n)?;
-    if h!=audio_transport::header(op,n){return Err(Fault::Dscp);}
+    if h!=dscp_wire::header(op,n){return Err(Fault::Dscp);}
     let mut body=vec![0;n];helper_read(stream,&mut body,end,&CANCEL,control)?;
     admitted(end,&CANCEL)?;Ok((op,body,end,first))
 }
@@ -926,7 +926,7 @@ fn helper_read(stream: &UnixStream, mut bytes: &mut [u8], end: Instant,
     Err(Fault::Bounds)
 }
 fn helper_ack(stream: &UnixStream, op: u8, end: Instant, cancel: &AtomicBool) -> Result<()> {
-    let header = audio_transport::header(op | 0x80, 0);
+    let header = dscp_wire::header(op | 0x80, 0);
     let mut bytes = &header[..];
     for _ in 0..STEPS {
         if bytes.is_empty() { return admitted(end, cancel); }

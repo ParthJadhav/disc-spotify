@@ -16,22 +16,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const PCM_BYTES: usize = 4096;
-const HEADER: usize = 12;
+pub const PCM_BYTES: usize = crate::dscp_wire::PCM_BYTES;
+const HEADER: usize = crate::dscp_wire::HEADER;
+pub const START: u8 = crate::dscp_wire::START;
+pub const DATA: u8 = crate::dscp_wire::DATA;
+pub const FLUSH: u8 = crate::dscp_wire::FLUSH;
+pub const STOP: u8 = crate::dscp_wire::STOP;
+pub fn header(op: u8, length: usize) -> [u8; HEADER] { crate::dscp_wire::header(op, length) }
 const TIMEOUT: Duration = Duration::from_millis(750);
 // Receiver initialization is distinct from steady-state packet/control exchange.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
-pub const START: u8 = 1;
-pub const DATA: u8 = 2;
-pub const FLUSH: u8 = 3;
-pub const STOP: u8 = 4;
 fn error(kind: io::ErrorKind) -> io::Error {
     io::Error::from(kind)
-}
-pub fn header(op: u8, length: usize) -> [u8; HEADER] {
-    let mut h = [b'D', b'S', b'C', b'P', 2, op, 0, 0, 0, 0, 0, 0];
-    h[8..].copy_from_slice(&(length as u32).to_le_bytes());
-    h
 }
 #[derive(Default)]
 struct Cancellation {
