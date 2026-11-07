@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # Shared Docker settings; sourced by the native/helper build and test commands.
 set -euo pipefail
-ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-DOCKER_CONTEXT=${DOCKER_CONTEXT:-colima-disc-browser}
-IMAGE=${DISC_BUILD_IMAGE:-sha256:16305cc3fad13925f6cbc1ddf87e9fd4197102f30c3d72220a15baf16d9ebf2d}
+source "$(dirname "${BASH_SOURCE[0]}")/docker-common.sh"
 DISC_FLOAT=${DISC_FLOAT:-hard}
 case "$DISC_FLOAT" in
   soft) SDK_TRIPLE=mipsel-linux-muslsf; TARGET_SPEC=mipsel-unknown-linux-musl; FLOAT_FLAGS='-msoft-float' ;;
@@ -16,7 +14,7 @@ TARGET_NAME=mipsel-unknown-linux-musl
 if [[ $DISC_FLOAT == hard ]]; then
   SDK_VOLUME=${DISC_SDK_VOLUME:-disc-hardfloat-sdk-fresh-20261018}
 else
-  SDK_VOLUME=${DISC_SDK_VOLUME:-disc-softfloat-sdk}
+  SDK_VOLUME=${DISC_SDK_VOLUME:-$SOFT_SDK_VOLUME}
 fi
 CARGO_CACHE=${DISC_CARGO_CACHE:-disc-spotify-cargo}
 export SOURCE_DATE_EPOCH=1792108800

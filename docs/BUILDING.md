@@ -10,7 +10,9 @@ reported stock FP64 NaN2008 userland. Both modes link musl and libgcc statically
 neither uses the stock glibc loader.
 The SDK lives in a mode-specific Docker volume mounted at `/stage` and is built once by
 `scripts/build-mips-sdk.sh` (musl-cross-make `227df8b9`). The build image is `disc-devkit:phone-auth`
-(Debian 12 + Rust 1.96.1 + rust-src). Override with `DOCKER_CONTEXT`, `DISC_BUILD_IMAGE`, `DISC_SDK_VOLUME`.
+(Debian 12 + Rust 1.96.1 + rust-src). Override with `DOCKER_CONTEXT`, `DISC_BUILD_IMAGE`, `DISC_SDK_VOLUME` (Rust
+components) and `DISC_SOFT_SDK_VOLUME` (UI, art decoder, updater). Every build script reads these from
+`scripts/docker-common.sh`.
 
 On macOS the Docker VM (colima) only sees paths under `$HOME`, so keep the checkout under your home directory.
 
@@ -71,8 +73,9 @@ scripts/build-ui.sh
 scripts/test-native.sh
 ```
 
-Do not export a shared `DISC_SDK_VOLUME` for these commands: leave it unset to
-select the two mode-specific defaults. If using custom volume names, supply the
+`DISC_SDK_VOLUME` selects only the Rust components' SDK (leave it unset to select the
+mode-specific default); the always-soft-float UI and updater read `DISC_SOFT_SDK_VOLUME`, which is also the default
+for soft-float Rust builds. (It replaces the former `DISC_UI_SDK_VOLUME` and `DISC_UPDATER_SDK_VOLUME`.) If using custom volume names, supply the
 matching name separately for SDK creation and each component build.
 The integration builder uses explicit CLI options rather than these environment
 variables; pass `--docker-context "$DOCKER_CONTEXT" --image "$DISC_BUILD_IMAGE"`
@@ -214,7 +217,7 @@ that it matches the ELF. `DISC_FLOAT` selects compilation, not packaging.
 Portable installers preserve these labels. An absent label retains the legacy
 hard-float default and must still pass that ABI check; soft artifacts need their
 `soft` label. Malformed or symlinked labels are rejected.
-The updater remains explicitly soft-float, using `DISC_UPDATER_SDK_VOLUME`
+The UI and the updater remain explicitly soft-float, using `DISC_SOFT_SDK_VOLUME`
 (default `disc-softfloat-sdk`) independently of `DISC_SDK_VOLUME`.
 `build-softfloat-sdk.sh` is a compatibility wrapper selecting soft unless
 DISC_FLOAT is explicitly set. Use separate output directories for soft builds.
