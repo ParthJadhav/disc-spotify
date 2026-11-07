@@ -43,7 +43,8 @@ exit 0
         self.assertEqual(SOURCE.count('disc-update healthy'), 1)
 
     def test_actual_supervisor_never_marks_a_respawned_trial_healthy(self):
-        for crash, ui in ((False, False), (True, False), (False, True)):
+        # app=False: a baseline image (no trial app selected, APP_DIR empty) never schedules a health verdict.
+        for crash, ui, app in ((False, False, True), (True, False, True), (False, True, True), (False, False, False)):
             with tempfile.TemporaryDirectory(prefix='disc-trial-health-') as temporary:
                 root = Path(temporary)
                 (root/'uptime').write_text('100.00 0.00\n')
@@ -53,6 +54,8 @@ root=${0%/*}
 n=0; [ ! -f "$root/count" ] || n=$(cat "$root/count")
 n=$((n + 1)); printf '%s' "$n" > "$root/count"
 [ ! -f "$root/ui" ] || touch "$root/health-checked"
+# baseline: give a wrongly scheduled health subshell time to run once custody is published (a miss only weakens it)
+[ ! -f "$root/baseline" ] || { while [ ! -f "$root/owner" ]; do sleep .01; done; sleep .5; }
 if [ "$n" = 1 ] && [ -f "$root/crash" ]; then
     while [ ! -f "$root/health-scheduled" ]; do sleep .01; done
     exit 1
@@ -78,12 +81,14 @@ fi
                 bb.chmod(0o700)
                 if crash:
                     (root/'crash').touch()
-                if ui:
-                    (root/'ui').touch()
+                if ui or not app:
+                    (root/'ui').touch()   # no health check is coming: the daemon must not wait for one
+                if not app:
+                    (root/'baseline').touch()
                 script = r'''
 RUN=$1; PROC=$RUN; STOP=$RUN/stop; LOCK=$RUN/lock
 OWNER=$RUN/owner; PIDFILE=$RUN/pid; SSD=$RUN/daemon; BB=$RUN/bb
-ROOT_UID=0; DAEMON=synthetic; HELPER=synthetic; APP_DIR=/trial
+ROOT_UID=0; DAEMON=synthetic; HELPER=synthetic; APP_DIR=''' + ('/trial' if app else '') + r'''
 say() { :; }
 read_pid() { [ -f "$RUN/count" ] || return 1; n=$(cat "$RUN/count"); [ -n "$n" ] || return 1; SNAPSHOT="$n $n 200"; }
 snapshot() { return 0; }
@@ -104,8 +109,8 @@ remove_records() { rm -f "$OWNER" "$PIDFILE"; }
                         pass
                     process.wait()
                 self.assertEqual((root/'count').read_text(), '2' if crash else '1')
-                self.assertEqual((root/'healthy').exists(), not crash and not ui)
-                self.assertEqual((root/'health-scheduled').exists(), not ui)
+                self.assertEqual((root/'healthy').exists(), not crash and not ui and app)
+                self.assertEqual((root/'health-scheduled').exists(), not ui and app)
 
     def test_reused_pid_is_retired_but_uncertain_owner_is_refused(self):
         script = function('retired', 'control_lock') + r'''
