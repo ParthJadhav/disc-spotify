@@ -75,7 +75,7 @@ scripts/test-native.sh
 
 `DISC_SDK_VOLUME` selects only the Rust components' SDK (leave it unset to select the
 mode-specific default); the always-soft-float UI and updater read `DISC_SOFT_SDK_VOLUME`, which is also the default
-for soft-float Rust builds. (It replaces the former `DISC_UI_SDK_VOLUME` and `DISC_UPDATER_SDK_VOLUME`.) If using custom volume names, supply the
+for soft-float Rust builds. (It replaces the former `DISC_UI_SDK_VOLUME` and `DISC_UPDATER_SDK_VOLUME`, which are still read, with a note, when it is unset.) If using custom volume names, supply the
 matching name separately for SDK creation and each component build.
 The integration builder uses explicit CLI options rather than these environment
 variables; pass `--docker-context "$DOCKER_CONTEXT" --image "$DISC_BUILD_IMAGE"`
