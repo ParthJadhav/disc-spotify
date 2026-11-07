@@ -135,8 +135,8 @@ static void reload_once(void) {
 /* ---- the status cadence ----
  * Something the user started that native has not finished (a catalog load or search, a track loading, a control,
  * next/previous or setting still unconfirmed, a row switch, a local hand-off's Stop) is followed at POLL_SETTLE, so
- * its result shows within a frame or two instead of half a second later; then 500 ms on screen, 1 s hidden, and 5 s
- * with the panel off (spotify_catalog_screen_off). A reconnect is not a request: it waits at the normal pace. */
+ * its result shows within a frame or two instead of half a second later; then 500 ms on screen, and 5 s hidden,
+ * signed out or with the panel off (spotify_catalog_screen_off). A reconnect is not a request: it waits at the normal pace. */
 #define POLL_SETTLE 120u
 static bool screen_off;
 static bool settling(void) {
@@ -449,7 +449,7 @@ static bool back_step(void) {
     if(!back_pending.active) return false;
     const cat_state *s=&client.state;const cat_library *l=library();
     if(view!=VIEW_LIST||!library_root()||sp_now_ms()>=back_pending.deadline) { back_pending.active=false;render();return false; }
-    if(!can_act()||list_loading()) return true;   /* still busy: wait */
+    if(!can_act()||list_loading()) return true;
     if(s->error[0]||list_refusal[0]||!page_current()||!family_ok()||!l->present) {   /* the open failed: the parent stays */
         if(s->error[0]||list_refusal[0]) { back_pending.active=false;render(); }
         return back_pending.active;
@@ -531,14 +531,14 @@ static void page_turn(lv_event_t *event) {
     if(!current||!can_page(forward)||lv_obj_has_state(lv_event_get_target(event),LV_STATE_DISABLED)) return;
     page_go(forward);
 }
-/* Scrolling to the end of a window asks for the next one by itself, once per window: the user's own scroll is the
- * gesture, fenced like a tap to the window it ended on (instance, catalog generation, offset). A refusal or error
- * leaves the Show more button for an explicit retry. */
 static bool touch_down(void) {
     for(lv_indev_t *in=lv_indev_get_next(NULL);in;in=lv_indev_get_next(in))
         if(lv_indev_get_type(in)==LV_INDEV_TYPE_POINTER&&lv_indev_get_state(in)==LV_INDEV_STATE_PRESSED) return true;
     return false;
 }
+/* Scrolling to the end of a window asks for the next one by itself, once per window: the user's own scroll is the
+ * gesture, fenced like a tap to the window it ended on (instance, catalog generation, offset). A refusal or error
+ * leaves the Show more button for an explicit retry. */
 /* only a scroll that began under the user's finger (a drag and its momentum) may page; code-driven scrolls never do */
 static void list_scroll_begin(lv_event_t *event) { (void)event;user_scroll=touch_down(); }
 static void list_scroll_end(lv_event_t *event) {

@@ -635,7 +635,6 @@ static void render_recovery(bool restoring,bool link,uint64_t now,const char **t
     recovery_cause cause=trouble_recovery_cause(link,r->present,r->waiting_for_network,r->retry_in_ms,trouble_clock_set(wall_s()),reason);
     if(cause!=shown_cause||!cause_since) { shown_cause=cause;cause_since=now?now:1; }
     uint64_t lasted=now-cause_since;
-    /* the code once the cause has lasted, or once native has failed a few attempts on it */
     *code=trouble_escalated(lasted,attempts,TROUBLE_RECOVERY_CODE_MS,TROUBLE_RECOVERY_CODE_ATTEMPTS)?trouble_recovery_ref(cause):NULL;
     /* the next attempt: native's real countdown; after a rate limit, what is left of Spotify's requested wait while native's
      * says nothing; an attempt running now says so */
@@ -802,7 +801,7 @@ static void render(void) {
     hidden(sign_in,!auth||!can_enroll()||no_wifi||erase_pair||erase_retry);enabled(sign_in,can_enroll());
     label_text(sign_in_label,why&&!strcmp(why,"premium_required")?"Use another account":why?"Sign in again"
         :!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
-    fit_pill(sign_in,160);   /* the pill fits its words ("Use another account"), centred, never narrower than 160 */
+    fit_pill(sign_in,160);
     hidden(erase_signin,!erase_pair);hidden(erase_signout,!erase_pair);hidden(logout_retry,!erase_retry);
     label_text(erase_signin_label,why?"Try again":"Sign in");
     enabled(erase_signin,can_enroll());enabled(erase_signout,can_logout());enabled(logout_retry,can_erase_logout());

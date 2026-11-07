@@ -147,7 +147,6 @@ static void keyboard_hide(void) {
     kb_caret_stop();hidden(kb_panel,true);
     memset(kb_value,0,sizeof kb_value);kb_symbol_page=false;
 }
-/* close first, then hand the one query (NULL: nothing) to the catalog */
 static void kb_finish(const char *value) {
     void (*done)(const char *value)=kb_done;kb_done=NULL;
     keyboard_hide();

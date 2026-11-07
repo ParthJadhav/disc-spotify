@@ -154,7 +154,6 @@ def assemble(root, host, binaries, source_commit, source):
 
 
 def write_bundle(path, files):
-    # Exclusive creation protects any previously built artifact.
     with path.open("xb") as output, tarfile.open(fileobj=output, mode="w") as archive:
         for name, (data, mode) in sorted(files.items()):
             member = tarfile.TarInfo("spotidisc-app/" + name)

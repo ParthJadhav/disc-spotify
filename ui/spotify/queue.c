@@ -17,10 +17,10 @@ static const cat_queue *queue_now(void) {
     const cat_queue *q=queue_view();const cat_playback *p=&client.state.playback;
     return q&&q->has_current&&strcmp(q->kind,"none")&&q->generation&&q->generation==p->generation&&!playback_failed()?q:NULL;
 }
-/* native may start audio by itself: a transition is pending, or automatic progression is armed */
 /* queue_hold_latch: once a queue view showed native can start audio, that stays true until a FRESH view (read for
  * the current pin) shows it disarmed. fail() clears the view and capability, so a re-pinned native's first STATUS (stopped, sink off) must not
  * read as free before its queue view arrives. Only a re-pin without queue support ends it (legacy compatibility). */
+/* native may start audio by itself: a transition is pending, or automatic progression is armed */
 static bool queue_holds(void) {
     const cat_queue *q=queue_view();
     return q&&strcmp(q->kind,"none")&&(q->pending||q->auto_enabled);
