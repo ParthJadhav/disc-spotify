@@ -278,7 +278,7 @@ static void build_list(lv_obj_t *root) {
         ui_on(rows[i],row_tap,LV_EVENT_SHORT_CLICKED,(void*)(uintptr_t)i,"spotify.catalog.result",UI_CORE);
         lv_obj_add_event_cb(rows[i],row_peek,LV_EVENT_LONG_PRESSED,(void*)(uintptr_t)i);
         lv_obj_add_event_cb(rows[i],catalog_press,LV_EVENT_PRESSED,&row_gestures[i]);
-        /* neutral art placeholder; artwork transport comes separately (DESIGN.md section 6) */
+        /* neutral art placeholder; the row's real art (artwork.c) shows over it while its binding holds */
         lv_obj_t *art=box(rows[i],6,8,42,42,R_ART,SP_RAISED);lv_obj_set_style_clip_corner(art,true,0);
         row_glyphs[i]=glyph(art,LV_SYMBOL_AUDIO,ui_face(16),SP_TEXT2);
         row_images[i]=art_image(art,42);

@@ -117,8 +117,6 @@ fn directory(path: &Path) -> Result<(u64, u64)> {
     {
         return Err(bad(7));
     }
-    // fstat pins the identity being checked; this validation creates/writes nothing.
-    let _ = fd.as_raw_fd();
     Ok((m.dev(), m.ino()))
 }
 // Only the shipping path is auto-created. Each component is opened relative
@@ -369,7 +367,6 @@ pub(crate) fn prepare_scratch() -> Result<()> {
         librespot_audio::scratch::RAM_LIMITS).map_err(|_| Failure::new("scratch", 9))
 }
 
-// Appended to service_config.rs by prepare.py; no separate runtime or supervisor.
 pub(crate) fn own_runtime() -> Result<std::fs::File> {
     let value = settings().ok_or_else(|| bad(3))?;
     let owner = runtime_ownership::acquire(value)?;

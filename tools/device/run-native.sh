@@ -24,7 +24,6 @@ set -eu
 d=$1
 [ "$(sha256sum $d/disc-resident-service | cut -d' ' -f1)" = "$2" ] && [ "$(sha256sum $d/disc-audio | cut -d' ' -f1)" = "$3" ] || { echo transfer_mismatch; exit 3; }
 chmod 0500 $d/disc-resident-service $d/disc-audio
-# stop the running service (TERM only) and wait for it to exit
 for p in /proc/[0-9]*; do
   case "$(readlink $p/exe 2>/dev/null)" in */disc-resident-service) old=${p#/proc/}; echo "stopping native pid=$old exe=$(readlink $p/exe)"; kill -TERM $old;; esac
 done

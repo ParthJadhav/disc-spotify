@@ -3,7 +3,7 @@ use crate::{
     Cancellation, Failure, Flags, OwnedSession, Result, account, authenticate_named, catalog, flow,
     host_only, memory_session, playback,
     resident_player::{CompletionView, PlaybackHandle, PlaybackView, ResidentPlayer},
-    service::{SocketOwner, peer},
+    catalog_socket::{SocketOwner, peer},
     vault::{Commit, Payload, Vault, VaultError},
 };
 use librespot_core::{authentication::Credentials, config::SessionConfig, http_client::HttpClient};
@@ -40,7 +40,7 @@ mod queue_actor;
 #[path="lyrics_seek.rs"]
 mod lyrics_seek;
 
-const CLIENT: &str = "65b708073fc0480ea92a077233ca87bd";
+use crate::protocol::CLIENT_ID as CLIENT;
 const MAX_JOBS: u32 = 1000;
 type Shared = Arc<Mutex<State>>;
 type Counters = Arc<Mutex<Stats>>;
@@ -890,7 +890,7 @@ fn dispatch(
     }
     if request.command == Command::Info {
         let info=if valid.is_ok() {
-            let mut info=json!({"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair","backend":"native","instance_id":state.instance});
+            let mut info=json!({"client_id":CLIENT,"pairing_url":crate::protocol::PAIRING_URL,"backend":"native","instance_id":state.instance});
             info["capabilities"]=json!({"page":catalog::ROWS,"position":1,"lyrics":1,"seek":1});
             if state.queue.enabled {info["capabilities"]["wifi_resume"]=1.into();}
             info["capabilities"]["search_categories"]=1.into();
@@ -905,7 +905,6 @@ fn dispatch(
             if state.grant_present && !state.mutations_closed && state.queue.enabled && !state.queue.save_forbidden {info["capabilities"]["save"]=1.into();}
             if state.artwork.enabled {info["capabilities"]["art"]=1.into();}
             if state.queue.enabled {
-                if info.get("capabilities").is_none(){info["capabilities"]=json!({});}
                 info["capabilities"]["queue"]=1.into();
                 info["capabilities"]["shuffle"]=1.into();
                 info["capabilities"]["repeat"]=1.into();
@@ -3287,7 +3286,7 @@ pub(super) fn completion_wire_fixture_checks() -> Result<u32> {
         check(response.as_object().is_some_and(|v|v.len()==5 && !v.contains_key("completion")))?;
         if command=="info" {
             check(response == json!({"v":7,"ok":true,"accepted":false,"error":null,
-                "info":{"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair",
+                "info":{"client_id":CLIENT,"pairing_url":crate::protocol::PAIRING_URL,
                     "backend":"native","instance_id":"0123456789abcdef0123456789abcdef",
                     "capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1}}}))?;
         } else {

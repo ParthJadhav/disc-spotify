@@ -189,9 +189,6 @@ int cat_begin_repeat(cat_client *c, const char *path, const char *instance, uint
 int cat_begin_recovery_retry(cat_client *c, const char *path, const char *instance, uint64_t now) {
     (void)path; (void)instance; (void)now; return c->recovery_retry_capable ? record(c, CAT_RECOVERY_RETRY, 0, 0, 0) : -1;
 }
-int cat_begin_service(cat_client *c, const char *path, bool logout, const cat_service_state *expected, uint64_t now) {
-    (void)c; (void)path; (void)logout; (void)expected; (void)now; return -1;
-}
 int cat_step(cat_client *c, uint64_t now) {
     (void)now;
     if(!reply.pending) return 0;

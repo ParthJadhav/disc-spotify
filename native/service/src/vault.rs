@@ -19,7 +19,7 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const CLIENT: &str = "65b708073fc0480ea92a077233ca87bd";
+use crate::protocol::CLIENT_ID as CLIENT;
 const MAGIC: &[u8; 8] = b"DISCVLT\x01";
 const HEADER: usize = 24;
 const MAX_CIPHER: usize = 24576;

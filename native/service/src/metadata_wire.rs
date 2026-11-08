@@ -1,11 +1,10 @@
 //! One bounded diagnostic request; never selects a codec, key, or playback path.
-use crate::{
-    Failure, Result, generated::audio_files_extension::AudioFilesExtensionResponse, playback::TRACK,
-};
+use crate::{Failure, Result, playback::TRACK};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Limited};
 use librespot_core::{session::Session, spotify_uri::SpotifyUri};
 use librespot_protocol::{
+    audio_files_extension::AudioFilesExtensionResponse,
     extended_metadata::{
         BatchedEntityRequest, BatchedExtensionResponse, EntityRequest, ExtensionQuery,
     },
@@ -345,7 +344,7 @@ pub async fn probe(session: &Session, stats: &mut Stats) -> Result<()> {
 }
 
 pub fn fixture_checks() -> Result<u32> {
-    use crate::generated::audio_files_extension::ExtendedAudioFile;
+    use librespot_protocol::audio_files_extension::ExtendedAudioFile;
     use librespot_protocol::{
         entity_extension_data::{EntityExtensionData, EntityExtensionDataHeader},
         extended_metadata::{EntityExtensionDataArray, EntityExtensionDataArrayHeader},

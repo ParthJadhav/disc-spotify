@@ -68,7 +68,7 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
         subprocess.run(['openssl', 'dgst', '-sha256', '-verify', str(public), '-signature',
                         str(folder / 'signature'), str(folder / 'manifest')], check=True, stdout=subprocess.DEVNULL)
         signature = (folder / 'signature').read_bytes()
-        # Exclusive output; an interrupted package is never handed out under its final name.
+        # An interrupted package is never handed out under its final name.
         temporary_output = output.with_suffix(output.suffix + '.partial')
         try:
             with temporary_output.open('xb') as stream:

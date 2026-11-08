@@ -49,7 +49,6 @@ int cat_begin_save(cat_client *c, const char *p, const char *s, uint64_t g, bool
 int cat_begin_shuffle(cat_client *c, const char *p, const char *s, uint64_t g, bool v, uint64_t n) { (void)c; (void)p; (void)s; (void)g; (void)v; (void)n; return -1; }
 int cat_begin_repeat(cat_client *c, const char *p, const char *s, uint64_t g, cat_repeat v, uint64_t n) { (void)c; (void)p; (void)s; (void)g; (void)v; (void)n; return -1; }
 int cat_begin_recovery_retry(cat_client *c, const char *p, const char *s, uint64_t n) { (void)c; (void)p; (void)s; (void)n; return -1; }
-int cat_begin_service(cat_client *c, const char *p, bool l, const cat_service_state *e, uint64_t n) { (void)c; (void)p; (void)l; (void)e; (void)n; return -1; }
 int cat_begin_search_categories(cat_client *c, const char *p, const char *s, uint64_t g, const char *q, uint64_t n) { (void)c; (void)p; (void)s; (void)g; (void)q; (void)n; return -1; }
 int cat_begin_library_filter(cat_client *c, const char *p, const char *s, uint64_t g, const char *r, const char *q, uint64_t n) { (void)c; (void)p; (void)s; (void)g; (void)r; (void)q; (void)n; return -1; }
 bool cat_library_is_container(const cat_library *l) {

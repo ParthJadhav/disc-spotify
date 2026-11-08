@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -43,7 +44,7 @@ bool cat_busy(const cat_client *c) { return c->fd>=0; }
 static int fail(cat_client *c,const char *error) {
     /* the optional detail INFO (v8.8) failing leaves the plain v8 INFO's pin in place: cat_step reports the discovery */
     bool detail=c->command==CAT_INFO&&c->info_detail&&c->native_pinned;
-    if(!detail&&c->command!=CAT_SERVICE_STATUS&&c->command!=CAT_SERVICE_LOGOUT) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=c->auth_recovery_capable=false;c->status_detail_capable=c->recovery_reason_capable=c->reconnecting_reason_capable=c->playback_failure_capable=c->process_uptime_capable=c->has_uptime=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
+    if(!detail) { c->native_pinned=c->art_capable=c->queue_capable=false;c->position_capable=c->save_capable=c->shuffle_capable=c->repeat_capable=c->seek_capable=false;c->search_categories_capable=c->recent_capable=c->lyrics_capable=c->wifi_resume_capable=c->filter_capable=c->recovery_retry_capable=c->auth_recovery_capable=false;c->status_detail_capable=c->recovery_reason_capable=c->reconnecting_reason_capable=c->playback_failure_capable=c->process_uptime_capable=c->has_uptime=false;memset(&c->lyrics,0,sizeof c->lyrics);c->page_size=CAT_LEGACY_PAGE;memset(&c->queue,0,sizeof c->queue);scrub(c->native_instance,sizeof c->native_instance); }
     snprintf(c->error,sizeof c->error,"%s",error); c->ok=c->accepted=false; cat_cancel(c); return -1;
 }
 static int number64(const char *js,const jsmntok_t *t,uint64_t *out) {
@@ -336,7 +337,6 @@ int cat_parse(cat_client *c,const char *js,size_t length) {
            ||number(js,&tk[v[4]],&pairing.remaining_ms)||!pairing.remaining_ms||pairing.remaining_ms>240000) { scrub(&pairing,sizeof pairing);return -1; }
         pairing.valid=true;c->pairing=pairing;scrub(&pairing,sizeof pairing);c->ok=true;c->accepted=false;c->error[0]=0;return 0;
     }
-    if(c->command==CAT_SERVICE_STATUS||c->command==CAT_SERVICE_LOGOUT) return -1;
     if(c->command==CAT_ART_GET||c->command==CAT_ART_CANCEL) return art_reply(c,js,length);
     if(c->command==CAT_QUEUE_STATUS) return queue_reply(c,js,length);
     if(c->command==CAT_LYRICS) return lyrics_reply(c,js,length);
@@ -568,11 +568,34 @@ static int query_json(const char *query,char *out,size_t cap) {
     out[used]=0; token.end=(int)used;
     return !nonblank||text(out,&token,checked,sizeof checked) ? -1 : 0;
 }
+/* how long one request may take, connect to reply */
+#define REQUEST_MS 1500
 static int connect_request(cat_client *c,const char *path,cat_command command,int n,uint64_t now);
+/* The one request envelope, {"v":N,<body>}. INFO stays v7 for discovery against older natives (its v8 follow-ups ask
+ * for 8 themselves); once a v8 native is pinned (page > the legacy 5) every other request is v8, and a command that only
+ * exists in v8 always is. */
+static unsigned wire_version(const cat_client *c,cat_command command,unsigned least) {
+    if(least>=8) return 8;
+    return command!=CAT_INFO&&c->native_pinned&&c->page_size>CAT_LEGACY_PAGE ? 8 : 7;
+}
+static int send_request(cat_client *c,const char *path,cat_command command,unsigned least,uint64_t now,const char *body,...) __attribute__((format(printf,6,7)));
+static int send_request(cat_client *c,const char *path,cat_command command,unsigned least,uint64_t now,const char *body,...) {
+    c->request_version=wire_version(c,command,least);
+    int head=snprintf(c->request,sizeof c->request,"{\"v\":%u,",c->request_version);
+    va_list args; va_start(args,body);
+    int n=vsnprintf(c->request+head,sizeof c->request-(size_t)head,body,args);
+    va_end(args);
+    if(n<0||(size_t)(head+n)>=sizeof c->request) return fail(c,"invalid_command");
+    return connect_request(c,path,command,head+n,now);
+}
+/* Every request after discovery is fenced to the pinned native instance, and only to a feature its INFO advertised. */
+static bool pinned_to(const cat_client *c,const char *instance,bool capable,uint64_t now) {
+    return now<=UINT64_MAX-REQUEST_MS&&instance&&instance_id(instance)&&c->native_pinned&&capable&&!strcmp(instance,c->native_instance);
+}
 int cat_begin(cat_client *c,const char *path,cat_command command,const char *query,uint32_t offset,uint64_t generation,unsigned index,uint64_t now) {
     if(cat_busy(c)) return -1;
     if(command==CAT_LOGOUT) return cat_begin_playback(c,path,command,c->native_instance,c->state.playback.generation,now);
-    if(now>UINT64_MAX-1500) return fail(c,"clock_unavailable");
+    if(now>UINT64_MAX-REQUEST_MS) return fail(c,"clock_unavailable");
     if((unsigned)command>CAT_CANCEL_AUTH&&command!=CAT_INFO&&command!=CAT_SAVED_TRACKS) return fail(c,"invalid_command");
     if(command==CAT_AUTHORIZE||command==CAT_CANCEL_AUTH||command==CAT_PAIRING) return fail(c,"authorization_identity_required");
     bool catalog=command==CAT_SEARCH||command==CAT_SAVED_TRACKS;
@@ -587,63 +610,56 @@ int cat_begin(cat_client *c,const char *path,cat_command command,const char *que
             ||!c->page_size||offset%c->page_size||!adjacent||(command==CAT_SEARCH?(!query||strcmp(query,s->query)):s->query[0]!=0))
             return fail(c,"stale_selection");
     }
-    char escaped[193]; int n;
-    if(command==CAT_SEARCH) {
-        if(query_json(query,escaped,sizeof escaped)) return fail(c,"invalid_query");
-        n=navigation?snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"search\",\"query\":\"%s\",\"offset\":%u,\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",escaped,offset,c->native_instance,generation):
-            snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"search\",\"query\":\"%s\",\"offset\":%u}\n",escaped,offset);
-    } else if(command==CAT_SELECT) {
-        if(index>=c->page_size) return fail(c,"invalid_index");
-        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"select\",\"generation\":%" PRIu64 ",\"index\":%u}\n",generation,index);
-    } else if(command==CAT_SAVED_TRACKS) {
-        n=navigation?snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"saved_tracks\",\"offset\":%u,\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",offset,c->native_instance,generation):
-            snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"saved_tracks\",\"offset\":%u}\n",offset);
-    } else if(command==CAT_INFO) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"info\"}\n");
-    else if(command==CAT_CANCEL_AUTH) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"cancel_authorization\",\"generation\":%" PRIu64 "}\n",generation);
+    char escaped[193];
+    if(command==CAT_SEARCH&&query_json(query,escaped,sizeof escaped)) return fail(c,"invalid_query");
+    if(command==CAT_SELECT&&index>=c->page_size) return fail(c,"invalid_index");
     /* v8.7: a STATUS to a native that advertised auth_recovery opts in to the signed-out refusal reasons; v8.8: one that
      * advertised status_detail (and answered its detail INFO) opts in to the diagnostics. The two are independent. */
-    else if(command==CAT_STATUS&&c->native_pinned&&c->page_size>CAT_LEGACY_PAGE&&(c->auth_recovery_capable||(c->status_detail_capable&&!c->info_no_detail)))
-        n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"status\"%s%s}\n",c->auth_recovery_capable?",\"auth_reason\":1":"",
-            c->status_detail_capable&&!c->info_no_detail?",\"detail\":1":"");
-    else n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\"}\n",command==CAT_STATUS?"status":command==CAT_AUTHORIZE?"authorize":"logout");
-    c->status_auth_reason=command==CAT_STATUS&&n>0&&strstr(c->request,"\"auth_reason\":1")!=NULL;
-    c->status_detail=command==CAT_STATUS&&n>0&&strstr(c->request,"\"detail\":1")!=NULL;
+    bool status_v8=command==CAT_STATUS&&wire_version(c,command,7)==8;
+    c->status_auth_reason=status_v8&&c->auth_recovery_capable;
+    c->status_detail=status_v8&&c->status_detail_capable&&!c->info_no_detail;
     c->info_detail=false;
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,command,n,now);
+    switch(command) {
+    case CAT_SEARCH:
+        return navigation?send_request(c,path,command,7,now,"\"command\":\"search\",\"query\":\"%s\",\"offset\":%u,\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",escaped,offset,c->native_instance,generation):
+            send_request(c,path,command,7,now,"\"command\":\"search\",\"query\":\"%s\",\"offset\":%u}\n",escaped,offset);
+    case CAT_SELECT:
+        return send_request(c,path,command,7,now,"\"command\":\"select\",\"generation\":%" PRIu64 ",\"index\":%u}\n",generation,index);
+    case CAT_SAVED_TRACKS:
+        return navigation?send_request(c,path,command,7,now,"\"command\":\"saved_tracks\",\"offset\":%u,\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",offset,c->native_instance,generation):
+            send_request(c,path,command,7,now,"\"command\":\"saved_tracks\",\"offset\":%u}\n",offset);
+    case CAT_INFO: return send_request(c,path,command,7,now,"\"command\":\"info\"}\n");
+    case CAT_STATUS:
+        return send_request(c,path,command,7,now,"\"command\":\"status\"%s%s}\n",c->status_auth_reason?",\"auth_reason\":1":"",c->status_detail?",\"detail\":1":"");
+    default: return fail(c,"invalid_command");
+    }
 }
 int cat_begin_authorization(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t id,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-240000||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)) return fail(c,"authorization_identity_required");
+    if(now>UINT64_MAX-240000||!pinned_to(c,instance,true,now)) return fail(c,"authorization_identity_required");
     if(command!=CAT_AUTHORIZE&&command!=CAT_CANCEL_AUTH&&command!=CAT_PAIRING) return fail(c,"invalid_command");
     if((command==CAT_AUTHORIZE&&id)||(command!=CAT_AUTHORIZE&&!id)) return fail(c,"authorization_identity_required");
     cat_clear_pairing(c);snprintf(c->expected_instance,sizeof c->expected_instance,"%s",instance);c->expected_authorization=id;
-    int n=command==CAT_AUTHORIZE?snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"authorize\",\"instance_id\":\"%s\"}\n",instance):
-        snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"authorization_id\":%" PRIu64 "}\n",command==CAT_PAIRING?"pairing":"cancel_authorization",instance,id);
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,command,n,now);
+    if(command==CAT_AUTHORIZE) return send_request(c,path,command,7,now,"\"command\":\"authorize\",\"instance_id\":\"%s\"}\n",instance);
+    return send_request(c,path,command,7,now,"\"command\":\"%s\",\"instance_id\":\"%s\",\"authorization_id\":%" PRIu64 "}\n",
+        command==CAT_PAIRING?"pairing":"cancel_authorization",instance,id);
 }
 int cat_begin_playback(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)) return fail(c,"playback_identity_required");
+    if(!pinned_to(c,instance,true,now)) return fail(c,"playback_identity_required");
     if(command!=CAT_PAUSE&&command!=CAT_RESUME&&command!=CAT_STOP&&command!=CAT_LOGOUT) return fail(c,"invalid_command");
-    int n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",
+    return send_request(c,path,command,7,now,"\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",
         command==CAT_PAUSE?"pause":command==CAT_RESUME?"resume":command==CAT_STOP?"stop":"logout",instance,generation);
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,command,n,now);
 }
 int cat_begin_recovery_retry(cat_client *c,const char *path,const char *instance,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->recovery_retry_capable
-        ||strcmp(instance,c->native_instance)) return fail(c,"recovery_identity_required");
+    if(!pinned_to(c,instance,c->recovery_retry_capable,now)) return fail(c,"recovery_identity_required");
     if(c->state.grant_present||strcmp(c->state.phase,"recovering")) return fail(c,"not_recovering");
-    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"recovery_retry\",\"instance_id\":\"%s\"}\n",instance);
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,CAT_RECOVERY_RETRY,n,now);
+    return send_request(c,path,CAT_RECOVERY_RETRY,8,now,"\"command\":\"recovery_retry\",\"instance_id\":\"%s\"}\n",instance);
 }
 int cat_begin_library(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,unsigned index,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)) return fail(c,"library_identity_required");
+    if(!pinned_to(c,instance,true,now)) return fail(c,"library_identity_required");
     const cat_state *s=&c->state; const cat_library *l=&s->library;
     bool container=cat_library_is_container(l);
     const char *name;bool allowed;
@@ -659,94 +675,76 @@ int cat_begin_library(cat_client *c,const char *path,cat_command command,const c
     }
     /* the same admission native applies: current instance and catalog generation, not busy */
     if(!allowed||!s->grant_present||s->busy||generation!=s->generation) return fail(c,"stale_selection");
-    int n=command==CAT_LIBRARY_OPEN?
-        snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"index\":%u}\n",name,instance,generation,index):
-        snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",name,instance,generation);
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,command,n,now);
+    if(command==CAT_LIBRARY_OPEN)
+        return send_request(c,path,command,7,now,"\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"index\":%u}\n",name,instance,generation,index);
+    return send_request(c,path,command,7,now,"\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",name,instance,generation);
 }
 int cat_begin_search_categories(cat_client *c,const char *path,const char *instance,uint64_t generation,const char *query,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->search_categories_capable
-        ||strcmp(instance,c->native_instance)) return fail(c,"library_identity_required");
+    if(!pinned_to(c,instance,c->search_categories_capable,now)) return fail(c,"library_identity_required");
     if(c->state.busy||!c->state.grant_present||generation!=c->state.generation) return fail(c,"stale_selection");
     char escaped[193];
     if(query_json(query,escaped,sizeof escaped)) return fail(c,"invalid_query");
-    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"search_categories\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"query\":\"%s\"}\n",instance,generation,escaped);
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,CAT_SEARCH_CATEGORIES,n,now);
+    return send_request(c,path,CAT_SEARCH_CATEGORIES,8,now,"\"command\":\"search_categories\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"query\":\"%s\"}\n",instance,generation,escaped);
 }
 int cat_begin_library_filter(cat_client *c,const char *path,const char *instance,uint64_t generation,const char *root,const char *query,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->filter_capable
-        ||strcmp(instance,c->native_instance)) return fail(c,"library_identity_required");
+    if(!pinned_to(c,instance,c->filter_capable,now)) return fail(c,"library_identity_required");
     static const char *const roots[]={"liked","albums","playlists"};
     if(!root||!member(root,roots,3)) return fail(c,"invalid_command");
     if(c->state.busy||!c->state.grant_present||generation!=c->state.generation) return fail(c,"stale_selection");
     char escaped[193];
     if(query_json(query,escaped,sizeof escaped)) return fail(c,"invalid_query");
-    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"library_filter\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"root\":\"%s\",\"query\":\"%s\"}\n",instance,generation,root,escaped);
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,CAT_LIBRARY_FILTER,n,now);
+    return send_request(c,path,CAT_LIBRARY_FILTER,8,now,"\"command\":\"library_filter\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"root\":\"%s\",\"query\":\"%s\"}\n",instance,generation,root,escaped);
 }
 int cat_begin_art(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,
                   uint64_t epoch,const char *image_id,unsigned size,uint32_t offset,uint64_t request_id,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->art_capable||strcmp(instance,c->native_instance)) return fail(c,"art_identity_required");
+    if(!pinned_to(c,instance,c->art_capable,now)) return fail(c,"art_identity_required");
     memset(&c->art_request,0,sizeof c->art_request);memset(&c->art_reply,0,sizeof c->art_reply);
-    int n;
     if(!epoch) return fail(c,"invalid_art_request");
     if(command==CAT_ART_GET) {
         unsigned cap=art_cap(size);
         if(!cap||!image_id||!hex32(image_id)||offset%CAT_ART_CHUNK||offset>=cap||(offset&&!request_id)) return fail(c,"invalid_art_request");
         snprintf(c->art_request.image_id,sizeof c->art_request.image_id,"%s",image_id);
         c->art_request.size=size;c->art_request.offset=offset;c->art_request.request_id=request_id;
-        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"art_get\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"art_epoch\":%" PRIu64 ",\"image_id\":\"%s\",\"size\":%u,\"offset\":%" PRIu32 ",\"request_id\":%" PRIu64 "}\n",
+        return send_request(c,path,command,7,now,"\"command\":\"art_get\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"art_epoch\":%" PRIu64 ",\"image_id\":\"%s\",\"size\":%u,\"offset\":%" PRIu32 ",\"request_id\":%" PRIu64 "}\n",
             instance,generation,epoch,image_id,size,offset,request_id);
-    } else if(command==CAT_ART_CANCEL) {
+    }
+    if(command==CAT_ART_CANCEL) {
         if(!request_id) return fail(c,"invalid_art_request");
         c->art_request.request_id=request_id;
-        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"art_cancel\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"art_epoch\":%" PRIu64 ",\"request_id\":%" PRIu64 "}\n",
+        return send_request(c,path,command,7,now,"\"command\":\"art_cancel\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"art_epoch\":%" PRIu64 ",\"request_id\":%" PRIu64 "}\n",
             instance,generation,epoch,request_id);
-    } else return fail(c,"invalid_command");
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,command,n,now);
+    }
+    return fail(c,"invalid_command");
 }
 int cat_begin_queue(cat_client *c,const char *path,cat_command command,const char *instance,uint64_t generation,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||!c->queue_capable||strcmp(instance,c->native_instance)) return fail(c,"queue_identity_required");
-    int n;
-    if(command==CAT_QUEUE_STATUS) n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"queue_status\"}\n");
-    else if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) {
-        if(!generation) return fail(c,"playback_identity_required");
-        n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",
-            command==CAT_QUEUE_NEXT?"next":"previous",instance,generation);
-    } else return fail(c,"invalid_command");
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,command,n,now);
+    if(!pinned_to(c,instance,c->queue_capable,now)) return fail(c,"queue_identity_required");
+    if(command==CAT_QUEUE_STATUS) return send_request(c,path,command,7,now,"\"command\":\"queue_status\"}\n");
+    if(command!=CAT_QUEUE_NEXT&&command!=CAT_QUEUE_PREVIOUS) return fail(c,"invalid_command");
+    if(!generation) return fail(c,"playback_identity_required");
+    return send_request(c,path,command,7,now,"\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 "}\n",
+        command==CAT_QUEUE_NEXT?"next":"previous",instance,generation);
 }
 int cat_begin_lyrics(cat_client *c,const char *path,const char *instance,uint64_t generation,uint32_t offset,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(!c->native_pinned||!c->lyrics_capable||!instance||strcmp(instance,c->native_instance)||!generation||offset>512) return fail(c,"playback_identity_required");
+    if(!pinned_to(c,instance,c->lyrics_capable,now)||!generation||offset>512) return fail(c,"playback_identity_required");
     memset(&c->lyrics,0,sizeof c->lyrics);c->lyrics_generation=generation;c->lyrics_offset=offset;
-    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"lyrics\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"offset\":%" PRIu32 "}\n",instance,generation,offset);
-    return connect_request(c,path,CAT_LYRICS,n,now);
+    return send_request(c,path,CAT_LYRICS,8,now,"\"command\":\"lyrics\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"offset\":%" PRIu32 "}\n",instance,generation,offset);
 }
 int cat_begin_seek(cat_client *c,const char *path,const char *instance,uint64_t generation,uint64_t position_ms,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(!c->native_pinned||!c->seek_capable||!instance||strcmp(instance,c->native_instance)||!generation||position_ms>UINT32_MAX) return fail(c,"playback_identity_required");
-    int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"seek\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"position_ms\":%" PRIu64 "}\n",instance,generation,position_ms);
-    return connect_request(c,path,CAT_SEEK,n,now);
+    if(!pinned_to(c,instance,c->seek_capable,now)||!generation||position_ms>UINT32_MAX) return fail(c,"playback_identity_required");
+    return send_request(c,path,CAT_SEEK,8,now,"\"command\":\"seek\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"position_ms\":%" PRIu64 "}\n",instance,generation,position_ms);
 }
 static int begin_setting(cat_client *c,const char *path,const char *instance,uint64_t generation,
                          cat_command command,const char *field,const char *value,bool capable,uint64_t now) {
     if(cat_busy(c)) return -1;
-    if(now>UINT64_MAX-1500||!instance||!instance_id(instance)||!c->native_pinned||strcmp(instance,c->native_instance)
-       ||!generation||!capable) return fail(c,"playback_identity_required");
+    if(!pinned_to(c,instance,capable,now)||!generation) return fail(c,"playback_identity_required");
     const char *name=command==CAT_SAVE?"save":command==CAT_SHUFFLE?"shuffle":"repeat";
-    int n=snprintf(c->request,sizeof c->request,"{\"v\":7,\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"%s\":%s}\n",name,instance,generation,field,value);
-    if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-    return connect_request(c,path,command,n,now);
+    return send_request(c,path,command,7,now,"\"command\":\"%s\",\"instance_id\":\"%s\",\"generation\":%" PRIu64 ",\"%s\":%s}\n",name,instance,generation,field,value);
 }
 int cat_begin_save(cat_client *c,const char *path,const char *instance,uint64_t generation,bool saved,uint64_t now) {
     return begin_setting(c,path,instance,generation,CAT_SAVE,"saved",saved?"true":"false",c->save_capable,now);
@@ -759,25 +757,17 @@ int cat_begin_repeat(cat_client *c,const char *path,const char *instance,uint64_
     const char *value=mode==CAT_REPEAT_OFF?"\"off\"":mode==CAT_REPEAT_CONTEXT?"\"context\"":"\"track\"";
     return begin_setting(c,path,instance,generation,CAT_REPEAT,"mode",value,c->repeat_capable,now);
 }
-int cat_begin_service(cat_client *c,const char *path,bool logout,const cat_service_state *expected,uint64_t now) {
-    (void)path; (void)logout; (void)expected; (void)now;
-    return fail(c,"service_protocol_unqualified");
-}
 static int connect_request(cat_client *c,const char *path,cat_command command,int n,uint64_t now) {
     struct sockaddr_un address={0}; char parent[sizeof address.sun_path]; struct stat info;
     if(!path||path[0]!='/'||strlen(path)>=sizeof address.sun_path) return fail(c,"invalid_socket_path");
     snprintf(parent,sizeof parent,"%s",path); char *slash=strrchr(parent,'/'); *slash=0;
     if(lstat(parent,&info)||!S_ISDIR(info.st_mode)||info.st_uid!=geteuid()||(info.st_mode&077)) return fail(c,"private_socket_required");
     if(lstat(path,&info)||!S_ISSOCK(info.st_mode)||info.st_uid!=geteuid()||(info.st_mode&077)) return fail(c,"catalog_unavailable");
-    if(command!=CAT_SERVICE_STATUS&&command!=CAT_SERVICE_LOGOUT) {
-        c->command=command;
-        /* the v8 INFO retry passes c->path itself: an overlapping snprintf is undefined and empties it on the DISC's libc */
-        if(command==CAT_INFO&&path!=c->path) snprintf(c->path,sizeof c->path,"%s",path);
-        if(command!=CAT_INFO&&c->native_pinned&&((uint64_t)info.st_ino!=c->native_inode||(uint64_t)info.st_dev!=c->native_device)) return fail(c,"catalog_restarted");
-        c->observed_inode=(uint64_t)info.st_ino;c->observed_device=(uint64_t)info.st_dev;
-    }
-    /* INFO stays v7 for discovery against older natives. v8 capabilities select the new envelope. */
-    if(command!=CAT_INFO&&c->native_pinned&&c->page_size>CAT_LEGACY_PAGE&&c->request[5]=='7') c->request[5]='8';
+    c->command=command;
+    /* the v8 INFO retry passes c->path itself: an overlapping snprintf is undefined and empties it on the DISC's libc */
+    if(command==CAT_INFO&&path!=c->path) snprintf(c->path,sizeof c->path,"%s",path);
+    if(command!=CAT_INFO&&c->native_pinned&&((uint64_t)info.st_ino!=c->native_inode||(uint64_t)info.st_dev!=c->native_device)) return fail(c,"catalog_restarted");
+    c->observed_inode=(uint64_t)info.st_ino;c->observed_device=(uint64_t)info.st_dev;
     c->fd=socket(AF_UNIX,SOCK_STREAM,0); if(c->fd<0) return fail(c,"socket_failed");
     if(fcntl(c->fd,F_SETFD,FD_CLOEXEC)||fcntl(c->fd,F_SETFL,O_NONBLOCK)) return fail(c,"socket_failed");
 #ifdef SO_NOSIGPIPE
@@ -788,7 +778,7 @@ static int connect_request(cat_client *c,const char *path,cat_command command,in
     if(result<0&&errno!=EINPROGRESS) return fail(c,"catalog_unavailable");
     cat_clear_pairing(c);c->request_started=now;
     c->command=command; c->stage=result==0?2:1; c->sent=c->received=0;
-    c->ok=c->accepted=false; c->state.native_next_link_body_validated=false; c->error[0]=0; c->deadline=now+1500; c->request_len=(size_t)n;
+    c->ok=c->accepted=false; c->state.native_next_link_body_validated=false; c->error[0]=0; c->deadline=now+REQUEST_MS; c->request_len=(size_t)n;
     /* A local socket is usually connected at once: send now, so the first step can already read the reply. Anything
      * short of a complete send (a busy socket, a wrong peer, an error) is left to cat_step, which repeats the same
      * checks and fails there as before. */
@@ -826,7 +816,7 @@ static int step_exchange(cat_client *c,uint64_t now) {
     if(!newline) return 0;
     size_t length=(size_t)(newline-c->response);
     if(length+1!=c->received) return fail(c,"invalid_response");
-    bool info_v8=c->command==CAT_INFO&&c->request[5]=='8';
+    bool info_v8=c->command==CAT_INFO&&c->request_version==8;
     if(cat_parse(c,c->response,length)) {
         /* a definite answer that is not a v8 INFO: later discovery stays v7 (this attempt fails like any bad INFO); one that
          * is not a detail INFO: from now on discovery stops at the plain v8 INFO, whose pin this one keeps (cat_step), and
@@ -838,17 +828,14 @@ static int step_exchange(cat_client *c,uint64_t now) {
     /* v7 INFO pinned a v8 native: ask once more as v8, the only INFO that lists auth_recovery. Its reply replaces this
      * one; until it arrives the client stays busy with the same INFO command. */
     if(c->command==CAT_INFO&&!info_v8&&!c->info_v7_only&&c->page_size>CAT_LEGACY_PAGE) {
-        finish(c);c->request[5]='8';
-        return connect_request(c,c->path,CAT_INFO,(int)c->request_len,now)?-1:0;
+        finish(c);
+        return send_request(c,c->path,CAT_INFO,8,now,"\"command\":\"info\"}\n")?-1:0;
     }
     /* v8.8: a v8 INFO that lists status_detail and process_uptime: ask once more with "detail":1, the only INFO that
      * carries the process uptime. Its reply replaces this one; the client stays busy with the same INFO until it arrives. */
     if(c->command==CAT_INFO&&info_v8&&!c->info_detail&&!c->info_no_detail&&c->status_detail_capable&&c->process_uptime_capable) {
-        finish(c);
-        int n=snprintf(c->request,sizeof c->request,"{\"v\":8,\"command\":\"info\",\"detail\":1}\n");
-        if(n<0||(size_t)n>=sizeof c->request) return fail(c,"invalid_command");
-        c->info_detail=true;
-        return connect_request(c,c->path,CAT_INFO,n,now)?-1:0;
+        finish(c);c->info_detail=true;
+        return send_request(c,c->path,CAT_INFO,8,now,"\"command\":\"info\",\"detail\":1}\n")?-1:0;
     }
     finish(c); return 1;
 }

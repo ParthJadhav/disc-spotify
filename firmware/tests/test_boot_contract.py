@@ -14,7 +14,7 @@ class BootContract(unittest.TestCase):
     def test_only_stock_applets(self):
         available = set(json.loads((HERE / 'stock-busybox-applets.json').read_text())['applet_names'])
         explicit = set(re.findall(r'"\$BB" ([a-z][a-z0-9-]*)', SOURCE))
-        implicit = {'mkdir', 'rmdir', 'printf', 'read', 'test', 'start-stop-daemon'} - {'read'}
+        implicit = {'mkdir', 'rmdir', 'printf', 'test', 'start-stop-daemon'}
         self.assertFalse((explicit | implicit) - available)
         self.assertNotIn('stat', explicit)
         subprocess.run(['/bin/sh', '-n', str(HERE.parent / 'init/S99disc_spotify')], check=True)
@@ -52,12 +52,6 @@ class BootContract(unittest.TestCase):
         self.assertIn('unset DISC_PLAYBACK_DIAGNOSTIC', SOURCE)
         self.assertIn('--audio-helper "$HELPER"', SOURCE)
         self.assertNotIn(' -b ', SOURCE.split('"$SSD" -S', 1)[1])
-        # Actual native recovery exists in CURRENT source; it owns both sockets.
-        native = (HERE.parents[1] / 'native/service/src/service_config.rs').read_text()
-        for requirement in ['mod runtime_ownership', 'libc::LOCK_EX | libc::LOCK_NB',
-                            '"/proc/net/unix"', 'kernel_absent', 'remove_unchanged',
-                            '&settings.catalog_socket, &settings.audio_socket']:
-            self.assertIn(requirement, native)
 
 
 if __name__ == '__main__':

@@ -441,13 +441,17 @@ class Installer(unittest.TestCase):
                     self.assertEqual((output / 'etc/disc-spotify-update/keys/release.pem').read_bytes(), self.public.read_bytes())
                     self.assertFalse((output / 'etc/disc-spotify-update/keys/development.pem').exists())
 
+    @unittest.skipUnless(ROOT.is_relative_to(Path.home()), 'build-image.sh only accepts a checkout under $HOME')
     def test_docker_recipe_preserves_epoch_default_and_checks_host_key_path(self):
-        # Copy the invocation into an isolated fake project; no Docker/build runs.
+        # Copy the invocation into an isolated fake project; no Docker/build runs. build-image.sh refuses inputs outside
+        # $HOME (Colima's mount), so the project lives in this checkout's ignored build/ directory.
+        (ROOT / 'build').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / 'build') as temporary:
             root = Path(temporary)
             (root / 'scripts').mkdir()
             script = root / 'scripts/build-image.sh'
-            script.write_bytes((ROOT / 'scripts/build-image.sh').read_bytes())
+            for name in ('build-image.sh', 'docker-common.sh'):
+                (root / 'scripts' / name).write_bytes((ROOT / 'scripts' / name).read_bytes())
             (root / 'scripts/build-updater.sh').write_text('#!/bin/sh\nexit 0\n')
             (root / 'scripts/build-updater.sh').chmod(0o700)
             binpath = root / 'bin'
@@ -502,10 +506,6 @@ class Installer(unittest.TestCase):
                 self.assertEqual(recipe.sha256(archive), item['sha256'])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class BundledTrust(unittest.TestCase):
     """A double-clicked app has no DISC_DEV_SSH: its manifest alone decides whether the bundled dev key is trusted."""
     def bundle(self, directory, manifest):
@@ -530,3 +530,7 @@ class BundledTrust(unittest.TestCase):
             root = self.bundle(d, {})
             with self.assertRaisesRegex(ValueError, 'development update key'):
                 recipe.update_trust.public_keys(root)
+
+
+if __name__ == '__main__':
+    unittest.main()

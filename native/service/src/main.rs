@@ -1,9 +1,12 @@
-//! Host-only device-code grant, account agreement, and one native discard decode.
+//! disc-resident-service: the Spotify player service the UI talks to over the catalog socket (`--resident-service`),
+//! plus the retained `--fixture-*` / `--qualification-*` research entry points (native/README.md).
 mod diagnostics;
+mod dscp_wire;
 use diagnostics::RecoveryReason;
 mod account;
 mod audio_transport;
 mod catalog;
+mod catalog_socket;
 mod completion_fixtures;
 mod strict_ogg_fixtures;
 mod controller;
@@ -11,7 +14,6 @@ mod enrollment;
 mod entropy_ready;
 mod entropy_fixtures;
 mod flow;
-mod generated;
 mod managed_audio;
 mod metadata_wire;
 mod native_player;
@@ -19,6 +21,7 @@ mod pacing;
 mod pcm_conversion_fixtures;
 mod persistence;
 mod playback;
+mod protocol;
 mod resident_player;
 mod service;
 mod service_config;
@@ -329,7 +332,7 @@ async fn run(
         return Ok(());
     }
     let mut config = SessionConfig::default();
-    if config.client_id != "65b708073fc0480ea92a077233ca87bd" {
+    if config.client_id != protocol::CLIENT_ID {
         return Err(Failure::new("host_guard", 9));
     }
     config.autoplay = Some(false);

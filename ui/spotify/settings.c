@@ -8,7 +8,7 @@
 #ifdef DISKOS_HOST
 static const char *settings_path="ui-settings";   /* host tests run in their private output directory */
 #else
-static const char *settings_path="/usr/data/disc-spotify/ui-settings";
+static const char *settings_path=DISC_SPOTIFY_UI_SETTINGS;
 #endif
 static lv_obj_t *settings_panel, *art_square, *art_circle, *settings_account, *settings_about;
 static void settings_load(void) {

@@ -29,7 +29,7 @@ static void classification(void) {
     /* client-side fences asked nothing of the service: not a link failure */
     static const char *const fences[] = { "stale_selection", "invalid_query", "not_recovering", "playback_identity_required",
         "library_identity_required", "recovery_identity_required", "authorization_identity_required", "invalid_command",
-        "pagination_unqualified", "clock_unavailable", "service_protocol_unqualified", "busy", "playback_failed" };
+        "pagination_unqualified", "clock_unavailable", "busy", "playback_failed" };
     for(unsigned i = 0; i < sizeof fences / sizeof *fences; i++) CHECK(!trouble_link_code(fences[i]), "%s is not a link failure", fences[i]);
     CHECK(!strcmp(trouble_service_ref("some_future_code"), "S-19"), "an unknown code is S-19");
 }

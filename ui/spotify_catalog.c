@@ -242,7 +242,7 @@ static catalog_gesture row_gestures[CAT_PAGE_MAX], page_gestures[2];
 /* rows per window: what INFO advertised (v8 page), or the legacy 5 */
 static unsigned page_rows(void) { return client.page_size&&client.page_size<=CAT_PAGE_MAX?client.page_size:5; }
 static uint64_t auto_paged_generation;   /* the window whose end already asked for the next one (commands.c) */
-static char held_title[129], held_artist[97];
+static char held_title[129], held_artist[97];   /* Now Playing's last named track, kept across a step */
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
@@ -250,7 +250,7 @@ static void toast_front(void);                /* build.c: Spotify's toast stays 
 static void toast_hide(lv_timer_t *unused);
 static void scrub_end(bool restore);          /* commands.c: the ring back to its resting look */
 static bool scrub_current(uint64_t *length);  /* commands.c: the scrub still belongs to what plays */
-static uint64_t seek_target_ms, seek_hold_until, seek_generation;   /* Now Playing's last named track, kept across a step */
+static uint64_t seek_target_ms, seek_hold_until, seek_generation;
 static bool user_scroll;
 /* Wi-Fi: Spotify streams over it, so the sign-in and not-responding screens say so when wlan0 has no IPv4 address.
  * Read at most every 2 s. Host tests set sp_test_wifi. */
@@ -365,7 +365,6 @@ static void enabled(lv_obj_t *object,bool value) {
     if(lv_obj_has_state(object,LV_STATE_DISABLED)!=value) return;
     if(value) lv_obj_remove_state(object,LV_STATE_DISABLED); else lv_obj_add_state(object,LV_STATE_DISABLED);
 }
-/* a local style value, written only when the object's own value differs */
 static void style_num(lv_obj_t *object,lv_style_prop_t prop,int32_t value,lv_style_selector_t selector) {
     lv_style_value_t old;
     if(lv_obj_get_local_style_prop(object,prop,&old,selector)==LV_STYLE_RES_FOUND&&old.num==value) return;
@@ -445,15 +444,6 @@ static const char *notice_live(uint64_t now) {
 static bool can_act(void) {
     return visible&&valid&&!logout_pending&&control_wait==CAT_STATUS&&!client.state.playback.control_pending&&client.state.grant_present&&!client.state.load_queued&&!client.state.busy&&(!cat_busy(&client)||poll_command(client.command));
 }
-#ifdef DISKOS_HOST
-/* Read-only host fixture seam: observe the same pinned state the actual widget
- * uses for command generations. It cannot refresh state or issue a command. */
-bool spotify_catalog_playback_snapshot(cat_playback *out) {
-    if(!out||!visible||!valid||!client.native_pinned) return false;
-    *out=client.state.playback;
-    return true;
-}
-#endif
 static bool can_interrupt(void) {
     return valid&&!logout_pending&&control_wait==CAT_STATUS&&!client.state.playback.control_pending
         &&client.state.grant_present&&client.native_pinned
@@ -866,7 +856,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     build_toast(panel);   /* last: above the sheets and the keyboard */
     ui_toast_route(spotify_toast);
     owner_seen=home_spotify=pub_shown=false;pinned_instance[0]=0;memset(&rel,0,sizeof rel);memset(&lp,0,sizeof lp);
-    /* the one status loop starts now and never pauses: hidden, it polls every second */
+    /* the one status loop starts now and never pauses: hidden, it polls every 5 s */
     last_poll=0;timer=lv_timer_create(tick,1000,NULL); render();
     keep_spotify_styles(root);
 }

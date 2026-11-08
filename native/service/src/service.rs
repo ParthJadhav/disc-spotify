@@ -1,26 +1,22 @@
 //! Private bounded resident simulation. Queue acceptance never means audible output.
 use crate::{
     Cancellation, Failure, Flags, OwnedSession, Result, catalog, host_only, persistence, playback,
+    catalog_socket::{SocketOwner, peer},
     vault::{Payload, Vault},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    fs,
-    os::{
-        fd::AsRawFd,
-        unix::fs::{MetadataExt, PermissionsExt},
-    },
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
+    net::UnixStream,
     sync::{Semaphore, mpsc, watch},
 };
 
-const CLIENT: &str = "65b708073fc0480ea92a077233ca87bd";
+use crate::protocol::CLIENT_ID as CLIENT;
 const MAX_JOBS: u32 = 1000;
 type Shared = Arc<Mutex<State>>;
 #[derive(Clone, Serialize)]
@@ -204,7 +200,7 @@ fn dispatch(
     let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
     let valid = request.validate();
     if request.command == Command::Info {
-        return json!({"v":4,"ok":valid.is_ok(),"accepted":false,"error":valid.err(),"info":if valid.is_ok(){json!({"client_id":CLIENT,"pairing_url":"https://accounts.spotify.com/pair","backend":"native"})}else{Value::Null}});
+        return json!({"v":4,"ok":valid.is_ok(),"accepted":false,"error":valid.err(),"info":if valid.is_ok(){json!({"client_id":CLIENT,"pairing_url":crate::protocol::PAIRING_URL,"backend":"native"})}else{Value::Null}});
     }
     let result = (|| {
         valid?;
@@ -269,21 +265,6 @@ fn dispatch(
     reply(&state, result)
 }
 
-pub(super) fn peer(stream: &UnixStream) -> bool {
-    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut credentials as *mut libc::ucred).cast(),
-            &mut length,
-        ) == 0
-            && length as usize == std::mem::size_of::<libc::ucred>()
-            && credentials.uid == libc::geteuid()
-    }
-}
 async fn handle(mut stream: UnixStream, state: Shared, jobs: mpsc::Sender<Job>, counts: Counters) {
     if !peer(&stream) {
         return;
@@ -320,47 +301,6 @@ async fn handle(mut stream: UnixStream, state: Shared, jobs: mpsc::Sender<Job>, 
         let _ = stream.write_all(&encoded).await;
     };
     let _ = tokio::time::timeout(Duration::from_millis(750), exchange).await;
-}
-
-pub(super) struct SocketOwner {
-    pub(super) listener: UnixListener,
-    dev: u64,
-    ino: u64,
-    path: std::path::PathBuf,
-}
-impl SocketOwner {
-    pub(super) fn bind() -> Result<Self> {
-        let path = crate::service_config::catalog_socket().to_path_buf();
-        let directory =
-            fs::symlink_metadata(path.parent().ok_or_else(|| Failure::new("resident", 3))?)
-                .map_err(|_| Failure::new("resident", 13))?;
-        if !directory.file_type().is_dir()
-            || directory.uid() != unsafe { libc::geteuid() }
-            || directory.mode() & 0o7777 != 0o700
-        {
-            return Err(Failure::new("resident", 7));
-        }
-        let listener = UnixListener::bind(&path).map_err(|_| Failure::new("resident", 13))?;
-        let metadata = fs::symlink_metadata(&path).map_err(|_| Failure::new("resident", 13))?;
-        let owner = Self {
-            listener,
-            dev: metadata.dev(),
-            ino: metadata.ino(),
-            path,
-        };
-        fs::set_permissions(&owner.path, fs::Permissions::from_mode(0o600))
-            .map_err(|_| Failure::new("resident", 13))?;
-        Ok(owner)
-    }
-}
-impl Drop for SocketOwner {
-    fn drop(&mut self) {
-        if let Ok(metadata) = fs::symlink_metadata(&self.path) {
-            if metadata.dev() == self.dev && metadata.ino() == self.ino {
-                let _ = fs::remove_file(&self.path);
-            }
-        }
-    }
 }
 
 enum Owner {

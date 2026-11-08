@@ -9,8 +9,8 @@
 #define CAT_LEGACY_PAGE 5
 #define CAT_DETAIL_MISSES 2
 typedef enum { CAT_REPEAT_OFF, CAT_REPEAT_CONTEXT, CAT_REPEAT_TRACK } cat_repeat;
-typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CAT_CANCEL_AUTH, CAT_SERVICE_STATUS, CAT_SERVICE_LOGOUT, CAT_INFO, CAT_SAVED_TRACKS, CAT_PAIRING, CAT_PAUSE, CAT_RESUME, CAT_STOP,
-    /* v7 library browser (library-browser/README.md); appended so existing values keep their numbers */
+typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CAT_CANCEL_AUTH, CAT_INFO, CAT_SAVED_TRACKS, CAT_PAIRING, CAT_PAUSE, CAT_RESUME, CAT_STOP,
+    /* v7 library browser (library-browser/README.md) */
     CAT_LIBRARY_PLAYLISTS, CAT_LIBRARY_ALBUMS, CAT_LIBRARY_OPEN, CAT_LIBRARY_NEXT, CAT_LIBRARY_PREVIOUS, CAT_LIBRARY_BACK,
     /* v7 artwork (spotify-art/README.md), only after INFO advertised capabilities.art=1 */
     CAT_ART_GET, CAT_ART_CANCEL,
@@ -20,7 +20,6 @@ typedef enum { CAT_STATUS, CAT_SEARCH, CAT_SELECT, CAT_LOGOUT, CAT_AUTHORIZE, CA
     CAT_LIBRARY_FILTER,
     /* boot recovery (native/CONTRACT-v8.md), only after INFO advertised capabilities.recovery_retry=1 */
     CAT_RECOVERY_RETRY } cat_command;
-typedef struct { char instance[33], phase[17]; uint32_t generation; } cat_service_state;
 typedef struct { char uri[37], title[129], artist[97]; } cat_track;
 /* Optional state.library: containers carry entries, track contexts carry tracks.
  * v8.2 adds search/artists/artist/recent containers and tracks/track contexts.
@@ -126,11 +125,11 @@ typedef struct {
     cat_command command;
     uint64_t deadline;
     char request[512], response[CAT_RESPONSE_MAX+1], error[48];
+    unsigned request_version;   /* the "v" of the request in flight */
     size_t sent, request_len, received;
     bool ok, accepted;
     cat_state state;
     cat_pairing pairing;
-    cat_service_state service;
     char native_client_id[33], native_instance[33], expected_instance[33];
     uint64_t expected_authorization, request_started;
     bool native_pinned, art_capable, queue_capable;
@@ -207,5 +206,4 @@ int cat_begin_lyrics(cat_client *,const char *path,const char *instance,uint64_t
 int cat_begin_seek(cat_client *,const char *path,const char *instance,uint64_t generation,uint64_t position_ms,uint64_t now);
 /* Attempt the saved sign-in now instead of waiting out the backoff: the pinned instance only. */
 int cat_begin_recovery_retry(cat_client *,const char *path,const char *instance,uint64_t now);
-int cat_begin_service(cat_client *client,const char *path,bool logout,const cat_service_state *expected,uint64_t now);
 #endif

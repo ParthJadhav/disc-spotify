@@ -990,7 +990,7 @@ pub async fn fixture_checks() -> Result<(u32, u64)> {
         if value { Ok(()) } else { Err(failure()) }
     };
     let config = SessionConfig {
-        client_id: "65b708073fc0480ea92a077233ca87bd".into(),
+        client_id: crate::protocol::CLIENT_ID.into(),
         proxy: None,
         autoplay: Some(false),
         ..Default::default()
@@ -1330,12 +1330,14 @@ mod resilience_tests {
         let end=Instant::now()+Duration::from_secs(2);
         while !handle.output.waiting_fixture().unwrap(){assert!(Instant::now()<end);tokio::time::sleep(Duration::from_millis(1)).await;}
         handle.latch_failure();assert!(handle.output.snapshot().unwrap().3);
-        let changes=handle.subscribe();
-        handle.latch_failure();assert!(!changes.has_changed().unwrap());
         assert!(handle.output.seek_flushed().is_err());
         while !handle.completion_snapshot().ok().unwrap().terminal_observed {
             assert!(Instant::now()<end);tokio::time::sleep(Duration::from_millis(1)).await;
         }
+        // Latching again publishes nothing. Checked once the player has settled: until then the sink's own stop after
+        // the failed write legitimately publishes, and racing it made this assertion depend on thread timing.
+        let changes=handle.subscribe();
+        handle.latch_failure();assert!(!changes.has_changed().unwrap());
         let completion=handle.completion_snapshot().ok().unwrap();
         assert_eq!(completion.reason,"sink_failure");assert!(completion.pcm_samples<32768);
         assert!(handle.snapshot().ok().unwrap().failed);

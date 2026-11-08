@@ -91,7 +91,6 @@ static bool art_bound(const art_entry *e) {
     for(unsigned i=0;i<CAT_PAGE_MAX;i++) if(e==art_find_row(i)) return true;
     return false;
 }
-/* show e in image (hiding the placeholder glyph), or the placeholder */
 static void art_show(lv_obj_t *image,lv_obj_t *placeholder,art_entry *e) {
     if(!image) return;
     if(e) { if(lv_image_get_src(image)!=&e->dsc) lv_image_set_src(image,&e->dsc); }
