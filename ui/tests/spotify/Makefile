@@ -141,11 +141,11 @@ all: discovery
 
 # AddressSanitizer + UndefinedBehaviorSanitizer, with overlap_wrap.h force-included: every snprintf aborts if its
 # destination overlaps a %s source (the class of bug macOS tolerates and the DISC's libc does not: the empty socket path).
-# The parsers, the trouble module, the discovery test and the whole screen (geometry_test; LVGL itself stays
+# The parsers, the trouble module, the discovery test, the artwork worker and the whole screen (geometry_test; LVGL itself stays
 # uninstrumented) are rebuilt into $(OUT)/san and run. Any finding aborts the run.
 SAN := -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -include $(HERE)/overlap_wrap.h
 SAN_ENV := ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=print_stacktrace=1
-SAN_TESTS := $(addprefix $(OUT)/san/,catalog_parse_test diagnostic_status_test auth_status_test trouble_test discovery_test geometry_test)
+SAN_TESTS := $(addprefix $(OUT)/san/,catalog_parse_test diagnostic_status_test auth_status_test trouble_test discovery_test geometry_test art_worker_test)
 FIXTURES := $(UI)/../native/service/tests/fixtures
 sanitize: $(SAN_TESTS)
 	$(SAN_ENV) $(OUT)/san/catalog_parse_test
@@ -154,6 +154,7 @@ sanitize: $(SAN_TESTS)
 	$(SAN_ENV) $(OUT)/san/trouble_test $(abspath $(OUT))/san/trouble-stage
 	$(SAN_ENV) $(OUT)/san/discovery_test
 	cd $(OUT)/san && $(SAN_ENV) ./geometry_test
+	$(SAN_ENV) $(OUT)/san/art_worker_test
 	@echo "sanitize (ASan, UBSan, snprintf overlap): PASS"
 
 $(OUT)/san/%_test: $(HERE)/%_test.c $(HERE)/overlap_wrap.h $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
@@ -162,6 +163,9 @@ $(OUT)/san/%_test: $(HERE)/%_test.c $(HERE)/overlap_wrap.h $(OVL)/catalog_ipc.c 
 $(OUT)/san/trouble_test: $(HERE)/trouble_test.c $(HERE)/overlap_wrap.h $(UI)/spotify/trouble.c $(UI)/spotify/trouble.h
 	@mkdir -p $(OUT)/san/trouble-stage && chmod 700 $(OUT)/san/trouble-stage
 	@$(CC) $(SAN) -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function '-DTROUBLE_RESTART_SCRIPT="$(abspath $(OUT))/san/trouble-stage/S99-fixture"' -I$(UI) -o $@ $< -lpthread
+$(OUT)/san/art_worker_test: $(HERE)/art_worker_test.c $(HERE)/overlap_wrap.h $(OVL)/spotify_art.c $(OVL)/spotify_art.h $(OVL)/art.c $(OVL)/art.h $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h
+	@mkdir -p $(OUT)/san/art-stage
+	@$(CC) $(SAN) -std=gnu11 -D_GNU_SOURCE -DSYS_getdents64=0 '-DSPOTIFY_ART_STAGE="$(abspath $(OUT))/san/art-stage"' -Wall -Wextra -Werror -Wno-unused-function -Wno-deprecated-declarations -I$(OVL) -I$(UI) -o $@ $< -lpthread
 $(OUT)/san/geometry_test: $(HERE)/geometry_test.c $(HERE)/overlap_wrap.h $(PARTS) $(OVL)/local_handoff.c $(OVL)/spotify_catalog.c $(OVL)/catalog_ipc.h $(HERE)/lv_conf.h $(LVGL_OBJS)
 	@mkdir -p $(OUT)/san
 	@$(CC) $(CFLAGS) $(SAN) -o $@ $(HERE)/geometry_test.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm

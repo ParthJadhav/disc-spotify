@@ -5,7 +5,41 @@
  * against the real diskos-artdec build. */
 #include "catalog_ipc.c"
 #include "art.c"
+/* Measured seams, for spotify_art.c only: its sleeps, its polls (on a catalog socket or on its wake pipe) and its heap,
+ * counted so the tests can say how often the worker wakes and how much it holds at once. */
+static unsigned sa_sleeps, sa_sock_polls, sa_wake_polls;
+static size_t sa_live, sa_peak;
+static pthread_mutex_t sa_heap_mu = PTHREAD_MUTEX_INITIALIZER;
+static int counted_usleep(useconds_t us) { __atomic_fetch_add(&sa_sleeps, 1, __ATOMIC_SEQ_CST); return usleep(us); }
+static int sa_wake_fd(void);
+static int counted_poll(struct pollfd *p, nfds_t n, int ms) {
+    __atomic_fetch_add(p[0].fd == sa_wake_fd() ? &sa_wake_polls : &sa_sock_polls, 1, __ATOMIC_SEQ_CST);
+    return poll(p, n, ms);
+}
+static void *counted_malloc(size_t n) {
+    size_t *h = malloc(n + 16); if(!h) return NULL;
+    h[0] = n; pthread_mutex_lock(&sa_heap_mu); sa_live += n; if(sa_live > sa_peak) sa_peak = sa_live; pthread_mutex_unlock(&sa_heap_mu);
+    return (char *)h + 16;
+}
+static void counted_free(void *q) {
+    if(!q) return;
+    size_t *h = (size_t *)((char *)q - 16);
+    pthread_mutex_lock(&sa_heap_mu); sa_live -= h[0]; pthread_mutex_unlock(&sa_heap_mu); free(h);
+}
+#define usleep counted_usleep
+#define poll counted_poll
+#define malloc counted_malloc
+#define free counted_free
 #include "spotify_art.c"
+#undef usleep
+#undef poll
+#undef malloc
+#undef free
+static int sa_wake_fd(void) { return sa_wake[0]; }
+static void measure_reset(void) {
+    __atomic_store_n(&sa_sleeps, 0, __ATOMIC_SEQ_CST); __atomic_store_n(&sa_sock_polls, 0, __ATOMIC_SEQ_CST); __atomic_store_n(&sa_wake_polls, 0, __ATOMIC_SEQ_CST);
+    pthread_mutex_lock(&sa_heap_mu); sa_peak = sa_live; pthread_mutex_unlock(&sa_heap_mu);
+}
 #include <signal.h>
 #include <dirent.h>
 #include <sys/socket.h>
@@ -34,10 +68,11 @@ enum { N_SERVE, N_PENDING_FOREVER, N_ERROR, N_BAD_OFFSET };
 static struct {
     pthread_mutex_t mu;
     int mode, pending_left, gets, cancels, polls;
+    unsigned delay_ms;                       /* each reply this late (native busy downloading) */
     uint64_t cancel_id, last_id;
     uint64_t poll_at[64];
     char error[32];
-    char last_request[512];
+    char last_request[512], first_request[512], last_cancel[512];
     unsigned char image[98304];
     unsigned total;
 } native = { .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -66,9 +101,11 @@ static void *serve(void *unused) {
         static char reply[8192]; static char data[4200];
         pthread_mutex_lock(&native.mu);
         snprintf(native.last_request, sizeof native.last_request, "%s", line);
+        if(!native.gets && !native.cancels) snprintf(native.first_request, sizeof native.first_request, "%s", line);
+        unsigned delay = native.delay_ms;
         uint64_t id = field(line, "\"request_id\":"), offset = field(line, "\"offset\":");
         if(strstr(line, "\"art_cancel\"")) {
-            native.cancels++; native.cancel_id = id;
+            native.cancels++; native.cancel_id = id; snprintf(native.last_cancel, sizeof native.last_cancel, "%s", line);
             snprintf(reply, sizeof reply, "{\"accepted\":false,\"art\":{\"state\":\"unavailable\"},\"error\":null,\"ok\":true,\"v\":7}\n");
         } else {
             native.gets++; native.last_id = id;
@@ -87,13 +124,15 @@ static void *serve(void *unused) {
             }
         }
         pthread_mutex_unlock(&native.mu);
+        if(delay) usleep(delay * 1000);
         ssize_t w = write(fd, reply, strlen(reply)); (void)w;
         close(fd);
     }
 }
 static void native_reset(int mode, int pending, unsigned total) {
     pthread_mutex_lock(&native.mu);
-    native.mode = mode; native.pending_left = pending; native.gets = native.cancels = native.polls = 0; native.cancel_id = native.last_id = 0;
+    native.mode = mode; native.pending_left = pending; native.gets = native.cancels = native.polls = 0; native.cancel_id = native.last_id = 0; native.delay_ms = 0;
+    native.first_request[0] = native.last_cancel[0] = 0;
     native.total = total; for(unsigned i = 0; i < total; i++) native.image[i] = (unsigned char)(i * 37 + 11);
     pthread_mutex_unlock(&native.mu);
     FILE *f = fopen(expect_in, "wb"); fwrite(native.image, 1, total, f); fclose(f);
@@ -117,6 +156,15 @@ static spotify_art_job job(uint64_t serial, unsigned size) {
     snprintf(j.socket, sizeof j.socket, "%s", sock); snprintf(j.instance, sizeof j.instance, INSTANCE); snprintf(j.image_id, sizeof j.image_id, IMAGE);
     return j;
 }
+/* every pixel of a decode is the fixture's top-down (x, y, 7) as B,G,R */
+static bool pixels_exact(const uint8_t *p, unsigned n) {
+    for(unsigned y = 0; y < n; y++) for(unsigned x = 0; x < n; x++) {
+        const uint8_t *q = p + ((size_t)y * n + x) * 3;
+        if(q[0] != (uint8_t)x || q[1] != (uint8_t)y || q[2] != 7) return false;
+    }
+    return true;
+}
+static int native_count(int *field) { pthread_mutex_lock(&native.mu); int n = *field; pthread_mutex_unlock(&native.mu); return n; }
 static bool wait_result(spotify_art_result *r, unsigned ms) {
     for(unsigned t = 0; t < ms; t += 10) { if(spotify_art_take(r)) return true; usleep(10000); }
     return false;
@@ -159,6 +207,9 @@ int main(void) {
     spotify_art_job j1 = job(1, 64); CHECK(spotify_art_submit(&j1), "worker starts");
     CHECK(wait_result(&r, 5000) && r.serial == 1 && r.status == SPOTIFY_ART_DONE && r.side == 42 && r.pixels, "64 px image decoded (status %d)", r.status);
     if(r.pixels) CHECK(r.pixels[(5 * 42 + 9) * 3] == 9 && r.pixels[(5 * 42 + 9) * 3 + 1] == 5 && r.pixels[(5 * 42 + 9) * 3 + 2] == 7, "pixels top-down B,G,R");
+    if(r.pixels) CHECK(pixels_exact(r.pixels, 42), "42 px (padded rows): every pixel top-down B,G,R");
+    CHECK(!strcmp(native.first_request, "{\"v\":7,\"command\":\"art_get\",\"instance_id\":\"" INSTANCE "\",\"generation\":12,\"art_epoch\":4,\"image_id\":\"" IMAGE "\",\"size\":64,\"offset\":0,\"request_id\":0}\n"),
+          "the first request is byte-exact (%s)", native.first_request);
     spotify_art_free(r.pixels);
     CHECK(native.gets == 5 && native.cancels == 0 && native.polls == 2, "2 pending + 3 chunks, no cancel (gets %d)", native.gets);
     CHECK(native.poll_at[1] - native.poll_at[0] >= 195 && mono() - t0 >= 400, "pending polled at most 5 Hz");
@@ -169,12 +220,14 @@ int main(void) {
     spotify_art_job j2 = job(2, 300); spotify_art_submit(&j2);
     CHECK(wait_result(&r, 5000) && r.status == SPOTIFY_ART_DONE && r.side == 148, "300 px at the 96 KiB cap decoded");
     CHECK(native.gets == 32, "32 sequential chunks (%d)", native.gets);
+    if(r.pixels) CHECK(pixels_exact(r.pixels, 148), "148 px: every pixel top-down B,G,R");
     spotify_art_free(r.pixels);
     /* 2b. the full-circle cover: the same 300 px image from native, decoded by spotify360 to 360 px */
     native_reset(N_SERVE, 0, 7000); decoder_action("spotify360", "copy", bmp360);
     spotify_art_job j2b = job(22, 360); spotify_art_submit(&j2b);
     CHECK(wait_result(&r, 5000) && r.status == SPOTIFY_ART_DONE && r.side == 360 && r.pixels, "360: the 300 px image decoded to 360 px (status %d)", r.status);
     CHECK(native.gets == 3, "360: fetched as the 300 px image (%d chunks)", native.gets);
+    if(r.pixels) CHECK(pixels_exact(r.pixels, 360), "360 px: every pixel top-down B,G,R");
     spotify_art_free(r.pixels);
 
     /* 3. superseded while pending: one art_cancel with the returned ID, then the new job runs */
@@ -185,6 +238,8 @@ int main(void) {
     spotify_art_job j4 = job(4, 64); spotify_art_submit(&j4);
     CHECK(wait_result(&r, 5000) && r.serial == 4 && r.status == SPOTIFY_ART_DONE, "the newer job wins");
     CHECK(native.cancels == 1 && native.cancel_id == 5, "the abandoned transfer was cancelled once with its request ID");
+    CHECK(!strcmp(native.last_cancel, "{\"v\":7,\"command\":\"art_cancel\",\"instance_id\":\"" INSTANCE "\",\"generation\":12,\"art_epoch\":4,\"request_id\":5}\n"),
+          "the cancel is byte-exact (%s)", native.last_cancel);
     spotify_art_free(r.pixels);
     CHECK(!spotify_art_take(&r), "the superseded job leaves no result");
 
@@ -243,6 +298,68 @@ int main(void) {
     for(int i = 0; i < 20; i++) { art_cancel(); usleep(20000); }
     CHECK(wait_result(&r, 3000) && r.status == SPOTIFY_ART_DONE, "local-music cancels leave the Spotify decode alone");
     spotify_art_free(r.pixels);
+
+    /* 12. measured: a slow native (40 ms a reply). Each exchange sleeps in poll() on its socket until the reply is
+     * readable: no fixed 2 ms ticks (about 20 a reply before), at most two polls an exchange. */
+    native_reset(N_SERVE, 0, 7000); native.delay_ms = 40; decoder_action("spotify64", "copy", bmp42); measure_reset();
+    spotify_art_job j12 = job(27, 64); spotify_art_submit(&j12);
+    CHECK(wait_result(&r, 3000) && r.status == SPOTIFY_ART_DONE && native.gets == 3, "slow native: decoded");
+    spotify_art_free(r.pixels);
+    unsigned sleeps = __atomic_load_n(&sa_sleeps, __ATOMIC_SEQ_CST), sock_polls = __atomic_load_n(&sa_sock_polls, __ATOMIC_SEQ_CST);
+    CHECK(sleeps == 0 && sock_polls <= 2 * 3, "slow native: %u sleeps, %u socket polls for 3 exchanges", sleeps, sock_polls);
+    printf("measured: 3 exchanges at 40 ms: %u sleeps, %u socket polls\n", sleeps, sock_polls);
+
+    /* 13. measured: three pending polls. Each 200 ms wait is one sleep on the wake pipe (twenty 10 ms ticks before),
+     * still at most 5 Hz */
+    native_reset(N_SERVE, 3, 7000); decoder_action("spotify64", "copy", bmp42); measure_reset();
+    spotify_art_job j13 = job(28, 64); spotify_art_submit(&j13);
+    CHECK(wait_result(&r, 5000) && r.status == SPOTIFY_ART_DONE && native.polls == 3, "pending x3: decoded");
+    spotify_art_free(r.pixels);
+    unsigned wake_polls = __atomic_load_n(&sa_wake_polls, __ATOMIC_SEQ_CST);
+    sleeps = __atomic_load_n(&sa_sleeps, __ATOMIC_SEQ_CST);
+    CHECK(sleeps == 0 && wake_polls >= 3 && wake_polls <= 6, "pending x3: %u sleeps, %u waits", sleeps, wake_polls);
+    printf("measured: 3 pending waits of 200 ms: %u sleeps, %u wake-pipe polls\n", sleeps, wake_polls);
+    CHECK(native.poll_at[1] - native.poll_at[0] >= 195 && native.poll_at[2] - native.poll_at[1] >= 195, "pending still polled at most 5 Hz");
+
+    /* 14. a cancel ends a pending wait at once: the transfer is cancelled well inside the 200 ms wait, nothing published */
+    native_reset(N_PENDING_FOREVER, 0, 7000); measure_reset();
+    spotify_art_job j14 = job(29, 64); spotify_art_submit(&j14);
+    for(int i = 0; i < 300 && native_count(&native.polls) < 1; i++) usleep(2000);
+    usleep(20000);
+    uint64_t t14 = mono(); spotify_art_cancel();
+    for(int i = 0; i < 500 && native_count(&native.cancels) < 1; i++) usleep(1000);
+    uint64_t woke = mono() - t14;
+    CHECK(native.cancels == 1 && native.cancel_id == 5 && native.polls == 1 && woke < 100, "cancel mid-wait: art_cancel after %llu ms, no further poll", (unsigned long long)woke);
+    usleep(50000); CHECK(!spotify_art_take(&r), "a cancelled pending job publishes nothing");
+    /* the same for a newer submit: the old transfer is cancelled at once and the new job runs */
+    native_reset(N_PENDING_FOREVER, 0, 7000); decoder_action("spotify64", "copy", bmp42);
+    spotify_art_job j14b = job(30, 64); spotify_art_submit(&j14b);
+    for(int i = 0; i < 300 && native_count(&native.polls) < 1; i++) usleep(2000);
+    usleep(20000);
+    pthread_mutex_lock(&native.mu); native.mode = N_SERVE; pthread_mutex_unlock(&native.mu);
+    uint64_t t14b = mono(); spotify_art_job j14c = job(31, 64); spotify_art_submit(&j14c);
+    for(int i = 0; i < 500 && native_count(&native.cancels) < 1; i++) usleep(1000);
+    woke = mono() - t14b;
+    CHECK(native.cancels == 1 && woke < 100, "superseded mid-wait: art_cancel after %llu ms", (unsigned long long)woke);
+    CHECK(wait_result(&r, 3000) && r.serial == 31 && r.status == SPOTIFY_ART_DONE, "and the newer job wins");
+    spotify_art_free(r.pixels);
+
+    /* 15. measured heap: the fetched bytes are freed before the decode and the BMP is read into the result alone, so a
+     * job never holds more than its largest single buffer (before: bytes + whole file + pixels, ~780 KiB for 360 px) */
+    pthread_mutex_lock(&sa_heap_mu); size_t live0 = sa_live; pthread_mutex_unlock(&sa_heap_mu);
+    native_reset(N_SERVE, 0, 98304); decoder_action("spotify360", "copy", bmp360); measure_reset();
+    spotify_art_job j15 = job(32, 360); spotify_art_submit(&j15);
+    CHECK(wait_result(&r, 5000) && r.status == SPOTIFY_ART_DONE && r.side == 360 && r.pixels && pixels_exact(r.pixels, 360), "360 from a 96 KiB fetch: exact");
+    spotify_art_free(r.pixels);
+    pthread_mutex_lock(&sa_heap_mu); size_t peak = sa_peak - live0, live = sa_live - live0; pthread_mutex_unlock(&sa_heap_mu);
+    CHECK(peak == (size_t)360 * 360 * 3 && live == 0, "360: peak %zu bytes (one 360x360x3 buffer), %zu left", peak, live);
+    printf("measured: 360 px job from 96 KiB: peak worker heap %zu bytes\n", peak);
+    native_reset(N_SERVE, 0, 7000); decoder_action("spotify64", "copy", bmp42); measure_reset();
+    spotify_art_job j15b = job(33, 64); spotify_art_submit(&j15b);
+    CHECK(wait_result(&r, 5000) && r.status == SPOTIFY_ART_DONE && r.pixels && pixels_exact(r.pixels, 42), "42 again: exact");
+    spotify_art_free(r.pixels);
+    pthread_mutex_lock(&sa_heap_mu); peak = sa_peak - live0; live = sa_live - live0; pthread_mutex_unlock(&sa_heap_mu);
+    CHECK(peak == 7000 && live == 0, "42: peak %zu bytes (the 7000 fetched; the 5376-byte padded read comes after they are freed)", peak);
 
     CHECK(stage_dirs() == stages0 && registered() == 0, "no stage or child left");
     close(listener); unlink(sock);
