@@ -89,7 +89,7 @@ pub(super) struct Fixture {
     pub backoff_delays:Vec<Duration>,
     pub helper_path: Option<std::path::PathBuf>,
     pub start_pcm: bool,
-    pub pcm_completed: Option<tokio::sync::oneshot::Receiver<()>>,
+    pub pcm_packet: Option<(crate::native_player::PcmState, tokio::sync::oneshot::Receiver<()>)>,
     pub latch_invalid_failure: bool,
     pub uncertain_commit: bool,
     pub invalidate_on_logout: bool,
@@ -458,6 +458,10 @@ impl Context {
             if let (None,Some(table))=(f.network,&f.route_table) {return network_usable(table,|_|f.operstate.clone());}
             return f.network.unwrap_or(true);
         }
+        // Standalone fixture binaries run with loopback only. Their synthetic
+        // sessions must not wait for an external route that host_only forbids.
+        #[cfg(not(test))]
+        if self.fixture.is_some() { return true; }
         network_usable(&std::fs::read_to_string("/proc/net/route").unwrap_or_default(),
             |iface|std::fs::read_to_string(format!("/sys/class/net/{iface}/operstate")).ok())
     }
@@ -478,16 +482,26 @@ impl Context {
         wall-mono
     }
     pub async fn authenticate(&self, original: &Payload, cancel: &mut crate::Cancellation) -> Result<Authenticated> {
-        // Session recovery is unlimited. Only playback restoration is bounded.
-        // Do not start a potentially 75 s exchange before DHCP/association or
-        // with the unset boot clock. Reuse the existing bounded backoff and its
-        // route/NTP wakes; no Session, TLS connector or credential clone yet.
-        let up=self.network_up();self.offline.store(!up,Ordering::Relaxed);
-        let reason=if !up {Some(RecoveryReason::NoNetwork)}
-            else if self.clock_untrusted() {Some(RecoveryReason::Clock)}else{None};
-        if let Some(reason)=reason {
-            let mut error=Failure::new("session_recovery",14);error.recovery_reason=reason;
-            return Err(error);
+        // Keep the same IPC instance while DHCP or the boot clock is pending.
+        // The provider backoff (including Retry-After) has already completed.
+        // Local readiness checks are not failed authentication attempts.
+        loop {
+            let up = self.network_up();
+            self.offline.store(!up, Ordering::Relaxed);
+            if up && !self.clock_untrusted() { break; }
+
+            let next = tokio::time::Instant::now() + Duration::from_secs(1);
+            *self.backoff_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
+            let interrupted = tokio::select! { biased;
+                _ = self.interrupted() => true,
+                _ = cancel.as_mut() => true,
+                _ = self.expedite.notified() => false,
+                _ = tokio::time::sleep_until(next) => false,
+            };
+            *self.backoff_until.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if interrupted { return Err(Failure::new("session_recovery", 1)); }
+            self.intent.lock().unwrap_or_else(|e| e.into_inner()).expedited = true;
+            *self.skew_lock() = self.skew_ms();
         }
         // Never move the only reusable credential out of retained original Payload.
         let credentials=crate::persistence::OwnedCredentials::new(original.credentials.clone());
@@ -534,8 +548,12 @@ pub(super) fn restore_retryable(error:&Failure)->bool {
 // The interfaces of up (RTF_UP) IPv4 default routes: destination and mask zero.
 pub(super) fn default_routes(table:&str)->impl Iterator<Item=&str> {
     table.lines().skip(1).filter_map(|line|{
-        let f:Vec<&str>=line.split_whitespace().collect();
-        (f.len()>7 && f[1]=="00000000" && f[7]=="00000000" && u32::from_str_radix(f[3],16).is_ok_and(|flags|flags&1!=0)).then_some(f[0])
+        let mut fields = line.split_ascii_whitespace();
+        let iface = fields.next()?;
+        let destination = fields.next()?;
+        let flags = u32::from_str_radix(fields.nth(1)?, 16).ok()?;
+        let mask = fields.nth(3)?;
+        (destination == "00000000" && mask == "00000000" && flags & 1 != 0).then_some(iface)
     })
 }
 // Usable: a default route whose interface is operationally up. A wpa_supplicant disconnect keeps udhcpc's
@@ -968,7 +986,8 @@ mod wifi_resume_tests {
                 }
                 if matches!(case,"wake"|"retry_now") {
                     if case=="wake" {
-                        until(||f.lock().unwrap().backoffs>=3).await;
+                        tokio::time::sleep(Duration::from_millis(3250)).await;
+                        assert!(Arc::ptr_eq(&second, &current().unwrap()), "offline wait rebound the socket");
                         assert_eq!(f.lock().unwrap().attempts,1,"offline recovery must not start authentication");
                         f.lock().unwrap().network=Some(true);
                     }
@@ -1074,7 +1093,8 @@ mod wifi_resume_tests {
                 if matches!(case,"exhausted"|"aborted_exhausted") {assert_eq!(fixture.attempts,4);}
                 if case=="offline" {assert_eq!(fixture.backoff_delays,vec![1,2,4,8,16].into_iter().map(Duration::from_secs).collect::<Vec<_>>());}
                 // A wake ends the 4 s backoff early and restarts the next one at the minimum (not 8 s).
-                if matches!(case,"wake"|"retry_now") {assert_eq!(fixture.backoff_delays,vec![1,2,4,1].into_iter().map(Duration::from_secs).collect::<Vec<_>>(),"{case}");}
+                if case=="wake" {assert_eq!(fixture.backoff_delays,vec![Duration::from_secs(1);2]);}
+                if case=="retry_now" {assert_eq!(fixture.backoff_delays,vec![1,2,4,1].into_iter().map(Duration::from_secs).collect::<Vec<_>>(),"{case}");}
                 if case=="invalid_many" {assert!(fixture.backoff_delays==vec![1,2,4,8,16].into_iter().map(Duration::from_secs).collect::<Vec<_>>());}
                 drop(fixture);
                 if case=="retry_now" {
@@ -1197,25 +1217,70 @@ mod boot_recovery_tests {
     }
     fn fixture(network:Option<bool>)->Arc<Mutex<Fixture>> {Arc::new(Mutex::new(Fixture{network,..Default::default()}))}
     #[tokio::test(flavor="current_thread",start_paused=true)]
-    async fn boot_auth_does_not_start_before_network_and_clock_are_usable() {
-        let f=fixture(Some(false));f.lock().unwrap().clock_untrusted=true;
-        let(c,_global)=context(&f,30);
-        let original=fixture_payload();
-        let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
-        let start=Instant::now();
-        for reason in [RecoveryReason::NoNetwork,RecoveryReason::Clock] {
-            let error=c.authenticate(&original,&mut cancel).await.err().expect("boot prerequisite must defer auth");
-            assert!(retryable(&error));assert_eq!(error.recovery_reason,reason);
-            assert_eq!(start.elapsed(),Duration::ZERO,"no doomed network operation was polled");
-            assert_eq!(f.lock().unwrap().attempts,0);assert_eq!(f.lock().unwrap().sessions,0);
-            assert!(!original.credentials.auth_data.is_empty(),"reusable grant is retained");
-            f.lock().unwrap().network=Some(true);
+    async fn boot_auth_waits_in_place_for_a_usable_route_and_clock() {
+        let f = fixture(Some(false));
+        f.lock().unwrap().clock_untrusted = true;
+        let (c, _global) = context(&f, 30);
+        let original = fixture_payload();
+        let mut cancel: crate::Cancellation = Box::pin(std::future::pending());
+        let start = Instant::now();
+        let auth = c.authenticate(&original, &mut cancel);
+        tokio::pin!(auth);
+        for reason in [RecoveryReason::NoNetwork, RecoveryReason::Clock] {
+            tokio::select! {
+                _ = &mut auth => panic!("left the current epoch while waiting for prerequisites"),
+                _ = tokio::time::sleep(Duration::from_millis(15250)) => {}
+            }
+            let hint = c.detailed_hint();
+            assert_eq!(hint.reason, Some(reason));
+            assert_eq!(hint.waiting_for_network, reason == RecoveryReason::NoNetwork);
+            assert_eq!(hint.attempts, Some(0));
+            assert!((1..=1000).contains(&hint.retry_in_ms));
+            assert_eq!(f.lock().unwrap().attempts, 0);
+            assert_eq!(f.lock().unwrap().sessions, 0);
+            assert!(!original.credentials.auth_data.is_empty());
+            f.lock().unwrap().network = Some(true);
         }
-        f.lock().unwrap().clock_untrusted=false;
-        let auth=c.authenticate(&original,&mut cancel).await.ok().expect("usable prerequisites admit real authentication boundary");
-        assert_eq!(f.lock().unwrap().attempts,1);assert_eq!(f.lock().unwrap().sessions,1);
-        assert_eq!(start.elapsed(),Duration::from_millis(25));
-        assert_eq!(auth.payload.device_id,original.device_id);
+        f.lock().unwrap().clock_untrusted = false;
+        let auth = auth.await.ok().unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(31025));
+        assert_eq!(auth.payload.device_id, original.device_id);
+        assert_eq!(f.lock().unwrap().attempts, 1);
+        assert_eq!(f.lock().unwrap().sessions, 1);
+        assert!(!c.retry_now());
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn boot_prerequisite_wait_obeys_logout_shutdown_cancel_and_retry() {
+        for action in ["logout", "shutdown", "cancel", "retry"] {
+            let f = fixture(Some(false));
+            let (c, global) = context(&f, 30);
+            let original = fixture_payload();
+            let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+            let mut cancel: crate::Cancellation = Box::pin(async move { let _ = cancel_rx.await; Ok(()) });
+            let auth = c.authenticate(&original, &mut cancel);
+            tokio::pin!(auth);
+            tokio::select! {
+                _ = &mut auth => panic!("did not wait"),
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+            match action {
+                "logout" => assert!(c.request_logout()),
+                "shutdown" => { global.send_replace(true); }
+                "cancel" => cancel_tx.send(()).unwrap(),
+                _ => {
+                    f.lock().unwrap().network = Some(true);
+                    assert!(c.retry_now());
+                }
+            }
+            let result = tokio::time::timeout(Duration::from_millis(100), auth).await.expect("slow wake");
+            if action == "retry" {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(result, Err(e) if e.kind == 1));
+                assert_eq!(f.lock().unwrap().attempts, 0);
+            }
+            assert!(!c.retry_now());
+        }
     }
     #[tokio::test(flavor="current_thread",start_paused=true)]
     async fn boot_clock_deferral_uses_ntp_wake_without_bypassing_retry_after() {
@@ -1223,8 +1288,7 @@ mod boot_recovery_tests {
         let(c,_global)=context(&f,30);let mut c=Arc::try_unwrap(c).ok().unwrap();
         c.min_delay=Duration::from_secs(10);let c=Arc::new(c);
         let mut cancel:crate::Cancellation=Box::pin(std::future::pending());
-        let error=c.authenticate(&fixture_payload(),&mut cancel).await.err().unwrap();
-        c.failed_attempt(&error);assert_eq!(c.detailed_hint().reason,Some(RecoveryReason::Clock));
+        assert_eq!(c.detailed_hint().reason,Some(RecoveryReason::Clock));
         let start=Instant::now();
         let wait=tokio::spawn({let c=c.clone();async move{c.backoff().await.is_ok()}});
         tokio::time::sleep(Duration::from_millis(2500)).await;
@@ -1301,6 +1365,7 @@ mod boot_recovery_tests {
         let subnet="wlan0\t0000A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n";
         let default="wlan0\t00000000\t0100A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\n";
         for (rows,want) in [(String::new(),false),(subnet.into(),false),(format!("{subnet}{default}"),true),
+            ("\n \t\n".into(),false),(format!("\n \t\n{default}"),true),
             (default.replace("\t0003\t","\t0002\t"),false),
             ("wlan0\t00000000\t0100A8C0\t0003\t0\t0\t0\t000000FF\t0\t0\t0\n".into(),false),
             (default.replace("\t0003\t","\tzz\t"),false),("wlan0\t00000000\t0100A8C0\n".into(),false)] {

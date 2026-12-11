@@ -2173,7 +2173,11 @@ async fn worker_cycle(
             let (helper,start)={let mut f=fixture_state.lock().unwrap_or_else(|e|e.into_inner());let start=f.start_pcm;f.start_pcm=false;(f.helper_path.clone(),start)};
             let retained=if let Some(path)=helper {ResidentPlayer::new_helper_fixture(session.0.clone(),path)?}else{ResidentPlayer::new(session.0.clone())};
             {let mut f=fixture_state.lock().unwrap_or_else(|e|e.into_inner());f.auto_players_constructed=f.auto_players_constructed.saturating_add(1);}
-            if start {fixture_state.lock().unwrap_or_else(|e|e.into_inner()).pcm_completed=Some(retained.fixture_start_pcm()?);}
+            if start {
+                // Publish the observation handle before the helper can inspect DATA.
+                let mut fixture = fixture_state.lock().unwrap_or_else(|e| e.into_inner());
+                fixture.pcm_packet = Some(retained.fixture_start_pcm()?);
+            }
             state.lock().unwrap_or_else(|e|e.into_inner()).playback_handle=Some(retained.handle());
             player=Some(retained);
         }
@@ -4143,6 +4147,11 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
     let (cancel,control)=watch::channel(None);
     let work=worker_epoch(false,Scenario::Success,state.clone(),counts.clone(),receiver,control_receiver,stopped,control,Some(context.clone()),false);
     tokio::pin!(work);
+    // The loopback helper waits for invalidation before replying to DATA.
+    // Sample inside the 750 ms packet deadline for that synthetic session.
+    let helper_fixture = context.fixture.as_ref().is_some_and(|f| {
+        f.lock().unwrap_or_else(|e| e.into_inner()).helper_path.is_some()
+    });
     let mut monitor=tokio::time::interval(Duration::from_secs(1));
     monitor.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut global=context.global_stop.clone();let mut stop_seen=false;
@@ -4168,7 +4177,7 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
                 context.observe_network(&state);
                 context.observe_invalid(&state);
                 let reconnecting=state.lock().unwrap_or_else(|e|e.into_inner()).reconnecting;
-                monitor.reset_after(if reconnecting {Duration::from_millis(250)}else{Duration::from_secs(1)});
+                monitor.reset_after(if reconnecting || helper_fixture {Duration::from_millis(250)}else{Duration::from_secs(1)});
             },
             result=&mut work=>{
                 state.lock().unwrap_or_else(|e|e.into_inner()).fence_shutdown();

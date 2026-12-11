@@ -18,6 +18,13 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     # Include the service to retain its vendored OpenSSL feature unification.
     cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test scratch::tests -- --test-threads=1
     cargo test --offline --locked -p disc-trust -- --test-threads=1
+    # Exercise the real entrypoints without cfg(test) or access to a network.
+    # Only synthetic state in the disposable container, never a host vault.
+    cargo build --offline --locked -p disc-resident-service
+    mkdir -m 700 /private /vault /scratch
+    for mode in logout-state catalog-paging session-recovery; do
+      timeout -k 5 90 /out/target/debug/disc-resident-service --fixture-"$mode"
+    done
     cd /source/helper
     cargo test --offline --locked -- --test-threads=1
     cargo build --offline --locked

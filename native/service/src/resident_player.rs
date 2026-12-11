@@ -588,11 +588,12 @@ impl ResidentPlayer {
         self.handle.clone()
     }
     pub fn is_session_invalid(&self) -> bool {self.session.is_invalid()}
-    pub fn fixture_start_pcm(&self) -> Result<tokio::sync::oneshot::Receiver<()>> {
+    pub fn fixture_start_pcm(&self) -> Result<(PcmState, tokio::sync::oneshot::Receiver<()>)> {
         crate::host_only(true)?;
         self.handle.output.begin_epoch(1).map_err(|_|failure())?;
-        Ok(self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?
-            .fixture_sink_packet(vec![0.25;4096]))
+        let completed = self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?
+            .fixture_sink_packet(vec![0.25;4096]);
+        Ok((self.handle.output.clone(), completed))
     }
     /// Hold exactly one terminal after ingress stamping but before model locking.
     pub fn fixture_hold_terminal_callback(&self)->Result<(tokio::sync::oneshot::Receiver<()>,std::sync::mpsc::Sender<()>)> {
