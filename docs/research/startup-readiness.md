@@ -1,9 +1,9 @@
 # Riffnook startup readiness
 
-Source investigation, 22 October 2026, for [#21](https://github.com/ParthJadhav/disc-spotify/issues/21)
+Updated 12 December 2026 for [#21](https://github.com/ParthJadhav/disc-spotify/issues/21)
 and the profiling reference [#57](https://github.com/ParthJadhav/disc-spotify/issues/57).
-No device was contacted or measured in this work. No firmware image was built.
-The change is native saved-session admission; UI and installer code are untouched.
+The test DISC did not respond to SSH. All new results are from the host.
+No firmware image was built or flashed. See also the [paging and artwork measurements](browsing-costs.md).
 
 ## Evidence and limits
 
@@ -76,14 +76,14 @@ and `main.rs::authenticate_named`. UI context was read in
 
 `Context::authenticate` now checks the existing route/operstate decision and
 clock floor before constructing a Session/TLS connector or cloning reusable
-credentials. A known-unusable network or unset clock produces the existing
-retryable failure with `no_network` or `clock`. The actor retains the saved
-grant and uses its existing epoch handoff/backoff. Updating the offline sample
-at this boundary also retains a network transition occurring before the first
-backoff sample.
+credentials. While either is unavailable, the actor keeps the current
+socket and grant, reports `no_network` or `clock`, and checks once a second.
+This avoids replacing the socket and losing UI requests while waiting for
+local prerequisites. Retry wakes the check immediately. Logout, local cancellation
+and shutdown interrupt the wait. Blank or truncated route lines are skipped.
 
-There is no new timer or fixed startup sleep, and passing prerequisites never
-sets authenticated/ready state. Saved auth keeps its existing unbounded
+When both prerequisites are ready there is no extra sleep. Only successful
+authentication can establish the grant. Saved auth keeps its existing unbounded
 recovery policy, capped jittered backoff, provider floor, interruptible logout
 and shutdown, and bounded individual exchanges. Playback restoration still has
 its separate retry/deadline limits. TLS still decides certificate validity.
@@ -103,7 +103,7 @@ tests cover unchanged backoff, cancellation, refusal and diagnostic fixtures.
 These tests replace network and wall-time inputs; they are not a real Spotify
 login or hardware timing measurement.
 
-## Handoff for the Opus UI work
+## Startup feedback
 
 No protocol extension is needed. Keep v8.8 INFO discovery and request-local
 `STATUS {"v":8,"command":"status","detail":1}` (with `auth_reason:1` when
@@ -114,39 +114,30 @@ advertised). Default STATUS and strict-parser fixture shapes remain unchanged.
 | Socket absent before native admission | Service startup/unavailability; native cannot describe pre-runtime entropy or init work yet. |
 | `recovering`, `recovery.reason:no_network` | Native has no usable default-route interface. A route and carrier alone do not establish Wi-Fi: wlan0 may be `dormant`. |
 | `recovering`, `recovery.reason:clock` | Clock is below the build floor, or the last failure identified certificate time. Say the clock is being set/checking time; do not claim NTP has completed. |
-| `recovering`, `retry_in_ms > 0` | Native is waiting on retry backoff. This is the actual countdown; `retry_after_ms` is the provider floor, not another countdown. |
+| `recovering`, `retry_in_ms > 0` | Native is waiting for a local recheck or provider retry. The countdown is live and `retry_after_ms` is the provider floor, not another countdown. |
 | `recovering`, `retry_in_ms == 0`, usable local link/clock | Connecting/authenticating or short filesystem reconciliation. The last failure reason may remain until success; this field is not a precise authentication substage. |
 | Grant present and no recovery | Native accepted saved sign-in; playback/helper/stock receiver readiness remains separate. |
 | `signed_out` with opted-in `auth_reason` | Explicit account refusal, distinct from network or clock recovery. |
 
-`recovery.attempts` counts failed recovery attempts, now including locally
-deferred attempts, and resets after successful authentication. It does not count
-network packets. `waiting_for_network` is the last recovery observation;
+`recovery.attempts` counts failed authentication attempts and resets after
+successful authentication. Local readiness checks leave the count alone. `waiting_for_network` is the last recovery observation;
 diagnostic `reason` prioritizes current network/clock conditions. `uptime_ms`
 is process monotonic uptime, not physical boot time. Keep fallback local
 link/wall-time checks for old native builds. Existing detail fixture tests
 still exercise every reason and request-local opt-in.
 
-Any UI brief/review must preserve the **physically circular 360×360** display:
+The **physically circular 360×360** display requires
 touch targets at least 36 px, with at least 8 px glass-edge clearance, and text
 at least 6 px from the edge. This patch provides no new UI layout.
 
-## Validation
+If the clock becomes plausible, the next attempt shows “Connecting to Spotify”.
+If the certificate-time failure persists, the clock guidance stays visible
+across retries. Losing Wi-Fi takes precedence.
 
-- `DISC_SKIP_FETCH=1 scripts/test-native.sh`: passed. Native service 333 passed,
-  1 ignored; audio scratch 5 passed; trust 5 passed; helper 30 unit and 26 DACP
-  tests passed, plus self-check and volume checks (1 Python, 4 Rust).
-- `DISC_SKIP_FETCH=1 scripts/build-native.sh`: passed, static MIPS32r2 hard-float,
-  FP ABI 6, with the repository ELF gate passing. No device execution.
-- `python3 -m unittest discover -s firmware/tests -v`: 70 passed.
-- `git diff --check`: passed.
-
-The first new prerequisite regression failed against the original admission
-logic and passed after the fix. The full suite initially exposed an old wake
-fixture assuming offline exchanges would consume its synthetic failures. It
-now defers them and injects one failure after network return, preserving the
-assertion that a wake resets the next backoff to 1 s. The complete rerun passed.
-Independent review and physical startup qualification remain with the parent.
+The host tests use controlled clocks, synthetic sessions and a private socket.
+The long outage case checks that simulated authentication starts only after
+both local conditions recover. The socket test also checks playback restoration
+and the one-second backoff ceiling after a network wake.
 
 ## Hardware procedure for the coordinating owner
 
