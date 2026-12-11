@@ -1,12 +1,15 @@
 //! Private opaque forward-page walker. Deep Previous replays a mutable root;
 //! it does not claim that the provider exposes a revision or previous cursor.
 use super::*;
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 pub const HISTORY: usize = 8;
 const MAX_LINK: usize = 2048;
 const PHASE: &str = "catalog_paging";
 const WINDOW_REQUESTS: u16 = 64;
+// 2,000 tracks even at 12 per page, 20 metadata batches and a lookahead.
+// A stream of fresh empty links must also finish within this budget.
+const FILTER_REQUESTS: u16 = 192;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Root {
@@ -102,35 +105,47 @@ impl Cycle {
 
 #[derive(Clone)]
 struct Cursor {
-    pages: VecDeque<Page>,
+    // Pages are immutable once validated. Navigation and queue copies own their
+    // position independently, even when a page spans several windows.
+    pages: VecDeque<Arc<Page>>,
     index: usize,
     peek: Option<String>,
     cycle: Cycle,
     // Cross-response duplicate protection is bounded. It is not an assertion
     // that an arbitrary mutable catalog is globally duplicate-free.
-    recent: VecDeque<String>,
+    recent: VecDeque<[u8; 22]>,
 }
 #[derive(Clone)]
-struct Checkpoint { offset: u32, cursor: Cursor }
+struct Checkpoint { offset: u32, cursor: Arc<Cursor> }
 #[derive(Clone)]
 pub struct Pager {
     geometry: Option<RootGeometry>,
     root: Root,
     binding: Binding,
     offset: u32,
-    next: Cursor,
+    next: Arc<Cursor>,
     has_more: bool,
     history: VecDeque<Checkpoint>,
 }
 impl Pager {
     pub fn rebind(&mut self, instance:&str, generation:u64) {self.binding.instance=instance.to_owned();self.binding.generation=generation;}
-    pub fn queue_snapshot(&self)->Self {let mut copy=self.clone();copy.history.clear();copy}
+    pub fn queue_snapshot(&self) -> Self {
+        Self {
+            geometry: self.geometry,
+            root: self.root.clone(),
+            binding: self.binding.clone(),
+            offset: self.offset,
+            next: self.next.clone(),
+            has_more: self.has_more,
+            history: VecDeque::new(),
+        }
+    }
     pub fn queue_has_more(&self)->bool {self.has_more}
     #[cfg(test)]
     /// Host tests: a finished Liked tail (no further provider page).
     pub fn terminal_fixture()->Self {
         Pager{geometry:None,root:Root::Collection,binding:Binding{instance:String::new(),generation:0,account:Zeroizing::new(String::new())},
-            offset:0,next:Cursor::new(VecDeque::new()),has_more:false,history:VecDeque::new()}
+            offset:0,next:Arc::new(Cursor::new(VecDeque::new())),has_more:false,history:VecDeque::new()}
     }
     pub async fn queue_restart(&self,session:&Session,cancel:&mut Cancellation)->Result<Window> {
         if self.root!=Root::Collection{return Err(fail(PHASE,9));}
@@ -310,40 +325,51 @@ impl Source<'_> {
     }
 }
 impl Cursor {
-    fn new(pages:VecDeque<Page>)->Self { Self {pages,index:0,peek:None,cycle:Cycle::default(),recent:VecDeque::new()} }
+    fn new(pages: VecDeque<Page>) -> Self {
+        Self {
+            pages: pages.into_iter().map(Arc::new).collect(),
+            index: 0,
+            peek: None,
+            cycle: Cycle::default(),
+            recent: VecDeque::new(),
+        }
+    }
     async fn take(&mut self, source:&mut Source<'_>,binding:&Binding,native_next_link_body_validated:&mut bool,cancel:&mut Cancellation)->Result<Option<String>> {
         if let Some(uri)=self.peek.take(){return Ok(Some(uri));}
         loop {
             source.check(binding)?;
-            let Some(page)=self.pages.front_mut() else{return Ok(None);};
+            let Some(page)=self.pages.front() else{return Ok(None);};
             if let Some(track)=page.tracks.get(self.index) {
                 self.index+=1;
                 let uri=track.uri.as_ref().ok_or_else(||fail(PHASE,3))?;
-                if !uri.starts_with("spotify:track:"){continue;}
-                if self.recent.contains(uri){return Err(fail("catalog_page_duplicate",9));}
-                if self.recent.len()==MAX_TRACKS {self.recent.pop_front();}
-                self.recent.push_back(uri.clone());return Ok(Some(uri.clone()));
+                // validate_pages already checked the canonical base62 identity.
+                let Some(id) = uri.strip_prefix("spotify:track:") else { continue };
+                let id: [u8; 22] = id.as_bytes().try_into().map_err(|_| fail(PHASE, 3))?;
+                if self.recent.contains(&id) { return Err(fail("catalog_page_duplicate", 9)); }
+                if self.recent.len() == MAX_TRACKS { self.recent.pop_front(); }
+                self.recent.push_back(id);
+                return Ok(Some(uri.clone()));
             }
             // page_url is the current page body, not another page. Loaded
             // inline rows never cause an extra page_url request.
             if page.tracks.is_empty() {
-                if let Some(target)=page.page_url.take() {
+                if let Some(target)=&page.page_url {
                     let fallback=page.next_page_url.clone();
-                    self.cycle.visit(&target)?;
-                    let body=source.fetch(false,&target,binding,cancel).await?;
+                    self.cycle.visit(target)?;
+                    let body=source.fetch(false,target,binding,cancel).await?;
                     let mut fetched=continuation_page(&body)?;
                     if fetched.next_page_url.is_none(){fetched.next_page_url=fallback;}
-                    self.pages.pop_front();self.pages.push_front(fetched);self.index=0;continue;
+                    self.pages.pop_front();self.pages.push_front(Arc::new(fetched));self.index=0;continue;
                 }
             }
             let finished=self.pages.pop_front().unwrap();self.index=0;
             if !self.pages.is_empty(){continue;}
-            if let Some(target)=finished.next_page_url {
-                self.cycle.visit(&target)?;
-                let body=source.fetch(false,&target,binding,cancel).await?;
+            if let Some(target)=&finished.next_page_url {
+                self.cycle.visit(target)?;
+                let body=source.fetch(false,target,binding,cancel).await?;
                 let fetched=continuation_page(&body)?;
                 if matches!(&*source,Source::Native(_,_)|Source::NativeQueue(_,_)){*native_next_link_body_validated=true;}
-                self.pages.push_back(fetched);continue;
+                self.pages.push_back(Arc::new(fetched));continue;
             }
             return Ok(None);
         }
@@ -379,9 +405,9 @@ async fn window_inner(source:&mut Source<'_>,root:Root,binding:Binding,previous:
         let body=source.fetch(true,&context,&binding,cancel).await?;
         let pages=root_pages(&body,&context)?;
         let geometry=matches!(&*source,Source::Native(_,_)|Source::NativeQueue(_,_)).then(||RootGeometry::capture(&pages));
-        Pager {geometry,root:root.clone(),binding:binding.clone(),offset:0,next:Cursor::new(pages),has_more:false,history:VecDeque::new()}
+        Pager {geometry,root:root.clone(),binding:binding.clone(),offset:0,next:Arc::new(Cursor::new(pages)),has_more:false,history:VecDeque::new()}
     };
-    let mut cursor=if previous.is_none() || offset>pager.offset {pager.next.clone()}
+    let start=if previous.is_none() || offset>pager.offset {pager.next.clone()}
     else if let Some(saved)=pager.history.iter().find(|saved|saved.offset==offset) {saved.cursor.clone()}
     else {
         // No provider previous cursor is specified. Replay from the root with
@@ -395,14 +421,15 @@ async fn window_inner(source:&mut Source<'_>,root:Root,binding:Binding,previous:
         for skipped in 0..offset {
             if skipped % ROWS as u32 == 0 {
                 if pager.history.len()==HISTORY {pager.history.pop_front();}
-                pager.history.push_back(Checkpoint {offset:skipped,cursor:cursor.clone()});
+                pager.history.push_back(Checkpoint {offset:skipped,cursor:Arc::new(cursor.clone())});
             }
             if cursor.take(source,&binding,&mut native_next_link_body_validated,cancel).await?.is_none(){return Err(fail("catalog_page_replay_changed",9));}
             if skipped%32==0 {tokio::task::yield_now().await;}
         }
-        cursor
+        Arc::new(cursor)
     };
-    let start=cursor.clone();let mut uris=Vec::with_capacity(ROWS);
+    let mut cursor = (*start).clone();
+    let mut uris = Vec::with_capacity(ROWS);
     for _ in 0..ROWS {match cursor.take(source,&binding,&mut native_next_link_body_validated,cancel).await?{Some(uri)=>uris.push(uri),None=>break}}
     // A navigation handle was issued for a real adjacent window. If mutable
     // replay now ends exactly at its start, do not turn disappearance into a
@@ -415,7 +442,7 @@ async fn window_inner(source:&mut Source<'_>,root:Root,binding:Binding,previous:
     pager.history.retain(|saved|saved.offset!=offset);
     if pager.history.len()==HISTORY{pager.history.pop_front();}
     pager.history.push_back(Checkpoint {offset,cursor:start});
-    pager.offset=offset;pager.next=cursor;pager.has_more=has_more;pager.binding=binding;
+    pager.offset=offset;pager.next=Arc::new(cursor);pager.has_more=has_more;pager.binding=binding;
     Ok(Window {rows,offset,has_more,native_next_link_body_validated,pager})
 }
 
@@ -432,7 +459,7 @@ pub(super) async fn filter_liked_scan(session: &Session, cancel: &mut Cancellati
     -> Result<(Vec<CatalogRow>, Pager, Pager)> {
     let binding = Binding::native(session, "0".repeat(32), 1)?;
     let root = Root::Collection;
-    let mut source = Source::Native(session,u16::MAX);
+    let mut source = Source::Native(session, FILTER_REQUESTS);
     let context = root.context(&binding.account)?;
     let body = source.fetch(true, &context, &binding, cancel).await?;
     let pages = root_pages(&body, &context)?;
@@ -450,7 +477,7 @@ pub(super) async fn filter_liked_scan(session: &Session, cancel: &mut Cancellati
             if rows.len() + uris.len() == ROWS {
                 let has_more = cursor.more(&mut source, &binding, &mut witness, cancel).await?;
                 parent = Some(Pager { geometry, root: root.clone(), binding: binding.clone(), offset: 0,
-                    next: cursor.clone(), has_more, history: VecDeque::new() });
+                    next: Arc::new(cursor.clone()), has_more, history: VecDeque::new() });
             }
         }
         more = cursor.more(&mut source, &binding, &mut witness, cancel).await?;
@@ -459,7 +486,7 @@ pub(super) async fn filter_liked_scan(session: &Session, cancel: &mut Cancellati
     }
     source.check(&binding)?;
     let tail = Pager { geometry, root, binding, offset: rows.len().saturating_sub(ROWS) as u32,
-        next: cursor, has_more: more, history: VecDeque::new() };
+        next: Arc::new(cursor), has_more: more, history: VecDeque::new() };
     Ok((rows, parent.unwrap_or_else(|| tail.clone()), tail))
 }
 
@@ -635,6 +662,9 @@ pub async fn fixture_checks()->Result<u32> {
         let previous=generation;generation+=1;
         pager=generated(&mut source,root.clone(),instance.clone(),generation,Some(&pager),Some(previous),offset,&mut cancel).await?.pager;
     }
+    // A deep Previous repopulates the checkpoint ring. Force the miss these
+    // two checks require so they actually exercise cancellation and shrinkage.
+    pager.history.clear();
     source.delay=Duration::from_secs(1);
     let mut replay_cancel:Cancellation=Box::pin(async {tokio::time::sleep(Duration::from_millis(10)).await;Ok(())});
     check(generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation),140,&mut replay_cancel).await.is_err())?;
@@ -1227,5 +1257,50 @@ mod replay_bound_tests {
         let start=tokio::time::Instant::now();
         assert!(matches!(step(&mut source,&window,1160).await,Err(e) if e.kind==4));
         assert_eq!(tokio::time::Instant::now()-start,Duration::from_secs(30));
+    }
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    #[ignore = "host microbenchmark, run explicitly with --ignored --nocapture"]
+    async fn deep_pager_snapshot_cost() {
+        use std::hint::black_box;
+        let mut source = Generated { total: 600, ..Default::default() };
+        let mut window = initial(&mut source).await;
+        for offset in (20..=500).step_by(20) {
+            window = step(&mut source, &window, offset).await.ok().unwrap();
+        }
+        assert_eq!(window.pager.retained_checkpoints(), HISTORY);
+        assert_eq!(window.pager.next.recent.len(), MAX_TRACKS);
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            for _ in 0..1000 {
+                black_box(black_box(&window.pager).queue_snapshot());
+            }
+            eprintln!("1000 queue snapshots: {:?}", start.elapsed());
+            let start = std::time::Instant::now();
+            for _ in 0..1000 {
+                black_box(black_box(&window.pager).clone());
+            }
+            eprintln!("1000 browser snapshots: {:?}", start.elapsed());
+        }
+    }
+
+    #[tokio::test(flavor="current_thread",start_paused=true)]
+    async fn queue_snapshot_shares_read_only_position_without_history() {
+        let mut source = Generated::default();
+        let page = initial(&mut source).await;
+        let pager = page.pager.queue_snapshot();
+        assert_eq!(pager.retained_checkpoints(), 0);
+        assert!(std::ptr::eq(
+            page.pager.next.pages.front().unwrap().tracks.as_ptr(),
+            pager.next.pages.front().unwrap().tracks.as_ptr(),
+        ));
+        let mut queue = Window { pager, ..initial(&mut source).await };
+        for offset in (20..=80).step_by(20) {
+            queue = step(&mut source, &queue, offset).await.ok().unwrap();
+        }
+        let next = step(&mut source, &page, 20).await.ok().unwrap();
+        assert_ne!(next.rows[0].uri, queue.rows[0].uri);
+        let back = step(&mut source, &next, 0).await.ok().unwrap();
+        assert_eq!(back.rows[0].uri, page.rows[0].uri);
+        assert_eq!(source.root_requests, 2);
     }
 }

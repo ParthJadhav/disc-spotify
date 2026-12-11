@@ -668,3 +668,42 @@ async fn v85_http_cancel_mid_scan_never_caches_partial_rows() {
 async fn v85_http_session_invalidation_mid_scan() {
     interrupted_filter(false, true).await;
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
+    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use librespot_protocol::collection2v2::PageResponse;
+    for (root, requests) in [(FilterRoot::Liked, 192), (FilterRoot::Albums, 64)] {
+        let mut steps = bootstrap();
+        for page in 0..requests {
+            if root == FilterRoot::Liked {
+                let check = if page == 0 { check_filter_liked } else { check_filter_continuation };
+                steps.push(step(AP, check, Reply::ok(liked_filter_page(page + 1, 0, true, page == 0))));
+            } else {
+                let body = PageResponse {
+                    next_page_token: format!("page-{}", page + 2),
+                    sync_token: "stable".into(),
+                    ..Default::default()
+                };
+                steps.push(step(AP, check_filter_collection, Reply::ok(Bytes::from(body.write_to_bytes().unwrap()))));
+            }
+        }
+        let expected = steps.len();
+        let (session, mut control) = session(steps);
+        let mut accounting = EventAccounting::new(expected, None);
+        let mut cache = FilterCache::default();
+        let mut cancel: Cancellation = Box::pin(std::future::pending());
+        let result = {
+            let mut operation = Box::pin(native_cached(
+                &session, Action::Filter(root, "match".into()), None, &mut cancel, &mut cache,
+            ));
+            drive(operation.as_mut(), &mut control, &mut accounting).await
+        };
+        drain(&mut control, &mut accounting);
+        assert!(control.finish().await.is_ok());
+        session.shutdown();
+        assert!(matches!(result, Err(e) if e.phase == "library_limit"));
+        assert_eq!(accounting.requests, expected);
+        assert!(cache.is_empty());
+    }
+}
