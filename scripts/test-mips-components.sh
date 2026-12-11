@@ -19,8 +19,9 @@ done
 
 # Only synthetic inputs and temporary outputs in the container. Keep the
 # shipped decoder's resource limits enabled in both versions under test.
+CPUS=$(docker_cpu_limit 2)
 docker --context "$DOCKER_CONTEXT" run --rm --network none --cap-drop ALL \
-  --security-opt no-new-privileges:true --cpus 2 --memory 512m \
+  --security-opt no-new-privileges:true --cpus "$CPUS" --memory 512m \
   -v "$ROOT/ui:/ui:ro" -v "$OUT/ui/diskos-artdec:/decoder:ro" \
   -v "$OUT/helper/disc-audio:/helper:ro" -v "$OUT/updater/disc-update:/update:ro" \
   -v "$SOFT_SDK_VOLUME:/stage:ro" -e "CROSS=$SOFT_CROSS" -e "FLAGS=$SOFT_FLAGS" \
