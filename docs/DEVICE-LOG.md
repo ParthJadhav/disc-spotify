@@ -7,7 +7,7 @@ Short record of what was checked on a real DISC, newest first. Screenshots stay 
 
 | What | Build | Result |
 |---|---|---|
-| Startup and browsing qualification | Installed hashes unavailable | SSH to the configured test DISC timed out before authentication. No transfer, flash, display, boot, playback or account check took place. |
+| Startup and browsing qualification | Installed hashes unavailable | SSH to the configured test DISC timed out before authentication. A second connection after the MIPS builds returned “No route to host”. No transfer, flash, display, boot, playback or account check took place. |
 
 ## 2026-10-20
 

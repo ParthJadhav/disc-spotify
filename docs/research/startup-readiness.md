@@ -77,7 +77,7 @@ and `main.rs::authenticate_named`. UI context was read in
 `Context::authenticate` now checks the existing route/operstate decision and
 clock floor before constructing a Session/TLS connector or cloning reusable
 credentials. While either is unavailable, the actor keeps the current
-socket and grant, reports `no_network` or `clock`, and checks once a second.
+socket and saved credentials, reports `no_network` or `clock`, and checks once a second.
 This avoids replacing the socket and losing UI requests while waiting for
 local prerequisites. Retry wakes the check immediately. Logout, local cancellation
 and shutdown interrupt the wait. Blank or truncated route lines are skipped.
@@ -135,6 +135,13 @@ If the certificate-time failure persists, the clock guidance stays visible
 across retries. Losing Wi-Fi takes precedence.
 
 The host tests use controlled clocks, synthetic sessions and a private socket.
+The standalone `--fixture-session-recovery` entrypoint passed 15 scenarios
+and 111 checks, including three additional consecutive runs. The synthetic
+audio helper waits for an actual interruption before acknowledging pending
+audio. The failed-player case checks for a disconnect and zero accepted samples.
+The MIPS component checks passed under QEMU, including 2,495 helper self-checks
+and 53 decoder checks. These checks do not run the resident service on the DISC.
+
 The long outage case checks that simulated authentication starts only after
 both local conditions recover. The socket test also checks playback restoration
 and the one-second backoff ceiling after a network wake.
