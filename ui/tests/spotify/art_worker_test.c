@@ -61,7 +61,8 @@ void ui_decode_unlock(void) { pthread_mutex_unlock(&decode_mu); }
 
 #define INSTANCE "0123456789abcdef0123456789abcdef"
 #define IMAGE "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-static char dir[64], sock[128], decoder[160], bmp42[160], bmp148[160], bmp360[160], expect_in[160];
+/* sock fits sun_path (104 macOS, 108 Linux) and so the job's socket field: never truncated into a wrong path */
+static char dir[64], sock[sizeof ((struct sockaddr_un *)0)->sun_path], decoder[160], bmp42[160], bmp148[160], bmp360[160], expect_in[160];
 
 /* ---------------- scripted native ---------------- */
 enum { N_SERVE, N_PENDING_FOREVER, N_ERROR, N_BAD_OFFSET };
@@ -72,7 +73,7 @@ static struct {
     uint64_t cancel_id, last_id;
     uint64_t poll_at[64];
     char error[32];
-    char last_request[512], first_request[512], last_cancel[512];
+    char last_request[600], first_request[600], last_cancel[600];   /* whole request lines (serve reads <= 599 bytes) */
     unsigned char image[98304];
     unsigned total;
 } native = { .mu = PTHREAD_MUTEX_INITIALIZER };
@@ -172,7 +173,8 @@ static bool wait_result(spotify_art_result *r, unsigned ms) {
 static int stage_dirs(void) {
     DIR *d = opendir(SPOTIFY_ART_STAGE); int n = 0; struct dirent *e;
     while(d && (e = readdir(d))) n += !strncmp(e->d_name, ".disc-spotify-art-", 18);
-    if(d) closedir(d); return n;
+    if(d) closedir(d);
+    return n;
 }
 static int registered(void) { int n = 0; pthread_mutex_lock(&g_pid_mu); for(int i = 0; i < ART_MAX_CHILDREN; i++) n += g_all_pids[i] != 0; pthread_mutex_unlock(&g_pid_mu); return n; }
 static void decoder_action(const char *mode, const char *action, const char *bmp) {

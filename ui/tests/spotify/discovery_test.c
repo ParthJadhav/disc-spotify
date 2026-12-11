@@ -26,8 +26,10 @@ typedef enum { N88, N87, N86, N7, DETAIL_ERR, DETAIL_CLOSE, DETAIL_HANG, V8_HANG
 #define HANG_MS 1800   /* past the client's 1.5 s deadline, short enough that the next discovery is answered within its own */
 #define SLOW_MS 1000   /* each INFO answered after this: the chain takes 3 s, each exchange well inside its 1.5 s */
 static volatile native_mode mode;
-static char dir[64], path[128]; static int listener;
-static char seen[64][160]; static volatile int logged, unknown_key;
+/* path fits sun_path (104 macOS, 108 Linux): never truncated into another socket's path */
+static char dir[64], path[sizeof ((struct sockaddr_un *)0)->sun_path]; static int listener;
+static char seen[64][600];   /* whole request lines, as native() reads them */
+static volatile int logged, unknown_key;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int failures, checks;
 #define CHECK(c, ...) do { checks++; if(!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while(0)

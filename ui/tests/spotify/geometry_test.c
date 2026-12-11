@@ -90,10 +90,22 @@ lv_color_t theme_color(theme_color_role_t role) { (void)role; return lv_color_he
 lv_color_t theme_color_from_rgb(uint32_t rgb) { return lv_color_hex(rgb & 0xFFFFFFu); }   /* theme.c, verbatim */
 static struct { const char *name; lv_obj_t *obj; } actions[512];
 static int action_count;
+/* A deleted object leaves the registry: glibc hands its address straight to the next lv_obj_create (a 3 px probe once
+ * inherited a deleted launcher tile's name and failed the >= 36 px rule), so a stale entry would audit the wrong object. */
+static void action_forget(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_current_target(e); int kept = 0;
+    for(int i = 0; i < action_count; i++) if(actions[i].obj != obj) actions[kept++] = actions[i];
+    action_count = kept;
+}
 void ui_on(lv_obj_t *obj, lv_event_cb_t cb, lv_event_code_t code, void *data, const char *action, ui_tier_t tier) {
     (void)tier;
     CHECK(action_count < 512, "action registry full: %s would go unaudited", action);
-    if(action_count < 512) { actions[action_count].name = action; actions[action_count].obj = obj; action_count++; }
+    if(action_count < 512) {
+        bool known = false;
+        for(int i = 0; i < action_count; i++) known |= actions[i].obj == obj;
+        if(!known) lv_obj_add_event_cb(obj, action_forget, LV_EVENT_DELETE, NULL);
+        actions[action_count].name = action; actions[action_count].obj = obj; action_count++;
+    }
     lv_obj_add_event_cb(obj, cb, code, data);
 }
 static const char *action_of(const lv_obj_t *obj) {
@@ -1472,7 +1484,7 @@ static void global_flows(void) {
     cat_state restarted = cover; art_id(restarted.art.now.image_id, 0xdef);   /* same epoch and playback generation, other handle */
     status(&restarted); view = VIEW_PLAYING; render();
     CHECK(art_job.active && art_job.now && !strcmp(art_job.image_id, restarted.art.now.image_id), "a restarted native's cover is asked for despite equal counters (job %d now %d np %d usable %d failed %d valid %d inst %s)", art_job.active, art_job.now, art_np, art_usable(), art_now_ref() ? art_failed_match(true, art_now_ref()) : -1, valid, client.native_instance);
-    failed_match_case: {
+    {
         /* even without the reset, the failure table compares the instance */
         snprintf(art_failed[0].instance, sizeof art_failed[0].instance, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); art_failed[0].used = art_failed[0].now = art_failed[0].wide = true;
         art_failed[0].epoch = 6; art_failed[0].playback_generation = 30;
@@ -1800,8 +1812,8 @@ static void lib_window(cat_state *st, const char *viewname, const char *title, u
     static const char *const ckinds[] = { "tracks", "artists", "albums", "playlists" };
     for(unsigned i = 0; i < n; i++) {
         bool c = !strcmp(kind, "category");
-        snprintf(l->entries[i].title, sizeof l->entries[i].title, c ? "%s" : "Fixture Artist %u", c ? cats[i] : "", i + 1);
-        if(!c) snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s %u", !strcmp(kind, "artist") ? "fixture artist" : "Entry", i + 1);
+        if(c) snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s", cats[i]);
+        else snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s %u", !strcmp(kind, "artist") ? "fixture artist" : "Entry", i + 1);
         snprintf(l->entries[i].kind, sizeof l->entries[i].kind, "%s", c ? ckinds[i] : kind);
     }
 }
@@ -2874,7 +2886,8 @@ static void error_ux_flows(void) {
     service_screen("E4b-service-restart-overdue", "Restart is taking too long", NULL, "Restart DISC", "Try now", "S-20");
     CHECK(restart_job.pid && strstr(text(auth_hint), "s so far"), "overdue: still followed, not killed (%s)", text(auth_hint));
     sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
-    if(cat_busy(&client)) respond(1, true, false, NULL, &in); render();
+    if(cat_busy(&client)) respond(1, true, false, NULL, &in);
+    render();
     CHECK(shown(home) && !restart_job.pid, "overdue restart ended, the service answers: Home");
     /* review 2: a restart that ends OK after the 3 min mark gets its 20 s, at the restart pace, never straight to STUCK */
     fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, 175000);
@@ -2895,7 +2908,8 @@ static void error_ux_flows(void) {
     spotify_catalog_screen_off(false); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
     spotify_catalog_visibility(true); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
     sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
-    if(cat_busy(&client)) respond(1, true, false, NULL, &in); render();
+    if(cat_busy(&client)) respond(1, true, false, NULL, &in);
+    render();
     CHECK(!spotify_service_restarting() && shown(home), "restart over: Home");
     /* nit: CONNECTING shows no number, so a tick between checks redraws nothing */
     fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, 3000);
