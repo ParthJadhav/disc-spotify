@@ -20,7 +20,7 @@ class BootContract(unittest.TestCase):
         subprocess.run(['/bin/sh', '-n', str(HERE.parent / 'init/S99disc_spotify')], check=True)
 
     def test_log_is_bounded_during_one_long_run(self):
-        function = SOURCE[SOURCE.index('bounded_log() {'):SOURCE.index('bounded_log <')]
+        function = SOURCE[SOURCE.index('bounded_log() {'):SOURCE.index('( exec < "$PIPE"')]
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / 'native.log'
             script = 'LC_ALL=C; export LC_ALL; LOG="$1"\n' + function + '\nbounded_log\n'
