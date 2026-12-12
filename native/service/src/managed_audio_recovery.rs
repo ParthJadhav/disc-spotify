@@ -9,11 +9,16 @@ pub(crate) async fn ensure_available() -> crate::Result<()> {
     }
     let sender = RETRY.lock().map_err(|_|crate::Failure::new("audio_retry",13))?
         .clone().ok_or_else(||crate::Failure::new("audio_retry",9))?;
+    request_helper(&sender).await
+}
+
+async fn request_helper(sender: &tokio::sync::mpsc::Sender<RetryReply>) -> crate::Result<()> {
+    // Stop can close a reply while it still occupies the single queue slot
+    // during retirement. Share one deadline across enqueue and readiness.
     let (reply, wait) = tokio::sync::oneshot::channel();
-    sender.try_send(reply).map_err(|_|crate::Failure::new("audio_retry",9))?;
-    // Dropping this future closes the reply. No caller task is spawned/detached.
-    match tokio::time::timeout(Duration::from_secs(6), wait).await {
-        Ok(Ok(true)) if available() => Ok(()),
+    let request = async { sender.send(reply).await.is_ok() && wait.await.unwrap_or(false) };
+    match tokio::time::timeout(Duration::from_secs(6), request).await {
+        Ok(true) if available() => Ok(()),
         _ => Err(crate::Failure::new("audio_retry",9)),
     }
 }
