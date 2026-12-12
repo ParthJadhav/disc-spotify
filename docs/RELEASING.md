@@ -29,6 +29,19 @@ scripts/generate-dependency-notices.sh
 scripts/package-release.sh
 ```
 
+Each component build records its Git revision and output hashes locally under
+`build/`. Run all four build scripts **after** the final commit, even for a
+version-only change. Use a clean checkout without untracked files in `ui/`,
+`native/`, `helper/`, `firmware/` or `scripts/`. Release UI builds ignore
+local `ui/config.mk` overrides. Edited trees and exported sources can still
+build for development. Starting a rebuild invalidates the previous record,
+so rerun any interrupted build. Keep one writer per component directory.
+
+`scripts/package-release.sh` checks all five binaries before downloading tools
+and checks the revision again before replacing the previous archives. These
+local checks catch accidental mix-ups. They do not authenticate a builder or
+replace signing. Standalone image builds and update signing have separate checks.
+
 All builds are host-only. The image script uses Docker context
 `colima-disc-browser` by default (`DOCKER_CONTEXT=default` on Linux); input and
 output paths must be under `$HOME`. It exposes no hardware, host devices,
