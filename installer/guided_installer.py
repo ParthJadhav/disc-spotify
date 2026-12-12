@@ -60,10 +60,11 @@ class Transcript(io.StringIO):
 
 
 class DiskOSBackend:
-    def obtain(self, path, download):
+    def obtain(self, path, download, cancelled, publish_lock):
         if path is None and not download:
             raise ValueError('Choose a FiiO V2.57 zip or Download from FiiO.')
-        return cli.obtain_firmware(path, download, Path.home() / '.disc-spotify/firmware')
+        return cli.obtain_firmware(path, download, Path.home() / '.disc-spotify/firmware',
+                                   cancelled, publish_lock)
 
     def count(self):
         # Upstream filters a108:eaef; no other hardware inventory is requested.
@@ -144,13 +145,18 @@ class Controller:
             if self.state not in {'preparing', 'waiting'}:
                 return False
             self.cancelled.set()
+            self._state('cancelling', 'Cancelling… Waiting for the current check or download read to finish.')
             return True
 
     def _run(self, path, download):
         try:
-            firmware = self.backend.obtain(path, download)
-            self._state('waiting', 'Power OFF the DISC. Hold Vol-Down while plugging in USB. '
-                        'Waiting for exactly one DISC in flash mode (a108:eaef)…')
+            firmware = self.backend.obtain(path, download, self.cancelled, self.lock)
+            with self.lock:
+                if self.cancelled.is_set():
+                    self._state('cancelled', 'Cancelled before starting the device operation.')
+                    return
+                self._state('waiting', 'Power OFF the DISC. Hold Vol-Down while plugging in USB. '
+                            'Waiting for exactly one DISC in flash mode (a108:eaef)…')
             while not self.cancelled.is_set():
                 count = self.backend.count()
                 if count < 0:
@@ -180,7 +186,11 @@ class Controller:
                 raise ValueError(f'Installer stopped (exit {result}). Read the details below. '
                                  'Do not retry an uncertain write automatically.')
         except (Exception, SystemExit) as error:
-            self._state('failed', str(error))
+            with self.lock:
+                if self.cancelled.is_set():
+                    self._state('cancelled', 'Cancelled before starting the device operation.')
+                else:
+                    self._state('failed', str(error))
 
 
 class App:
