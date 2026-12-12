@@ -209,6 +209,15 @@ against the pinned upstream decoder with resource limits
 enabled. This does not start the UI, install updates, play audio or measure
 performance on the DISC.
 
+The last check runs the MIPS service and its MIPS audio helper together
+in a separate one-CPU, 128 MiB container. It needs Docker support for
+private IPC with a namespaced `fs.mqueue.msg_max` of 32 and Linux PID
+file descriptors. A host launcher starts QEMU in place of the helper
+so the parent and pipes stay intact. A private player queue and loopback
+responder simulate receiver startup. The test checks one activation per
+launch, clean shutdown, catalog access after a helper crash, process and
+socket cleanup, and a successful relaunch. It sends no audio.
+
 For a longer signed-out test, run `scripts/test-native-pressure.sh` after
 building native. It needs a Docker daemon with cgroup v2 memory and swap
 controls. The test runs the MIPS service under QEMU with a 128 MiB container
