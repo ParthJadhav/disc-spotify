@@ -528,6 +528,9 @@ class Installer(unittest.TestCase):
                 # image edits, with USB/upstream build isolated. The shipped
                 # public production key must work without the packaging input.
                 released = extracted / 'disc-spotify'
+                with patch.object(cli, 'ROOT', released), patch.object(
+                        recipe.bundle.platform_probe, 'host_tag', return_value='linux-x86_64'):
+                    cli.check_portable_tools()
                 from diskos_installer.buildfs import TreeFS
                 output = root / 'installed-rootfs'
                 output.mkdir()

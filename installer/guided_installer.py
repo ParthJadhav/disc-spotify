@@ -63,6 +63,7 @@ class DiskOSBackend:
     def obtain(self, path, download, cancelled, publish_lock):
         if path is None and not download:
             raise ValueError('Choose a FiiO V2.57 zip or Download from FiiO.')
+        cli.check_portable_tools()
         return cli.obtain_firmware(path, download, Path.home() / '.disc-spotify/firmware',
                                    cancelled, publish_lock)
 

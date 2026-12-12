@@ -61,6 +61,13 @@ Extract it into a folder you can write to, with several GB free. Install native
 **Python 3.10 or newer**. No Docker is needed for the released installers.
 Mac Intel, Linux ARM, Windows ARM and MSYS/Cygwin Python are not packaged targets.
 
+Before downloading firmware or starting a device operation, the portable
+installer checks its bundled tools and libraries against `PACKAGE-SHA256.json`.
+If the check fails, verify the original zip against the release checksum and
+extract the correct platform archive into a fresh folder. Avoid merging
+different releases into one folder. The included checksums detect extraction
+errors. They cannot establish who published the download.
+
 From the extracted `disc-spotify` folder (the legacy internal name):
 
 ```sh

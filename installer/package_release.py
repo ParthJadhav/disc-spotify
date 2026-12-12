@@ -253,7 +253,7 @@ def assemble(args, manifest, out):
                 if not (vendor / executable).is_file():
                     raise ValueError(f'missing release tool: {tag}/{executable}')
             # Full per-file transport manifest, including native DLLs/dylibs.
-            hashes = {str(p.relative_to(hoststage)): recipe.sha256(p) for p in sorted(hoststage.rglob('*')) if p.is_file()}
+            hashes = {p.relative_to(hoststage).as_posix(): recipe.sha256(p) for p in sorted(hoststage.rglob('*')) if p.is_file()}
             (hoststage / 'PACKAGE-SHA256.json').write_bytes(recipe.encoded(hashes))
             installer = out / f'disc-spotify-{version}-installer-{tag}{suffix}.zip'
             with zipfile.ZipFile(installer, 'w', zipfile.ZIP_DEFLATED) as archive:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portable installer CLI; the product's display name is in product.py. 'build' never enumerates or opens USB devices."""
 import argparse
+import json
 from contextlib import nullcontext
 from pathlib import Path
 import sys
@@ -16,6 +17,52 @@ if getattr(sys, 'frozen', False):
 from update_trust import check_development_ssh
 from diskos_installer.errors import DiskOSError
 from product import DISCLAIMER, PRODUCT_NAME
+
+
+def check_portable_tools():
+    """Detect incomplete or mixed portable zips before using the host tools."""
+    # The frozen app has a separate bundle layout. A plain source checkout
+    # and the components archive may use system squashfs tools.
+    if getattr(sys, 'frozen', False):
+        return
+    receipt = ROOT / 'PACKAGE-SHA256.json'
+    vendor = ROOT / 'firmware/image/upstream/vendor'
+    if not receipt.exists() and not receipt.is_symlink() and not (
+            (ROOT / 'SOURCE_COMMIT').exists() and vendor.exists()):
+        return
+    tag = recipe.bundle.platform_probe.host_tag()
+    tools = vendor / tag
+    prefix = tools.relative_to(ROOT).as_posix() + '/'
+    error = (f'Incomplete or damaged installer for {tag}. Check the zip checksum '
+             'and extract the matching installer into a new folder.')
+    try:
+        if receipt.is_symlink() or not receipt.is_file():
+            raise ValueError
+        hashes = json.loads(receipt.read_text(encoding='utf-8'))
+        if not isinstance(hashes, dict):
+            raise ValueError
+        expected = {name: digest for name, digest in hashes.items() if name.startswith(prefix)}
+        suffix = '.exe' if tag.startswith('windows-') else ''
+        required = ('mksquashfs' + suffix, 'unsquashfs' + suffix, 'usbboot' + suffix,
+                    'my_write6_dram.bin', 'disc_spl_lpddr3.bin')
+        if any(prefix + name not in expected for name in required):
+            raise ValueError
+        # Only read files found under this host's tool directory. Never use
+        # a manifest entry as a path. Include adjacent libraries and blobs.
+        if not tools.is_dir() or tools.resolve() != ROOT.resolve() / tools.relative_to(ROOT):
+            raise ValueError
+        for path in tools.rglob('*'):
+            if path.is_symlink():
+                raise ValueError
+            if path.is_dir() or path.name == '.DS_Store' or path.name.startswith('._'):
+                continue
+            digest = expected.pop(path.relative_to(ROOT).as_posix(), None)
+            if not digest or not path.is_file() or recipe.sha256(path) != digest:
+                raise ValueError
+        if expected:
+            raise ValueError
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise ValueError(error) from exc
 
 
 def obtain_firmware(path, download, cache, cancelled=None, publish_lock=nullcontext()):
@@ -90,6 +137,7 @@ def main(argv=None):
     parser.add_argument('--cache', type=Path, default=Path.home() / '.disc-spotify/firmware')
     parser.add_argument('--output', type=Path, default=ROOT / 'build/image/disc-spotify.bin')
     args = parser.parse_args(argv)
+    check_portable_tools()
     # Check the complete released set before firmware extraction or any USB flow.
     if args.command in ('build', 'install'):
         check_development_ssh(ROOT, recipe.component_manifest(ROOT))
