@@ -214,9 +214,22 @@ in a separate one-CPU, 128 MiB container. It needs Docker support for
 private IPC with a namespaced `fs.mqueue.msg_max` of 32 and Linux PID
 file descriptors. A host launcher starts QEMU in place of the helper
 so the parent and pipes stay intact. A private player queue and loopback
-responder simulate receiver startup. The test checks one activation per
-launch, clean shutdown, catalog access after a helper crash, process and
-socket cleanup, and a successful relaunch. It sends no audio.
+responder simulate receiver startup. The driver holds 64 MiB across five
+launches with the container swap allowance set to zero. The test kills the
+service while a receiver reply is pending and again after the helper reports
+readiness. During activation the helper must exit within 350 ms of the
+pending request check and 650 ms of launch, before the 750 ms request
+timeout can mask a missed cancellation. Once ready, it must exit within
+the first one-second S99 respawn delay. A fresh instance must reclaim
+the catalog socket. The test also checks one activation per launch,
+catalog access after a helper crash, clean shutdown and scratch cleanup.
+It sends no audio and does not run S99 itself.
+
+Start the loopback listener before the helper. In QEMU user mode 7.2.22,
+a refused nonblocking connection returned the host's error number from
+`SO_ERROR` (111 instead of MIPS 146). This test leaves the request
+unanswered to exercise startup cancellation. It does not establish
+receiver retry behavior on a DISC.
 
 For a longer signed-out test, run `scripts/test-native-pressure.sh` after
 building native. It needs a Docker daemon with cgroup v2 memory and swap
