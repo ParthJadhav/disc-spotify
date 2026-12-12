@@ -381,3 +381,6 @@ async fn async_dispatch() {
 #[cfg(test)]
 #[path="resilience_tests.rs"]
 mod resilience_tests;
+
+#[cfg(all(test, feature = "offline-native-catalog-test"))]
+mod refresh_fixtures;

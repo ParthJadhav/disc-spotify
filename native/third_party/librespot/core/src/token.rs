@@ -8,7 +8,11 @@
 //   user-library-modify, user-library-read, user-follow-modify, user-follow-read, streaming,
 //   app-remote-control
 
-use std::time::{Duration, SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+use tokio::sync::OnceCell;
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -40,6 +44,70 @@ pub struct Token {
     pub token_type: String,
     pub scopes: Vec<String>,
     pub timestamp: SystemTime,
+}
+
+// One cell per refresh, shared only by callers of the same session and token type.
+// Dropping the initializer lets another waiter take over without a detached task.
+#[derive(Clone, Default)]
+pub(crate) struct TokenCache(Arc<OnceCell<Result<Token, Arc<Error>>>>);
+
+impl TokenCache {
+    // Called under the component lock. Never hold it across a network await.
+    pub(crate) fn current(&mut self) -> Self {
+        if let Some(result) = self.0.get() {
+            if !matches!(result, Ok(token) if !token.is_expired()) {
+                *self = Self::default();
+            }
+        }
+        self.clone()
+    }
+
+    pub(crate) async fn get_or_refresh<F: Future<Output = Result<Token, Error>>>(
+        &self,
+        session: &crate::Session,
+        refresh: impl FnOnce() -> F,
+    ) -> Result<&Token, Error> {
+        if session.is_invalid() {
+            return Err(crate::session::SessionError::NotConnected.into());
+        }
+        let result = match self.0.get() {
+            Some(result) => result,
+            None => tokio::select! {
+                biased;
+                _ = session.invalidated() => return Err(crate::session::SessionError::NotConnected.into()),
+                // Only the initializer constructs the large HTTP future. Boxing
+                // it here keeps it out of every caller and nested catalog request.
+                result = self.0.get_or_init(|| async {
+                    Box::pin(refresh()).await.map_err(Arc::new)
+                }) => result,
+            },
+        };
+        result.as_ref().map_err(|error| {
+            // Keep typed HTTP statuses directly visible to playback diagnostics.
+            if let Some(http) = error
+                .error
+                .downcast_ref::<crate::http_client::HttpClientError>()
+            {
+                return http.clone().into();
+            }
+            Error::new(error.kind, RefreshError(error.clone()))
+        })
+    }
+}
+
+#[derive(Debug)]
+struct RefreshError(Arc<Error>);
+
+impl std::fmt::Display for RefreshError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Token refresh failed")
+    }
+}
+
+impl std::error::Error for RefreshError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.error.as_ref())
+    }
 }
 
 #[derive(Deserialize)]
@@ -139,5 +207,27 @@ impl Token {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn expired_entry_is_replaced_once_for_the_next_callers() {
+        let mut cache = TokenCache::default();
+        let old = cache.current();
+        let expired = Token {
+            access_token: String::new(),
+            expires_in: Duration::ZERO,
+            token_type: String::new(),
+            scopes: Vec::new(),
+            timestamp: SystemTime::UNIX_EPOCH,
+        };
+        assert!(old.0.set(Ok(expired)).is_ok());
+        let next = cache.current();
+        assert!(!Arc::ptr_eq(&old.0, &next.0));
+        assert!(Arc::ptr_eq(&next.0, &cache.current().0));
     }
 }
