@@ -134,10 +134,13 @@ installation cannot become the rollback target. Pending downloads and
 unconfirmed trials keep their early rollback checks. No boot reuses a
 previous boot's verification.
 
-After 30 seconds S99 calls `disc-update confirm-trial` for the original
-native owner. The updater checks that the boot selection matches the
-active record. A trial must pass full file and process checks before the
-updater records confirmation. For a previously confirmed release this
+After a successful 30-second wait, S99 passes the first native launch's
+PID, start tick and executable inode to `disc-update confirm-trial` as
+one argument. The updater checks that the boot selection matches the
+active record. After verifying the files, UI and helper, it rechecks
+that launch against the supervisor record and the live process in
+`/proc`. A pending stop, a reused PID or a replacement service running
+the same binary leaves the trial unconfirmed. For a previously confirmed release this
 call leaves the active record alone and skips the extra hashes. An explicit
 `disc-update healthy` still verifies the files and running processes even
 on a confirmed release. Both changes require an updated base image.
