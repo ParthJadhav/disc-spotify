@@ -66,6 +66,9 @@ impl Failure {
         Self { phase, kind, saved_auth_retry: matches!(kind,4|14) && Self::auth_phase(phase),
             auth_reason: if matches!(kind,7|16)&&Self::auth_phase(phase){Some("credentials_refused")}else{None}, retry_after: Duration::ZERO, recovery_reason: if phase=="session_invalidated" {RecoveryReason::SessionLost}else if kind==4 {RecoveryReason::Unreachable}else{RecoveryReason::Unknown} }
     }
+    fn premium_required() -> Self {
+        Self { auth_reason: Some("premium_required"), ..Self::new("access_point", 7) }
+    }
     fn core(phase: &'static str, error: librespot_core::Error) -> Self {
         use librespot_core::{ApAuthenticationError as AuthenticationError, http_client::HttpClientError};
         use librespot_protocol::keyexchange::ErrorCode;
@@ -214,6 +217,25 @@ fn memory_session(config: SessionConfig) -> Result<OwnedSession> {
     Ok(OwnedSession(Session::new(config, Some(cache))))
 }
 
+async fn login5_auth(session: &Session) -> Result<()> {
+    // ProductInfo can invalidate an otherwise accepted AP login while Login5
+    // is waiting on HTTP. Wake immediately and keep refusal out of backoff.
+    tokio::select! { biased;
+        _ = session.invalidated() => {
+            return Err(if session.premium_required() {
+                Failure::premium_required()
+            } else {
+                Failure::new("access_point", 14)
+            });
+        }
+        result = session.login5().auth_token() => {
+            if session.premium_required() { return Err(Failure::premium_required()); }
+            drop(result.map_err(|error| Failure::core("login5", error))?);
+        }
+    }
+    Ok(())
+}
+
 async fn authenticate_named(
     session: &Session,
     credentials: Credentials,
@@ -262,13 +284,7 @@ async fn authenticate_named(
     } else {
         flags.cache_has_validated_reusable_credentials = true;
     }
-    drop(
-        session
-            .login5()
-            .auth_token()
-            .await
-            .map_err(|error| Failure::core("login5", error))?,
-    );
+    login5_auth(session).await?;
     if reconnect {
         flags.reconnect_login5_accepted = true;
     } else {

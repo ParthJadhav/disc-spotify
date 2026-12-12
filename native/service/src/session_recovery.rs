@@ -9,6 +9,7 @@ use tokio::sync::{Notify, watch};
 pub(super) struct Held {
     pub vault: Vault,
     pub payload: Payload,
+    pub premium_required: bool,
 }
 #[derive(Default)]
 struct Intent {
@@ -31,6 +32,8 @@ pub(super) struct Fixture {
     pub epoch_states:Vec<Shared>,
     #[cfg(test)]
     pub missing_page_result:bool,
+    #[cfg(test)]
+    pub premium_on_pairing:bool,
     #[cfg(test)]
     pub restore_calls:u32,
     #[cfg(test)]

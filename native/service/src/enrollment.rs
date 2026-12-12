@@ -270,6 +270,15 @@ impl State {
         };
         self.error = None;
     }
+    fn refuse_auth(&mut self, reason: &'static str) {
+        self.clear();
+        self.auth_phase("error", false);
+        self.phase = "signed_out";
+        self.grant_present = false;
+        self.enrollment_allowed = true;
+        self.refused_grant = true;
+        self.error = Some(reason);
+    }
     fn playback_failed_with(&mut self,error:&Failure) {
         let reason=error.playback_reason();
         if let Some(handle)=&self.playback_handle {handle.failure_reason(reason);}
@@ -1411,6 +1420,8 @@ enum Scenario {
     SaveUnconfirmed,
     #[cfg(any(test, feature = "qualification"))]
     AuthFailed,
+    #[cfg(test)]
+    PremiumRequired,
 }
 #[cfg(any(test, feature = "qualification"))]
 fn scenario(fixture: bool) -> Result<Scenario> {
@@ -1980,6 +1991,7 @@ async fn worker_cycle(
     if !skip_open {
     let held=context.as_ref().and_then(|c|c.take_held());
     let continuing=held.is_some();
+    let premium_required=held.as_ref().is_some_and(|h|h.premium_required);
     let opened = if let Some(held)=held {
         FsOutcome { value:Ok((held.vault,Some(held.payload))),uncertain:false }
     } else { owned_fs(open_store).await? };
@@ -1997,7 +2009,7 @@ async fn worker_cycle(
                     .unwrap_or_else(|e| e.into_inner())
                     .vault_loaded = true;
                 let mut cancel = cancellation(stopping.clone(), control.clone(), 0, None);
-                if continuing {
+                if continuing && !premium_required {
                     let context=context.as_ref().ok_or_else(||Failure::new("session_recovery",13))?;
                     if context.backoff().await.is_err() { retry_payload=Some(original); return Ok(()); }
                 }
@@ -2005,6 +2017,7 @@ async fn worker_cycle(
                     c.fail_resume(&mut state.lock().unwrap_or_else(|e|e.into_inner()));
                 }
                 let auth = match &context {
+                    Some(_) if premium_required => Err(Failure::premium_required()),
                     Some(context) => context.authenticate(&original,&mut cancel).await,
                     #[cfg(any(test, feature = "qualification"))]
                     None if fixture => {
@@ -2059,9 +2072,7 @@ async fn worker_cycle(
                     }
                     Err(error) if context.is_some() => {
                         let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-                        status.clear();status.auth_phase("error",false);status.phase="signed_out";
-                        status.grant_present=false;status.enrollment_allowed=true;status.refused_grant=true;
-                        status.error=Some(error.auth_reason.unwrap_or("authentication_failed"));
+                        status.refuse_auth(error.auth_reason.unwrap_or("authentication_failed"));
                     },
                     Ok(auth)
                         if auth.payload.native_username == original.native_username
@@ -2382,6 +2393,13 @@ async fn worker_cycle(
             let attempt_fixture=fixture;
             #[cfg(test)]
             let attempt_fixture=attempt_fixture || context.as_ref().is_some_and(|c|c.is_fixture());
+            #[cfg(test)]
+            let scenario = if context.as_ref().and_then(|c| c.fixture.as_ref())
+                .is_some_and(|f| f.lock().unwrap().premium_on_pairing) {
+                Scenario::PremiumRequired
+            } else {
+                scenario
+            };
             let result = attempt(
                 attempt_fixture,
                 #[cfg(any(test, feature = "qualification"))] scenario,
@@ -2464,7 +2482,11 @@ async fn worker_cycle(
                         { let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner()); counts.cancellations_completed = counts.cancellations_completed.saturating_add(1); }
                     }
                     if name == "error" {
-                        status.error = Some("authorization_failed");
+                        if error.auth_reason == Some("premium_required") {
+                            status.refuse_auth("premium_required");
+                        } else {
+                            status.error = Some("authorization_failed");
+                        }
                     }
                 }
             }
@@ -2994,9 +3016,15 @@ async fn worker_cycle(
         }
         if (clean_invalid_result || context.retry()) && !*context.global_stop.borrow() {
             let retained=if let Some(Owner {auth,vault})=owner.take() {
-                let Authenticated {session,payload}=auth;drop(session);Some(epoch_recovery::Held{vault,payload})
+                let Authenticated {session,payload}=auth;
+                let premium_required=session.as_ref().is_some_and(|s|s.0.premium_required());
+                // The old player has joined. Do not restore its queue or send
+                // the refused grant through another network authentication.
+                if premium_required {context.request_stop();}
+                drop(session);
+                Some(epoch_recovery::Held{vault,payload,premium_required})
             } else if let (Some(vault),Some(payload))=(store.take(),retry_payload.take()) {
-                Some(epoch_recovery::Held{vault,payload})
+                Some(epoch_recovery::Held{vault,payload,premium_required:false})
             } else {None};
             let held=retained.ok_or_else(||Failure::new("session_recovery_handoff",13))?;
             #[cfg(any(test, feature = "qualification"))]

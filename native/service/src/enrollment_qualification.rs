@@ -983,6 +983,10 @@ pub(super) async fn complete(cancel: &mut Cancellation, scenario: Scenario) -> R
         1,
         async {
             tokio::time::sleep(Duration::from_millis(250)).await;
+            #[cfg(test)]
+            if scenario == Scenario::PremiumRequired {
+                return Err(Failure::premium_required());
+            }
             if scenario == Scenario::AuthFailed {
                 return Err(Failure::new("enrollment_auth", 7));
             }

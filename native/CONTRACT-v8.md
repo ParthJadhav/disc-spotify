@@ -927,6 +927,11 @@ The key is optional, accepts only integer 1, and is rejected on v7 or any comman
 other than STATUS (including INFO); null, booleans and other values are invalid.
 Opt-in does not persist across requests and does not change other error states.
 
+A non-Premium product update during sign-in or playback produces the same
+`premium_required` refusal. The service retires the affected session, clears
+any pending playback restore and stays available for Logout or Authorize.
+It does not retry that grant automatically during this run.
+
 Logout erases the saved vault; Authorize also erases a refused or unreadable
 vault before starting a new pairing attempt. Neither requires a service restart.
 Erase failure allows another Logout/Authorize attempt. Erase pins and locks the
