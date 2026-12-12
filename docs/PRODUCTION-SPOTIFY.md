@@ -20,6 +20,9 @@ A public privacy policy still needs owner review. [Spotify's sign-out guide](htt
 excludes some devices from remote sign-out. Remove the saved login on the
 DISC itself before handing it over.
 
+The [offline troubleshooting guide](SUPPORT.md) reflects the pre-release
+build. There is no live status feed or remote switch for the integration.
+
 ## Verdict
 
 **Not ready for thousands of users, and the main blocker is not technical scale.** The service talks to Spotify as

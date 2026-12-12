@@ -512,7 +512,8 @@ class Installer(unittest.TestCase):
                     (root / directory).mkdir(parents=True, exist_ok=True)
                 (root / 'ui/licenses').mkdir(parents=True)
                 (root / 'helper').mkdir()
-                for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
+                for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md',
+                             'docs/INSTALL.md', 'docs/SUPPORT.md']:
                     (root / name).write_text('notice')
                 (root / 'docs/PRIVACY.md').write_text('Offline guide')
                 hook = root / 'firmware/init/S98disc_dev_ssh'
@@ -570,6 +571,9 @@ class Installer(unittest.TestCase):
                     manifest = json.loads(archive.read('disc-spotify/component-manifest.json'))
                     readme = archive.read('disc-spotify/README.txt').decode()
                     self.assertIn(product.DISCLAIMER, readme)
+                    for guide in ('docs/INSTALL.md', 'docs/PRIVACY.md', 'docs/SUPPORT.md'):
+                        self.assertIn(guide, readme)
+                        self.assertEqual(archive.read('disc-spotify/' + guide), (root / guide).read_bytes())
                     self.assertIn('Privacy and support.txt', readme)
                     self.assertEqual(archive.read('disc-spotify/Privacy and support.txt'),
                                      archive.read('disc-spotify/docs/PRIVACY.md'))

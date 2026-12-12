@@ -194,6 +194,8 @@ def stage_components(stage, manifest, source, commit):
     (stage / 'README.txt').write_text(f'{PRODUCT_NAME} pre-release installer.\n{DISCLAIMER}\n'
         f'Read {PRIVACY_NOTICE} before installing or signing in.\n'
         'See notices/ for UI and helper licenses and native/helper Cargo dependency reports.\n'
+        'Sign out on the DISC before restoring stock or giving it away. See docs/PRIVACY.md.\n'
+        'See docs/SUPPORT.md for troubleshooting and how to report a problem.\n'
         'See docs/INSTALL.md. Python 3.10+ required; Docker is not required.\n'
         'Create a venv, then pip install --require-hashes -r installer/requirements.txt.\n'
         'Build only: python installer/disc_installer.py build --firmware <your-FiiO-zip>\n'

@@ -20,8 +20,9 @@ accounts that authenticate but cannot obtain audio keys; see
 Spotify service changes can also interrupt compatibility.
 
 Riffnook is being prepared for a **free, open-source release supported by optional donations**.
-All features remain available without donating. Support and contributions:
-[docs/SUPPORT.md](docs/SUPPORT.md).
+All features remain available without donating. See [status and troubleshooting](docs/SUPPORT.md)
+and [how to remove your saved sign-in](docs/PRIVACY.md#how-do-i-remove-my-sign-in-before-lending-selling-or-restoring)
+before lending or restoring a DISC.
 
 ## How it fits together
 
@@ -43,8 +44,6 @@ first. With the builder and soft-float UI SDK provisioned:
 scripts/build-ui.sh                                   # MIPS mq_ui + diskos-artdec into build/ui (≈30 s)
 make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # host tests, renders every Spotify screen to PPM
 ```
-
-Before signing in or handing over a DISC, read [Privacy and support](docs/PRIVACY.md).
 
 Firmware image and portable installer: [installation](docs/INSTALL.md), [release workflow](docs/RELEASING.md).
 

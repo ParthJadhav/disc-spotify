@@ -21,8 +21,8 @@ only from the DISC itself.
 To reconnect after a restart, the player saves an encrypted sign-in,
 including your username and a reusable credential. The means to decrypt it
 are stored alongside it. Someone who can read the player's storage could
-use your account. Anyone holding a signed-in DISC can play music and change
-your Liked Songs.
+use your account. Anyone holding a signed-in DISC can browse your library,
+play music and change your Liked Songs.
 
 Recent tracks on DISC are held in memory until sign-out or service exit.
 The service keeps a small diagnostic log until reboot. Settings and update
@@ -35,7 +35,8 @@ logs, delete your Spotify account or remove your history at Spotify.
 2. Choose Sign out and confirm Sign out. This works offline. If the player
    shows "Saved sign-in refused", use Sign out on that screen too.
 3. If you see "Couldn't sign out", choose Try again. With Wi-Fi connected,
-   check that you return to "Listen on DISC" without signing in again.
+   check that you return to "Listen on DISC". Restart the player and
+   check for that screen again before handing it over.
 
 A refused login, powering off, updating or restoring stock firmware does
 not remove the saved sign-in. Keep the DISC if you cannot confirm removal.
@@ -50,6 +51,25 @@ and it cannot erase files on the missing DISC.
 
 https://support.spotify.com/us/article/how-to-log-out/
 https://support.spotify.com/us/article/hacked-account-help/
+
+## What about other player features?
+
+Signing out of Spotify leaves other diskOS services and local music alone.
+You can change the following options in the player's Settings > Display.
+
+- Weather on Home is on by default. It contacts wttr.in over unencrypted
+  HTTP using your chosen location or an estimate based on your IP address.
+- Online Lyrics is on by default. Opening missing lyrics for local music
+  can send the track title and artist to LRCLIB.
+- Online Album Art is off by default. Enabling it can send artist, album
+  or track names to Apple's iTunes service for missing covers and save
+  the results on the memory card.
+
+Last.fm is optional and off by default. Its setup page uses unencrypted
+local Wi-Fi traffic. Use a trusted network. When enabled and connected,
+it sends listening activity to Last.fm and queues unsent tracks locally.
+Disconnecting Last.fm can leave app credentials and queued tracks on the
+player. Check these separately before a handoff.
 
 ## What stays on my computer?
 
