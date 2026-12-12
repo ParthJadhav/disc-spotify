@@ -74,7 +74,7 @@ under `notices/cargo/` in the component archive, each portable installer and
 the macOS app. These files stay on the host.
 
 By default the packager uses `build/dependency-notices/`. When that directory
-is absent it runs the generator in temporary storage, which requires the Docker
+is absent it creates the cache and runs the generator there using the Docker
 builder. To assemble on a separate host, pass `--notices DIR` pointing to a
 completed, trusted generation from the same sources. A missing checksum file,
 stale inputs or changed reports stop packaging. Regenerate with

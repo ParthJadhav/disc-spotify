@@ -81,6 +81,8 @@ class ReleaseOutputs(unittest.TestCase):
         package.subprocess.run.assert_called_once()
         command = package.subprocess.run.call_args.args[0]
         self.assertEqual(command[0], str(self.root / 'scripts/generate-dependency-notices.sh'))
+        self.assertEqual(Path(command[1]), self.root / 'build/dependency-notices')
+        self.assertTrue(Path(command[1]).is_dir())
         self.assertEqual(package.stage_notices.call_args.args[1], Path(command[1]))
         package.build_app.assert_called_once()
         self.assertEqual(package.build_app.call_args.args[0].name, 'macos-arm64')

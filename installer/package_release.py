@@ -232,8 +232,9 @@ def assemble(args, manifest, out):
         stage_components(stage, manifest, source)
         reports = args.notices or ROOT / 'build/dependency-notices'
         if args.notices is None and not reports.exists():
-            # Isolate first-time generation from concurrent packaging runs.
-            reports = Path(temp) / 'generated'
+            # Reserve the normal cache for one generator. Docker may write
+            # root-owned directories that a host temporary cleanup cannot remove.
+            reports.mkdir(parents=True)
             subprocess.run([str(ROOT / 'scripts/generate-dependency-notices.sh'), str(reports)], check=True)
         (stage / 'notices').mkdir(exist_ok=True)
         stage_notices(ROOT, reports, stage / 'notices/cargo')

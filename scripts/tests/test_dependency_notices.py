@@ -126,6 +126,21 @@ class NoticeTests(unittest.TestCase):
             self.assertEqual((output / "SHA256SUMS").read_bytes(), marker)
 
     @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_release_rejects_local_notices_changed_or_added_after_generation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            original = source / "helper/COPYING"
+            original.write_text("original")
+            FINISH.finish(source, output)
+            original.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "inputs"):
+                FINISH.stage_notices(source, output, Path(temporary) / "changed")
+            original.write_text("original")
+            (source / "helper/NOTICE").write_text("new attribution")
+            with self.assertRaisesRegex(ValueError, "inputs"):
+                FINISH.stage_notices(source, output, Path(temporary) / "added")
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
     def test_release_refuses_incomplete_changed_or_linked_notices(self):
         with tempfile.TemporaryDirectory() as temporary:
             source, output = self.fixture(Path(temporary))

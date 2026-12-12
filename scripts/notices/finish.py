@@ -80,6 +80,14 @@ def copy_reviewed_notices(source, output, component, fallback, metadata, mapping
     return files, coverage
 
 
+def package_notices(root: Path):
+    for original in sorted(root.iterdir()):
+        if original.is_file() and original.name.upper().startswith(
+            ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS")
+        ):
+            yield original
+
+
 def original_notice_sources(source: Path, component: str, report: dict) -> dict[str, Path]:
     """The exact original-notice inventory, shared by verification and copying."""
     packages = {
@@ -93,12 +101,9 @@ def original_notice_sources(source: Path, component: str, report: dict) -> dict[
         if (package["name"], package["version"]) not in packages:
             continue
         root = Path(package["manifest_path"]).parent
-        for original in sorted(root.iterdir()):
-            if original.is_file() and original.name.upper().startswith(
-                ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS")
-            ):
-                relative = f"{prefix}/{package['name']}-{package['version']}/{original.name}"
-                notices[relative] = original
+        for original in package_notices(root):
+            relative = f"{prefix}/{package['name']}-{package['version']}/{original.name}"
+            notices[relative] = original
     notices[f"{prefix}/project-LICENSE"] = source / "LICENSE"
     if component == "native":
         notices[f"{prefix}/librespot-LICENSE"] = source / "native/third_party/librespot/LICENSE"
@@ -181,6 +186,11 @@ def report_inputs(source: Path, mapping: dict) -> dict[str, str]:
         *sorted((source / "native").rglob("Cargo.toml")), source / "helper/Cargo.toml",
         source / "scripts/notices/fallback-notices.json",
     ]
+    # Local packages can change attribution without a lockfile change.
+    # Record the whole inventory so a new notice also invalidates packaging.
+    for manifest in tuple(inputs):
+        if manifest.name == "Cargo.toml":
+            inputs.extend(package_notices(manifest.parent))
     inputs.extend(source / path for path in sorted({
         evidence["path"]
         for entries in mapping["components"].values() for entry in entries
