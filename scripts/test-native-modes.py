@@ -125,7 +125,22 @@ def check_service(binary, root, pressure, logout_client):
         "storage_mutated": False, "socket_created": False, "hardware_actions": 0,
     }
     assert not catalog.exists() and not list(vault.iterdir())
+    # A crash between bind and chmod leaves mode 0700 under the boot umask.
+    audio = root / "audio.sock"
     command = [*binary, "--resident-service", *args]
+    with socket.socket(socket.AF_UNIX) as orphan:
+        orphan.bind(str(catalog))
+        catalog.chmod(0o700)
+    # The kernel table retains the original bind name across rename.
+    # Refuse to remove either socket while the other one is still bound.
+    original = root / "other.sock"
+    with socket.socket(socket.AF_UNIX) as live:
+        live.bind(str(original))
+        original.chmod(0o700)
+        original.rename(audio)
+        duplicate = subprocess.run(command, timeout=10, capture_output=True)
+        assert duplicate.returncode == 1
+        assert catalog.is_socket() and audio.is_socket()
     # Occupy every normal handler. Complete UI requests must still get a
     # reply, and a crash must leave a real stale socket.
     cycles, polls = (40, 1000) if pressure else (3, 1)
@@ -136,6 +151,8 @@ def check_service(binary, root, pressure, logout_client):
             try:
                 current = wait_ready(process, catalog)
                 assert current and current not in seen
+                assert catalog.stat().st_mode & 0o7777 == 0o600
+                assert not audio.exists() and not audio.is_symlink()
                 seen.add(current)
                 if not pressure or cycle == 0:
                     duplicate = subprocess.run(command, timeout=10, capture_output=True)

@@ -45,6 +45,105 @@ async fn audio_containment_replacement_inode_is_preserved() {
     drop(replacement);drop(owner);
     fs::remove_file(directory.join("audio.sock")).unwrap();fs::remove_file(original).unwrap();fs::remove_dir(directory).unwrap();
 }
+async fn interrupted_bind(mode: &str) -> (PathBuf, Owner) {
+    let (directory, mut owner) = fixture(mode);
+    while owner.poll().is_ok() {
+        owner.activity(owner.deadline).await;
+    }
+    owner.failed = true;
+    assert!(owner.shutdown().await.is_err());
+    assert!(owner.exit.is_some() && owner.eof == [true; 2]);
+    assert!(owner.socket.is_none() && !available());
+    assert_eq!(fs::symlink_metadata(&owner.path).unwrap().mode() & 0o7777,
+        if mode == "before-chmod" { 0o700 } else { 0o600 });
+    (directory, owner)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn interrupted_bind_before_listening_requires_both_pipes_to_close() {
+    for mode in ["before-listening", "before-chmod"] {
+        let (directory, mut owner) = interrupted_bind(mode).await;
+        owner.eof[1] = false;
+        assert!(!owner.retired_for_retry());
+        assert!(owner.path.exists());
+        owner.eof[1] = true;
+        assert!(owner.retired_for_retry(), "{mode} left a stranded socket");
+        drop(owner);
+        fs::remove_dir(directory).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn interrupted_bind_never_claims_an_observed_live_replacement() {
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let (directory, mut owner) = interrupted_bind("before-listening").await;
+    fs::remove_file(&owner.path).unwrap();
+    let original = directory.join("replacement.sock");
+    let live = UnixListener::bind(&original).unwrap();
+    fs::rename(original, &owner.path).unwrap();
+    fs::set_permissions(&owner.path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!owner.retired_for_retry());
+    drop(live);
+    assert!(!owner.retired_for_retry());
+    fs::remove_file(&owner.path).unwrap();
+    assert!(owner.retired_for_retry());
+    drop(owner);
+    fs::remove_dir(directory).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn interrupted_bind_preserves_replaced_directory() {
+    use std::os::unix::{fs::DirBuilderExt, fs::PermissionsExt, net::UnixListener};
+    let (directory, mut owner) = interrupted_bind("before-chmod").await;
+    let moved = directory.with_extension("original");
+    fs::rename(&directory, &moved).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&directory).unwrap();
+    drop(UnixListener::bind(&owner.path).unwrap());
+    fs::set_permissions(&owner.path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!owner.retired_for_retry());
+    fs::remove_file(&owner.path).unwrap();
+    fs::remove_dir(directory).unwrap();
+    fs::remove_file(moved.join("audio.sock")).unwrap();
+    fs::remove_dir(moved).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn interrupted_bind_next_play_can_start_a_healthy_helper() {
+    let _serial = SUPERVISOR_TEST.lock().await;
+    let (stop, stopped) = watch::channel(false);
+    let mut directory = None;
+    let mut attempts = 0;
+    let supervisor = supervise_helper(stopped, || {
+        attempts += 1;
+        match attempts {
+            1 => Err(fault()), // Start unavailable so the first Play observes the failure.
+            2 => {
+                let (dir, owner) = fixture("before-listening");
+                directory = Some(dir);
+                Ok(owner)
+            }
+            3 => spawn_fixture(directory.as_ref().unwrap(), "normal"),
+            _ => panic!("unexpected extra launch"),
+        }
+    });
+    let driver = async {
+        let sender = RETRY.lock().unwrap().as_ref().unwrap().clone();
+        for expected in [false, true] {
+            let (reply, wait) = tokio::sync::oneshot::channel();
+            sender.send(reply).await.unwrap();
+            assert_eq!(wait.await.unwrap(), expected);
+            assert_eq!(available(), expected);
+        }
+        stop.send_replace(true);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(biased; supervisor, driver)
+    }).await.unwrap();
+    assert!(result.is_err()); // Health still records the earlier failure.
+    assert_eq!(attempts, 3);
+    fs::remove_dir(directory.unwrap()).unwrap();
+}
+
 // Only one supervisor may register the process-wide retry sender.
 static SUPERVISOR_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

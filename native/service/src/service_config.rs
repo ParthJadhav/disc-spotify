@@ -236,15 +236,7 @@ impl Settings {
                 return Err(bad(3));
             }
             no_symlinks(p, true)?;
-            if let Ok(m) = fs::symlink_metadata(p) {
-                use std::os::unix::fs::FileTypeExt;
-                if !m.file_type().is_socket()
-                    || m.uid() != unsafe { libc::geteuid() }
-                    || m.mode() & 0o7777 != 0o600
-                {
-                    return Err(bad(7));
-                }
-            }
+            runtime_ownership::candidate(p)?;
         }
         // Default: the external runtime owns the helper. Explicit opt-in lets
         // the persistent lifetime own one validated direct child; no fallback.
@@ -380,6 +372,23 @@ pub(crate) fn own_runtime() -> Result<std::fs::File> {
     Ok(owner)
 }
 
+// The supervisor holds the state-directory lock for its entire lifetime.
+// Remember which private directory had an empty slot before starting a child.
+pub(crate) struct StartupSocket((u64, u64));
+
+impl StartupSocket {
+    pub(crate) fn vacant(path: &Path) -> Result<Self> {
+        let parent = directory(path.parent().ok_or_else(|| bad(3))?)?;
+        if runtime_ownership::candidate(path)?.is_some() { return Err(bad(7)); }
+        Ok(Self(parent))
+    }
+
+    pub(crate) fn recover(self, path: &Path) -> Result<()> {
+        let dir = path.parent().ok_or_else(|| bad(3))?;
+        runtime_ownership::remove_orphans(dir, self.0, &[path])
+    }
+}
+
 mod runtime_ownership {
     use super::*;
     use std::{
@@ -395,10 +404,13 @@ mod runtime_ownership {
                 b.mtime(), b.mtime_nsec(), b.ctime(), b.ctime_nsec())
     }
 
-    fn candidate(path: &Path) -> Result<Option<Metadata>> {
+    // With umask 077 a crash between bind and chmod leaves 0700.
+    // Only orphan recovery admits this intermediate mode. A ready helper
+    // must still have a 0600 socket.
+    pub(super) fn candidate(path: &Path) -> Result<Option<Metadata>> {
         match fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_socket() && m.uid() == unsafe { libc::geteuid() }
-                && m.mode() & 0o7777 == 0o600 && m.nlink() == 1 => Ok(Some(m)),
+                && matches!(m.mode() & 0o7777, 0o600 | 0o700) && m.nlink() == 1 => Ok(Some(m)),
             Ok(_) => Err(bad(7)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err(bad(13)),
@@ -439,6 +451,19 @@ mod runtime_ownership {
         Ok(())
     }
 
+    // /proc/net/unix keeps the original bind name after rename. Probe the
+    // actual inode too. On Linux a datagram connect to a bound stream
+    // socket fails with EPROTOTYPE even before listen, without queueing
+    // a connection. Only ECONNREFUSED is evidence of an abandoned node.
+    fn require_orphan(path: &Path) -> Result<()> {
+        let probe = std::os::unix::net::UnixDatagram::unbound().map_err(|_| bad(13))?;
+        probe.set_nonblocking(true).map_err(|_| bad(13))?;
+        match probe.connect(path) {
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => Ok(()),
+            _ => Err(bad(7)),
+        }
+    }
+
     fn remove_unchanged(path: &Path, before: &Metadata) -> Result<()> {
         let now = candidate(path)?.ok_or_else(|| bad(7))?;
         if !same(before, &now) { return Err(bad(7)); }
@@ -456,11 +481,15 @@ mod runtime_ownership {
             || (meta.dev(), meta.ino()) != expected
             || unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
         { return Err(bad(7)); }
-        if directory(&settings.state_dir)? != expected { return Err(bad(7)); }
-        let paths = [&settings.catalog_socket, &settings.audio_socket];
+        remove_orphans(&settings.state_dir, expected, &[&settings.catalog_socket, &settings.audio_socket])?;
+        Ok(owner)
+    }
+
+    pub(super) fn remove_orphans(dir: &Path, expected: (u64, u64), paths: &[&Path]) -> Result<()> {
+        if directory(dir)? != expected { return Err(bad(7)); }
         let mut stale = Vec::new();
-        for path in paths {
-            if let Some(meta) = candidate(path)? { stale.push((path.as_path(), meta)); }
+        for &path in paths {
+            if let Some(meta) = candidate(path)? { stale.push((path, meta)); }
         }
         if !stale.is_empty() {
             let mut table = Vec::new();
@@ -470,13 +499,14 @@ mod runtime_ownership {
             kernel_absent(&table, &stale.iter().map(|(path, _)| *path).collect::<Vec<_>>())?;
             // Check every candidate before changing any; retain the state-dir lock
             // through both actors' retirement. Vault's separate lock is untouched.
-            if directory(&settings.state_dir)? != expected { return Err(bad(7)); }
+            if directory(dir)? != expected { return Err(bad(7)); }
             for (path, meta) in &stale {
+                require_orphan(path)?;
                 if !candidate(path)?.is_some_and(|now| same(meta, &now)) { return Err(bad(7)); }
             }
             for (path, meta) in stale { remove_unchanged(path, &meta)?; }
         }
-        Ok(owner)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -538,6 +568,20 @@ mod runtime_ownership {
         }
 
         #[test]
+        fn interrupted_bind_recovers_only_private_orphans() {
+            let f = Fixture::new();
+            for path in [&f.0.catalog_socket, &f.0.audio_socket] {
+                let listener = listen(path);
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+                assert!(acquire(&f.0).is_err());
+                assert!(path.exists());
+                drop(listener);
+                let _owner = acquire(&f.0).unwrap_or_else(|_| panic!("private socket left between bind and chmod"));
+                assert!(!path.exists());
+            }
+        }
+
+        #[test]
         fn orphan_pair_and_restart_preserve_vault() {
             let f = Fixture::new();
             fs::write(f.0.vault_dir.join("sentinel"), b"unchanged").unwrap();
@@ -561,6 +605,22 @@ mod runtime_ownership {
                 let before = fs::symlink_metadata(&f.0.catalog_socket).unwrap();
                 assert!(acquire(&f.0).is_err());
                 assert!(same(&before, &fs::symlink_metadata(&f.0.catalog_socket).unwrap()));
+            }
+        }
+
+        #[test]
+        fn interrupted_bind_preserves_renamed_bound_sockets() {
+            for listening in [false, true] {
+                let f = Fixture::new();
+                drop(listen(&f.0.catalog_socket));
+                let original = f.0.state_dir.join("other.sock");
+                let fd = bound(&original);
+                if listening { assert_eq!(unsafe { libc::listen(fd.as_raw_fd(), 1) }, 0); }
+                fs::rename(original, &f.0.audio_socket).unwrap();
+                assert!(acquire(&f.0).is_err());
+                assert!(f.0.catalog_socket.exists() && f.0.audio_socket.exists());
+                drop(fd);
+                assert!(acquire(&f.0).is_ok());
             }
         }
 

@@ -130,6 +130,16 @@ a bounded body length. START/DATA/FLUSH/STOP require correlated acknowledgments;
 DATA is 44,100 Hz, signed 16-bit little-endian stereo, at most 4096 bytes/frame.
 See `service/src/audio_transport.rs` for the exact wire format.
 
+If the managed helper dies before reporting readiness, the next Play can
+start a fresh helper once the supervisor has reaped the child and read EOF
+on both pipes. For a path absent before launch, the supervisor checks once
+for an orphan in the same private directory under the service lock. Startup
+also checks both socket paths. An interrupted bind may leave mode 0700
+before chmod sets 0600. A nonblocking datagram probe checks the actual path
+in case a live stream socket was renamed after bind. The probe sends no data
+and queues no stream connection. Live sockets, ambiguous kernel names, changed nodes
+and invalid permissions block removal. Ready helper sockets still require 0600.
+
 ## Vault and scratch
 
 The vault defaults to `/usr/data/disc-spotify/vault`. `key.bin` is a locally
