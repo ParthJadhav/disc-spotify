@@ -232,12 +232,18 @@ int main(void) {
     if(r.pixels) CHECK(pixels_exact(r.pixels, 360), "360 px: every pixel top-down B,G,R");
     spotify_art_free(r.pixels);
 
-    /* 3. superseded while pending: one art_cancel with the returned ID, then the new job runs */
+    /* 3. superseded while pending: one art_cancel with the returned ID, then the new job runs.
+     * The supersede has to land while job 3 is still pending: the native therefore stays N_PENDING_FOREVER until the
+     * cancel for the abandoned transfer has been observed, and only then is it switched to serve j4. Flipping the mode
+     * to N_SERVE while job 3 is still wanted lets job 3's next 5 Hz poll be served real data, so it finishes (and may
+     * publish) instead of being cancelled, and its straggler fetch then contaminates the counts of later cases. Gate
+     * on the native's own counters rather than on a fixed sleep, so the ordering holds under any scheduling. */
     native_reset(N_PENDING_FOREVER, 0, 7000); decoder_action("spotify64", "copy", bmp42);
-    spotify_art_job j3 = job(3, 64); spotify_art_submit(&j3); usleep(500000);
-    native_reset(N_SERVE, 0, 7000);
-    native.mode = N_SERVE; native.cancels = 0;
-    spotify_art_job j4 = job(4, 64); spotify_art_submit(&j4);
+    spotify_art_job j3 = job(3, 64); spotify_art_submit(&j3);
+    for(int i = 0; i < 500 && native_count(&native.polls) < 1; i++) usleep(1000);   /* job 3 is polling pending */
+    spotify_art_job j4 = job(4, 64); spotify_art_submit(&j4);                        /* supersede it mid-pending */
+    for(int i = 0; i < 500 && native_count(&native.cancels) < 1; i++) usleep(1000); /* its transfer is cancelled */
+    pthread_mutex_lock(&native.mu); native.mode = N_SERVE; pthread_mutex_unlock(&native.mu);   /* now serve j4 */
     CHECK(wait_result(&r, 5000) && r.serial == 4 && r.status == SPOTIFY_ART_DONE, "the newer job wins");
     CHECK(native.cancels == 1 && native.cancel_id == 5, "the abandoned transfer was cancelled once with its request ID");
     CHECK(!strcmp(native.last_cancel, "{\"v\":7,\"command\":\"art_cancel\",\"instance_id\":\"" INSTANCE "\",\"generation\":12,\"art_epoch\":4,\"request_id\":5}\n"),
@@ -333,15 +339,18 @@ int main(void) {
     uint64_t woke = mono() - t14;
     CHECK(native.cancels == 1 && native.cancel_id == 5 && native.polls == 1 && woke < 100, "cancel mid-wait: art_cancel after %llu ms, no further poll", (unsigned long long)woke);
     usleep(50000); CHECK(!spotify_art_take(&r), "a cancelled pending job publishes nothing");
-    /* the same for a newer submit: the old transfer is cancelled at once and the new job runs */
+    /* the same for a newer submit: the old transfer is cancelled at once and the new job runs. As in case 3, the native
+     * stays pending until the supersede-cancel is seen and only then serves the new job: flipping to N_SERVE while job
+     * 30 is still wanted would let its mid-wait poll be handed real data instead of being cancelled. The cancel is woken
+     * by the submit's poke, not by the mode, so moving the flip after the measurement leaves woke unchanged. */
     native_reset(N_PENDING_FOREVER, 0, 7000); decoder_action("spotify64", "copy", bmp42);
     spotify_art_job j14b = job(30, 64); spotify_art_submit(&j14b);
     for(int i = 0; i < 300 && native_count(&native.polls) < 1; i++) usleep(2000);
     usleep(20000);
-    pthread_mutex_lock(&native.mu); native.mode = N_SERVE; pthread_mutex_unlock(&native.mu);
     uint64_t t14b = mono(); spotify_art_job j14c = job(31, 64); spotify_art_submit(&j14c);
     for(int i = 0; i < 500 && native_count(&native.cancels) < 1; i++) usleep(1000);
     woke = mono() - t14b;
+    pthread_mutex_lock(&native.mu); native.mode = N_SERVE; pthread_mutex_unlock(&native.mu);   /* now serve j14c */
     CHECK(native.cancels == 1 && woke < 100, "superseded mid-wait: art_cancel after %llu ms", (unsigned long long)woke);
     CHECK(wait_result(&r, 3000) && r.serial == 31 && r.status == SPOTIFY_ART_DONE, "and the newer job wins");
     spotify_art_free(r.pixels);
