@@ -36,6 +36,14 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   `connection/mod.rs` retain the fork's host-platform identification changes;
   `login5.rs` adds a fixed numeric diagnostic. `dealer/mod.rs` and `mercury/mod.rs`
   also retain borrow-only formatting cleanups.
+- **core session limits** — `session.rs` queues at most 16 access point packets
+  (up to 65,535 payload bytes each). A stalled full queue invalidates the session.
+  Both transport halves retire on shutdown or loss of the last session owner.
+  `component.rs`, `audio_key.rs` and `mercury/mod.rs` release abandoned requests.
+  Mercury allows 16 outstanding requests and separately holds up to four partial
+  events. Each reply or event is limited to 256 parts and 256 KiB of payload.
+  The `session_limits` tests in `scripts/test-native.sh` use synthetic frames
+  and simulated time.
 - **core assets/catalog**: `spclient.rs` and `spclient/audio_files.rs` add bounded,
   validated modern AUDIO_FILES retrieval, playlist ranges and synthetic checks.
 - **metadata**: `audio/{file,item}.rs` validate asset identity, format and

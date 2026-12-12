@@ -37,12 +37,15 @@ use pin_project_lite::pin_project;
 use quick_xml::events::Event;
 use thiserror::Error;
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{Duration as TokioDuration, Instant as TokioInstant, Sleep, sleep},
 };
-use tokio_stream::wrappers::UnboundedReceiverStream;
+use tokio_stream::wrappers::ReceiverStream;
 use uuid::Uuid;
 
+// AP frames have a 16-bit payload length. Keep at most 1 MiB queued
+// even if an access point stops draining its TCP connection.
+const PACKET_QUEUE: usize = 16;
 const SESSION_DATA_POISON_MSG: &str = "session data rwlock should not be poisoned";
 
 #[derive(Debug, Error)]
@@ -93,7 +96,6 @@ struct SessionData {
     connection_id: String,
     auth_data: Vec<u8>,
     time_delta: i64,
-    invalid: bool,
     user_data: UserData,
 }
 
@@ -102,7 +104,8 @@ struct SessionInternal {
     data: RwLock<SessionData>,
 
     http_client: HttpClient,
-    tx_connection: OnceLock<mpsc::UnboundedSender<(u8, Vec<u8>)>>,
+    stopped: watch::Sender<bool>,
+    tx_connection: OnceLock<mpsc::Sender<(u8, Vec<u8>)>>,
 
     apresolver: OnceLock<ApResolver>,
     audio_key: OnceLock<AudioKeyManager>,
@@ -155,6 +158,7 @@ impl Session {
             config,
             data: RwLock::new(session_data),
             http_client,
+            stopped: watch::channel(false).0,
             tx_connection: OnceLock::new(),
             cache: cache.map(Arc::new),
             apresolver: OnceLock::new(),
@@ -295,31 +299,43 @@ impl Session {
 
         // This channel serves as a buffer for packets and serializes access to the TcpStream, such
         // that `self.send_packet` can return immediately and needs no additional synchronization.
-        let (tx_connection, rx_connection) = mpsc::unbounded_channel();
+        let (tx_connection, rx_connection) = mpsc::channel(PACKET_QUEUE);
         self.0
             .tx_connection
             .set(tx_connection)
             .map_err(|_| SessionError::NotConnected)?;
 
         let (sink, stream) = transport.split();
-        let sender_task = UnboundedReceiverStream::new(rx_connection)
-            .map(Ok)
-            .forward(sink);
-        let session_weak = self.weak();
-        tokio::spawn(async move {
-            if let Err(e) = sender_task.await {
-                error!("{e}");
-                if let Some(session) = session_weak.try_upgrade() {
-                    if !session.is_invalid() {
-                        session.shutdown();
-                    }
-                }
-            }
-        });
-
-        tokio::spawn(DispatchTask::new(self.weak(), stream));
-
+        let sender_task = ReceiverStream::new(rx_connection).map(Ok).forward(sink);
+        tokio::spawn(Self::drive_transport(
+            self.weak(),
+            self.0.stopped.subscribe(),
+            sender_task,
+            DispatchTask::new(self.weak(), stream),
+        ));
         Ok(())
+    }
+
+    // Both halves must retire together, even when a failed connection is
+    // blocked on a write and the old player still holds a Session reference.
+    async fn drive_transport(
+        session: SessionWeak,
+        mut stopped: watch::Receiver<bool>,
+        writer: impl Future<Output = io::Result<()>>,
+        reader: impl Future<Output = io::Result<()>>,
+    ) {
+        let result = tokio::select! {
+            biased;
+            _ = stopped.wait_for(|done| *done) => return,
+            result = writer => result,
+            result = reader => result,
+        };
+        if let Err(e) = result {
+            error!("Access point transport closed: {e}");
+        }
+        if let Some(session) = session.try_upgrade() {
+            session.shutdown();
+        }
     }
 
     pub fn apresolver(&self) -> &ApResolver {
@@ -409,10 +425,29 @@ impl Session {
     }
 
     pub fn send_packet(&self, cmd: PacketType, data: Vec<u8>) -> Result<(), Error> {
-        match self.0.tx_connection.get() {
-            Some(tx) => Ok(tx.send((cmd as u8, data))?),
-            None => Err(SessionError::NotConnected.into()),
+        if data.len() > u16::MAX as usize {
+            return Err(Error::invalid_argument("AP packet too large"));
         }
+        let tx = self
+            .0
+            .tx_connection
+            .get()
+            .ok_or(SessionError::NotConnected)?;
+        if self.is_invalid() {
+            return Err(SessionError::NotConnected.into());
+        }
+        let data = if data.capacity() > u16::MAX as usize {
+            data.into_boxed_slice().into_vec()
+        } else {
+            data
+        };
+        if tx.try_send((cmd as u8, data)).is_err() {
+            // Never block a decoder, lose a Pong or silently drop a request.
+            // The service replaces invalid sessions through normal recovery.
+            self.shutdown();
+            return Err(Error::unavailable("AP writer stalled or closed"));
+        }
+        Ok(())
     }
 
     pub fn cache(&self) -> Option<&Arc<Cache>> {
@@ -672,13 +707,18 @@ impl Session {
 
     pub fn shutdown(&self) {
         debug!("Shutdown: Invalidating session");
-        self.0.data.write().expect(SESSION_DATA_POISON_MSG).invalid = true;
+        if self.0.stopped.send_replace(true) {
+            return;
+        }
+        if let Some(manager) = self.0.audio_key.get() {
+            manager.shutdown();
+        }
         self.mercury().shutdown();
         self.channel().shutdown();
     }
 
     pub fn is_invalid(&self) -> bool {
-        self.0.data.read().expect(SESSION_DATA_POISON_MSG).invalid
+        *self.0.stopped.borrow()
     }
 }
 
@@ -686,7 +726,7 @@ impl Session {
 pub struct SessionWeak(Weak<SessionInternal>);
 
 impl SessionWeak {
-    fn try_upgrade(&self) -> Option<Session> {
+    pub(crate) fn try_upgrade(&self) -> Option<Session> {
         self.0.upgrade().map(Session)
     }
 
@@ -698,6 +738,17 @@ impl SessionWeak {
 
 impl Drop for SessionInternal {
     fn drop(&mut self) {
+        // A subscriber or player may still hold a clone of a component.
+        // Release its pending senders even without an explicit shutdown.
+        if let Some(manager) = self.audio_key.get() {
+            manager.shutdown();
+        }
+        if let Some(manager) = self.mercury.get() {
+            manager.shutdown();
+        }
+        if let Some(manager) = self.channel.get() {
+            manager.shutdown();
+        }
         debug!("drop Session");
     }
 }
@@ -917,13 +968,16 @@ where
             None => return Poll::Ready(Ok(())),
         };
 
-        // Process all messages that are immediately ready
-        loop {
+        // Leave time for writes, cancellation and keep-alive during a burst.
+        for index in 0..32 {
             match self.as_mut().project().stream.try_poll_next(cx) {
                 Poll::Ready(Some(Ok((cmd, data)))) => {
                     let result = self.as_mut().dispatch(&session, cmd, data);
                     if let Err(e) = result {
                         debug!("could not dispatch command: {e}");
+                    }
+                    if index == 31 {
+                        cx.waker().wake_by_ref();
                     }
                 }
                 Poll::Ready(None) => {
@@ -988,5 +1042,84 @@ where
         }
 
         Poll::Pending
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_session() -> (Session, mpsc::Receiver<(u8, Vec<u8>)>) {
+    let session = Session::new(SessionConfig::default(), None);
+    let (tx, rx) = mpsc::channel(PACKET_QUEUE);
+    session.0.tx_connection.set(tx).unwrap();
+    (session, rx)
+}
+
+#[cfg(test)]
+mod session_limits {
+    use super::*;
+
+    #[tokio::test]
+    async fn wire_length_and_backpressure_are_enforced_before_enqueue() {
+        let (session, mut rx) = test_session();
+        assert!(
+            session
+                .send_packet(PacketType::Pong, vec![0; 65536])
+                .is_err()
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(!session.is_invalid());
+        for _ in 0..PACKET_QUEUE {
+            session
+                .send_packet(PacketType::Pong, vec![0; 65535])
+                .unwrap();
+        }
+        assert!(session.send_packet(PacketType::Pong, vec![0]).is_err());
+        assert!(session.is_invalid());
+        rx.try_recv().unwrap();
+        assert!(session.send_packet(PacketType::Pong, vec![0]).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_closed_writer_invalidates_the_session() {
+        let (session, rx) = test_session();
+        drop(rx);
+        assert!(session.send_packet(PacketType::Pong, vec![]).is_err());
+        assert!(session.is_invalid());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transport_retires_both_halves_on_shutdown_or_last_owner_drop() {
+        for drop_owner in [false, true] {
+            let (session, rx) = test_session();
+            let started = tokio::time::Instant::now();
+            let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+            let writer = async move {
+                let _queued = rx;
+                std::future::pending().await
+            };
+            let reader = async move {
+                let _pending = done_tx;
+                std::future::pending().await
+            };
+            let task = tokio::spawn(Session::drive_transport(
+                session.weak(),
+                session.0.stopped.subscribe(),
+                writer,
+                reader,
+            ));
+            tokio::task::yield_now().await;
+            assert!(!task.is_finished());
+            if drop_owner {
+                drop(session);
+            } else {
+                session.shutdown();
+                session.shutdown();
+            }
+            tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(done_rx.await.is_err());
+            assert_eq!(started.elapsed(), Duration::ZERO);
+        }
     }
 }

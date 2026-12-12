@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     pin::Pin,
     task::{Context, Poll},
@@ -23,12 +23,21 @@ component! {
     MercuryManager : MercuryManagerInner {
         sequence: SeqGenerator<u64> = SeqGenerator::new(0),
         pending: HashMap<Vec<u8>, MercuryPending> = HashMap::new(),
+        events: VecDeque<(Vec<u8>, MercuryPending)> = VecDeque::new(),
         subscriptions: Vec<(String, mpsc::UnboundedSender<MercuryResponse>)> = Vec::new(),
         invalid: bool = false,
     }
 }
 
+// The DISC uses Mercury for short requests. Bound aggregate response data
+// independently of the write queue, which may drain before any reply arrives.
+const MAX_PENDING: usize = 16;
+const MAX_PARTIAL_EVENTS: usize = 4;
+const MAX_REPLY_BYTES: usize = 256 * 1024;
+const MAX_PARTS: usize = 256;
+
 pub struct MercuryPending {
+    bytes: usize,
     parts: Vec<Vec<u8>>,
     partial: Option<Vec<u8>>,
     callback: Option<oneshot::Sender<Result<MercuryResponse, Error>>>,
@@ -36,6 +45,14 @@ pub struct MercuryPending {
 
 pub struct MercuryFuture<T> {
     receiver: oneshot::Receiver<Result<T, Error>>,
+    manager: MercuryManager,
+    seq: Vec<u8>,
+}
+
+impl<T> Drop for MercuryFuture<T> {
+    fn drop(&mut self) {
+        self.manager.lock(|inner| inner.pending.remove(&self.seq));
+    }
 }
 
 impl<T> Future for MercuryFuture<T> {
@@ -57,23 +74,37 @@ impl MercuryManager {
         let (tx, rx) = oneshot::channel();
 
         let pending = MercuryPending {
+            bytes: 0,
             parts: Vec::new(),
             partial: None,
             callback: Some(tx),
         };
 
         let seq = self.next_seq();
-        self.lock(|inner| {
-            if !inner.invalid {
-                inner.pending.insert(seq.clone(), pending);
-            }
-        });
-
         let cmd = req.method.command();
         let data = req.encode(&seq)?;
+        self.lock(|inner| {
+            if inner.invalid {
+                return Err(Error::unavailable("Mercury session closed"));
+            }
+            if inner.pending.len() >= MAX_PENDING {
+                return Err(Error::resource_exhausted(
+                    "too many pending Mercury requests",
+                ));
+            }
+            inner.pending.insert(seq.clone(), pending);
+            Ok(())
+        })?;
 
-        self.session().send_packet(cmd, data)?;
-        Ok(MercuryFuture { receiver: rx })
+        let request = MercuryFuture {
+            receiver: rx,
+            manager: self.clone(),
+            seq,
+        };
+        self.try_session()
+            .ok_or(MercuryError::Channel)?
+            .send_packet(cmd, data)?;
+        Ok(request)
     }
 
     pub fn get<T: Into<String>>(&self, uri: T) -> Result<MercuryFuture<MercuryResponse>, Error> {
@@ -173,56 +204,96 @@ impl MercuryManager {
     }
 
     pub(crate) fn dispatch(&self, cmd: PacketType, mut data: Bytes) -> Result<(), Error> {
-        let seq_len = BigEndian::read_u16(data.split_to(2).as_ref()) as usize;
-        let seq = data.split_to(seq_len).as_ref().to_owned();
+        let seq = Self::parse_part(&mut data)?.to_vec();
 
-        let flags = data.split_to(1).as_ref()[0];
-        let count = BigEndian::read_u16(data.split_to(2).as_ref()) as usize;
-
-        let pending = self.lock(|inner| inner.pending.remove(&seq));
-
-        let mut pending = match pending {
-            Some(pending) => pending,
-            None => {
-                if let PacketType::MercuryEvent = cmd {
-                    MercuryPending {
+        // Keep each reservation through assembly. Only one AP frame is
+        // processed under the lock. Protobuf decoding and notification happen
+        // outside it. Events have no owning future, so keep them separately.
+        let complete = self.lock(|inner| -> Result<Option<MercuryPending>, Error> {
+            if inner.invalid {
+                return Err(MercuryError::Channel.into());
+            }
+            let event = matches!(cmd, PacketType::MercuryEvent);
+            let mut pending = if event {
+                inner
+                    .events
+                    .iter()
+                    .position(|(id, _)| *id == seq)
+                    .and_then(|index| inner.events.remove(index))
+                    .map(|(_, pending)| pending)
+                    .unwrap_or(MercuryPending {
+                        bytes: 0,
                         parts: Vec::new(),
                         partial: None,
                         callback: None,
-                    }
-                } else {
-                    warn!("Ignore seq {:?} cmd {:x}", seq, cmd as u8);
-                    return Err(MercuryError::Command(cmd).into());
+                    })
+            } else {
+                inner
+                    .pending
+                    .remove(&seq)
+                    .ok_or(MercuryError::Command(cmd))?
+            };
+            if Self::append_packet(&mut pending, data)? {
+                return Ok(Some(pending));
+            }
+            if event {
+                if inner.events.len() == MAX_PARTIAL_EVENTS {
+                    inner.events.pop_front();
                 }
+                inner.events.push_back((seq, pending));
+            } else {
+                inner.pending.insert(seq, pending);
             }
-        };
+            Ok(None)
+        })?;
+        if let Some(pending) = complete {
+            self.complete_request(cmd, pending)?;
+        }
+        Ok(())
+    }
 
+    fn append_packet(pending: &mut MercuryPending, mut data: Bytes) -> Result<bool, Error> {
+        if data.len() < 3 {
+            return Err(Error::data_loss("incomplete Mercury packet"));
+        }
+        let flags = data.split_to(1)[0];
+        let count = BigEndian::read_u16(&data.split_to(2)) as usize;
+        if flags > 2 || (flags != 1 && count == 0) {
+            return Err(Error::data_loss("invalid Mercury fragment"));
+        }
+        if pending.parts.len() + count > MAX_PARTS {
+            return Err(Error::resource_exhausted("too many Mercury parts"));
+        }
         for i in 0..count {
-            let mut part = Self::parse_part(&mut data);
-            if let Some(mut partial) = pending.partial.take() {
-                partial.extend_from_slice(&part);
-                part = partial;
+            let bytes = Self::parse_part(&mut data)?;
+            pending.bytes += bytes.len();
+            if pending.bytes > MAX_REPLY_BYTES {
+                return Err(Error::resource_exhausted("Mercury reply too large"));
             }
-
-            if i == count - 1 && (flags == 2) {
-                pending.partial = Some(part)
+            let mut part = pending.partial.take().unwrap_or_default();
+            part.extend_from_slice(&bytes);
+            if i == count - 1 && flags == 2 {
+                pending.partial = Some(part);
             } else {
                 pending.parts.push(part);
             }
         }
 
-        if flags == 0x1 {
-            self.complete_request(cmd, pending)?;
-        } else {
-            self.lock(move |inner| inner.pending.insert(seq, pending));
+        if flags == 1 && (pending.parts.is_empty() || pending.partial.is_some()) {
+            return Err(Error::data_loss("incomplete Mercury reply"));
         }
-
-        Ok(())
+        Ok(flags == 1)
     }
 
-    fn parse_part(data: &mut Bytes) -> Vec<u8> {
-        let size = BigEndian::read_u16(data.split_to(2).as_ref()) as usize;
-        data.split_to(size).as_ref().to_owned()
+    fn parse_part(data: &mut Bytes) -> Result<Bytes, Error> {
+        if data.len() < 2 {
+            return Err(Error::data_loss("missing Mercury length"));
+        }
+        let size = BigEndian::read_u16(&data.split_to(2)) as usize;
+        if size > data.len() {
+            return Err(Error::data_loss("truncated Mercury part"));
+        }
+        Ok(data.split_to(size))
     }
 
     fn complete_request(&self, cmd: PacketType, mut pending: MercuryPending) -> Result<(), Error> {
@@ -300,7 +371,169 @@ impl MercuryManager {
             inner.invalid = true;
             // destroy the sending halves of the channels to signal everyone who is waiting for something.
             inner.pending.clear();
+            inner.events.clear();
             inner.subscriptions.clear();
         });
+    }
+}
+
+#[cfg(test)]
+mod session_limits {
+    use super::*;
+    use crate::session::{Session, test_session};
+
+    #[tokio::test]
+    async fn request_lifetime_owns_pending_response() {
+        let session = Session::new(Default::default(), None);
+        assert!(session.mercury().get("hm://fixture").is_err());
+        assert!(session.mercury().lock(|s| s.pending.is_empty()));
+
+        let (session, mut rx) = test_session();
+        let manager = session.mercury();
+        for _ in 0..128 {
+            let pending = manager.get("hm://fixture").unwrap();
+            let (_, packet) = rx.recv().await.unwrap();
+            let mut chunk = packet[..10].to_vec();
+            chunk.extend_from_slice(&[2, 0, 1, 0, 2, 1, 2]);
+            manager
+                .dispatch(PacketType::MercuryReq, chunk.into())
+                .unwrap();
+            assert_eq!(manager.lock(|s| s.pending.len()), 1);
+            drop(pending);
+            assert!(manager.lock(|s| s.pending.is_empty()));
+        }
+        let pending = manager.get("hm://fixture").unwrap();
+        session.shutdown();
+        assert!(pending.await.is_err());
+        assert!(manager.get("hm://fixture").is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_reply_cannot_keep_its_own_sender_alive() {
+        let (session, _rx) = test_session();
+        let manager = session.mercury().clone();
+        let waiting = manager.get("hm://fixture").unwrap();
+        drop(session);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+                .await
+                .expect("request outlived its session")
+                .is_err()
+        );
+        assert!(manager.lock(|s| s.pending.is_empty()));
+        assert!(manager.get("hm://fixture").is_err());
+    }
+
+    #[tokio::test]
+    async fn multipart_reply_completes_and_releases_its_slot() {
+        let (session, mut rx) = test_session();
+        let manager = session.mercury();
+        let waiting = manager.get("hm://fixture").unwrap();
+        let (_, packet) = rx.recv().await.unwrap();
+        let mut header = protocol::mercury::Header::new();
+        header.set_uri("hm://fixture".into());
+        header.set_status_code(200);
+        let header = header.write_to_bytes().unwrap();
+        let mut first = packet[..10].to_vec();
+        first.extend_from_slice(&[2, 0, 2]);
+        first.extend_from_slice(&(header.len() as u16).to_be_bytes());
+        first.extend_from_slice(&header);
+        first.extend_from_slice(&[0, 2, 1, 2]);
+        manager
+            .dispatch(PacketType::MercuryReq, first.into())
+            .unwrap();
+        let mut last = packet[..10].to_vec();
+        last.extend_from_slice(&[1, 0, 1, 0, 2, 3, 4]);
+        manager
+            .dispatch(PacketType::MercuryReq, last.into())
+            .unwrap();
+        assert_eq!(waiting.await.unwrap().payload, vec![vec![1, 2, 3, 4]]);
+        assert!(manager.lock(|s| s.pending.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn response_storage_is_bounded_even_after_the_writer_drains() {
+        let (session, mut rx) = test_session();
+        let manager = session.mercury();
+        let mut waiting = Vec::new();
+        for _ in 0..16 {
+            waiting.push(manager.get("hm://fixture").unwrap());
+            rx.recv().await.unwrap();
+        }
+        let mut part = vec![0, 8];
+        part.extend_from_slice(&0u64.to_be_bytes());
+        part.extend_from_slice(&[2, 0, 1, 0, 1, 1]);
+        manager
+            .dispatch(PacketType::MercuryReq, part.into())
+            .unwrap();
+        assert_eq!(manager.lock(|s| s.pending.len()), 16);
+        assert!(manager.get("hm://fixture").is_err());
+        assert!(rx.try_recv().is_err());
+        drop(waiting);
+        let waiting = manager.get("hm://fixture").unwrap();
+        let (_, packet) = rx.recv().await.unwrap();
+        let mut part = packet[..10].to_vec();
+        part.extend_from_slice(&[2, 0, 1, 0x80, 0]);
+        part.resize(part.len() + 32768, 0);
+        for _ in 0..8 {
+            manager
+                .dispatch(PacketType::MercuryReq, part.clone().into())
+                .unwrap();
+        }
+        assert!(
+            manager
+                .dispatch(PacketType::MercuryReq, part.into())
+                .is_err()
+        );
+        assert!(waiting.await.is_err());
+        assert!(manager.lock(|s| s.pending.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn incomplete_frames_and_empty_replies_are_errors() {
+        let (session, mut rx) = test_session();
+        let manager = session.mercury();
+        for suffix in [&[1, 0, 0][..], &[1, 0, 1, 0, 4, 0], &[1, 0, 1, 0]] {
+            let waiting = manager.get("hm://fixture").unwrap();
+            let (_, packet) = rx.recv().await.unwrap();
+            let mut fragment = packet[..10].to_vec();
+            fragment.extend_from_slice(suffix);
+            assert!(
+                manager
+                    .dispatch(PacketType::MercuryReq, fragment.into())
+                    .is_err()
+            );
+            assert!(waiting.await.is_err());
+        }
+        for len in 0..5 {
+            assert!(
+                manager
+                    .dispatch(PacketType::MercuryReq, vec![0; len].into())
+                    .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_events_cannot_block_or_overwrite_solicited_replies() {
+        let (session, mut rx) = test_session();
+        let manager = session.mercury();
+        let event = |seq: u64, suffix: &[u8]| {
+            let mut data = vec![0, 8];
+            data.extend_from_slice(&seq.to_be_bytes());
+            data.extend_from_slice(suffix);
+            manager.dispatch(PacketType::MercuryEvent, data.into())
+        };
+        for seq in 0..64 {
+            let _ = event(seq, &[2, 0, 1, 0, 1, 7]);
+        }
+        assert_eq!(manager.lock(|s| s.events.len()), MAX_PARTIAL_EVENTS);
+        let waiting = manager.get("hm://fixture").unwrap();
+        rx.recv().await.unwrap();
+        assert!(event(0, &[0, 0, 0]).is_err());
+        assert!(event(1, &[7, 0, 1, 0, 1, 4]).is_err());
+        assert_eq!(manager.lock(|s| s.pending.len()), 1);
+        drop(waiting);
+        assert!(manager.lock(|s| s.pending.is_empty()));
     }
 }

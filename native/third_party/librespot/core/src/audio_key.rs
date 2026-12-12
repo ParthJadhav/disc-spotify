@@ -78,7 +78,24 @@ fn request_payload(seq: u32, track: SpotifyId, file: FileId) -> Result<Vec<u8>, 
     Ok(data)
 }
 
+// Dispatch consumes successful requests. Every other exit, including dropping
+// a future while switching tracks, must retire its slot as well.
+struct PendingKey<'a> {
+    manager: &'a AudioKeyManager,
+    seq: u32,
+}
+
+impl Drop for PendingKey<'_> {
+    fn drop(&mut self) {
+        self.manager.lock(|inner| inner.pending.remove(&self.seq));
+    }
+}
+
 impl AudioKeyManager {
+    pub(crate) fn shutdown(&self) {
+        self.lock(|inner| inner.pending.clear());
+    }
+
     pub(crate) fn dispatch(&self, cmd: PacketType, data: Bytes) -> Result<(), Error> {
         let (seq, response) = parse_response(cmd, &data)?;
         let sender = self
@@ -99,6 +116,7 @@ impl AudioKeyManager {
             seq
         });
 
+        let _pending = PendingKey { manager: self, seq };
         self.send_key_request(seq, track, file)?;
         const KEY_RESPONSE_TIMEOUT: Duration = Duration::from_millis(1500);
         match tokio::time::timeout(KEY_RESPONSE_TIMEOUT, rx).await {
@@ -111,7 +129,8 @@ impl AudioKeyManager {
     }
 
     fn send_key_request(&self, seq: u32, track: SpotifyId, file: FileId) -> Result<(), Error> {
-        self.session()
+        self.try_session()
+            .ok_or(AudioKeyError::Channel)?
             .send_packet(PacketType::RequestKey, request_payload(seq, track, file)?)
     }
 }
@@ -174,4 +193,75 @@ pub fn fixture_checks() -> Result<u32, Error> {
     expected.extend([1, 2, 3, 4, 0, 0]);
     check(packet == expected && packet.len() == 42)?;
     Ok(checks)
+}
+
+#[cfg(test)]
+mod session_limits {
+    use super::*;
+    use crate::session::{Session, test_session};
+
+    async fn request(manager: &AudioKeyManager) -> Result<AudioKey, Error> {
+        manager
+            .request(SpotifyId::from_raw(&[1; 16])?, FileId([2; 20]))
+            .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_submission_timeout_and_cancellation_release_the_slot() {
+        let disconnected = Session::new(Default::default(), None);
+        assert!(request(disconnected.audio_key()).await.is_err());
+        assert!(disconnected.audio_key().lock(|s| s.pending.is_empty()));
+
+        let (session, mut rx) = test_session();
+        let manager = session.audio_key();
+        for _ in 0..128 {
+            let mut pending = Box::pin(request(manager));
+            tokio::select! {
+                result = &mut pending => panic!("unexpected completion: {result:?}"),
+                packet = rx.recv() => assert!(packet.is_some()),
+            }
+            assert_eq!(manager.lock(|s| s.pending.len()), 1);
+            drop(pending);
+            assert!(manager.lock(|s| s.pending.is_empty()));
+        }
+        assert!(request(manager).await.is_err());
+        assert!(manager.lock(|s| s.pending.is_empty()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_does_not_remove_a_live_request_and_shutdown_wakes_it() {
+        let (session, mut rx) = test_session();
+        let manager = session.audio_key();
+        let mut a = Box::pin(request(manager));
+        let mut b = Box::pin(request(manager));
+        tokio::select! {
+            biased;
+            _ = &mut a => panic!(),
+            _ = &mut b => panic!(),
+            _ = rx.recv() => (),
+        }
+        drop(a);
+        assert_eq!(manager.lock(|s| s.pending.len()), 1);
+        assert!(
+            manager
+                .dispatch(PacketType::AesKey, vec![0; 20].into())
+                .is_err()
+        );
+        let mut reply = vec![0; 20];
+        reply[3] = 1;
+        manager.dispatch(PacketType::AesKey, reply.into()).unwrap();
+        assert!(b.await.is_ok());
+        assert!(manager.lock(|s| s.pending.is_empty()));
+        rx.recv().await.unwrap();
+        let mut c = Box::pin(request(manager));
+        tokio::select! {
+            _ = &mut c => panic!(),
+            _ = rx.recv() => (),
+        }
+        let start = tokio::time::Instant::now();
+        session.shutdown();
+        assert!(c.await.is_err());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(manager.lock(|s| s.pending.is_empty()));
+    }
 }
