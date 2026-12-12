@@ -2,32 +2,79 @@
 # Run a development player service (native + audio helper) on a DISC from RAM, replacing the running one.
 #   tools/device/run-native.sh LABEL NATIVE_BINARY HELPER_BINARY
 # Stages both binaries in /tmp/disc-dev/LABEL (tmpfs, gone at reboot), stops the running disc-resident-service with
-# TERM (never KILL), moves aside socket pathnames that no live process owns, and starts the new pair with the
+# TERM (never KILL), and verifies that the staged process owns the catalog listener. Launches with the
 # shipping feature flags. Saved sign-in in /usr/data/disc-spotify/vault is reused. Env: DISC_HOST, DISC_CONTROL.
 set -euo pipefail
 LABEL=$1; NATIVE=$2; HELPER=$3
 HOST=${DISC_HOST:-root@192.168.1.63}; CTL=${DISC_CONTROL:?set DISC_CONTROL to the ssh control socket}
-[[ $LABEL =~ ^[A-Za-z0-9._-]+$ ]] || { echo "bad label" >&2; exit 2; }
+[[ $LABEL =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "bad label" >&2; exit 2; }
 NSHA=$(shasum -a 256 "$NATIVE" | cut -d' ' -f1); HSHA=$(shasum -a 256 "$HELPER" | cut -d' ' -f1)
 ssh_() { ssh -S "$CTL" -o BatchMode=yes "$HOST" "$@"; }
 D=/tmp/disc-dev/$LABEL
+# Serialize cleanup and upload so a second run cannot remove a partial
+# transfer. Never follow a substitute staging root into persistent storage.
+ssh_ sh -s <<'LOCK'
+set -eu
+umask 077
+base=/tmp/disc-dev
+[ ! -L "$base" ] && { [ -d "$base" ] || mkdir "$base"; } || exit 3
+ls -ldn "$base" | awk -v uid="$(id -u)" '
+  NF==9 && $1=="drwx------" && $3==uid {ok=1} END {exit !ok}
+' || exit 3
+mkdir "$base/.upload" || { echo staging_busy; exit 3; }
+LOCK
+uploading=0
+finish_upload() {
+  # Before launch both files belong exclusively to this transfer.
+  if [ "$uploading" = 1 ]; then
+    ssh_ "rm -rf '$D'" || echo partial_transfer_retained >&2
+  fi
+  ssh_ "rmdir /tmp/disc-dev/.upload" || echo staging_lock_retained >&2
+}
+trap finish_upload EXIT
 # /tmp is RAM (tmpfs) on a 128 MiB player with no swap: staging another ~15 MB pair next to old ones while
 # a player runs has OOM-rebooted the DISC. Drop earlier stages no live process executes from before staging.
-ssh_ 'for d in /tmp/disc-dev/*/; do [ -d "$d" ] || continue; busy=0
-  for p in /proc/[0-9]*; do case "$(readlink $p/exe 2>/dev/null)" in "$d"*) busy=1;; esac; done
-  [ $busy = 0 ] && rm -rf "$d" && echo "freed old stage $d"; done; true'
-ssh_ "set -eu; umask 077; mkdir -p /tmp/disc-dev; [ ! -e $D ]; mkdir $D"
+ssh_ sh -s <<'CLEAN'
+for d in /tmp/disc-dev/*; do
+  [ -d "$d" ] && [ ! -L "$d" ] || continue
+  for p in /proc/[0-9]*; do
+    case "$(readlink "$p/exe" 2>/dev/null)" in
+      "$d/"*) continue 2;;
+      /usr/data/mq_ui)
+        tr "\000" "\n" < "$p/environ" | grep -Fxq "DISC_AUDIO_HELPER_PATH=$d/disc-audio" && continue 2;;
+    esac
+  done
+  rm -rf "$d" || exit 3
+  echo "freed old stage $d"
+done
+CLEAN
+ssh_ "set -eu; umask 077; mkdir $D"
+uploading=1
 ssh_ "cat > $D/disc-resident-service" < "$NATIVE"
 ssh_ "cat > $D/disc-audio" < "$HELPER"
+uploading=0
 ssh_ sh -s -- "$D" "$NSHA" "$HSHA" <<'REMOTE'
 set -eu
+umask 077
 d=$1
+# Preserve the previous UI helper binding, but release retired native
+# binaries before measuring or restarting the installed service.
+release_stage() {
+  for proc in /proc/[0-9]*; do
+    case "$(readlink "$proc/exe" 2>/dev/null)" in "$1/"*) return 1;; esac
+  done
+  rm -f "$1/disc-resident-service" || return 1
+  for proc in /proc/[0-9]*; do
+    [ "$(readlink "$proc/exe" 2>/dev/null)" = /usr/data/mq_ui ] || continue
+    if tr "\000" "\n" < "$proc/environ" | grep -Fxq "DISC_AUDIO_HELPER_PATH=$1/disc-audio"; then
+      return 0
+    fi
+  done
+  rm -rf "$1"
+}
+trap 'release_stage "$d" || echo stage_retained >&2' EXIT
 [ "$(sha256sum $d/disc-resident-service | cut -d' ' -f1)" = "$2" ] && [ "$(sha256sum $d/disc-audio | cut -d' ' -f1)" = "$3" ] || { echo transfer_mismatch; exit 3; }
 chmod 0500 $d/disc-resident-service $d/disc-audio
-for p in /proc/[0-9]*; do
-  case "$(readlink $p/exe 2>/dev/null)" in */disc-resident-service) old=${p#/proc/}; echo "stopping native pid=$old exe=$(readlink $p/exe)"; kill -TERM $old;; esac
-done
-n=0; while [ -n "${old:-}" ] && [ -d /proc/$old ]; do [ $n -lt 40 ] || { echo stop_timeout; exit 4; }; sleep 0.5; n=$((n+1)); done
 # Private RAM scratch; reject symlinks/non-private existing paths. The native
 # pins this directory and verifies tmpfs before admitting any streamed audio.
 awk '$2=="/run"&&$3=="tmpfs"{f=1}END{exit !f}' /proc/mounts || { echo scratch_refused; exit 4; }
@@ -41,17 +88,94 @@ done
 # queues the stock boot may not mount
 [ -e /dev/mqueue ] || mkdir -m 755 /dev/mqueue
 awk '$2=="/dev/mqueue"&&$3=="mqueue"{f=1}END{exit !f}' /proc/mounts || mount -t mqueue mqueue /dev/mqueue
-# socket pathnames nobody listens on any more are moved aside, never deleted
-for name in catalog audio; do
-  s=/usr/data/disc-spotify/$name.sock
-  if [ -S "$s" ] && ! awk -v s="$s" '$8==s{f=1}END{exit !f}' /proc/net/unix; then mv "$s" "$s.orphan-$(date +%s)"; fi
+# Native checks both stale sockets under its exclusive state-directory lock.
+# Leave the pathnames untouched, including on a failed launch.
+init=/etc/init.d/S99disc_spotify
+run=/run/disc-spotify
+managed=0
+if [ ! -e "$run/native.stop" ] && { [ -e "$run/native.watch" ] || [ -e "$run/native.owner" ]; }; then
+  # Even during backoff (no native PID) the parent can launch a replacement.
+  managed=1
+fi
+
+# A previous RAM run has no init owner. Only stop a process from its own
+# private stage, never an arbitrary process with a matching basename.
+stage_pid() {
+  pid=$(cat "$1/native.pid" 2>/dev/null) || return 1
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$1/disc-resident-service" ] &&
+    [ "/proc/$pid/exe" -ef "$1/disc-resident-service" ]
+}
+stop_stage() {
+  stage_pid "$1" || return 1
+  kill -TERM "$pid" || return 1
+  n=0
+  while [ -d "/proc/$pid" ]; do
+    [ "$n" -lt 40 ] || return 1
+    sleep 0.5
+    n=$((n+1))
+  done
+}
+old_stage=
+for p in /proc/[0-9]*; do
+  exe=$(readlink "$p/exe" 2>/dev/null) || continue
+  case "$exe" in
+    /tmp/disc-dev/*/disc-resident-service)
+      [ -z "$old_stage" ] || { echo multiple_native_stages; exit 4; }
+      old_stage=${exe%/*}
+      stage_pid "$old_stage" && [ "$p" = "/proc/$pid" ] || { echo stage_owner_refused; exit 4; };;
+    /opt/diskos/bin/disc-resident-service|/usr/data/disc-spotify/app/*/disc-resident-service)
+      managed=1;;
+    */disc-resident-service) echo unknown_native_owner; exit 4;;
+  esac
 done
+if [ "$managed" = 1 ]; then
+  [ -z "$old_stage" ] || { echo multiple_native_owners; exit 4; }
+  "$init" stop || { echo init_stop_failed; exit 4; }
+elif [ -n "$old_stage" ]; then
+  stop_stage "$old_stage" || { echo stage_stop_failed; exit 4; }
+  release_stage "$old_stage" || { echo old_stage_still_active; exit 4; }
+fi
+
+owns_catalog() {
+  stage_pid "$d" || return 1
+  catalog=/usr/data/disc-spotify/catalog.sock
+  [ -S "$catalog" ] || return 1
+  inode=$(awk -v s="$catalog" '$8==s && $4=="00010000" && $5=="0001" && $6=="01"{print $7}' /proc/net/unix) || return 1
+  case "$inode" in ''|*[!0-9]*) return 1;; esac
+  for fd in /proc/"$pid"/fd/*; do
+    [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ] && return 0
+  done
+  return 1
+}
+# After launch only reclaim the stage once retirement is confirmed.
+trap - EXIT
 setsid sh -c '
   d=$1; umask 077
   DISC_PLAYBACK_DIAGNOSTIC=1 DISC_SPOTIFY_ART=1 DISC_SPOTIFY_QUEUE=1 "$d/disc-resident-service" --resident-service --scratch-dir /run/disc-spotify/scratch --manage-audio-helper --audio-helper "$d/disc-audio" >"$d/native.stdout" 2>"$d/native.stderr" &
-  echo $! > "$d/native.pid"; wait $!; echo $? > "$d/native.exit"' sh "$d" </dev/null >/dev/null 2>&1 &
-n=0; while [ ! -S /usr/data/disc-spotify/catalog.sock ]; do [ $n -lt 30 ] || { echo no_catalog_socket; tail -5 $d/native.stderr; exit 5; }; sleep 0.5; n=$((n+1)); done
-echo "started native pid=$(cat $d/native.pid) dir=$d"; free | sed -n 2p
+  child=$!
+  if ! echo "$child" > "$d/native.pid"; then
+    kill -TERM "$child"
+  fi
+  wait "$child"; echo $? > "$d/native.exit"' sh "$d" </dev/null >/dev/null 2>&1 &
+n=0
+until owns_catalog; do
+  if [ -f "$d/native.exit" ] || [ "$n" -ge 30 ]; then
+    echo no_owned_catalog_socket
+    if stage_pid "$d"; then
+      stop_stage "$d" || { echo candidate_stop_failed; exit 5; }
+    fi
+    release_stage "$d" || { echo candidate_still_active; exit 5; }
+    # An operator-initiated restart must not certify an update trial.
+    if [ "$managed" = 1 ]; then
+      DISC_SPOTIFY_START=ui "$init" start || echo init_restore_failed
+    fi
+    exit 5
+  fi
+  sleep 0.5
+  n=$((n+1))
+done
+echo "started native pid=$pid dir=$d"; free | sed -n 2p
 # the UI's receiver guard knows the helper by path: a UI bound to another run's helper sends local init when it next
 # leaves Spotify, tearing the receiver down mid-song. Redeploy the UI (deploy-ui.sh) after switching runs.
 for p in /proc/[0-9]*; do [ "$(readlink $p/exe 2>/dev/null)" = /usr/data/mq_ui ] || continue
