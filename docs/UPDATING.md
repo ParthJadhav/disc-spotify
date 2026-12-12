@@ -289,15 +289,22 @@ while implementing this feature.
 
 ### Native OOM recovery limit
 
-Native deliberately has `oom_score_adj=1000`; the audio helper remains at 0.
-An OOM kill can therefore retire native before the helper or stock UI. S99 is
-one-shot startup, not an external supervisor; native's helper supervision dies
-with native. The stock watchdog targets `mq_ui`/`mq_player`, not
-`disc-resident-service`, so it does not provide Spotify recovery. After a native
-OOM kill, restart the service with `S99disc_spotify start` (or reboot). S99 checks
-and retires stale ownership records before starting a replacement.
+The [S99 init script](../firmware/init/S99disc_spotify) supervises the
+installed native service. If the child exits unexpectedly, even with status
+zero, its parent waits 1, 2, 4, 8, 16 and then 30 seconds between launches.
+A run lasting at least 60 seconds resets the delay to one second. The parent
+checks that the previous owner retired before replacing it. A replacement
+cannot confirm the original launch's update health trial.
 
-The UI displays “Spotify isn't responding” and “Retrying automatically” while
-its socket reconnect loop runs. That loop cannot restart the native process;
-automatic reconnection succeeds only after the service has been restarted.
-No automatic native restart after OOM is claimed by this release.
+Use the init script's `stop` action for an intentional shutdown. It records
+the stop before waiting for the control lock. Sending TERM to the child
+alone leaves the parent free to launch it again. An earlier image may lack
+this supervisor. Check the installed version before relying on it.
+
+Native sets `oom_score_adj=1000`. If the kernel kills it under memory
+pressure, recovery depends on the parent surviving, ownership checks passing
+and enough memory becoming available. The UI can reconnect to a replacement
+but cannot launch it. If the parent has also exited, use the init script's
+`start` action or reboot. The [host tests](../firmware/tests/test_respawn.py)
+exercise unexpected exits, stop during backoff and trial identity. Recovery
+from real memory pressure and audible playback still need a DISC test.
