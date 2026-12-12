@@ -44,3 +44,37 @@ The MIPS build passed its static MIPS32r2 hard-float ABI check. Binary SHA-256:
 `acc5a3386da57b87c037cbdd8d6a6bdd6530a1f2e22a6d19565945da84c8e927`.
 No physical-device playback qualification is implied. The saved SSH control
 connection was unavailable during this work; no firmware was flashed.
+
+## Releasing a finished stream (12 December 2026)
+
+When a track ends without a following Stop or Load, the player used to hold
+the decoder for replay. That kept the reader of the unlinked tmpfs file
+open. Normal automatic queue progression already sends Stop, so the biggest
+difference is at an idle queue end or when progression is skipped.
+
+The player now captures completion evidence, closes the finished cancellable
+source and drops its decoder before waiting for the sink to finish. The same
+release runs on a failed request bind. A separate fetch writer can still hold
+the reservation until it observes cancellation. The player keeps the request
+and track IDs for a late Stop. Replay uses a fresh stream, while local sources
+without cancellation retain the decoder reuse path. The completion checks
+for structural evidence, admitted PCM and the helper acknowledgement still apply.
+
+The offline playback test `finished_stream_releases_source_before_stop_and_can_replay`
+uses a controlled Ogg source to check decoder ownership, cancellation scope,
+truncated input, replay and late Stop. On the previous build it found a second
+reference to the source after the terminal event.
+
+A separate Linux probe replaced the fixture cursor with a reader from
+`ScratchSpace::create` and closed the writer before playback. The larger case
+padded the file before the Ogg span to exercise the 32 MiB file limit. Both
+cases measured the reservation at the terminal event before any Stop or Load.
+
+| Synthetic file | Previous reservation | New reservation |
+| --- | ---: | ---: |
+| 176,297 bytes | 176,297 bytes | 0 |
+| 32 MiB | 32 MiB | 0 |
+
+After the larger file, a 24 MiB admission check changed from refused to
+accepted under the same 48 MiB total limit. The probe measures scratch
+reservations only. Device memory pressure and playback timing remain unmeasured.
