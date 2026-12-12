@@ -8,6 +8,8 @@ import sys
 import threading
 import time
 
+from release_layout import release_root
+
 # A windowed PyInstaller process has no standard streams. Upstream ui.py reads
 # stdout.isatty() at import time, before our per-run progress adapter is installed.
 if sys.stdout is None:
@@ -25,7 +27,7 @@ def _bundle_development_env():
     dev opt-in and named -devkey/-devssh) says so in its pinned manifest; mirror that into the environment before
     disc_installer and the recipe read it at import. Release bundles carry neither flag, so nothing changes for them."""
     import json
-    root = Path(sys._MEIPASS) / 'release' if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
+    root = release_root()
     try:
         pin = root / 'component-manifest.json'
         if pin.is_symlink() or not pin.is_file():

@@ -73,6 +73,22 @@ class Guided(unittest.TestCase):
                     controller.backend.count.assert_called_once()
                     controller.backend.run.assert_called_once()
 
+    def test_frozen_mac_reads_original_metadata_in_resources(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'frozen', True, create=True), \
+             patch.object(sys, 'platform', 'darwin'), patch.dict(gui.os.environ, {}, clear=True):
+            contents = Path(tmp) / 'Contents'
+            frameworks = contents / 'Frameworks'
+            resources = contents / 'Resources/release'
+            resources.mkdir(parents=True)
+            (frameworks / 'release').mkdir(parents=True)
+            pin = resources / 'component-manifest.json'
+            pin.write_text('{"development_update_key": true}')
+            (frameworks / 'release/component-manifest.json').symlink_to(pin)
+            with patch.object(sys, '_MEIPASS', str(frameworks), create=True):
+                self.assertEqual(gui.cli.release_root(), resources)
+                gui._bundle_development_env()
+                self.assertEqual(gui.os.environ.get('DISC_DEV_KEY'), '1')
+
     def test_unreadable_app_metadata_does_not_block_startup_for_restore(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'frozen', True, create=True), \
              patch.object(sys, '_MEIPASS', tmp, create=True), patch.dict(gui.os.environ, {}, clear=True):
