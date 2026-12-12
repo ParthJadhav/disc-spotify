@@ -653,6 +653,10 @@ fn artwork_manifest(state:&mut State)->Option<Value> {
     artwork_snapshot(state).map(|snapshot|serde_json::to_value(snapshot).expect("manifest serialization"))
 }
 fn artwork_snapshot(state: &mut State) -> Option<catalog::artwork::Manifest> {
+    let visible = artwork_visible(state)?;
+    Some(state.artwork.manifest_snapshot(visible))
+}
+fn artwork_visible(state: &mut State) -> Option<catalog::artwork::Visible> {
     if !state.artwork.enabled || !state.grant_present || state.mutations_closed
         || state.active_session.as_ref().is_none_or(|s|s.is_invalid()) {
         state.artwork.cancel();return None;
@@ -663,19 +667,20 @@ fn artwork_snapshot(state: &mut State) -> Option<catalog::artwork::Manifest> {
     } else {state.tracks.iter().map(|r|r.art).collect()};
     let p=&state.playback;
     let active=matches!(p.phase,"loading"|"playing"|"paused")&&!p.join_complete;
-    Some(state.artwork.manifest_snapshot(state.generation,&rows,if ready{state.context_art}else{Default::default()},p.generation,active,p.failed))
+    Some(state.artwork.refresh_visible(state.generation,rows,if ready{state.context_art}else{Default::default()},p.generation,active,p.failed))
 }
-fn artwork_reply(request: std::result::Result<catalog::artwork::Request,&'static str>, shared:&Shared) -> Value {
+fn artwork_reply(request: catalog::artwork::Request, shared:&Shared) -> catalog::artwork::Response {
+    let version = request.v;
     let mut state=shared.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
     let result=(|| {
-        let request=request?;
+        request.validate()?;
         if request.instance_id!=state.instance{return Err("stale_instance");}
         if request.generation!=state.generation{return Err("stale_catalog");}
-        artwork_manifest(&mut state).ok_or("art_unavailable")?;
+        artwork_visible(&mut state).ok_or("art_unavailable")?;
         let session=state.active_session.clone();
         state.artwork.request(&request,session.as_ref())
     })();
-    catalog::artwork::envelope(result)
+    catalog::artwork::envelope(version, result)
 }
 async fn artwork_join(state:&Shared) {
     let task={state.lock().unwrap_or_else(|e|e.into_inner()).artwork.take_shutdown()};
@@ -1333,6 +1338,7 @@ enum Incoming { Request(Request), Art(catalog::artwork::Request), Invalid(Value)
 // Malformed requests retain the existing fallback and refusal envelopes.
 fn parse_incoming(bytes:&[u8])->serde_json::Result<Incoming> {
     if let Ok(request)=serde_json::from_slice::<Request>(bytes) {return Ok(Incoming::Request(request));}
+    if let Ok(request)=serde_json::from_slice::<catalog::artwork::Request>(bytes) {return Ok(Incoming::Art(request));}
     serde_json::from_slice(bytes)
 }
 async fn request_line(stream:&mut UnixStream)->std::io::Result<Zeroizing<Vec<u8>>> {
@@ -1374,6 +1380,16 @@ fn admit_client(
     ));
 }
 
+async fn write_snapshot(stream: &mut UnixStream, encoded: serde_json::Result<Vec<u8>>) {
+    if let Ok(encoded) = encoded {
+        let mut encoded = Zeroizing::new(encoded);
+        if encoded.len() <= catalog::RESPONSE_MAX {
+            encoded.push(b'\n');
+            let _ = stream.write_all(&encoded).await;
+        }
+    }
+}
+
 async fn handle(
     mut stream: UnixStream,
     state: Shared,
@@ -1399,21 +1415,26 @@ async fn handle(
             Ok(Incoming::Request(request)) => {
                 let version=request.v;
                 if request.command==Command::Status {
-                    if let Ok(encoded)=serde_json::to_vec(&status_reply(request,&state,&counts)) {
-                        let mut encoded=Zeroizing::new(encoded);
-                        if encoded.len()<=catalog::RESPONSE_MAX {encoded.push(b'\n');let _=stream.write_all(&encoded).await;}
-                    }
+                    write_snapshot(&mut stream, serde_json::to_vec(&status_reply(request, &state, &counts))).await;
                     return;
                 }
                 let response=dispatch(request, &state, &jobs, &playback_controls, &cancel, &counts);
                 (response,version as u64)
             },
-            Ok(Incoming::Art(request)) => { let version=request.v; (artwork_reply(request.validate().map(|_|request),&state),version as u64) },
+            Ok(Incoming::Art(request)) => {
+                write_snapshot(&mut stream, artwork_reply(request, &state).encode()).await;
+                return;
+            }
             parsed => {
                 let value=match parsed {Ok(Incoming::Invalid(value))=>value,_=>Value::Null};
                 let version=value.get("v").and_then(Value::as_u64).unwrap_or(7);
                 let response=match value.get("command").and_then(Value::as_str) {
-                    Some("art_get"|"art_cancel")=>catalog::artwork::envelope(Err("invalid_request")),
+                    Some("art_get"|"art_cancel") => {
+                        let version = if version == 8 { 8 } else { 7 };
+                        let error = catalog::artwork::envelope(version, Err("invalid_request"));
+                        write_snapshot(&mut stream, error.encode()).await;
+                        return;
+                    }
                     Some("completion")=>completion_reply(Err("invalid_request")),
                     Some("catalog_geometry")=>json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","catalog_geometry":null}),
                     Some("track_durations")=>json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","track_durations":null}),

@@ -128,3 +128,30 @@ the measured minima were 8.0 px, 8.5 px and 36 px respectively.
 For device qualification, follow the [cold boot procedure](startup-readiness.md#hardware-procedure-for-the-coordinating-owner).
 Also measure peak UI and decoder memory together with tmpfs use, rapid
 scrolling and repeated track skips on the same device and firmware base.
+
+### Native cost of serving a cached cover
+
+A cover request used to build and discard the entire visible artwork manifest
+for every 3,072-byte chunk. Each request still refreshes the playback binding
+and removes hidden handles. Only a manifest response creates handles. The
+native service now releases the player lock before encoding a shared slice of
+the cached cover, then drops that slice before waiting on the socket.
+
+| Per 96 KiB cover, MIPS32r2 under QEMU | Before (1567cb4) | After |
+|---|---:|---:|
+| Heap allocations | 6,625 | 417 |
+| Total requested heap bytes | 1,406,368 | 320,928 |
+| Median processing time | 8.407 ms | 3.537 ms |
+
+A temporary counting allocator wrapped the Rust system allocator in both
+release probes. Each ran on one virtual CPU with a 128 MiB limit. The probe
+served the twentieth of 20 distinct tracks with a context cover also visible.
+It parsed each of 32 prebuilt v7 requests, ran the real actor reply path and
+serialized the response. One warmup batch preceded five timed batches of
+12 covers. Times include emulator overhead. The allocation figures measure
+traffic across each transfer. Peak memory, network and socket latency, image
+decoding and display time need separate measurements.
+
+The native tests `full_cover_replies_share_bytes` and
+`chunk_reads_only_use_advertised_handles` check both protocol versions,
+shared chunk storage, response limits and revocation during a transfer.

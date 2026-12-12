@@ -22,6 +22,9 @@ fn state() -> State {
 fn request(instance: &str, generation: u64) -> catalog::artwork::Request {
     catalog::artwork::parse(&serde_json::to_vec(&json!({"v":7,"command":"art_get","instance_id":instance,"generation":generation,"art_epoch":1,"image_id":"b".repeat(32),"size":64,"offset":0,"request_id":0})).unwrap()).unwrap().unwrap()
 }
+fn art_value(request: catalog::artwork::Request, shared: &Shared) -> Value {
+    serde_json::from_slice(&artwork_reply(request, shared).encode().unwrap()).unwrap()
+}
 fn info(enabled: bool) -> Value {
     let mut state = state();
     state.artwork = catalog::artwork::Engine::new(enabled);
@@ -60,7 +63,9 @@ fn enabled_art_merges_its_capability_with_v8() {
 #[test]
 fn malformed_art_rpc_has_closed_reply_without_account_state() {
     let shared = Arc::new(Mutex::new(state()));
-    let response = artwork_reply(Err("invalid_request"), &shared);
+    let mut invalid = request(&"a".repeat(32), 7);
+    invalid.v = 6;
+    let response = art_value(invalid, &shared);
     assert_eq!(
         response,
         json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","art":null})
@@ -71,15 +76,15 @@ fn malformed_art_rpc_has_closed_reply_without_account_state() {
 fn art_rpc_refuses_stale_bindings_and_absent_session_before_download() {
     let shared = Arc::new(Mutex::new(state()));
     assert_eq!(
-        artwork_reply(Ok(request(&"f".repeat(32), 7)), &shared)["error"],
+        art_value(request(&"f".repeat(32), 7), &shared)["error"],
         "stale_instance"
     );
     assert_eq!(
-        artwork_reply(Ok(request(&"a".repeat(32), 6)), &shared)["error"],
+        art_value(request(&"a".repeat(32), 6), &shared)["error"],
         "stale_catalog"
     );
     assert_eq!(
-        artwork_reply(Ok(request(&"a".repeat(32), 7)), &shared)["error"],
+        art_value(request(&"a".repeat(32), 7), &shared)["error"],
         "art_unavailable"
     );
     assert_eq!(shared.lock().unwrap().generation, 7);
@@ -159,4 +164,40 @@ fn manifest_uses_context_kind_and_clear_shutdown_retire_art() {
     s.fence_shutdown();
     assert!(s.artwork.epoch() > epoch);
     assert!(artwork_manifest(&mut s).is_none());
+}
+
+#[tokio::test]
+async fn chunk_reads_only_use_advertised_handles_and_retire_hidden_rows() {
+    let mut s = state();
+    s.active_session = Some(librespot_core::Session::new(SessionConfig::default(), None));
+    s.tracks.push(Row {
+        art: pair(), uri: String::new(), title: String::new(), artist: String::new(), duration_ms: None,
+    });
+    s.artwork.seed_cover(bytes::Bytes::from(vec![7; 4000]));
+    let shared = Arc::new(Mutex::new(s));
+    let unknown = art_value(request(&"a".repeat(32), 7), &shared);
+    assert_eq!(unknown["error"], "art_unavailable");
+    let id = {
+        let mut s = shared.lock().unwrap();
+        assert_eq!(s.artwork.reference_count(), 0, "a chunk request must not mint handles");
+        artwork_manifest(&mut s).unwrap()["rows"][0]["image_id"].as_str().unwrap().to_owned()
+    };
+    let get = |offset, token| {
+        let mut value = json!({"v":7,"command":"art_get","generation":7,"art_epoch":1,
+            "instance_id":"a".repeat(32),"size":64,"offset":offset,"request_id":token});
+        value["image_id"] = id.clone().into();
+        let Incoming::Art(r) = parse_incoming(&serde_json::to_vec(&value).unwrap()).unwrap() else {
+            panic!("art request")
+        };
+        art_value(r, &shared)
+    };
+    let first = get(0, 0);
+    assert_eq!(first["art"]["data_b64"], openssl::base64::encode_block(&[7; 3072]));
+    let token = first["art"]["request_id"].as_u64().unwrap();
+    shared.lock().unwrap().busy = true;
+    assert_eq!(get(3072, token)["error"], "art_unavailable");
+    let mut s = shared.lock().unwrap();
+    assert_eq!(s.artwork.reference_count(), 0);
+    s.busy = false;
+    assert_ne!(artwork_manifest(&mut s).unwrap()["rows"][0]["image_id"], id);
 }
