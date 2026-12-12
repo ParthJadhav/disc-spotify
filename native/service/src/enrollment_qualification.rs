@@ -107,7 +107,7 @@ async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
                 let(stream,_)=match accepted{Ok(value)=>value,
                     Err(error) if transient_accept(&error)=>{accept_diagnostic(&error);tokio::time::sleep(Duration::from_millis(100)).await;continue;},
                     Err(_)=>break (Some(Err(Failure::new("enrollment",13))),false)};
-                if handlers.len()<4{let s=state.clone();let j=sender.clone();let c=cancel.clone();let n=counts.clone();let p=control_sender.clone();handlers.spawn(async move{handle(stream,s,j,p,c,n).await;});}
+                admit_client(&mut handlers, stream, &state, &sender, &control_sender, &cancel, &counts);
             },
         }
     };

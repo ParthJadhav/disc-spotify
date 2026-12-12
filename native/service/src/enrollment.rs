@@ -1348,6 +1348,31 @@ async fn request_line(stream:&mut UnixStream)->std::io::Result<Zeroizing<Vec<u8>
         bytes.extend_from_slice(&block[..n]);
     }
 }
+const NORMAL_HANDLERS: usize = 4;
+const EXCHANGE_LIMIT: Duration = Duration::from_millis(750);
+const OVERFLOW_READ_LIMIT: Duration = Duration::from_millis(100);
+
+// Four unfinished requests used to make the next UI command disappear.
+// Allow one more exchange with a short read window. Never queue commands
+// in the service or allocate an unbounded task per connection.
+fn admit_client(
+    handlers: &mut tokio::task::JoinSet<()>,
+    stream: UnixStream,
+    state: &Shared,
+    jobs: &mpsc::Sender<Job>,
+    controls: &mpsc::Sender<Control>,
+    cancel: &watch::Sender<Option<u64>>,
+    counts: &Counters,
+) {
+    if handlers.len() > NORMAL_HANDLERS {
+        return;
+    }
+    let overflow = handlers.len() == NORMAL_HANDLERS;
+    handlers.spawn(handle(
+        stream, state.clone(), jobs.clone(), controls.clone(), cancel.clone(), counts.clone(), overflow,
+    ));
+}
+
 async fn handle(
     mut stream: UnixStream,
     state: Shared,
@@ -1355,12 +1380,20 @@ async fn handle(
     playback_controls: mpsc::Sender<Control>,
     cancel: watch::Sender<Option<u64>>,
     counts: Counters,
+    overflow: bool,
 ) {
     if !peer(&stream) {
         return;
     }
     let exchange = async {
-        let Ok(bytes)=request_line(&mut stream).await else {return;};
+        let line = request_line(&mut stream);
+        let bytes = if overflow {
+            let Ok(result) = tokio::time::timeout(OVERFLOW_READ_LIMIT, line).await else { return };
+            result
+        } else {
+            line.await
+        };
+        let Ok(bytes) = bytes else { return };
         let (mut response, version) = match parse_incoming(&bytes) {
             Ok(Incoming::Request(request)) => {
                 let version=request.v;
@@ -1403,7 +1436,7 @@ async fn handle(
         encoded.push(b'\n');
         let _ = stream.write_all(&encoded).await;
     };
-    let _ = tokio::time::timeout(Duration::from_millis(750), exchange).await;
+    let _ = tokio::time::timeout(EXCHANGE_LIMIT, exchange).await;
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -3349,11 +3382,9 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
                 }
             },if accepting && Instant::now()>=accept_after=>{
                 match accepted {
-                    Ok((stream,_)) if handlers.len()<4 => {
-                        let(s,j,p,c,n)=(state.clone(),sender.clone(),control_sender.clone(),cancel.clone(),counts.clone());
-                        handlers.spawn(async move{handle(stream,s,j,p,c,n).await;});
-                    }
-                    Ok(_) => {},
+                    Ok((stream,_)) => admit_client(
+                        &mut handlers, stream, &state, &sender, &control_sender, &cancel, &counts,
+                    ),
                     Err(error) if transient_accept(&error)=>{
                         accept_diagnostic(&error);accept_after=Instant::now()+Duration::from_millis(100);
                     },
@@ -3539,6 +3570,90 @@ pub(crate) fn assert_filter_queue_seed(browser:&catalog::library_browser::Browse
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn catalog_admission_bounds_the_fifth_read_and_refuses_a_sixth() {
+        let state = Arc::new(Mutex::new(State::new("a".repeat(32), 7)));
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        let (jobs, _jobs) = mpsc::channel(1);
+        let (controls, _controls) = mpsc::channel(1);
+        let (cancel, _cancel) = watch::channel(None);
+        let mut handlers = tokio::task::JoinSet::new();
+        let mut clients = Vec::new();
+        let start = Instant::now();
+        for _ in 0..6 {
+            let (client, stream) = UnixStream::pair().unwrap();
+            admit_client(&mut handlers, stream, &state, &jobs, &controls, &cancel, &counts);
+            clients.push(client);
+        }
+        assert_eq!(handlers.len(), 5);
+        let mut byte = [0];
+        // Read synchronously on the nonblocking descriptors. Awaiting OS
+        // readiness can advance Tokio's simulated clock before the read.
+        let mut refused = clients.pop().unwrap().into_std().unwrap();
+        assert_eq!(std::io::Read::read(&mut refused, &mut byte).unwrap(), 0);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        handlers.join_next().await.unwrap().unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+        let mut expired = clients.pop().unwrap().into_std().unwrap();
+        assert_eq!(std::io::Read::read(&mut expired, &mut byte).unwrap(), 0);
+        for _ in 0..4 {
+            handlers.join_next().await.unwrap().unwrap();
+            assert_eq!(start.elapsed(), Duration::from_millis(750));
+        }
+        assert!(handlers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn catalog_admission_allows_only_current_stop_while_four_requests_stall() {
+        let mut playing = State::new("a".repeat(32), 7);
+        playing.phase = "ready";
+        playing.busy = false;
+        playing.work = WorkKind::None;
+        playing.playback_enabled = true;
+        playing.grant_present = true;
+        playing.playback.phase = "playing";
+        playing.playback.generation = 7;
+        let state = Arc::new(Mutex::new(playing));
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        let (jobs, _jobs) = mpsc::channel(1);
+        let (controls, mut control_rx) = mpsc::channel(1);
+        let (cancel, _cancel) = watch::channel(None);
+        let mut handlers = tokio::task::JoinSet::new();
+        let mut stalled = Vec::new();
+        for _ in 0..4 {
+            let (mut client, stream) = UnixStream::pair().unwrap();
+            client.write_all(b"{").await.unwrap();
+            admit_client(&mut handlers, stream, &state, &jobs, &controls, &cancel, &counts);
+            stalled.push(client);
+        }
+        for (instance, generation, expected) in [
+            ("b", 7, Some("stale_instance")),
+            ("a", 6, Some("stale_playback")),
+            ("a", 7, None),
+        ] {
+            let (mut client, stream) = UnixStream::pair().unwrap();
+            let mut line = serde_json::to_vec(&json!({
+                "v":8, "command":"stop", "instance_id":instance.repeat(32), "generation":generation
+            })).unwrap();
+            line.push(b'\n');
+            client.write_all(&line).await.unwrap();
+            admit_client(&mut handlers, stream, &state, &jobs, &controls, &cancel, &counts);
+            let mut bytes = Vec::new();
+            client.read_to_end(&mut bytes).await.unwrap();
+            handlers.join_next().await.unwrap().unwrap();
+            let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(reply["error"].as_str(), expected);
+            assert_eq!(reply["accepted"], expected.is_none());
+            if expected.is_some() {
+                assert!(control_rx.try_recv().is_err());
+            }
+        }
+        let control = control_rx.try_recv().unwrap();
+        assert!(matches!(control.kind, ControlKind::Stop));
+        assert_eq!(control.generation, 7);
+        assert!(control_rx.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn bounded_buffered_request_framing() {
         for (length,valid) in [(0,true),(511,true),(512,false)] {

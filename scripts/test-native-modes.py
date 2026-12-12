@@ -50,6 +50,17 @@ def wait_ready(process, path, *, signed_out=True):
     raise TimeoutError("service did not become ready")
 
 
+def partial_requests(clients, catalog):
+    partial = []
+    for _ in range(4):
+        client = clients.enter_context(socket.socket(socket.AF_UNIX))
+        partial.append(client)
+        client.settimeout(2)
+        client.connect(str(catalog))
+        client.sendall(b'{"v":8')
+    return partial
+
+
 def check_logout(command, client, vault, catalog):
     data = vault / "credentials.vault"
 
@@ -72,8 +83,10 @@ def check_logout(command, client, vault, catalog):
     # Corrupt synthetic data must be removable without authorization or a network.
     data.write_bytes(b"broken")
     data.chmod(0o600)
-    with service():
+    with service(), ExitStack() as clients:
+        partial = partial_requests(clients, catalog)
         probe("vault_failed", "clean")
+        assert not select.select(partial, [], [], 0)[0], "sign-out waited for a partial request to expire"
         assert not list(vault.iterdir())
     with service():
         probe("clean")
@@ -113,8 +126,8 @@ def check_service(binary, root, pressure, logout_client):
     }
     assert not catalog.exists() and not list(vault.iterdir())
     command = [*binary, "--resident-service", *args]
-    # Leave three incomplete UI requests in flight when stopping. The last
-    # handler must still serve INFO, and a crash must leave a real stale socket.
+    # Occupy every normal handler. Complete UI requests must still get a
+    # reply, and a crash must leave a real stale socket.
     cycles, polls = (40, 1000) if pressure else (3, 1)
     seen = set()
     for cycle in range(cycles):
@@ -129,13 +142,7 @@ def check_service(binary, root, pressure, logout_client):
                     assert duplicate.returncode == 1
                 for _ in range(polls):
                     assert request(catalog, "status")["state"]["phase"] == "signed_out"
-                partial = []
-                for _ in range(3):
-                    client = clients.enter_context(socket.socket(socket.AF_UNIX))
-                    partial.append(client)
-                    client.settimeout(2)
-                    client.connect(str(catalog))
-                    client.sendall(b'{"v":8')
+                partial = partial_requests(clients, catalog)
                 assert request(catalog, "info")["info"]["instance_id"] == current
                 # Readable covers a reply as well as EOF or a reset. A slow
                 # INFO must not pass after all partial requests expired.

@@ -70,7 +70,12 @@ The private Unix catalog socket defaults to `/usr/data/disc-spotify/catalog.sock
 Each connection sends one newline-terminated JSON object, e.g.
 `{"v":8,"command":"status"}`, then reads one newline-terminated reply. Requests
 are at most 511 bytes before LF, replies at most 32767, with a 750 ms exchange
-deadline and peer-UID checks. Versions 7 and 8 are accepted. Unknown/duplicate fields and unsupported versions
+deadline and peer-UID checks. When all four ordinary handlers are busy, the
+service admits one extra client so a complete UI request can still get through.
+That client has 100 ms to send the request line, within the same 750 ms overall
+deadline. The service closes further connections while all five handlers are busy.
+
+Versions 7 and 8 are accepted. Unknown/duplicate fields and unsupported versions
 are rejected. State-changing requests are fenced by current instance and catalog
 generation where required; never reuse a stale UI selection.
 
