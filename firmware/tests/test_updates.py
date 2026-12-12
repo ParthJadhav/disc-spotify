@@ -669,6 +669,69 @@ class Updates(SigningInputs):
         self.compile()
         self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
 
+    def _rehearse_upgrade(self, confirm):
+        # The stock ZIP run supplies a real, receipt-checked CLI bundle. Keep
+        # the same assertions in regular CI with distinct synthetic binaries.
+        candidate = os.environ.get('DISC_TEST_CANDIDATE')
+        version = (ROOT / 'firmware/VERSION').read_text().strip() if candidate else 'candidate'
+        previous = 'prior' if version != 'prior' else 'earlier'
+        self.bundle(previous, 1)
+        self.assertTrue(self.run_update())
+        self.fake_healthy()
+        if candidate:
+            build = ROOT / 'build'
+            shutil.copyfile(Path(candidate) / 'public.pem',
+                            self.root / 'etc/disc-spotify-update/keys/candidate.pem')
+            shutil.copyfile(Path(candidate) / 'update.dspu', self.source)
+        else:
+            build = self.root / 'new'
+            for relative in packager.COMPONENTS.values():
+                path = build / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(component_elf(path.name, 8192))
+            self.source.unlink()
+            packager.package(build, self.source, self.key, self.public, version, 2)
+
+        def verify(selected, expected):
+            self.assertEqual(self.state()['version'], selected)
+            app = self.data / 'app' / selected
+            self.assertEqual(os.readlink(self.root / 'tmp/disc-spotify-app'), str(app))
+            for name, relative in packager.COMPONENTS.items():
+                self.assertTrue((app / name).read_bytes() == (expected / relative).read_bytes(), name)
+
+        size = sum((build / path).stat().st_size for path in packager.COMPONENTS.values())
+        required = max(8 * 1024**2, size + 1024**2)
+        threshold = required + max(8 * 1024**2, required // 16)
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update())
+        verify(previous, self.build)
+        self.assertIn('SPACE_REJECTED', (self.data / 'update.log').read_text())
+        self.assertFalse((self.data / 'app' / version).exists())
+
+        self.compile(space=threshold)
+        self.assertTrue(self.run_update())
+        verify(version, build)
+        self.assertEqual(self.state()['healthy'], '0')
+        self.source.unlink()
+        if confirm:
+            self.fake_healthy('confirm-trial')
+            for _ in range(3):
+                self.assertTrue(self.run_update())
+                verify(version, build)
+        else:
+            self.assertTrue(self.run_update())
+            verify(version, build)
+            self.assertTrue(self.run_update())
+            verify(previous, self.build)
+        self.assertEqual(self.state()['healthy'], '1')
+        self.assertEqual(self.state()['highest'], '2')
+
+    def test_candidate_confirmation_at_space_boundary(self):
+        self._rehearse_upgrade(confirm=True)
+
+    def test_candidate_rollback_at_space_boundary(self):
+        self._rehearse_upgrade(confirm=False)
+
     def test_19_mb_updates_fit_50_mb_then_31_mb_free(self):
         # Independent payload files rather than a second full bundle copy on userdata.
         build = self.root / 'large-build'
