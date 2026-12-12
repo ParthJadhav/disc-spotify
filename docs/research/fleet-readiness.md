@@ -128,6 +128,26 @@ measurements use `size_of_val` on the caller's future. Only the caller doing
 the refresh allocates the network future on the heap. These figures exclude
 heap storage and cannot predict total RAM or latency on DISC.
 
+### Session expiry on a DISC without a real-time clock
+
+The session cache measures elapsed time from receipt of the provider reply.
+Correcting the wall clock in either direction leaves that lifetime unchanged.
+On Linux the cache also checks `CLOCK_BOOTTIME` to count time spent asleep.
+If this clock becomes unreadable or moves backwards, the old entry expires.
+If unavailable from the start, only the runtime's monotonic clock applies,
+so suspend time may be missed.
+
+The client cache uses the earlier of the provider's refresh and expiry times.
+Both caches refresh on demand with ten seconds remaining. Zero and negative
+lifetimes allow the original request to finish but prevent reuse.
+
+With synthetic 60-second replies, the offline tests check reuse at 49 seconds
+and one shared refresh at 50 seconds with the host wall clock unchanged.
+Separate cases simulate wall-clock corrections, suspend, an unavailable
+boot clock and malformed lifetimes. All ten refresh tests passed 100 times
+in a one-CPU Linux container with 128 MiB of memory. Physical sleep and wake
+and a live provider refresh still need testing on a DISC.
+
 ## Combined startup and installer checks
 
 At `543b9f6` the Linux firmware suite passed 87 tests and the macOS installer

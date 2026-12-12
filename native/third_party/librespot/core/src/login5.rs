@@ -17,7 +17,7 @@ use librespot_protocol::{
 };
 use protobuf::well_known_types::duration::Duration as ProtoDuration;
 use protobuf::{Message, MessageField};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::time::sleep;
 
@@ -253,12 +253,11 @@ impl Login5Manager {
     }
 
     fn token_from_login(token: String, expires_in: i32) -> Token {
-        Token {
-            access_token: token,
-            expires_in: Duration::from_secs(expires_in.try_into().unwrap_or(3600)),
-            token_type: "Bearer".to_string(),
-            scopes: vec![],
-            timestamp: SystemTime::now(),
-        }
+        Token::new(
+            token,
+            Duration::from_secs(expires_in.try_into().unwrap_or_default()),
+            "Bearer".to_string(),
+            vec![],
+        )
     }
 }

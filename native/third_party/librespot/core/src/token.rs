@@ -12,7 +12,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime},
 };
-use tokio::sync::OnceCell;
+use tokio::{sync::OnceCell, time::Instant};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -43,7 +43,33 @@ pub struct Token {
     pub expires_in: Duration,
     pub token_type: String,
     pub scopes: Vec<String>,
+    // Retained for callers reporting the issue time. NTP can step this clock.
     pub timestamp: SystemTime,
+    issued: Instant,
+    boot_time: Option<Duration>,
+}
+
+// CLOCK_BOOTTIME counts Linux suspend time, which Instant can omit. Keep
+// Instant as a fallback for older kernels and hosts without this clock.
+#[cfg(target_os = "linux")]
+fn boot_time() -> Option<Duration> {
+    let mut value = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: the clock writes a timespec on success only.
+    let time = unsafe {
+        if libc::clock_gettime(libc::CLOCK_BOOTTIME, value.as_mut_ptr()) != 0 {
+            return None;
+        }
+        value.assume_init()
+    };
+    Some(Duration::new(
+        time.tv_sec.try_into().ok()?,
+        time.tv_nsec.try_into().ok()?,
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn boot_time() -> Option<Duration> {
+    None
 }
 
 // One cell per refresh, shared only by callers of the same session and token type.
@@ -167,7 +193,6 @@ impl TokenProvider {
         let response = request.await?;
         let data = response.payload.first().ok_or(TokenError::Empty)?.to_vec();
         let token = Token::from_json(String::from_utf8(data)?)?;
-        trace!("Got token: {token:#?}");
         self.lock(|inner| inner.tokens.push(token.clone()));
         Ok(token)
     }
@@ -176,19 +201,47 @@ impl TokenProvider {
 impl Token {
     const EXPIRY_THRESHOLD: Duration = Duration::from_secs(10);
 
+    pub fn new(
+        access_token: String,
+        expires_in: Duration,
+        token_type: String,
+        scopes: Vec<String>,
+    ) -> Self {
+        Self {
+            access_token,
+            expires_in,
+            token_type,
+            scopes,
+            timestamp: SystemTime::now(),
+            issued: Instant::now(),
+            boot_time: boot_time(),
+        }
+    }
+
     pub fn from_json(body: String) -> Result<Self, Error> {
         let data: TokenData = serde_json::from_slice(body.as_ref())?;
-        Ok(Self {
-            access_token: data.access_token,
-            expires_in: Duration::from_secs(data.expires_in),
-            token_type: data.token_type,
-            scopes: data.scope,
-            timestamp: SystemTime::now(),
-        })
+        Ok(Self::new(
+            data.access_token,
+            Duration::from_secs(data.expires_in),
+            data.token_type,
+            data.scope,
+        ))
     }
 
     pub fn is_expired(&self) -> bool {
-        self.timestamp + self.expires_in.saturating_sub(Self::EXPIRY_THRESHOLD) < SystemTime::now()
+        self.expired_at(boot_time())
+    }
+
+    fn expired_at(&self, boot_now: Option<Duration>) -> bool {
+        let lifetime = self.expires_in.saturating_sub(Self::EXPIRY_THRESHOLD);
+        // If a previously available clock regresses or fails, refresh once
+        // instead of extending an uncertain grant through a possible suspend.
+        self.issued.elapsed() >= lifetime
+            || self.boot_time.is_some_and(|start| {
+                boot_now
+                    .and_then(|now| now.checked_sub(start))
+                    .is_none_or(|age| age >= lifetime)
+            })
     }
 
     pub fn in_scope(&self, scope: &str) -> bool {
@@ -214,17 +267,49 @@ impl Token {
 mod refresh_tests {
     use super::*;
 
+    #[tokio::test(start_paused = true)]
+    async fn wall_clock_steps_do_not_extend_or_shorten_cache_lifetime() {
+        let mut token = Token::new(
+            String::new(),
+            Duration::from_secs(60),
+            String::new(),
+            vec![],
+        );
+        token.timestamp = SystemTime::UNIX_EPOCH;
+        assert!(!token.is_expired());
+        token.timestamp = SystemTime::now() + Duration::from_secs(86400);
+        tokio::time::advance(Duration::from_secs(50)).await;
+        assert!(token.is_expired());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(start_paused = true)]
+    async fn sleep_counts_even_if_runtime_time_stops() {
+        let mut token = Token::new(
+            String::new(),
+            Duration::from_secs(60),
+            String::new(),
+            vec![],
+        );
+        assert!(token.boot_time.is_some());
+        assert!(!token.is_expired());
+        // Simulate suspend without moving the runtime clock or sleeping.
+        token.boot_time = Some(Duration::from_secs(100));
+        assert!(!token.expired_at(Some(Duration::from_secs(149))));
+        assert!(token.expired_at(Some(Duration::from_secs(150))));
+        assert!(token.expired_at(Some(Duration::from_secs(99))));
+        assert!(token.expired_at(None));
+        token.boot_time = None;
+        assert!(!token.expired_at(None));
+        tokio::time::advance(Duration::from_secs(50)).await;
+        assert!(token.expired_at(None));
+    }
+
     #[tokio::test]
     async fn expired_entry_is_replaced_once_for_the_next_callers() {
         let mut cache = TokenCache::default();
         let old = cache.current();
-        let expired = Token {
-            access_token: String::new(),
-            expires_in: Duration::ZERO,
-            token_type: String::new(),
-            scopes: Vec::new(),
-            timestamp: SystemTime::UNIX_EPOCH,
-        };
+        let expired = Token::new(String::new(), Duration::ZERO, String::new(), Vec::new());
         assert!(old.0.set(Ok(expired)).is_ok());
         let next = cache.current();
         assert!(!Arc::ptr_eq(&old.0, &next.0));

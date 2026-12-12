@@ -1,7 +1,4 @@
-use std::{
-    fmt::Write,
-    time::{Duration, SystemTime},
-};
+use std::{fmt::Write, time::Duration};
 
 use crate::config::{OS, os_version};
 use crate::{
@@ -347,22 +344,15 @@ impl SpClient {
         };
 
         let granted_token = token_response.granted_token();
-        Ok(Token {
-            access_token: granted_token.token.clone(),
-            expires_in: Duration::from_secs(
-                granted_token
-                    .refresh_after_seconds
-                    .try_into()
-                    .unwrap_or(7200),
-            ),
-            token_type: "client-token".to_string(),
-            scopes: granted_token
-                .domains
-                .iter()
-                .map(|d| d.domain.clone())
-                .collect(),
-            timestamp: SystemTime::now(),
-        })
+        let lifetime = granted_token
+            .refresh_after_seconds
+            .min(granted_token.expires_after_seconds);
+        Ok(Token::new(
+            granted_token.token.clone(),
+            Duration::from_secs(lifetime.try_into().unwrap_or_default()),
+            "client-token".to_string(),
+            granted_token.domains.iter().map(|d| d.domain.clone()).collect(),
+        ))
     }
 
     pub async fn request_with_protobuf<M: Message + MessageFull>(
