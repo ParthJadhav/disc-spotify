@@ -793,8 +793,9 @@ and UI must ship together (including the v8.5 capability/window parser changes).
   window reports `scanning:false` once the bound or the collection end is reached.
   Results are capped at 200 matches.
 - Completed scans are cached in RAM for the session, one per root, with a ten-minute
-  TTL checked on the next browser operation. A new query against a fresh scan
-  makes no provider requests. Session replacement/logout clears the cache. Only
+  TTL checked before reuse and on the session worker's existing idle wake.
+  A new query against a fresh scan makes no provider requests. Session
+  replacement/logout clears the cache. Only
   bounded row metadata and the validated playback/back cursors are retained, never
   response bodies or credentials. Incomplete/cancelled scans are not published.
 - Liked metadata uses batches of at most 100 repeated entity requests (the
@@ -814,10 +815,11 @@ and UI must ship together (including the v8.5 capability/window parser changes).
   display names are truncated at a UTF-8 boundary to 96 bytes; normal rootlist
   entries retain an empty public artist field.
 - The entire scan still has a 30-second deadline; errors preserve the last good
-  window. Shared liked rows (roughly 0.5–1 MB) may remain owned by the browser,
-  the session cache or a queue after leaving the filter. The queue releases its
-  reference after consuming the final cached block; other owners release on
-  replacement, lazy TTL eviction or session reset. No swap or disk cache is used.
+  window. Each query records up to 200 positions in a shared, ordered scan.
+  On expiry the cache drops its reference to the scan. A nonempty browser
+  can still page its results, and a Liked queue can still use the original rows
+  (roughly 0.5–1 MB) until it consumes the final cached block. An empty result
+  keeps no reference to the scan. No swap or disk cache is used.
 - Reply is a library window: `view:"filter"`, `title` = the query, plus the root in
   a new field `filter_root` (`"liked"|"albums"|"playlists"`). Liked matches expose
   selectable `tracks` (20 per page); album/playlist matches expose openable entries

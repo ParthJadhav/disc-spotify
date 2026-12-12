@@ -2358,6 +2358,9 @@ async fn worker_cycle(
         if *stopping.borrow() {
             break;
         }
+        // The existing playback fallback wakes this loop even when idle.
+        // Release stale scans without adding another timer or a background task.
+        filter_cache.expire();
         // Explicit fixture-only admission gate: keep the IPC listener alive
         // while both a catalog job and priority Logout are queued. Production
         // has no gate and cannot set it through a request or service flag.
