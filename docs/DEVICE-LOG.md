@@ -7,6 +7,7 @@ Short record of what was checked on a real DISC, newest first. Screenshots stay 
 
 | What | Build | Result |
 |---|---|---|
+| Session cleanup and Premium refusal | Host MIPS candidates `94e924a1` and `1f9d074b`, installed hash unavailable | The read-only SSH check timed out before authentication. No candidate was transferred. Device memory, startup, sign-in and audio remain unverified. |
 | Startup and browsing qualification | Installed hashes unavailable | SSH to the configured test DISC timed out before authentication. A second connection after the MIPS builds returned “No route to host”. No transfer, flash, display, boot, playback or account check took place. |
 
 ## 2026-10-20

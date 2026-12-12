@@ -15,7 +15,7 @@ async fn recoverable_failures_keep_the_actor_alive() {
     let root=std::path::PathBuf::from("/dev/shm").join(format!("disc-resilience-{}",std::process::id()));
     for path in [root.clone(),root.join("vault"),root.join("scratch")] {fs::create_dir(&path).unwrap();fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();}
     assert!(crate::service_config::install(crate::service_config::Settings{state_dir:root.clone(),vault_dir:root.join("vault"),scratch_dir:root.join("scratch"),catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),manage_audio_helper:false,discard_audio:true,persistent:true}).is_ok());
-    for case in ["missing_key_logout","key_format_logout","permissions_logout","limit_logout","missing_key_authorize","key_format_authorize","permissions_authorize","limit_authorize","refusal_logout","refusal_authorize","queued_save_logout","missing_page_result","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
+    for case in ["missing_key_logout","key_format_logout","permissions_logout","limit_logout","missing_key_authorize","key_format_authorize","permissions_authorize","limit_authorize","refusal_logout","refusal_authorize","premium_logout","premium_authorize","queued_save_logout","missing_page_result","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
         librespot_core::disc_eprintln!("resilience actor case: {case}");
         let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
         if case=="failed_vault_logout" {
@@ -30,7 +30,8 @@ async fn recoverable_failures_keep_the_actor_alive() {
         let stale=crate::service_config::vault_dir().join(format!(".vault-{}","a".repeat(32)));
         if case=="stale_cleanup" {fs::write(&stale,[]).unwrap();fs::set_permissions(&stale,fs::Permissions::from_mode(0o600)).unwrap();}
         let (release,gate)=tokio::sync::oneshot::channel();
-        let fixture=Arc::new(Mutex::new(epoch_recovery::Fixture{skip_player:!matches!(case,"helper_failure"|"close_timeout"|"logout_close_timeout"),
+        let fixture=Arc::new(Mutex::new(epoch_recovery::Fixture{skip_player:!matches!(case,"premium_logout"|"premium_authorize"|"helper_failure"|"close_timeout"|"logout_close_timeout"),
+            premium_on_pairing:case=="premium_authorize",
             paging:case=="missing_page_result",missing_page_result:case=="missing_page_result",
             erase_failure:case=="erase_failure",logout_close_timeout:case=="logout_close_timeout",
             refuse:case.starts_with("refusal"),latch_invalid_failure:case=="helper_failure",close_timeout:case=="close_timeout",
@@ -53,6 +54,52 @@ async fn recoverable_failures_keep_the_actor_alive() {
                     let reply=send(request).await.ok().unwrap();assert_eq!(reply["accepted"],true,"{reply}");
                     if command=="logout" {until(||counts.lock().unwrap().logout_completed).await;}
                     else {until(||!crate::service_config::vault_dir().join("credentials.vault").exists()).await;}
+                } else if case.starts_with("premium_") {
+                    let active = fixture.lock().unwrap().active.clone().unwrap();
+                    active.set_user_attribute("type", "premium");
+                    assert!(!active.is_invalid());
+                    active.set_user_attribute("type", "free");
+                    assert!(active.is_invalid());
+                    until(|| current().is_some_and(|s| {
+                        let s = s.lock().unwrap();
+                        s.instance != id && s.phase == "signed_out" && !s.busy
+                    })).await;
+                    let state = current().unwrap();
+                    let new_id = state.lock().unwrap().instance.clone();
+                    for version in [7, 8] {
+                        let plain = send(json!({"v":version,"command":"status"})).await.ok().unwrap();
+                        assert!(plain["state"]["error"].is_null());
+                        assert_eq!(plain["state"]["grant_present"], false);
+                    }
+                    let reason = send(json!({"v":8,"command":"status","auth_reason":1})).await.ok().unwrap();
+                    assert_eq!(reason["state"]["error"], "premium_required");
+                    assert_eq!(reason["state"]["authorization"]["phase"], "idle");
+                    assert!(crate::service_config::vault_dir().join("credentials.vault").exists());
+                    {
+                        let f = fixture.lock().unwrap();
+                        assert_eq!((f.attempts, f.sessions, f.joins, f.backoffs), (1, 1, 1, 0));
+                    }
+                    let mut action = json!({"v":8,"command":"authorize","instance_id":new_id});
+                    if case == "premium_logout" {
+                        action["command"] = json!("logout");
+                        action["generation"] = json!(0);
+                    }
+                    let reply = send(action).await.ok().unwrap();
+                    assert_eq!(reply["accepted"], true);
+                    until(|| !crate::service_config::vault_dir().join("credentials.vault").exists()).await;
+                    if case == "premium_authorize" {
+                        until(|| {
+                            let s = state.lock().unwrap();
+                            s.authorization.id != 0 && s.phase == "signed_out" && !s.busy
+                        }).await;
+                        let status = send(json!({"v":8,"command":"status","auth_reason":1})).await.ok().unwrap();
+                        assert_eq!(status["state"]["error"], "premium_required");
+                        assert_eq!(status["state"]["authorization"]["phase"], "error");
+                        assert!(!crate::service_config::vault_dir().join("credentials.vault").exists());
+                        let logout = send(json!({"v":8,"command":"logout","instance_id":new_id,"generation":0})).await.ok().unwrap();
+                        assert_eq!(logout["accepted"], true);
+                    }
+                    until(|| counts.lock().unwrap().logout_completed).await;
                 } else if case.starts_with("refusal") {
                     let plain=send(json!({"v":8,"command":"status"})).await.ok().unwrap();
                     assert!(plain["state"]["error"].is_null());assert_eq!(plain["state"]["authorization"]["phase"],"idle");

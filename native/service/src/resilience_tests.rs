@@ -125,3 +125,73 @@ async fn malformed_http_response_is_a_retryable_server_error() {
     let failure=Failure::core("login5",error.into());
     assert_eq!(failure.recovery_reason,RecoveryReason::ServerError);assert!(failure.saved_auth_retry);
 }
+
+#[tokio::test(start_paused = true)]
+async fn premium_refusal_preempts_login5_but_disconnection_can_retry() {
+    for premium in [false, true] {
+        let session = Session::new(Default::default(), None);
+        if premium {
+            session.set_user_attribute("type", "free");
+        } else {
+            session.shutdown();
+        }
+        let start = tokio::time::Instant::now();
+        let failure = login5_auth(&session).await.err().unwrap();
+        assert_eq!(failure.auth_reason, premium.then_some("premium_required"));
+        assert_eq!(failure.saved_auth_retry, !premium);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+}
+
+#[cfg(feature = "offline-native-catalog-test")]
+#[tokio::test(start_paused = true)]
+async fn premium_refusal_cancels_an_inflight_login5_exchange() {
+    use librespot_core::http_client::offline_http::{Event, HoldPoint};
+    use librespot_protocol::clienttoken_http::{ClientTokenResponse, ClientTokenResponseType};
+    use protobuf::Message;
+
+    let mut client = ClientTokenResponse::new();
+    client.response_type = ClientTokenResponseType::RESPONSE_GRANTED_TOKEN_RESPONSE.into();
+    let granted = client.mut_granted_token();
+    granted.token = "SYNTHETIC".into();
+    granted.expires_after_seconds = 3600;
+    granted.refresh_after_seconds = 3600;
+    let (script, mut control) = Script::new(vec![
+        Step {
+            origin: "https://clienttoken.spotify.com/".parse().unwrap(),
+            check: |_| true,
+            reply: Reply::ok(client.write_to_bytes().unwrap()),
+        },
+        Step {
+            origin: "https://login5.spotify.com/".parse().unwrap(),
+            check: |_| true,
+            reply: Reply::ok(bytes::Bytes::new()).expect_cancel(HoldPoint::Headers),
+        },
+    ]).unwrap();
+    let session = Session::new_offline_http(SessionConfig::default(), script).unwrap();
+    session.set_username("SYNTHETIC");
+    session.set_auth_data(b"SYNTHETIC");
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let login = login5_auth(&session);
+        tokio::pin!(login);
+        loop {
+            tokio::select! {
+                event = control.next_event() => {
+                    if matches!(event.unwrap(), Event::Held {step: 1, point: HoldPoint::Headers}) {
+                        break;
+                    }
+                }
+                _ = &mut login => panic!("login finished before response hold"),
+            }
+        }
+        let start = tokio::time::Instant::now();
+        session.set_user_attribute("type", "free");
+        let failure = login.await.err().unwrap();
+        assert_eq!(failure.auth_reason, Some("premium_required"));
+        assert!(!failure.saved_auth_retry);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        while !matches!(control.next_event().await.unwrap(),
+            Event::Disconnected {step: 1, expected: true}) {}
+        control.finish().await.unwrap();
+    }).await.unwrap();
+}

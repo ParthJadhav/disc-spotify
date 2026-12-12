@@ -3,7 +3,6 @@ use std::{
     future::Future,
     io,
     pin::Pin,
-    process::exit,
     sync::{Arc, OnceLock, RwLock, Weak},
     task::{Context, Poll},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -96,6 +95,7 @@ struct SessionData {
     connection_id: String,
     auth_data: Vec<u8>,
     time_delta: i64,
+    premium_required: bool,
     user_data: UserData,
 }
 
@@ -412,16 +412,22 @@ impl Session {
         );
     }
 
-    fn check_catalogue(attributes: &UserAttributes) {
-        if let Some(account_type) = attributes.get("type") {
-            if account_type != "premium" {
-                error!("librespot does not support {account_type:?} accounts.");
-                info!("Please support Spotify and your artists and sign up for a premium account.");
-
-                // TODO: logout instead of exiting
-                exit(1);
-            }
+    // A product update can arrive before login finishes or during playback.
+    // Refuse this session permanently without terminating the resident service.
+    fn check_catalogue(&self, account_type: Option<&str>) {
+        if account_type.is_some_and(|kind| kind != "premium") {
+            self.0.data.write().expect(SESSION_DATA_POISON_MSG).premium_required = true;
+            self.shutdown();
         }
+    }
+
+    pub fn premium_required(&self) -> bool {
+        self.0.data.read().expect(SESSION_DATA_POISON_MSG).premium_required
+    }
+
+    pub async fn invalidated(&self) {
+        let mut stopped = self.0.stopped.subscribe();
+        let _ = stopped.wait_for(|done| *done).await;
     }
 
     pub fn send_packet(&self, cmd: PacketType, data: Vec<u8>) -> Result<(), Error> {
@@ -665,9 +671,9 @@ impl Session {
     }
 
     pub fn set_user_attribute(&self, key: &str, value: &str) -> Option<String> {
-        let mut dummy_attributes = UserAttributes::new();
-        dummy_attributes.insert(key.to_owned(), value.to_owned());
-        Self::check_catalogue(&dummy_attributes);
+        if key == "type" {
+            self.check_catalogue(Some(value));
+        }
 
         self.0
             .data
@@ -679,7 +685,7 @@ impl Session {
     }
 
     pub fn set_user_attributes(&self, attributes: UserAttributes) {
-        Self::check_catalogue(&attributes);
+        self.check_catalogue(attributes.get("type").map(String::as_str));
 
         self.0
             .data
@@ -896,14 +902,14 @@ where
                 session.mercury().dispatch(cmd, data)
             }
             Some(ProductInfo) => {
-                let data = std::str::from_utf8(&data)?;
-                let mut reader = quick_xml::Reader::from_str(data);
+                let mut reader = quick_xml::Reader::from_reader(data.as_ref());
 
                 let mut buf = Vec::new();
                 let mut current_element = String::new();
                 let mut user_attributes: UserAttributes = HashMap::new();
 
                 loop {
+                    buf.clear();
                     match reader.read_event_into(&mut buf) {
                         Ok(Event::Start(ref element)) => {
                             std::str::from_utf8(element)?.clone_into(&mut current_element)
@@ -913,24 +919,20 @@ where
                         }
                         Ok(Event::Text(ref value)) => {
                             if !current_element.is_empty() {
-                                let _ = user_attributes.insert(
-                                    current_element.clone(),
-                                    value.xml_content()?.to_string(),
-                                );
+                                let text = value.xml_content()?;
+                                // A malformed tail or a duplicate field must not
+                                // undo an explicit refusal earlier in the packet.
+                                if current_element == "type" {
+                                    session.check_catalogue(Some(text.as_ref()));
+                                }
+                                user_attributes.insert(current_element.clone(), text.into_owned());
                             }
                         }
                         Ok(Event::Eof) => break,
                         Ok(_) => (),
-                        Err(e) => warn!(
-                            "Error parsing XML at position {}: {:?}",
-                            reader.buffer_position(),
-                            e
-                        ),
+                        Err(_) => return Err(Error::data_loss("invalid product info")),
                     }
                 }
-
-                trace!("Received product info: {user_attributes:#?}");
-                Session::check_catalogue(&user_attributes);
 
                 session
                     .0
@@ -975,6 +977,9 @@ where
                     let result = self.as_mut().dispatch(&session, cmd, data);
                     if let Err(e) = result {
                         debug!("could not dispatch command: {e}");
+                    }
+                    if session.is_invalid() {
+                        return Poll::Ready(Ok(()));
                     }
                     if index == 31 {
                         cx.waker().wake_by_ref();
@@ -1121,5 +1126,67 @@ mod session_limits {
             assert!(done_rx.await.is_err());
             assert_eq!(started.elapsed(), Duration::ZERO);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn product_info_refuses_only_this_session_and_stays_refused() {
+        let (session, _) = test_session();
+        let task = DispatchTask::new(
+            session.weak(),
+            futures_util::stream::pending::<io::Result<(u8, Bytes)>>(),
+        );
+        tokio::pin!(task);
+        for xml in [
+            "<product><type>premium</type></product>",
+            "<product><other>1</other></product>",
+        ] {
+            task.as_mut()
+                .dispatch(
+                    &session,
+                    PacketType::ProductInfo as u8,
+                    Bytes::from_static(xml.as_bytes()),
+                )
+                .unwrap();
+            assert!(!session.is_invalid());
+        }
+        let start = tokio::time::Instant::now();
+        task.as_mut()
+            .dispatch(
+                &session,
+                PacketType::ProductInfo as u8,
+                Bytes::from_static(b"<product><type>free</type></product>"),
+            )
+            .unwrap();
+        session.invalidated().await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        assert!(session.is_invalid() && session.premium_required());
+        session.set_user_attribute("type", "premium");
+        assert!(session.is_invalid() && session.premium_required());
+
+        let (other, _) = test_session();
+        assert!(!other.is_invalid() && !other.premium_required());
+        other.set_user_attributes(UserAttributes::from([("type".into(), "unknown".into())]));
+        assert!(other.premium_required() && other.is_invalid());
+    }
+
+    #[tokio::test]
+    async fn a_later_product_parse_error_cannot_undo_a_refusal() {
+        let (session, _) = test_session();
+        let task = DispatchTask::new(
+            session.weak(),
+            futures_util::stream::pending::<io::Result<(u8, Bytes)>>(),
+        );
+        tokio::pin!(task);
+        let xml = b"<product><type>free</type><other></product>";
+        assert!(
+            task.as_mut()
+                .dispatch(
+                    &session,
+                    PacketType::ProductInfo as u8,
+                    Bytes::from_static(xml)
+                )
+                .is_err()
+        );
+        assert!(session.is_invalid() && session.premium_required());
     }
 }
