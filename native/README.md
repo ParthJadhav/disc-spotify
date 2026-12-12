@@ -135,7 +135,9 @@ start a fresh helper once the supervisor has reaped the child and read EOF
 on both pipes. For a path absent before launch, the supervisor checks once
 for an orphan in the same private directory under the service lock. Startup
 also checks both socket paths. An interrupted bind may leave mode 0700
-before chmod sets 0600. Live sockets, ambiguous kernel names, changed nodes
+before chmod sets 0600. A nonblocking datagram probe checks the actual path
+in case a live stream socket was renamed after bind. The probe sends no data
+and queues no stream connection. Live sockets, ambiguous kernel names, changed nodes
 and invalid permissions block removal. Ready helper sockets still require 0600.
 
 ## Vault and scratch

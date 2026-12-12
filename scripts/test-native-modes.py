@@ -127,11 +127,20 @@ def check_service(binary, root, pressure, logout_client):
     assert not catalog.exists() and not list(vault.iterdir())
     # A crash between bind and chmod leaves mode 0700 under the boot umask.
     audio = root / "audio.sock"
-    for path in (catalog, audio):
-        with socket.socket(socket.AF_UNIX) as orphan:
-            orphan.bind(str(path))
-            path.chmod(0o700)
     command = [*binary, "--resident-service", *args]
+    with socket.socket(socket.AF_UNIX) as orphan:
+        orphan.bind(str(catalog))
+        catalog.chmod(0o700)
+    # The kernel table retains the original bind name across rename.
+    # Refuse to remove either socket while the other one is still bound.
+    original = root / "other.sock"
+    with socket.socket(socket.AF_UNIX) as live:
+        live.bind(str(original))
+        original.chmod(0o700)
+        original.rename(audio)
+        duplicate = subprocess.run(command, timeout=10, capture_output=True)
+        assert duplicate.returncode == 1
+        assert catalog.is_socket() and audio.is_socket()
     # Occupy every normal handler. Complete UI requests must still get a
     # reply, and a crash must leave a real stale socket.
     cycles, polls = (40, 1000) if pressure else (3, 1)

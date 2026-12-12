@@ -78,7 +78,9 @@ async fn interrupted_bind_never_claims_an_observed_live_replacement() {
     use std::os::unix::{fs::PermissionsExt, net::UnixListener};
     let (directory, mut owner) = interrupted_bind("before-listening").await;
     fs::remove_file(&owner.path).unwrap();
-    let live = UnixListener::bind(&owner.path).unwrap();
+    let original = directory.join("replacement.sock");
+    let live = UnixListener::bind(&original).unwrap();
+    fs::rename(original, &owner.path).unwrap();
     fs::set_permissions(&owner.path, fs::Permissions::from_mode(0o600)).unwrap();
     assert!(!owner.retired_for_retry());
     drop(live);

@@ -451,6 +451,19 @@ mod runtime_ownership {
         Ok(())
     }
 
+    // /proc/net/unix keeps the original bind name after rename. Probe the
+    // actual inode too. On Linux a datagram connect to a bound stream
+    // socket fails with EPROTOTYPE even before listen, without queueing
+    // a connection. Only ECONNREFUSED is evidence of an abandoned node.
+    fn require_orphan(path: &Path) -> Result<()> {
+        let probe = std::os::unix::net::UnixDatagram::unbound().map_err(|_| bad(13))?;
+        probe.set_nonblocking(true).map_err(|_| bad(13))?;
+        match probe.connect(path) {
+            Err(e) if e.raw_os_error() == Some(libc::ECONNREFUSED) => Ok(()),
+            _ => Err(bad(7)),
+        }
+    }
+
     fn remove_unchanged(path: &Path, before: &Metadata) -> Result<()> {
         let now = candidate(path)?.ok_or_else(|| bad(7))?;
         if !same(before, &now) { return Err(bad(7)); }
@@ -488,6 +501,7 @@ mod runtime_ownership {
             // through both actors' retirement. Vault's separate lock is untouched.
             if directory(dir)? != expected { return Err(bad(7)); }
             for (path, meta) in &stale {
+                require_orphan(path)?;
                 if !candidate(path)?.is_some_and(|now| same(meta, &now)) { return Err(bad(7)); }
             }
             for (path, meta) in stale { remove_unchanged(path, &meta)?; }
@@ -591,6 +605,22 @@ mod runtime_ownership {
                 let before = fs::symlink_metadata(&f.0.catalog_socket).unwrap();
                 assert!(acquire(&f.0).is_err());
                 assert!(same(&before, &fs::symlink_metadata(&f.0.catalog_socket).unwrap()));
+            }
+        }
+
+        #[test]
+        fn interrupted_bind_preserves_renamed_bound_sockets() {
+            for listening in [false, true] {
+                let f = Fixture::new();
+                drop(listen(&f.0.catalog_socket));
+                let original = f.0.state_dir.join("other.sock");
+                let fd = bound(&original);
+                if listening { assert_eq!(unsafe { libc::listen(fd.as_raw_fd(), 1) }, 0); }
+                fs::rename(original, &f.0.audio_socket).unwrap();
+                assert!(acquire(&f.0).is_err());
+                assert!(f.0.catalog_socket.exists() && f.0.audio_socket.exists());
+                drop(fd);
+                assert!(acquire(&f.0).is_ok());
             }
         }
 
