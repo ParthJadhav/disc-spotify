@@ -180,6 +180,7 @@ def stage_components(stage, manifest, source, commit):
         raise ValueError('version changed during packaging')
     # A concurrent rebuild or key rotation may have changed the inputs
     # between preflight and the final staged copy.
+    recipe.check_diskos_payload(stage)
     for info in manifest['components'].values():
         if recipe.sha256(stage / info['source']) != info['sha256']:
             raise ValueError('component changed during packaging: ' + info['source'])

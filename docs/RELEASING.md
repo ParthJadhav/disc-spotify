@@ -80,6 +80,15 @@ A full independent squashfs export reads every regular file; diskOS also
 independently extracts and validates its boot hook, guard, manifest and UI.
 Oversized images are refused, never truncated to fit.
 
+The recipe pins the SHA-256 of `firmware/image/upstream/UPSTREAM.json`.
+Packaging checks the seven diskOS files used in the public image both in
+the checkout and in the staged release. Installation checks those inputs
+again and verifies the bytes at all eight paths in the repacked image,
+including both copies of the file-removal guard. When updating diskOS,
+review the inventory and the source-to-image paths in `DISKOS_PAYLOAD`
+before changing `DISKOS_INVENTORY_SHA256`. S97 and the artwork decoder
+use Riffnook's component manifest.
+
 ## Notices in the downloads
 
 The packager puts the tracked UI licenses and UI and helper COPYING files
