@@ -2440,8 +2440,8 @@ static bool says_open_link(lv_obj_t *o) {
     return false;
 }
 static bool one_action(void) {   /* the auth screen offers an enabled way on */
-    lv_obj_t *const b[] = { sign_in, restart_button, pair_retry, wifi_button, erase_signin, logout_retry, trouble_primary, trouble_secondary };
-    for(unsigned i = 0; i < 8; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) return true;
+    lv_obj_t *const b[] = { sign_in, restart_button, pair_retry, wifi_button, erase_signin, erase_wifi, erase_signout, logout_retry, trouble_primary, trouble_secondary };
+    for(unsigned i = 0; i < sizeof b / sizeof *b; i++) if(shown(b[i]) && !lv_obj_has_state(b[i], LV_STATE_DISABLED)) return true;
     return false;
 }
 static cat_state signed_out_state(const char *phase, const char *auth_phase, const char *error, uint64_t id) {
@@ -2572,28 +2572,30 @@ static void auth_recovery_flows(void) {
     cat_state premium = signed_out_state("signed_out", "error", "premium_required", 0);
     repin(&premium);
     CHECK(client.auth_recovery_capable, "auth_recovery advertised");
-    lv_obj_t *const signin[] = { sign_in };
-    refusal_screen("A20-premium-required", "Spotify Premium needed", signin, 1);
-    CHECK(shown(sign_in) && !strcmp(text(sign_in_label), "Use another account") && !shown(erase_signin) && !shown(erase_signout) && !shown(logout_retry),
-          "premium: Use another account alone (%s)", text(sign_in_label));
-    { lv_area_t b; lv_obj_get_coords(sign_in, &b);
-      CHECK(180 - b.x1 == b.x2 + 1 - 180 && lv_obj_get_width(sign_in) >= lv_obj_get_width(sign_in_label) + 32, "premium: the pill is centred and fits its words (%d for %d)",
-            (int)lv_obj_get_width(sign_in), (int)lv_obj_get_width(sign_in_label)); }
-    int before = sent_count; click(sign_in); CHECK(sent[before] == CAT_AUTHORIZE, "premium: Use another account pairs again (authorize)");
+    /* every refusal and the vault-trouble states pair the way on with a confirm-gated Sign out (erase, no network) */
+    lv_obj_t *const pair[] = { erase_signin, erase_signout };
+    refusal_screen("A20-premium-required", "Spotify Premium needed", pair, 2);
+    CHECK(!shown(sign_in) && !shown(logout_retry) && !strcmp(text(erase_signin_label), "Sign in"),
+          "premium: a fresh sign-in beside Sign out, no lone pill (%s)", text(erase_signin_label));
+    { lv_area_t l, r; lv_obj_get_coords(erase_signin, &l); lv_obj_get_coords(erase_signout, &r);
+      CHECK(l.x2 < r.x1 && l.y1 == r.y1 && 180 - l.x1 == r.x2 + 1 - 180, "premium: the pills side by side, symmetric about the centre"); }
+    int before = sent_count; click(erase_signin); CHECK(sent[before] == CAT_AUTHORIZE, "premium: Sign in pairs again (authorize)");
     respond(1, true, false, "busy", &premium);
     cat_state refused = signed_out_state("signed_out", "error", "credentials_refused", 0); status(&refused);
-    refusal_screen("A21-credentials-refused", "Signed out", signin, 1);
-    CHECK(!strcmp(text(sign_in_label), "Sign in again") && lv_obj_get_width(sign_in) >= 160 && strstr(text(auth_hint), "removed or has expired"), "refused: Sign in again (%s)", text(auth_hint));
-    before = sent_count; click(sign_in); CHECK(sent[before] == CAT_AUTHORIZE, "refused: Sign in again authorizes");
+    refusal_screen("A21-credentials-refused", "Saved sign-in refused", pair, 2);
+    /* the saved sign-in is still on the DISC: never claim it was removed, and offer the erase explicitly */
+    CHECK(!strcmp(text(erase_signin_label), "Sign in") && !strstr(text(auth_hint), "removed") && shown(erase_signout),
+          "refused: honest hint, Sign in beside Sign out (%s)", text(auth_hint));
+    before = sent_count; click(erase_signin); CHECK(sent[before] == CAT_AUTHORIZE, "refused: Sign in authorizes");
     respond(1, true, false, "busy", &refused);
     cat_state failed = signed_out_state("signed_out", "error", "authentication_failed", 0); status(&failed);
-    refusal_screen("A23-auth-failed", "Couldn't sign in", signin, 1);
-    CHECK(!strcmp(text(sign_in_label), "Sign in again"), "authentication failed: Sign in again");
-    /* client_banned: neutral two-line title, Try again (authorize) beside Sign out (erase, confirm-gated) */
+    refusal_screen("A23-auth-failed", "Couldn't sign in", pair, 2);
+    CHECK(!strcmp(text(erase_signin_label), "Sign in") && shown(erase_signout), "authentication failed: Sign in beside Sign out");
+    /* client_banned: neutral two-line title and no unprovable account-safety claim, Try again beside Sign out */
     cat_state banned = signed_out_state("signed_out", "error", "client_banned", 0); status(&banned);
-    lv_obj_t *const pair[] = { erase_signin, erase_signout };
     refusal_screen("A22-client-banned", "Spotify can't be reached\nfrom DISC right now", pair, 2);
-    CHECK(!shown(sign_in) && !strcmp(text(erase_signin_label), "Try again") && !strcmp(text(auth_hint), "Your account is fine. Try later."), "banned: Try again and Sign out");
+    CHECK(!shown(sign_in) && !strcmp(text(erase_signin_label), "Try again") && !strstr(text(auth_hint), "account is fine"),
+          "banned: Try again and Sign out, no account-safety claim (%s)", text(auth_hint));
     { lv_area_t l, r; lv_obj_get_coords(erase_signin, &l); lv_obj_get_coords(erase_signout, &r);
       CHECK(l.x2 < r.x1 && l.y1 == r.y1 && 180 - l.x1 == r.x2 + 1 - 180, "banned: the pills side by side, symmetric about the centre"); }
     before = sent_count; click(erase_signin); CHECK(sent[before] == CAT_AUTHORIZE, "banned: Try again authorizes");
@@ -2613,13 +2615,20 @@ static void auth_recovery_flows(void) {
     CHECK(logout_pending && lv_obj_has_state(erase_signout, LV_STATE_DISABLED) && lv_obj_has_state(erase_signin, LV_STATE_DISABLED), "banned: held until STATUS shows the erase");
     cat_state out = signed_out_state("signed_out", "idle", NULL, 0); status(&out);
     CHECK(!logout_pending && !strcmp(text(auth_title), "Listen on DISC") && shown(sign_in) && !shown(erase_signout), "erased: the plain sign-in screen");
-    /* logout_failed: Try again repeats the Logout */
+    /* logout_failed: Try again repeats the Logout, and stays reachable without Wi-Fi (Logout needs no network) */
     cat_state unerased = signed_out_state("signed_out", "error", "logout_failed", 0); status(&unerased);
     lv_obj_t *const retry[] = { logout_retry };
     refusal_screen("A25-logout-failed", "Couldn't sign out", retry, 1);
-    CHECK(!shown(sign_in) && !shown(erase_signin), "logout failed: Try again alone");
+    CHECK(!shown(sign_in) && !shown(erase_signin) && !shown(erase_wifi), "logout failed: Try again alone");
+    /* a failed unlink/dir-sync may leave no files, or some: the hint keeps the uncertainty, never claims it is still there */
+    CHECK(strstr(text(auth_hint), "may still be") && !strstr(text(auth_hint), "is still on"), "logout failed: honest uncertainty, not a definite claim (%s)", text(auth_hint));
     before = sent_count; click(logout_retry); CHECK(sent[before] == CAT_LOGOUT, "logout failed: Try again signs out again");
     respond(1, true, true, NULL, &unerased);
+    sp_test_wifi = false; status(&unerased);
+    CHECK(!strcmp(text(auth_title), "Couldn't sign out") && shown(logout_retry) && !lv_obj_has_state(logout_retry, LV_STATE_DISABLED) && !shown(wifi_button),
+          "logout failed without Wi-Fi: Try again still works, never the Wi-Fi screen (%s)", text(auth_title));
+    before = sent_count; click(logout_retry); CHECK(sent[before] == CAT_LOGOUT, "logout failed offline: Try again still signs out");
+    respond(1, true, true, NULL, &unerased); sp_test_wifi = true;
     cat_state unerased_vault = signed_out_state("error", "idle", "logout_failed", 0); status(&unerased_vault);
     CHECK(shown(logout_retry) && !strcmp(text(auth_title), "Couldn't sign out"), "logout failed after a vault erase: the same screen");
     /* the vault states: Sign in (authorize, which erases) and Sign out, never recovery_retry */
@@ -2634,10 +2643,20 @@ static void auth_recovery_flows(void) {
     click(erase_signout); CHECK(sheet == SHEET_CONFIRM, "unsure: Sign out asks first");
     before = sent_count; click(confirm_signout); CHECK(sent[before] == CAT_LOGOUT, "unsure: Sign out erases");
     respond(1, true, true, NULL, &unsure); status(&out);
-    /* no Wi-Fi: the Wi-Fi button first, as on every signed-out screen */
+    /* without Wi-Fi the refusal screens keep their own words and their Sign out; the left pill becomes Wi-Fi settings
+     * (authorize needs the network), and the plain "Connect DISC to Wi-Fi" screen is never shown over an erase screen */
     sp_test_wifi = false; status(&premium);
-    CHECK(!strcmp(text(auth_title), "Connect DISC to Wi-Fi") && shown(wifi_button) && !shown(sign_in) && one_action(), "premium without Wi-Fi: Wi-Fi first");
-    status(&banned); CHECK(shown(wifi_button) && !shown(erase_signin) && !shown(erase_signout), "banned without Wi-Fi: Wi-Fi first");
+    lv_obj_t *const pair_wifi[] = { erase_wifi, erase_signout };
+    refusal_screen("A27-premium-no-wifi", "Spotify Premium needed", pair_wifi, 2);
+    CHECK(!shown(sign_in) && !shown(erase_signin) && !shown(wifi_button), "premium without Wi-Fi: Wi-Fi settings beside Sign out, not the Wi-Fi screen (%s)", text(auth_title));
+    { int wo = wifi_opens; before = sent_count; click(erase_wifi); CHECK(wifi_opens == wo + 1 && sent_count == before, "premium offline: the left pill opens Wi-Fi settings"); }
+    click(erase_signout); CHECK(sheet == SHEET_CONFIRM, "premium offline: Sign out still asks first");
+    before = sent_count; click(confirm_signout); CHECK(sent[before] == CAT_LOGOUT, "premium offline: Sign out erases without the network");
+    respond(1, true, true, NULL, &premium);
+    status(&banned); CHECK(shown(erase_wifi) && shown(erase_signout) && !shown(erase_signin) && !shown(wifi_button)
+          && !strcmp(text(auth_title), "Spotify can't be reached\nfrom DISC right now"), "banned without Wi-Fi: Wi-Fi settings beside Sign out");
+    status(&vault); CHECK(shown(erase_wifi) && shown(erase_signout) && !shown(erase_signin) && strstr(text(auth_hint), "Wi-Fi"),
+          "vault without Wi-Fi: Wi-Fi settings beside Sign out, the hint points to Wi-Fi (%s)", text(auth_hint));
     sp_test_wifi = true;
     /* an older native (no auth_recovery, so no opted-in reasons): the vault states keep Restart Spotify */
     fake_auth_recovery = false; repin(&vault);
