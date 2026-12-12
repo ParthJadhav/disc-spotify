@@ -125,6 +125,13 @@ its trial launcher must not roll the UI back independently of native/helper.
 A failed updater revokes the boot selection and S97 returns to the baseline pin.
 No userdata shell configuration or manifest is sourced/evaluated.
 
+On boots with no update file, the updater verifies the installed signature
+and all four component hashes once before selecting the app. With an update
+file present, it also verifies the current selection before processing the
+first file so a failed trial cannot become the rollback target. It checks the
+final selection again before launch. Verification results never carry over
+to the next boot.
+
 New files are written to a private same-filesystem `.install` directory, fsynced,
 verified again, then renamed to the immutable version directory. Its parent is
 fsynced before the complete state record is fsynced and atomically renamed.
