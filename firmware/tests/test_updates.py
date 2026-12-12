@@ -953,6 +953,24 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.assertEqual(self.state()['version'], 'baseline')
         self.assertTrue(pending.is_file())
 
+    def test_pending_cleanup_follows_verified_rollback_on_the_same_boot(self):
+        old = self.bundle().read_bytes()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.fake_healthy()
+        self.source.unlink()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        pending.write_bytes(old)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertTrue(pending.exists())  # The fallback alone cannot authorize cleanup.
+        (self.data / 'app/1.2/disc-audio').write_bytes(b'corrupt')
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual(self.state()['version'], '1.1')
+        self.assertEqual(self.state()['highest'], '2')
+        self.assertFalse(pending.exists())
+
     def test_pending_cleanup_requires_a_verified_installed_release(self):
         self.bundle()
         self.run_update()

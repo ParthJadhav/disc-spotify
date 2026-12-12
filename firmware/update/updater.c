@@ -385,13 +385,13 @@ static int same_bytes(int source, const char *file, unsigned n) {
     ssize_t na=read(source,a,n),nb=read(fd,b,n);close(fd);
     return na==(ssize_t)n && nb==(ssize_t)n && !memcmp(a,b,n);
 }
-static int pending_matches(const struct state *s) {
+static int pending_matches(const char *version) {
     /* A metadata match only indicates possible interrupted cleanup. It
      * cannot authenticate either file or authorize deletion by itself. */
     const char *source=PENDING;
-    if(!strcmp(s->version,"baseline") || !regular(source,MAX_PAYLOAD+4096))return 0;
+    if(!strcmp(version,"baseline") || !regular(source,MAX_PAYLOAD+4096))return 0;
     char dir[512],file[512];
-    path(dir,sizeof dir,APP,s->version);
+    path(dir,sizeof dir,APP,version);
     if(bundle_directory(dir)!=RUN_OK)return 0;
     int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return 0;
     unsigned char head[16];int consumed=0;
@@ -484,13 +484,16 @@ static void install(const char *source, struct state *s, const char *slot) {
     static int prepared;
     struct stat st;if(lstat(source,&st))return;
     int pending=!strcmp(source,PENDING);
-    if(!prepared && (!s->healthy || (pending && pending_matches(s)))) {
+    /* A damaged release could roll back to the pending download's version.
+     * Check even an exhausted download for that case before skipping it. */
+    if(!prepared && (!s->healthy || (pending &&
+        (pending_matches(s->version) || pending_matches(s->previous))))) {
         select_boot(s,0);
         prepared=1;
     }
     /* select_boot verified the entire selected set and may have changed
      * it during rollback. Recheck both signed metadata files before unlink. */
-    if(pending && prepared && !publication_uncertain && pending_matches(s)) {
+    if(pending && prepared && !publication_uncertain && pending_matches(s->version)) {
         if(unlink(source) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
         return;
     }
