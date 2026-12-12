@@ -65,6 +65,69 @@ class Installer(unittest.TestCase):
                     recipe.build(path, Path(temporary) / 'image.bin')
                 build.assert_not_called()
 
+    def build_local_image(self, output, during_build=None):
+        # Keep the shipping adapter, size check, audit and publication real.
+        def pack(stock, ui, variant, destination, work, **kwargs):
+            Path(destination).write_bytes(bytes(4096))
+            if during_build:
+                during_build()
+
+        with (patch.object(recipe, 'verify_firmware'),
+              patch.object(recipe, 'component_manifest', return_value={'update_public_keys': {}}),
+              patch.object(recipe.imagebuild, 'extract_stock_rootfs'),
+              patch.object(recipe.imagebuild, 'IMG_SIZE', 4096),
+              patch.object(recipe.imagebuild, 'build_image', side_effect=pack),
+              patch.object(recipe, 'inventory', return_value={})):
+            return recipe.build('fixture.zip', output)
+
+    def test_local_image_preserves_existing_report_and_dangling_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            output = folder / 'player.bin'
+            report = folder / 'player.manifest.json'
+            report.write_bytes(b'earlier build')
+            with self.assertRaisesRegex(ValueError, 'output exists'):
+                self.build_local_image(output)
+            self.assertEqual(report.read_bytes(), b'earlier build')
+            self.assertFalse(output.exists())
+            report.unlink()
+            for path in (output, report):
+                path.symlink_to('absent')
+                with self.assertRaisesRegex(ValueError, 'output exists'):
+                    self.build_local_image(output)
+                self.assertEqual(list(folder.iterdir()), [path])
+                self.assertTrue(path.is_symlink())
+                path.unlink()
+
+    def test_local_image_does_not_overwrite_a_competing_build(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            output = folder / 'player.bin'
+            report = folder / 'player.manifest.json'
+            for path in (output, report):
+                with self.subTest(path=path.name):
+                    with self.assertRaisesRegex(ValueError, 'output exists'):
+                        self.build_local_image(output, lambda: path.write_bytes(b'winner'))
+                    self.assertEqual(path.read_bytes(), b'winner')
+                    self.assertEqual(list(folder.iterdir()), [path])
+                    path.unlink()
+
+    def test_local_image_is_hidden_until_complete_and_retryable_on_failure(self):
+        def interrupted():
+            raise OSError('disk full')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            output = folder / 'my player.bin'
+            report = folder / 'my player.manifest.json'
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                self.build_local_image(output, interrupted)
+            self.assertEqual(list(folder.iterdir()), [])
+            result = self.build_local_image(output, lambda: self.assertFalse(output.exists()))
+            self.assertEqual(result, json.loads(report.read_bytes()))
+            self.assertEqual(result['image']['sha256'], recipe.sha256(output))
+            self.assertEqual(set(folder.iterdir()), {output, report})
+
     def test_component_bundle_rejects_tampering_and_missing_binary(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -357,8 +420,8 @@ class Installer(unittest.TestCase):
                 self.assertIs(recipe.imagebuild._run, original)
             self.assertFalse(list(work.glob('*.pf')))
 
-    @unittest.skipUnless(sys.platform == 'darwin', 'macOS squashfs regression')
-    def test_macos_native_repack_preserves_stock_setuid_group_write_and_symlinks(self):
+    @unittest.skipUnless(sys.platform in ('darwin', 'linux'), 'POSIX squashfs regression')
+    def test_native_repack_preserves_stock_setuid_group_write_and_symlinks(self):
         mksq = recipe.bundle.native('mksquashfs', required=False)
         unsq = recipe.bundle.native('unsquashfs', required=False)
         if not mksq or not unsq:
@@ -387,7 +450,8 @@ class Installer(unittest.TestCase):
             # Model the ordinary-user extraction losses even if tests run as root.
             for name, mode in (('bin/busybox', 0o755), ('group write', 0o755), ('data', 0o644)):
                 (tree / name).chmod(mode)
-            os.lchmod(tree / 'link', 0o755)
+            if sys.platform == 'darwin':
+                os.lchmod(tree / 'link', 0o755)
             (tree / 'bin/rm').unlink()
             (tree / 'bin/rm').write_bytes(b'our guard')
             (tree / 'bin/rm').chmod(0o755)
