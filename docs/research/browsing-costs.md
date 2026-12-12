@@ -39,6 +39,38 @@ optional owner lookups. Exhaustion returns `library_limit` and the unfinished
 scan stays out of the cache. Unusually sparse libraries can hit this limit
 before reaching the item cap.
 
+## Opening and returning to library pages
+
+A navigation request stages a new browser until its provider responses are
+accepted. It shares immutable checkpoints and category rows with the visible
+browser. The new request owns the history order, the cursor it drains and
+the rows it hydrates. Back still restores the previous window without a fetch.
+A failed load cannot consume that window's pending albums.
+
+An allocation probe compared `713fa5d` with this change using the MIPS32r2
+release build under QEMU. Each row gives the mean per action or round trip
+across 40 repetitions. A counting allocator wrapped the system allocator
+only in the probe. It counted calls and requested bytes while preparing
+and dropping the staged browser, excluding fixture setup, provider requests,
+hydration, serialization and rendering.
+
+| Action | Calls before | Calls after | Bytes before | Bytes after |
+|---|---:|---:|---:|---:|
+| Albums page 61, Next | 1,499 | 99 | 186,012 | 8,170 |
+| Albums page 61, Previous | 1,465 | 97 | 175,081 | 7,618 |
+| Albums page 61, Open and Back | 2,938 | 203 | 352,254 | 17,248 |
+| Artist, open Albums and Back | 3,612 | 23 | 237,762 | 2,466 |
+| Artist's albums, Next | 1,868 | 74 | 121,751 | 3,939 |
+
+The synthetic library used 50 albums per provider response and 20 visible
+per page, leaving 30 pending on page 61. The artist had 256 tracks and
+256 albums. The probe measured allocation traffic alone. Device latency
+and peak memory still require hardware measurements.
+
+Run the `navigation_shares` and `album_navigation_reuses` tests in the
+native host suite for storage sharing, divergent retries and a provider
+cursor cycle followed by Previous and two successful Next requests.
+
 ## Searching a cached collection
 
 Album and playlist queries used to copy up to 500 rows before matching.

@@ -219,11 +219,11 @@ async fn pathfinder_search(session: &Session, username: &str, query: &str, budge
 // data.searchV2.{tracksV2,artists,albumsV2,playlists}.items[]: a track sits one level deeper (items[].item.data).
 // Restricted, unavailable or malformed hits are skipped, never the whole search.
 #[cfg(test)]
-fn search_sections(body: &[u8]) -> Result<Vec<(Kind, Vec<Entry>)>> {
+fn search_sections(body: &[u8]) -> Result<Vec<Section>> {
     if body.len()>SEARCH_BODY {return Err(limit());}
     search_reply_sections(serde_json::from_slice(body).map_err(|_|fail(3))?)
 }
-fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
+fn search_reply_sections(reply: SearchReply) -> Result<Vec<Section>> {
     let results=reply.data.0.and_then(|d|d.results).ok_or_else(||fail(3))?;
     let mut sections=Vec::with_capacity(4);
     for (category,kind,entity) in [
@@ -253,11 +253,11 @@ fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
                 rows.push(Entry{owner:String::new(),uri,title:title(&name,entity),artist:text(&artist,96),art:Default::default(),duration_ms:None});
             }
         }
-        sections.push((kind,rows));
+        sections.push((kind, Arc::new(rows)));
     }
     Ok(sections)
 }
-fn section_rows(sections: &[(Kind, Vec<Entry>)]) -> Vec<Entry> {
+fn section_rows(sections: &[Section]) -> Vec<Entry> {
     sections
         .iter()
         .map(|(kind, _)| Entry {
@@ -329,7 +329,7 @@ fn metadata_uri(gid: Option<&[u8]>, kind: &str) -> Result<String> {
         id.to_base62().map_err(|_| fail(9))?
     ))
 }
-fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<(Kind, Vec<Entry>)>> {
+fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<Section>> {
     // Only the current market (or an explicitly worldwide group) is eligible.
     let top = artist
         .top_track
@@ -373,7 +373,7 @@ fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<(Kind, Vec<Entr
             });
         }
     }
-    Ok(vec![(Kind::Tracks, tracks), (Kind::Albums, albums)])
+    Ok(vec![(Kind::Tracks, Arc::new(tracks)), (Kind::Albums, Arc::new(albums))])
 }
 impl Browser {
     pub fn recent(username: &str, history: &[CatalogRow]) -> Result<Self> {
@@ -400,7 +400,7 @@ impl Browser {
         frame.rows = rows.iter().take(ROWS).cloned().collect();
         frame.next.offset = frame.rows.len() as u32;
         frame.next.terminal = frame.rows.len() == rows.len();
-        frame.inline = Some(rows);
+        frame.inline = Some(Arc::new(rows));
         Ok(Self {
             username: Zeroizing::new(username.to_owned()),
             parents: Vec::new(),

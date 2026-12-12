@@ -348,7 +348,7 @@ async fn native_filter(
                     scanned += count;
                     let rows = collection_page(&body, &mut cursor, &seen)?;
                     if !cursor.token.is_empty() {
-                        seen.insert(cursor.token.clone());
+                        seen.insert(Cow::Owned(cursor.token.clone()));
                     }
                     rows
                 } else {
