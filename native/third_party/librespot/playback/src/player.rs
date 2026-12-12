@@ -723,7 +723,7 @@ impl Player {
         session: Session,
         volume_getter: Box<dyn VolumeGetter + Send>,
         sink_builder: F,
-    ) -> Arc<Self>
+    ) -> io::Result<Arc<Self>>
     where
         F: FnOnce() -> Box<dyn Sink> + Send + 'static,
     {
@@ -757,7 +757,10 @@ impl Player {
             }
         }
 
-        let handle = thread::spawn(move || {
+        // The service drives I/O and timers throughout playback. Only the
+        // blocking decoder loop needs a dedicated thread, not a worker pool.
+        let runtime = tokio::runtime::Handle::try_current().map_err(io::Error::other)?;
+        let handle = thread::Builder::new().name("disc-decoder".into()).spawn(move || {
             let player_id = PLAYER_COUNTER.fetch_add(1, Ordering::AcqRel);
             debug!("new Player [{player_id}]");
 
@@ -804,17 +807,22 @@ impl Player {
 
             // While PlayerInternal is written as a future, it still contains blocking code.
             // It must be run by using block_on() in a dedicated thread.
-            let runtime = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
             runtime.block_on(internal);
 
             debug!("PlayerInternal thread finished.");
-        });
+        })?;
 
-        Arc::new(Self {
+        Ok(Arc::new(Self {
             commands: Some(cmd_tx),
             thread_handle: Some(handle),
             load_cancellations,
-        })
+        }))
+    }
+
+    /// Disconnect the sole owner and let the caller observe actual thread exit.
+    /// Drop still cancels loads and closes the command channel before returning.
+    pub fn into_shutdown_handle(mut self) -> Option<thread::JoinHandle<()>> {
+        self.thread_handle.take()
     }
 
     pub fn is_invalid(&self) -> bool {
@@ -3297,7 +3305,7 @@ impl PlayerInternal {
         reap_finished_loaders(&self.load_handles);
         let handle = tokio::runtime::Handle::current();
 
-        let load_handle = thread::spawn(move || {
+        let load_handle = thread::Builder::new().name("disc-loader".into()).spawn(move || {
             let data = handle.block_on(async {
                 tokio::select! {biased;
                     _=token.cancelled()=>Err(LoadError::Cancelled),
@@ -3324,11 +3332,22 @@ impl PlayerInternal {
             let _ = result_tx.send(data);
         });
 
-        let mut load_handles = self.load_handles.lock().expect(LOAD_HANDLES_POISON_MSG);
-        load_handles.insert(load_handle.thread().id(), load_handle);
+        let started = if let Ok(worker) = load_handle {
+            let mut handles = self.load_handles.lock().expect(LOAD_HANDLES_POISON_MSG);
+            handles.insert(worker.thread().id(), worker);
+            true
+        } else {
+            false
+        };
 
         async move {
             let mut guard = guard;
+            // Dropping the unstarted closure cancels its PreparedSpool token.
+            // This is a failed load, not a user Stop. Report it immediately.
+            if !started {
+                playback_failure_diagnostic(PlaybackFailureSite::LoaderClosed, PlaybackFailureDetail::WorkerClosed);
+                return Err(LoadError::Unavailable);
+            }
             let data = result_rx.await.unwrap_or_else(|_| {
                 playback_failure_diagnostic(PlaybackFailureSite::LoaderClosed, PlaybackFailureDetail::WorkerClosed);
                 Err(LoadError::Unavailable)
@@ -3698,8 +3717,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn prepared_load_keeps_source_asset_and_registers_cancellation_before_dispatch() {
+    fn prepared_track() -> (SpotifyUri, SpotifyUri, super::AudioFileFormat, crate::core::FileId, super::AudioItem) {
         let requested=SpotifyUri::from_uri("spotify:track:0000000000000000000001").unwrap();
         let source=SpotifyUri::from_uri("spotify:track:0000000000000000000002").unwrap();
         let format=super::AudioFileFormat::OGG_VORBIS_96;
@@ -3714,6 +3732,66 @@ mod tests {
                 album_artists:vec![],popularity:0,number:1,disc_number:1,
             },
         };
+        (requested, source, format, file, item)
+    }
+
+    mod pressure { include!("../../../fixtures/thread_limit.rs"); }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn refused_loader_cancels_reserved_spool_and_reports_failure() {
+        use crate::{audio_backend::{Sink, SinkResult}, convert::Converter, decoder::AudioPacket, mixer::NoOpVolume};
+        use std::time::Duration;
+
+        struct NoOutput;
+        impl Sink for NoOutput {
+            fn write(&mut self, _: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+                panic!("refused load must not emit PCM");
+            }
+        }
+
+        if std::env::var_os("DISC_TEST_THREAD_LIMIT").is_none() { return; }
+        let session = super::Session::new(Default::default(), None);
+        let player = super::Player::new(Default::default(), session.clone(), Box::new(NoOpVolume),
+            || Box::new(NoOutput)).unwrap();
+        let mut events = player.get_player_event_channel();
+        let _occupied = pressure::Occupied::fill();
+        let (requested, source, format, file, item) = prepared_track();
+        let token = super::LoadCancellation::new();
+        let spool = super::PreparedSpool {
+            file_id: file,
+            file: Some(super::AudioFile::Cached(std::fs::File::open("/dev/null").unwrap())),
+            cancellation: token.clone(),
+            transferred: false,
+        };
+        player.load_prepared(super::PreparedAudio {
+            requested, item, format, file, key: crate::core::audio_key::AudioKey([7; 16]), spool: Some(spool),
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let mut loading = None;
+            loop {
+                match events.recv().await.unwrap() {
+                    PlayerEvent::Loading { play_request_id, .. } => loading = Some(play_request_id),
+                    PlayerEvent::Unavailable { play_request_id, track_id } => {
+                        assert_eq!(Some(play_request_id), loading);
+                        assert_eq!(track_id, source);
+                        break;
+                    }
+                    PlayerEvent::Playing { .. } | PlayerEvent::EndOfTrack { .. } => panic!("unexpected playback"),
+                    _ => {}
+                }
+            }
+            assert!(token.is_cancelled());
+            player.stop_with_completion().await.unwrap().unwrap();
+        }).await.unwrap();
+        assert!(!session.is_invalid());
+        let owner = std::sync::Arc::try_unwrap(player).ok().unwrap();
+        owner.into_shutdown_handle().unwrap().join().unwrap();
+        session.shutdown();
+    }
+
+    #[test]
+    fn prepared_load_keeps_source_asset_and_registers_cancellation_before_dispatch() {
+        let (requested, source, format, file, item) = prepared_track();
         let (sender,mut receiver)=tokio::sync::mpsc::unbounded_channel();
         let player=super::Player {commands:Some(sender),thread_handle:None,
             load_cancellations:std::sync::Arc::new(super::LoadCancellations::default())};

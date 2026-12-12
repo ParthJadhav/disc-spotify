@@ -72,6 +72,10 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   natural-EOF `finish` and seek `flush` hooks (final native-eos-finish overlay).
   `convert.rs` adds scalar integer S16 conversion; `config.rs` retains the
   normalization-report hook. PCM is sent through the service sink.
+  `Player::new` now returns an I/O result. The dedicated decoder and loader
+  threads enter the active service runtime while it drives network I/O and
+  timers. A refused thread start fails playback. A sole owner can take the
+  decoder join handle at shutdown without creating another thread.
   During continuous playback, the player lends the decoder one reusable
   interleaving buffer. Volume adjustment and synchronous sink writes use its
   initialized slice. The borrow ends before the next packet. Standalone

@@ -963,8 +963,12 @@ transient reply keeps the existing 3 s cooldown before reporting failure.
 Permanent refusals return immediately.
 
 Helper failures fence playback while auth/catalog and
-Logout remain available. A timed-out Player join is owned by a reaper thread;
-STATUS must not claim a completed join before it is observed. At most three
+Logout remain available. A refused decoder or loader thread fails playback
+and permits a later selection to retry. Closing the player observes the
+decoder thread directly. A reaper takes ownership of an abandoned join.
+If the OS refuses the reaper thread, the running service keeps the join
+and its slot in an async task. STATUS must not claim a completed join
+before it is observed. At most three
 Player owners (including joins still outstanding) may exist; additional playback
 is refused as failed playback until cleanup releases an owner slot.
 
