@@ -22,7 +22,7 @@ docker_run() {
   local cpus
   cpus=$(docker_cpu_limit) || return
   docker --context "$DOCKER_CONTEXT" run --rm --cpus "$cpus" --memory "${DISC_DOCKER_MEMORY:-2g}" \
-    -v "$ROOT:/source:ro" -v "$CARGO_CACHE:/root/.cargo/registry" \
+    -v "$COMPONENT_ROOT:/source:ro" -v "$CARGO_CACHE:/root/.cargo/registry" \
     -e CARGO_HOME=/root/.cargo -e SOURCE_DATE_EPOCH -e VERGEN_GIT_SHA=disc-source-import \
     -e VERGEN_GIT_COMMIT_DATE=2026-10-16 -e VERGEN_BUILD_DATE=2026-10-16 "$@"
 }

@@ -32,8 +32,8 @@ scripts/package-release.sh
 Each component build records its Git revision and output hashes locally under
 `build/`. Run all four build scripts **after** the final commit, even for a
 version-only change. Use a clean checkout without untracked files in `ui/`,
-`native/`, `helper/`, `firmware/` or `scripts/`. Release UI builds ignore
-local `ui/config.mk` overrides. Edited trees and exported sources can still
+`native/`, `helper/`, `firmware/` or `scripts/`. Release builds compile committed source
+snapshots, excluding ignored files such as local `ui/config.mk` overrides. Edited trees and exported sources can still
 build for development. Starting a rebuild invalidates the previous record,
 so rerun any interrupted build. Keep one writer per component directory.
 

@@ -65,3 +65,42 @@ class BuildReceipt(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'checkout changed'):
             records.finish(self.root, self.out, 'ui', commit)
         self.assertFalse(self.path.exists())
+
+    def test_release_ui_mount_excludes_ignored_sources_and_cleans_up_on_failure(self):
+        scripts = self.root / 'scripts'
+        scripts.mkdir()
+        for name in ('docker-common.sh', 'build-ui.sh', 'build_receipt.py'):
+            (scripts / name).write_bytes((Path(records.__file__).parent / name).read_bytes())
+        (self.root / 'firmware').mkdir()
+        (self.root / 'firmware/VERSION').write_text('1')
+        (self.root / '.gitignore').write_text('/build/\ntarget/\n')
+        self.git('add', 'scripts', 'firmware', '.gitignore')
+        self.git('commit', '-qm', 'fixture')
+        ignored = self.src / 'lvgl/src/target/extra.c'
+        ignored.parent.mkdir(parents=True)
+        ignored.write_text('ignored')
+        self.path.write_text('previous')
+        # Intercept the actual source mount, then simulate a compiler failure.
+        script = r'''
+            docker() {
+                if [[ $3 == info ]]; then echo 2; return; fi
+                for arg in "$@"; do
+                    if [[ $arg == *:/ui-source:ro ]]; then
+                        ui=${arg%:/ui-source:ro}
+                        echo "$ui"
+                        cat "$ui/version"
+                        test ! -e "$ui/lvgl/src/target/extra.c" || exit 9
+                        return 42
+                    fi
+                done
+                return 1
+            }
+            source scripts/build-ui.sh
+        '''
+        result = subprocess.run(['bash', '-c', script, 'scripts/build-ui.sh'], cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 42, result.stderr)
+        mount, version = result.stdout.splitlines()
+        self.assertEqual(version, '1')
+        self.assertFalse(Path(mount).exists())
+        self.assertFalse(self.path.exists())
+        self.assertTrue(ignored.is_file())
