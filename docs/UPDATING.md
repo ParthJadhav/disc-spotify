@@ -324,7 +324,17 @@ byte below the modeled free-space threshold, installation at the threshold,
 and the bytes of all four selected files. One trial rolls back after two
 unconfirmed starts. The other simulates healthy processes and checks that
 the new files stay selected for three further boots. Without the ZIP option
-these cases use synthetic payloads. Neither mode measures real NAND space.
+these cases use synthetic payloads.
+
+The ZIP run also stages the signed bundle in the pending directory on a
+private 51,000,000-byte tmpfs. This models the free space reported in
+[#59](https://github.com/ParthJadhav/disc-spotify/issues/59). The MIPS
+updater reads available blocks with `statvfs`. An extra allocation forces a
+low-space rejection. After that allocation is released, the same download
+must install, disappear from pending, and survive confirmation and reboot.
+The test reports free bytes before and after download and the installation
+threshold. It exercises a first update from baseline. NAND overhead, actual
+free space and subsequent updates with retained releases need separate checks.
 
 The updater suite compiles/runs the real parser and state machine in private
 host directories. The stock variant cross-compiles and executes the actual static MIPS updater

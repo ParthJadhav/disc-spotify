@@ -141,13 +141,16 @@ class Updates(SigningInputs):
         provenance.start()
         self.addCleanup(provenance.stop)
         self.testdir = tempfile.TemporaryDirectory(dir=self.folder)
-        self.root = Path(self.testdir.name)
+        self.exe = Path(self.testdir.name) / 'updater'
+        self.prepare_root(Path(self.testdir.name))
+
+    def prepare_root(self, root):
+        self.root = root
         for relative in ['usr/data', 'tmp', 'proc', 'etc/disc-spotify-update/keys', 'mnt/external_sd']:
             (self.root / relative).mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.public, self.root / 'etc/disc-spotify-update/keys/test.pem')
         (self.root / 'etc/disc-spotify-update/base-epoch').write_text('0\n')
         self.data = self.root / 'usr/data/disc-spotify'
-        self.exe = self.root / 'updater'
         self.compile()
         self.source = self.root / 'mnt/external_sd/disc-spotify-update.dspu'
 
@@ -740,6 +743,12 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.compile()
         self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
 
+    @staticmethod
+    def install_threshold(build):
+        size = sum((build / path).stat().st_size for path in packager.COMPONENTS.values())
+        required = max(8 * 1024**2, size + 1024**2)
+        return required + max(8 * 1024**2, required // 16)
+
     def _rehearse_upgrade(self, confirm):
         # The stock ZIP run supplies a real, receipt-checked CLI bundle. Keep
         # the same assertions in regular CI with distinct synthetic binaries.
@@ -770,9 +779,7 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
             for name, relative in packager.COMPONENTS.items():
                 self.assertTrue((app / name).read_bytes() == (expected / relative).read_bytes(), name)
 
-        size = sum((build / path).stat().st_size for path in packager.COMPONENTS.values())
-        required = max(8 * 1024**2, size + 1024**2)
-        threshold = required + max(8 * 1024**2, required // 16)
+        threshold = self.install_threshold(build)
         self.compile(space=threshold - 1)
         self.assertTrue(self.run_update())
         verify(previous, self.build)
@@ -802,6 +809,50 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
 
     def test_candidate_rollback_at_space_boundary(self):
         self._rehearse_upgrade(confirm=False)
+
+    @unittest.skipUnless(os.environ.get('DISC_TEST_USERDATA'), 'requires the stock test volume')
+    def test_pending_candidate_shares_space_with_installed_files(self):
+        # Unlike DISC_TEST_SPACE, this exercises the updater's actual statvfs
+        # call on a private filesystem sized to the observed free-space budget.
+        volume = tempfile.TemporaryDirectory(dir=os.environ['DISC_TEST_USERDATA'])
+        self.addCleanup(volume.cleanup)
+        self.prepare_root(Path(volume.name))
+        candidate = Path(os.environ['DISC_TEST_CANDIDATE'])
+        version = (ROOT / 'firmware/VERSION').read_text().strip()
+        shutil.copyfile(candidate / 'public.pem', self.root / 'etc/disc-spotify-update/keys/candidate.pem')
+        self.assertEqual(self.run_update(), '')
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        free = shutil.disk_usage(self.data).free
+        self.assertLessEqual(free, 51_000_000 + os.statvfs(self.data).f_frsize)
+        shutil.copyfile(candidate / 'update.dspu', pending)
+        after_download = shutil.disk_usage(self.data).free
+        self.assertGreaterEqual(free - after_download, pending.stat().st_size)
+
+        # Keep the downloaded bytes in place while a competing allocation
+        # brings free space below the install threshold. Then release it.
+        build = ROOT / 'build'
+        threshold = self.install_threshold(build)
+        self.assertGreaterEqual(after_download, threshold)
+        with tempfile.TemporaryFile(dir=self.data) as busy:
+            os.posix_fallocate(busy.fileno(), 0, after_download - threshold + 65536)
+            self.assertLess(shutil.disk_usage(self.data).free, threshold)
+            self.assertEqual(self.run_update(), '')
+            self.assertIn('SPACE_REJECTED', (self.data / 'update.log').read_text())
+            self.assertTrue(pending.read_bytes() == (candidate / 'update.dspu').read_bytes())
+            self.assertFalse((self.data / 'app' / version).exists())
+            self.assertFalse((self.data / 'app/.install').exists())
+
+        app = self.data / 'app' / version
+        self.assertTrue(self.run_update().startswith(str(app)))
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.state()['healthy'], '0')
+        for name, rel in packager.COMPONENTS.items():
+            self.assertTrue((app / name).read_bytes() == (build / rel).read_bytes(), name)
+        self.fake_healthy('confirm-trial')
+        self.assertTrue(self.run_update().startswith(str(app)))
+        self.assertEqual(self.state()['healthy'], '1')
+        print(f'Pending update had {free} bytes free before download, {after_download} after, '
+              f'{threshold} required for installation', flush=True)
 
     def test_19_mb_updates_fit_50_mb_then_31_mb_free(self):
         # Independent payload files rather than a second full bundle copy on userdata.
