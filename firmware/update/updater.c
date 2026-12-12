@@ -427,14 +427,23 @@ static int pending_matches(const char *version, const struct stat *expected) {
     close(fd);
     return consumed;
 }
-static int space_ok(uint64_t required) {
-    struct statvfs s;if(statvfs(DATA,&s))return 0;
-    uint64_t reserve=required/16; if(reserve<MIN_RESERVE)reserve=MIN_RESERVE;
 #ifdef DISC_TEST_SPACE
-    return (uint64_t)DISC_TEST_SPACE>=required+reserve;
-#else
-    return (uint64_t)s.f_bavail*s.f_frsize>=required+reserve;
+static uint64_t test_reclaimed;
 #endif
+static uint64_t space_available(void) {
+#ifdef DISC_TEST_SPACE
+    return (uint64_t)DISC_TEST_SPACE+test_reclaimed;
+#else
+    struct statvfs s;if(statvfs(DATA,&s))return 0;
+    return (uint64_t)s.f_bavail*s.f_frsize;
+#endif
+}
+static uint64_t space_required(uint64_t required) {
+    uint64_t reserve=required/16;
+    return required+(reserve<MIN_RESERVE ? MIN_RESERVE : reserve);
+}
+static int space_ok(uint64_t required) {
+    return space_available()>=space_required(required);
 }
 static int save_attempt(const char *file, const char *identity, unsigned tries, unsigned final) {
     char record[4608];
@@ -495,6 +504,49 @@ static int final_source(const char *file, const char *source_id) {
            (v=field(&p,"final")) && number(v,&final) && final<=1 && !*p && (final || tries==3);
 }
 static void select_boot(struct state *s, int publish);
+/* Two installed sets leave no room for a third on the 69 MB volume. Give up
+ * the OLDER rollback set, never the current one, and only when all of this
+ * holds: the incoming manifest is authenticated and newer, the current set is
+ * confirmed and was verified on this boot, and the freed blocks would admit
+ * the update. The current set then becomes the incoming trial's rollback
+ * target, with the flashed baseline below it. */
+static int retire_previous(struct state *s, uint64_t required) {
+    if(!s->healthy || publication_uncertain || verification_rollback ||
+       !strcmp(s->version,"baseline") || !strcmp(s->previous,"baseline") ||
+       !strcmp(s->previous,s->version))return 0;
+    char dir[512],file[512];struct stat st;uint64_t reclaim=0;
+    path(dir,sizeof dir,APP,s->previous);
+    if(bundle_directory(dir)!=RUN_OK)return 0;
+    for(int i=0;i<6;i++) {
+        path(file,sizeof file,dir,i<4?names[i]:(i==4?"manifest":"signature"));
+        /* S97 can keep the installed UI as a hard link to an unchanged older
+         * file. Unlinking that name frees nothing, so do not count it. */
+        if(!lstat(file,&st) && S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_blocks>0)
+            reclaim+=(uint64_t)st.st_blocks*512;
+    }
+    if(space_available()+reclaim<space_required(required))return 0;
+    /* Publish the shorter rollback chain BEFORE unlinking, so no durable
+     * record ever names a set that is being removed. */
+    struct state kept=*s;strcpy(kept.previous,"baseline");
+    if(!try_save_state(&kept)) {
+        log_event("STATE_PUBLICATION_FAILED");
+        publication_uncertain=1;
+        if(!try_save_state(s))log_event("STATE_RESTORE_FAILED");
+        return 0;
+    }
+    *s=kept;clean_dir(dir);
+    if(!sync_dir(APP))log_event("GC_SYNC_FAILED");
+#ifdef DISC_TEST_SPACE
+    test_reclaimed+=reclaim;
+#elif defined(__linux__)
+    /* UBIFS only credits deleted files to statvfs after a commit. */
+    int data=open(DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(data>=0){(void)syncfs(data);close(data);}
+#endif
+    log_event("PREVIOUS_RETIRED");
+    /* The block counts were an estimate. Admission uses the real figure. */
+    return space_ok(required);
+}
 static void install(const char *source, struct state *s, const char *slot) {
     /* All sources share one locked boot. Resolve trials before touching a
      * retry budget, and verify the selection before pending-file cleanup.
@@ -577,7 +629,7 @@ static void install(const char *source, struct state *s, const char *slot) {
     if(!strcmp(m.version,s->version)||!strcmp(m.version,s->previous)){log_event("VERSION_REUSED");goto rejected;}
     uint64_t size=16+ml+sl;for(int i=0;i<4;i++)size+=m.size[i];
     if(size!=(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto rejected;}
-    if(!space_ok(m.space)){log_event("SPACE_REJECTED");goto done;}
+    if(!space_ok(m.space) && !retire_previous(s,m.space)){log_event("SPACE_REJECTED");goto done;}
     for(int i=0;i<4;i++){char p[512];path(p,sizeof p,STAGE,names[i]);if(!copy_exact(fd,p,m.size[i],0755))goto io_failed;}
     if(bundle_ok(STAGE,&m)!=RUN_OK){log_event("PAYLOAD_REJECTED");goto done;}
     char target[512];path(target,sizeof target,APP,m.version);

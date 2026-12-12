@@ -196,9 +196,34 @@ previous sets remain intact until complete files are authenticated, fsynced and
 renamed, then the state record is atomically committed. Garbage collection keeps
 the active/previous sets. This makes an interrupted install leave a bootable
 selection; it does not establish real UBIFS power-cut or capacity qualification.
-A third update can require removing an older retained set through a future
-supported recovery policy or using a smaller payload; no selected set is deleted
-to make space. Native scratch uses RAM tmpfs.
+Native scratch uses RAM tmpfs.
+
+Two installed full-size sets leave too little room for a third on the 69 MB
+volume. When an authenticated, newer update fails the space check, the updater
+retires the **older rollback set** and checks again. It does this only when:
+
+- the current set is confirmed (`healthy=1`) and passed verification on this boot;
+- no rollback or uncertain state write happened on this boot;
+- the blocks that would be freed, added to the available space, admit the update.
+
+The state record is first published with `previous=baseline`, then the older
+directory is unlinked and the filesystem synced, because UBIFS credits deleted
+files to `statvfs` only after a commit. The log records `PREVIOUS_RETIRED`.
+Files that still have another hard link, such as an unchanged UI that S97 kept
+installed, are not counted as reclaimable. The current set is never removed to
+make space. It becomes the rollback target of the incoming trial, and the
+flashed baseline remains the last resort below it.
+
+If the incoming payload then fails verification or staging, the device keeps
+running the current set with the baseline as its only fallback until the next
+successful update. An unconfirmed trial keeps its rollback set: a further
+update waits until that trial is confirmed or rolled back. Block counts are an
+estimate, so admission always uses the available space measured after the
+retirement. If that is still short the update is refused with `SPACE_REJECTED`.
+
+This does not make a full-size download fit beside two installed sets. A
+bundle in `updates/pending` occupies the same volume (issue #59), so repeated
+full-size updates need the card as the source.
 
 Base and app bundles must use compatibility family
 `disc-spotify-v2-fiio257-mipsel`; v1 and v2 are deliberately rejected across the
