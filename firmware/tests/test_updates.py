@@ -1129,11 +1129,13 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.assertEqual(installed.stat().st_nlink, 1)
         self.assertEqual(self.events().count('PREVIOUS_RETIRED'), 2)
         self.assertEqual(sorted(p.name for p in (self.data / 'app').iterdir()), ['full3', 'full4'])
+        free = shutil.disk_usage(self.data).free
+        self.assertLess(free, threshold)
         # The fourth release is unconfirmed, so two more boots return to the third.
         self.assertTrue(self.run_update().startswith(str(self.data / 'app/full4')))
         self.assertTrue(self.run_update().startswith(str(self.data / 'app/full3')))
         self.assertEqual(self.state()['highest'], '4')
-        print(f'{shutil.disk_usage(self.data).free} bytes free with two sets installed, '
+        print(f'{free} bytes free with two sets installed, '
               f'{threshold} required per installation', flush=True)
 
     def test_19_mb_updates_fit_50_mb_then_31_mb_free(self):
