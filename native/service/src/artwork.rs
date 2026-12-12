@@ -1,6 +1,5 @@
 //! Bounded, non-audio Spotify artwork. No provider identifiers are serialized.
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use librespot_core::Session;
 use librespot_protocol::metadata::{ImageGroup, image::Size};
 use serde::Deserialize;
@@ -15,6 +14,7 @@ use std::{
 use tokio::{task::JoinHandle, time::Instant};
 
 const CACHE_LIMIT: usize = 384 * 1024;
+const CACHE_ENTRIES: usize = 128;
 pub(crate) const CHUNK: usize = 3072;
 const TEMPLATE: &str = "https://i.scdn.co/image/{file_id}";
 type ArtResult<T> = std::result::Result<T, &'static str>;
@@ -308,8 +308,9 @@ impl Engine {
         if want > CACHE_LIMIT {
             return Err("art_limit");
         }
-        while self.cached_bytes() + want > CACHE_LIMIT {
-            self.cache.pop_front().ok_or("art_limit")?;
+        let mut used = self.cached_bytes();
+        while used > CACHE_LIMIT - want {
+            used -= self.cache.pop_front().ok_or("art_limit")?.body.len();
         }
         Ok(())
     }
@@ -340,6 +341,10 @@ impl Engine {
                 {
                     transfer.error = Some("art_limit");
                     return;
+                }
+                // Even a very small thumbnail needs a key and allocation metadata.
+                if self.cache.len() == CACHE_ENTRIES {
+                    self.cache.pop_front();
                 }
                 self.cache.push_back(Cached {
                     key: transfer.key,
@@ -677,11 +682,9 @@ async fn fetch(session: Session, key: Key) -> ArtResult<Bytes> {
             .filter(|s| s.len() <= 80)
             .ok_or("art_unavailable")?
             .to_owned();
-        let body = Limited::new(response.into_body(), limit)
-            .collect()
+        let body = crate::response_body::read(response.into_body(), limit)
             .await
-            .map_err(|_| "art_limit")?
-            .to_bytes();
+            .map_err(|_| "art_limit")?;
         check_image(&body, key.size, &mime)?;
         if session.is_invalid() {
             return Err("art_unavailable");

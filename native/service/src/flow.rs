@@ -1,7 +1,6 @@
 //! Fixed-endpoint OAuth device flow. No redirects, cookie jar, or credential logs.
 use crate::{Failure, Result};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use hyper::{
     Request,
     header::{ACCEPT, CONTENT_TYPE},
@@ -323,12 +322,13 @@ async fn post(
             .await
             .map_err(|_| Failure::new(phase, 14))?;
         let status = response.status().as_u16();
-        let body = Limited::new(response.into_body(), RESPONSE_LIMIT)
-            .collect()
+        let body = crate::response_body::read_private(response.into_body(), RESPONSE_LIMIT)
             .await
-            .map_err(|error| Failure::new(phase, if error.is::<http_body_util::LengthLimitError>() {3}else{14}))?
-            .to_bytes();
-        Ok((status, Zeroizing::new(body.to_vec())))
+            .map_err(|error| Failure::new(phase, match error {
+                crate::response_body::ReadError::Limit => 3,
+                crate::response_body::ReadError::Transport => 14,
+            }))?;
+        Ok((status, body))
     };
     tokio::time::timeout(Duration::from_secs(if fixture { 3 } else { 10 }), operation)
         .await
@@ -518,6 +518,38 @@ pub fn fixture_parser_checks() -> Result<u32> {
 #[cfg(test)]
 mod poll_tests {
     use super::*;
+    #[cfg(feature = "offline-native-catalog-test")]
+    #[tokio::test(start_paused = true)]
+    async fn pairing_reply_preserves_limits_transport_errors_and_cancellation() {
+        use librespot_core::http_client::offline_http::{Event, HoldPoint, Reply, Script, Step};
+        const URL: &str = "https://fixture.invalid/";
+        let parts = || Reply::response(hyper::StatusCode::BAD_REQUEST, vec![
+            Bytes::from_static(b"first"), Bytes::from_static(b"second"),
+        ]);
+        let steps = [
+            parts(),
+            Reply::ok(vec![0; RESPONSE_LIMIT + 1]),
+            parts().with_body_error(),
+            parts().expect_cancel(HoldPoint::Body(1)),
+        ].into_iter().map(|reply| Step { origin: URL.parse().unwrap(), check: |_| true, reply }).collect();
+        let (script, mut control) = Script::new(steps).unwrap();
+        let client = HttpClient::new_scripted(script);
+        let request = || post(&client, URL, String::new(), "device_poll", true);
+        let (status, data) = request().await.ok().unwrap();
+        assert_eq!(status, 400);
+        assert_eq!(data.as_slice(), b"firstsecond");
+        for expected in [3, 14, 4] {
+            let error = request().await.err().unwrap();
+            assert_eq!(error.kind, expected);
+        }
+        // Wait for Hyper to drop the suspended transport before fixture teardown.
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !matches!(control.next_event().await.unwrap(),
+                Event::Disconnected { step: 3, expected: true }) {}
+        }).await.unwrap();
+        control.finish().await.unwrap();
+    }
+
     fn body(status:u16, text:&str)->Result<(u16,Zeroizing<Vec<u8>>)> {
         Ok((status,Zeroizing::new(text.as_bytes().to_vec())))
     }
