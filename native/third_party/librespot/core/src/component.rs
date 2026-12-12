@@ -22,6 +22,11 @@ macro_rules! component {
             }
 
             #[allow(dead_code)]
+            fn try_session(&self) -> Option<$crate::session::Session> {
+                (self.0).0.try_upgrade()
+            }
+
+            #[allow(dead_code)]
             fn session(&self) -> $crate::session::Session {
                 (self.0).0.upgrade()
             }
