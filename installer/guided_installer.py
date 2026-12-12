@@ -85,6 +85,9 @@ class Transcript(io.StringIO):
 
 
 class DiskOSBackend:
+    def __init__(self, report=print):
+        self.report = report
+
     def obtain(self, command, path, download, cancelled, publish_lock):
         cli.require_flash_host()
         if path is None and not download:
@@ -93,7 +96,7 @@ class DiskOSBackend:
         if command == 'install':
             cli.check_install_components()
         return cli.obtain_firmware(path, download, Path.home() / '.disc-spotify/firmware',
-                                   cancelled, publish_lock)
+                                   cancelled, publish_lock, self.report)
 
     def count(self):
         # Upstream filters a108:eaef; no other hardware inventory is requested.
@@ -141,7 +144,7 @@ class Controller:
     TERMINAL = {'welcome', 'done', 'cancelled', 'failed'}
 
     def __init__(self, backend=None):
-        self.backend = backend or DiskOSBackend()
+        self.backend = backend or DiskOSBackend(self._download_status)
         self.events = queue.Queue()
         self.state = 'welcome'
         self.command = 'install'
@@ -150,6 +153,11 @@ class Controller:
         self.cancelled = threading.Event()
         self.answer_ready = threading.Event()
         self.answer = False
+
+    def _download_status(self, message):
+        with self.lock:
+            if not self.cancelled.is_set():
+                self.events.put(('status', {'message': message}))
 
     def _state(self, state, message):
         self.state = state
