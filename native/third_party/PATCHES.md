@@ -72,6 +72,11 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   natural-EOF `finish` and seek `flush` hooks (final native-eos-finish overlay).
   `convert.rs` adds scalar integer S16 conversion; `config.rs` retains the
   normalization-report hook. PCM is sent through the service sink.
+  During continuous playback, the player lends the decoder one reusable
+  interleaving buffer. Volume adjustment and synchronous sink writes use its
+  initialized slice. The borrow ends before the next packet. Standalone
+  callers of `next_packet` still receive owned data. The native host suite
+  compares both paths on synthetic tracks and checks gain at the sink.
   N-11 adds an exact prepared Ogg asset/key handoff to the same cancellable loader,
   preserving actual source identity for provider-declared relinks, and splits
   normal terminal diagnostics into `disc_playback_end_v1`. The service owns the

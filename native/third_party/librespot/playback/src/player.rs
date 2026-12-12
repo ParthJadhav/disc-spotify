@@ -394,7 +394,7 @@ struct FixtureDecoder {
 impl AudioDecoder for FixtureDecoder {
     fn bind_play_request(&mut self,_:u64,position_ms:u32)->Result<u32,DecoderError> {Ok(position_ms)}
     fn seek(&mut self,_:u32)->Result<u32,DecoderError> {Err(DecoderError::FixtureRead)}
-    fn next_packet(&mut self)->Result<Option<(AudioPacketPosition,AudioPacket)>,DecoderError> {
+    fn next_packet(&mut self)->Result<Option<(AudioPacketPosition,AudioPacket<'static>)>,DecoderError> {
         match self.steps.pop_front().ok_or(DecoderError::FixtureRead)? {
             FixtureDecoderStep::Samples(samples)=>{
                 let position=AudioPacketPosition {position_ms:(self.frames*1000/44100) as u32,skipped:false};
@@ -1881,6 +1881,9 @@ impl Future for PlayerInternal {
         // While this is written as a future, it still contains blocking code.
         // It must be run on its own thread.
         let passthrough = self.config.passthrough;
+        // The loop runs through consecutive packets until pause, stop or load.
+        // Keep PCM local to this poll, independent of the decoder and callbacks.
+        let mut sample_buffer = None;
 
         loop {
             let mut all_futures_completed_or_not_ready = true;
@@ -2024,7 +2027,7 @@ impl Future for PlayerInternal {
                 } = self.state
                 {
                     let track_id = track_id.clone();
-                    let packet = decoder.next_packet();
+                    let packet = decoder.next_packet_into(&mut sample_buffer);
                     if packet_cancellation.current_cancelled() {
                         continue;
                     }
@@ -2415,7 +2418,7 @@ impl PlayerInternal {
         match packet {
             Some((_, mut packet)) => {
                 if !packet.is_empty() {
-                    if let AudioPacket::Samples(ref mut data) = packet {
+                    if let Ok(data) = packet.samples_mut() {
                         // Get the volume for the packet. In the case of hardware volume control
                         // this will always be 1.0 (no change).
                         let volume = self.volume_getter.attenuation_factor();
