@@ -759,19 +759,28 @@ fn request_shape(op:u8,n:usize)->Result<()> {
         FLUSH|STOP if n==0=>Ok(()),_=>Err(Fault::Dscp),
     }
 }
-fn request(stream:&UnixStream,idle_end:Instant,
-    control:Option<&control::ControlSession>)->Result<(u8,Vec<u8>,Instant,Instant)> {
-    let mut h=[0u8;dscp_wire::HEADER];
-    helper_read(stream,&mut h[..1],idle_end,&CANCEL,control).map_err(|e|
-        if control.is_some() && matches!(e,Fault::Deadline) {Fault::StreamIdle}else{e})?;
-    let first=Instant::now();
-    let end=first+IO_CAP;
-    helper_read(stream,&mut h[1..],end,&CANCEL,control)?;
-    let op=h[5];let n=u32::from_le_bytes(h[8..12].try_into().map_err(|_|Fault::Dscp)?)as usize;
-    request_shape(op,n)?;
-    if h!=dscp_wire::header(op,n){return Err(Fault::Dscp);}
-    let mut body=vec![0;n];helper_read(stream,&mut body,end,&CANCEL,control)?;
-    admitted(end,&CANCEL)?;Ok((op,body,end,first))
+fn request<'a>(
+    stream: &UnixStream,
+    idle_end: Instant,
+    control: Option<&control::ControlSession>,
+    storage: &'a mut [u8; dscp_wire::PCM_BYTES],
+) -> Result<(u8, &'a [u8], Instant, Instant)> {
+    // Take the available header in one read. Even a single byte ends the idle
+    // wait and starts the shared budget for the rest of the frame and its ACK.
+    let mut h = [0u8; dscp_wire::HEADER];
+    let got = helper_read(stream, &mut h, 1, idle_end, control).map_err(|e|
+        if control.is_some() && matches!(e, Fault::Deadline) { Fault::StreamIdle } else { e })?;
+    let first = Instant::now();
+    let end = first + IO_CAP;
+    helper_read(stream, &mut h[got..], dscp_wire::HEADER - got, end, control)?;
+    let op = h[5];
+    let n = u32::from_le_bytes(h[8..12].try_into().map_err(|_| Fault::Dscp)?) as usize;
+    request_shape(op, n)?;
+    if h != dscp_wire::header(op, n) { return Err(Fault::Dscp); }
+    let body = storage.get_mut(..n).ok_or(Fault::Dscp)?;
+    helper_read(stream, body, n, end, control)?;
+    admitted(end, &CANCEL)?;
+    Ok((op, body, end, first))
 }
 fn peer_identity(stream:&UnixStream,cfg:&Config)->Result<()> {
     let mut peer:libc::ucred=unsafe{std::mem::zeroed()};
@@ -809,7 +818,9 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
     peer_identity(&stream,cfg)?;*peer_matched=true;
     stream.set_nonblocking(true).map_err(|_|Fault::Io)?;
     let auth_end=Instant::now()+cfg.auth;
-    let(op,body,_,first)=request(&stream,auth_end,None)?;
+    // The packetizer consumes each borrowed slice before the next request.
+    let mut storage = [0u8; dscp_wire::PCM_BYTES];
+    let(op,body,_,first)=request(&stream,auth_end,None,&mut storage)?;
     if op!=START||body!=[0x44,0xac,0,0,2,0,1,0]{return Err(Fault::Dscp);}
     // Header/body admission stays750ms. Only validated START extends the complete
     // receiver handshake plus ACK, anchored to the original first byte; no phase reset.
@@ -839,7 +850,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
         let mut keepalive=Instant::now();
         loop {
             let idle=Instant::now()+IDLE_CAP;
-            let(op,body,end,_)=request(&stream,idle,Some(&wire.control))?;
+            let(op,body,end,_)=request(&stream,idle,Some(&wire.control),&mut storage)?;
             wire.end=end;wire.counts.request()?;
             match op {
                 DATA=>{
@@ -911,30 +922,51 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
     }
     *counts=wire.counts;Ok(())
 }
-fn helper_read(stream: &UnixStream, mut bytes: &mut [u8], end: Instant,
-    cancel: &AtomicBool, control: Option<&control::ControlSession>) -> Result<()> {
+fn helper_read(stream: &UnixStream, bytes: &mut [u8], minimum: usize, end: Instant,
+    control: Option<&control::ControlSession>) -> Result<usize> {
+    let mut got = 0;
     for _ in 0..STEPS {
-        if bytes.is_empty() { return admitted(end, cancel); }
-        let ready=if let Some(c)=control {c.sender_wait(stream.as_raw_fd(),end,cancel)?}
-            else {poll_fd(stream.as_raw_fd(),libc::POLLIN,end,cancel)?};
-        if !ready {continue;}
-        let n = unsafe { libc::recv(stream.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len(), libc::MSG_DONTWAIT) };
-        admitted(end, cancel)?;
-        if n <= 0 { return Err(Fault::Dscp); }
-        bytes = &mut bytes[n as usize..];
+        if got >= minimum { return Ok(got); }
+        let fd = stream.as_raw_fd();
+        let ready = if let Some(c) = control { c.sender_wait(fd, end, &CANCEL)? }
+            else { poll_fd(fd, libc::POLLIN, end, &CANCEL)? };
+        if !ready { continue; }
+        let rest = &mut bytes[got..];
+        let n = unsafe { libc::recv(fd, rest.as_mut_ptr().cast(), rest.len(), libc::MSG_DONTWAIT) };
+        if n < 0 {
+            let error = io::Error::last_os_error();
+            admitted(end, &CANCEL)?;
+            if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) { continue; }
+            return Err(Fault::Dscp);
+        }
+        admitted(end, &CANCEL)?;
+        if n == 0 { return Err(Fault::Dscp); }
+        got += n as usize;
     }
     Err(Fault::Bounds)
 }
 fn helper_ack(stream: &UnixStream, op: u8, end: Instant, cancel: &AtomicBool) -> Result<()> {
     let header = dscp_wire::header(op | 0x80, 0);
     let mut bytes = &header[..];
+    // The peer normally waits for this ACK. Poll only on backpressure.
+    let mut blocked = false;
     for _ in 0..STEPS {
-        if bytes.is_empty() { return admitted(end, cancel); }
-        if !poll_fd(stream.as_raw_fd(), libc::POLLOUT, end, cancel)? { continue; }
+        admitted(end, cancel)?;
+        if bytes.is_empty() { return Ok(()); }
+        if blocked && !poll_fd(stream.as_raw_fd(), libc::POLLOUT, end, cancel)? { continue; }
         let n = unsafe { libc::send(stream.as_raw_fd(), bytes.as_ptr().cast(), bytes.len(),
             libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-        admitted(end, cancel)?;
-        if n <= 0 { return Err(Fault::Dscp); }
+        if n <= 0 {
+            let error = io::Error::last_os_error();
+            admitted(end, cancel)?;
+            if n == 0 { return Err(Fault::Dscp); }
+            match error.kind() {
+                io::ErrorKind::WouldBlock => blocked = true,
+                io::ErrorKind::Interrupted => {}
+                _ => return Err(Fault::Dscp),
+            }
+            continue;
+        }
         bytes = &bytes[n as usize..];
     }
     Err(Fault::Bounds)
