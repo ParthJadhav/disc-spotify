@@ -72,9 +72,10 @@ Changes to the lockfiles, manifests, about configuration or report template
 require a fresh full generation. Assembly inputs may change only with review.
 
 Keep the resulting notices with binary downloads and separately provide the
-required corresponding source and build instructions. This tooling does not
-change firmware or installer packaging, publish sources, or satisfy that
-remaining distribution work.
+required corresponding source and build instructions. [Release packaging](../../docs/RELEASING.md#notices-in-the-downloads) checks
+the current input hashes and copies only completed output files to the host
+archives. It excludes the generator binaries, cache and preparation logs.
+The Cargo reports leave the remaining source and runtime inventory work open.
 
 Primary references: cargo-about 0.9.2
 [configuration](https://github.com/EmbarkStudios/cargo-about/blob/0.9.2/docs/src/cli/generate/config.md),
