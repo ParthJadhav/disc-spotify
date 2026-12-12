@@ -34,5 +34,7 @@ jobs:
           architecture: x64
       - name: Check installer host restrictions without USB
         run: python -B -m unittest discover -s installer/tests -p test_host_eligibility.py -v
+      - name: Check build destination errors before download
+        run: python -B -m unittest discover -s installer/tests -p test_image_destination.py -v
       - name: Pack and export synthetic data with pinned diskOS tools
         run: python -B installer/tests/check_bundled_tools.py

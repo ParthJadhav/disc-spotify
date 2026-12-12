@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
@@ -44,9 +45,10 @@ class HostEligibility(unittest.TestCase):
         self.obtain.assert_not_called()
 
     def test_windows_build_still_available_without_usb(self):
-        with patch.object(platform_probe, 'maskrom_count') as count:
-            self.assertEqual(cli.main(['build', '--firmware', 'fixture.zip', '--output', 'test.bin']), 0)
-            self.build.assert_called_once_with(Path('fixture.zip'), Path('test.bin'))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(platform_probe, 'maskrom_count') as count:
+            output = Path(tmp) / 'test.bin'
+            self.assertEqual(cli.main(['build', '--firmware', 'fixture.zip', '--output', str(output)]), 0)
+            self.build.assert_called_once_with(Path('fixture.zip'), output)
             self.run_diskos.assert_not_called()
             count.assert_not_called()
 
