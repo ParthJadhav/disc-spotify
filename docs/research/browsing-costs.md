@@ -39,6 +39,39 @@ optional owner lookups. Exhaustion returns `library_limit` and the unfinished
 scan stays out of the cache. Unusually sparse libraries can hit this limit
 before reaching the item cap.
 
+## Searching a cached collection
+
+Album and playlist queries used to copy up to 500 rows before matching.
+Now they share an ordered scan, as Liked Songs does. Each query retains
+up to 200 matching positions and builds a page of up to 20 rows. A single
+buffer handles ASCII case folding for titles, artists and playlist owners.
+An empty result drops its reference immediately. The worker checks the
+ten-minute cache lifetime on its existing idle wake and before reuse.
+A nonempty result can keep the full scan alive after expiry so Next, Back
+and active Liked queues still work.
+
+The following measurements come from a separate MIPS32r2 release probe
+under QEMU with one CPU and 128 MiB. It counted allocation requests and
+the sum of requested bytes per cached query against `49f9ff4`. Each case
+ran 40 times. The probe cloned a cached frame and a synthetic 20-row Back
+page with no pending entries, then ran `matched_browser` and dropped its
+result. The inputs had 500 albums or playlists, or 2,000 liked tracks.
+The full-page case matched every title. Albums and playlists produced
+the same counts.
+
+| Collection and query | Calls before | Calls after | Bytes before | Bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| Albums or playlists, no match | 2,569 | 70 | 113,059 | 4,207 |
+| Albums or playlists, full page | 1,830 | 137 | 100,899 | 9,759 |
+| Liked Songs, no match | 4,068 | 70 | 86,059 | 4,207 |
+| Liked Songs, full page | 336 | 137 | 14,431 | 9,759 |
+
+These numbers exclude the initial provider scan, a pending Back cursor,
+IPC and rendering. They measure allocation traffic. They cannot establish
+peak RAM or a device speedup. The offline HTTP tests cover a folder gap
+where the Back cursor has 19 pending playlists. The filter can match owner
+names while the unfiltered pages leave the artist field empty.
+
 ## Artwork
 
 | Worker test | Before | After |

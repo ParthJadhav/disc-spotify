@@ -707,3 +707,59 @@ async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
         assert!(cache.is_empty());
     }
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_playlist_filter_back_then_next_hides_owner_names_across_folder_gap() {
+    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use librespot_protocol::playlist4_external::SelectedListContent;
+    let mut steps = bootstrap();
+    for offset in [0, ROWS] {
+        let mut list = SelectedListContent::parse_from_bytes(&owner_fixture_list()).unwrap();
+        list.length = Some(40);
+        let page = list.contents.as_mut().unwrap();
+        page.pos = Some(offset as i32);
+        page.truncated = Some(offset == 0);
+        for (i, (item, meta)) in page.items.iter_mut().zip(&mut page.meta_items).enumerate() {
+            let n = offset + i + 1;
+            item.uri = Some(if n == 1 {
+                "spotify:start-group:synthetic".into()
+            } else {
+                uri(n as u128).replace(":track:", ":playlist:")
+            });
+            meta.owner_username = Some("synthetic-owner".into());
+            meta.attributes.as_mut().unwrap().name = Some(format!("List {n}"));
+        }
+        steps.push(step(AP, check_filter_rootlist, Reply::ok(Bytes::from(list.write_to_bytes().unwrap()))));
+        if offset == 0 {
+            steps.push(step(AP, check_filter_owner, Reply::ok(Bytes::from_static(br#"{"name":"Owner"}"#))));
+        }
+    }
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let result = {
+        let mut operation = Box::pin(async {
+            let mut cancel: Cancellation = Box::pin(std::future::pending());
+            let mut cache = FilterCache::default();
+            let first = native_cached(&session, Action::Filter(FilterRoot::Playlists, "owner".into()),
+                None, &mut cancel, &mut cache).await?;
+            let matches = native_cached(&session, Action::Next, Some(&first), &mut cancel, &mut cache).await?;
+            let back = native_cached(&session, Action::Back, Some(&matches), &mut cancel, &mut cache).await?;
+            let next = native_cached(&session, Action::Next, Some(&back), &mut cancel, &mut cache).await?;
+            Ok::<_, Failure>((matches.view(), back.view(), next.view()))
+        });
+        drive(operation.as_mut(), &mut control, &mut accounting).await
+    };
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+    assert_eq!(accounting.requests, expected);
+    let (matches, back, next) = result.ok().unwrap();
+    assert_eq!(matches.entries.len(), 19);
+    assert!(matches.entries.iter().all(|row| row.artist == "Owner"));
+    assert_eq!(back.entries.len(), ROWS);
+    assert_eq!(back.entries[19].title, "List 21");
+    assert_eq!(next.entries.len(), 19);
+    assert_eq!(next.entries[0].title, "List 22");
+    assert!(back.entries.iter().chain(&next.entries).all(|row| row.artist.is_empty()));
+}
