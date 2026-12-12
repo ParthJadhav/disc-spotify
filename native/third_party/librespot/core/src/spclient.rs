@@ -154,7 +154,7 @@ impl SpClient {
             .header(ACCEPT, HeaderValue::from_static("application/x-protobuf"))
             .body(body.into())?;
 
-        self.session().http_client().request_body(request).await
+        self.session().http_client().request_auth_body(request).await
     }
 
     pub async fn client_token(&self) -> Result<String, Error> {

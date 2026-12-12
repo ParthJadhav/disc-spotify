@@ -36,6 +36,11 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   `connection/mod.rs` retain the fork's host-platform identification changes;
   `login5.rs` adds a fixed numeric diagnostic. `dealer/mod.rs` and `mercury/mod.rs`
   also retain borrow-only formatting cleanups.
+- **buffered HTTP replies** — `http_client.rs` limits buffered responses to
+  1 MiB, with a 64 KiB budget for AP resolution, Login5 and client token
+  replies in `apresolve.rs`, `login5.rs` and `spclient.rs`. Both declared and
+  streamed lengths are checked. The service treats an oversized sign-in
+  response as a retryable server error. Audio ranges use a separate stream.
 - **core session limits** — `session.rs` queues at most 16 access point packets
   (up to 65,535 payload bytes each). A stalled full queue invalidates the session.
   Both transport halves retire on shutdown or loss of the last session owner.

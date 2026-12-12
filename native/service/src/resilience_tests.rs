@@ -21,6 +21,15 @@ fn transient_eof() {retry(io::Error::from(io::ErrorKind::UnexpectedEof).into());
 #[test]
 fn transient_timeout() {retry(io::Error::from(io::ErrorKind::TimedOut).into());}
 #[test]
+fn oversized_response_does_not_refuse_the_saved_grant() {
+    for phase in ["login5", "client_token", "access_point"] {
+        let failure = Failure::core(phase, HttpClientError::ResponseTooLarge.into());
+        assert!(failure.saved_auth_retry);
+        assert_eq!(failure.auth_reason, None);
+        assert_eq!(failure.recovery_reason, RecoveryReason::ServerError);
+    }
+}
+#[test]
 fn transient_http_429() {
     retry(HttpClientError::StatusCode(hyper::StatusCode::TOO_MANY_REQUESTS).into());
     let failure=Failure::core("login5",HttpClientError::RateLimited{retry_after:Duration::from_secs(10)}.into());
