@@ -53,6 +53,7 @@ docker --context "$DOCKER_CONTEXT" run --rm --init --network none --ipc=private 
   --sysctl fs.mqueue.msg_max=32 --tmpfs /emu:rw,mode=0700 \
   --cap-drop ALL --security-opt no-new-privileges:true --cpus 1 --memory 128m --memory-swap 128m \
   -v "$ROOT/scripts/test-native-modes.py:/modes.py:ro" \
+  -v "$ROOT/native/service/src/receiver-public.pem:/receiver.pem:ro" \
   -v "$ROOT/scripts/test-managed-audio.c:/launch.c:ro" \
   -v "$ROOT/scripts/test-managed-audio.py:/pair.py:ro" \
   -v "$OUT/native/disc-resident-service:/service:ro" -v "$OUT/helper/disc-audio:/helper:ro" \

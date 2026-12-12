@@ -214,8 +214,13 @@ in a separate one-CPU, 128 MiB container. It needs Docker support for
 private IPC with a namespaced `fs.mqueue.msg_max` of 32 and Linux PID
 file descriptors. A host launcher starts QEMU in place of the helper
 so the parent and pipes stay intact. A private player queue and loopback
-responder simulate receiver startup. The driver holds 64 MiB across five
-launches with the container swap allowance set to zero. The test kills the
+responder simulate receiver startup. A synthetic native client first
+cancels START while waiting for receiver readiness and at each of the five
+RTSP handshake steps. Each helper must exit within 350 ms, report
+cancellation and remove its socket. A successful handshake checks START,
+volume setup, STOP, teardown and return to idle without sending audio.
+The driver holds 64 MiB across these checks and five service launches
+with swap disabled. The test kills the
 service while a receiver reply is pending and again after the helper reports
 readiness. During activation the helper must exit within 350 ms of the
 pending request check and 650 ms of launch, before the 750 ms request

@@ -51,12 +51,13 @@ mod control {
     // bounded exchange; never opens ANNOUNCE/SETUP/RECORD or a media session.
     pub(crate) fn sender_activation_options(cancel: &AtomicBool, end: Instant) -> Result<(), Error> {
         // Initial activation already submitted mode10 before entering here.
-        sender_receiver_options(cancel, end, || Ok(()))
+        sender_receiver_options(cancel, end, None, || Ok(()))
     }
-    fn receiver_ready_connect<F: FnMut() -> Result<(), Error>>(
-        destination: SocketAddr, cancel: &AtomicBool, end: Instant, mut reacquire: F,
+    pub(super) fn receiver_ready_connect<F: FnMut() -> Result<(), Error>>(
+        destination: SocketAddr, cancel: &AtomicBool, end: Instant, stop: Option<&dyn Fn() -> bool>, mut reacquire: F,
     ) -> Result<TcpStream, Error> {
         let mut readiness = Budget::until(end, cancel);
+        readiness.stop = stop;
         let mut submitted = false;
         loop {
             readiness.check()?;
@@ -79,10 +80,10 @@ mod control {
         }
     }
     pub(crate) fn sender_receiver_options<F: FnMut() -> Result<(), Error>>(
-        cancel: &AtomicBool, end: Instant, reacquire: F,
+        cancel: &AtomicBool, end: Instant, stop: Option<&dyn Fn() -> bool>, reacquire: F,
     ) -> Result<(), Error> {
         let destination = SocketAddr::V4(SocketAddrV4::new(LOOPBACK, 5000));
-        let stream = receiver_ready_connect(destination, cancel, end, reacquire)?;
+        let stream = receiver_ready_connect(destination, cancel, end, stop, reacquire)?;
         if stream.peer_addr().map_err(|_| Error::Io)? != destination {
             return Err(Error::Destination);
         }
@@ -98,6 +99,7 @@ mod control {
             #[cfg(test)] write_chunk: usize::MAX,
         };
         let mut transaction = Budget::until(end.min(Instant::now() + OPERATION), cancel);
+        transaction.stop = stop;
         let reply = session.exchange(Method::Options, &[], &[], &mut transaction)?;
         if session.cseq != 1 || reply.frame.body_length != 0 {
             return Err(Error::Framing);
@@ -135,10 +137,10 @@ mod control {
     // Narrow accessors inside the original module; no fixture_open path.
     impl ControlSession {
         pub(crate) fn sender_open_until(material: &Session, epoch: Epoch,
-            cancel: Arc<AtomicBool>, end: Instant, first: Instant, trace: &mut StartupTrace) -> Result<Self, Error> {
+            cancel: Arc<AtomicBool>, end: Instant, first: Instant, stop: &dyn Fn() -> bool, trace: &mut StartupTrace) -> Result<Self, Error> {
             // Startup-only deadline and real process signal cancellation; endpoint checks unchanged.
             Self::open_at_startup(SocketAddrV4::new(LOOPBACK, 5000), material, epoch,
-                cancel, end, first, &crate::CANCEL, trace)
+                cancel, end, first, stop, trace)
         }
         pub(crate) fn sender_arm(&self) -> Result<(), crate::Fault> {
             if self.state != State::PeerRecordAcknowledged || self.cseq != 5 {
@@ -177,7 +179,7 @@ mod control {
             // UDP submission alone cannot detect a receiver that has closed RTSP.
             // One nonblocking peek on the existing TCP stream; no reconnect/replay.
             let mut budget = Budget::new(&self.cancel);
-            budget.stop = Some(&crate::CANCEL);
+            budget.stop = Some(&|| crate::CANCEL.load(Ordering::Acquire));
             if fds[0].revents != 0 { self.no_unsolicited(&mut budget).map_err(|error| match error {
                 Error::Cancelled => crate::Fault::Cancelled,
                 Error::Deadline | Error::StepLimit => crate::Fault::Deadline,
@@ -362,9 +364,10 @@ fn activation_queue_values(owner: libc::uid_t, flags: libc::c_int,
     owner == unsafe { libc::geteuid() } && flags >= 0 && flags & libc::O_NONBLOCK != 0
         && flags & libc::O_ACCMODE == libc::O_WRONLY && maximum == 32 && size == 8192
 }
-fn send_mode10(end: Instant) -> Result<()> {
+fn send_mode10(end: Instant, stop: &dyn Fn() -> bool) -> Result<()> {
     let queue = loop {
         admitted(end, &CANCEL)?;
+        if stop() { return Err(Fault::Cancelled); }
         // No O_CREAT, mq_receive or mq_unlink. The stock owner must exist.
         let descriptor = unsafe { libc::mq_open(c"/player".as_ptr(),
             libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
@@ -390,6 +393,7 @@ fn send_mode10(end: Instant) -> Result<()> {
             return Err(Fault::Ownership);
         }
         admitted(end, &CANCEL)?;
+        if stop() { return Err(Fault::Cancelled); }
         // Exactly one nonblocking submission. In particular EAGAIN is fatal;
         // a full queue never causes duplicate activation or a readiness claim.
         if unsafe { libc::mq_send(queue.0, MODE10.as_ptr().cast(), MODE10.len(), 0) } != 0 {
@@ -405,20 +409,20 @@ fn send_mode10(end: Instant) -> Result<()> {
 }
 fn activate_stock() -> Result<()> {
     let end = Instant::now() + ACTIVATION_CAP;
-    send_mode10(end)?;
+    send_mode10(end, &|| false)?;
     control::sender_activation_options(&CANCEL, end).map_err(|error| match error {
         control::Error::Cancelled => Fault::Cancelled,
         control::Error::Deadline => Fault::Deadline,
         _ => Fault::Control,
     })
 }
-fn reacquire_stock(first: Instant, end: Instant, start: &mut control::StartupTrace) -> Result<()> {
+fn reacquire_stock(first: Instant, end: Instant, stop: &dyn Fn() -> bool, start: &mut control::StartupTrace) -> Result<()> {
     // Only a validated idle START reaches this. Reuse the same 4s deadline;
     // a live responsive receiver receives OPTIONS only, never an async reset.
     start.phase = 7; // Receiver readiness before the one media handshake.
     let mut activation_fault = None;
-    let result = control::sender_receiver_options(&CANCEL, end, || {
-        send_mode10(end).map_err(|fault| {
+    let result = control::sender_receiver_options(&CANCEL, end, Some(stop), || {
+        send_mode10(end, stop).map_err(|fault| {
             activation_fault = Some(fault);
             control::Error::Io
         })
@@ -813,6 +817,16 @@ fn accept_idle(listener:&UnixListener,owned:&OwnedSocket,window:Duration)->Resul
         }
     }
 }
+// Native cancels an in-flight START with shutdown(SHUT_RDWR). Observe
+// the disconnect without consuming any queued DSCP bytes. This check
+// lives only for the handshake and never runs on the PCM path.
+fn start_cancelled(stream: &UnixStream) -> bool {
+    if CANCEL.load(Ordering::Acquire) { return true; }
+    let mut fd = libc::pollfd { fd: stream.as_raw_fd(), events: libc::POLLRDHUP, revents: 0 };
+    // HUP, ERR and NVAL are reported even when not requested.
+    unsafe { libc::poll(&mut fd, 1, 0) != 0 }
+}
+
 fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounting,
     peer_matched:&mut bool,completed:u64,start:&mut control::StartupTrace)->Result<()> {
     peer_identity(&stream,cfg)?;*peer_matched=true;
@@ -827,11 +841,13 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
     let end=first+control::STARTUP_OPERATION;
     admitted(end,&CANCEL)?;
     counts.request()?;
-    reacquire_stock(first,end,start)?;
+    let stopped = || start_cancelled(&stream);
+    reacquire_stock(first,end,&stopped,start)?;
     let cancel=Arc::new(AtomicBool::new(false));
     let epoch=control::Epoch{generation:cfg.generation,seq:FIXTURE_SEQ,timestamp:FIXTURE_TIMESTAMP};
-    let session=control::ControlSession::sender_open_until(&material,epoch,Arc::clone(&cancel),end,first,start)
-        .map_err(|_|Fault::Control)?;
+    let session=control::ControlSession::sender_open_until(&material,epoch,Arc::clone(&cancel),end,first,&stopped,start)
+        .map_err(|error| if error == control::Error::Cancelled { Fault::Cancelled } else { Fault::Control })?;
+    if stopped() { return Err(Fault::Cancelled); }
     admitted(end,&CANCEL)?;session.sender_arm()?;
     let mut wire=Wire{material,control:session,cancel,end,generation:cfg.generation,
         seq:FIXTURE_SEQ,timestamp:FIXTURE_TIMESTAMP,marker:true,padding_for_next:0,

@@ -37,6 +37,13 @@ correlated acknowledgment before readiness/data admission. It retains bounded
 startup and I/O deadlines, explicit flush/stop accounting, and cleanup ownership.
 The stock receiver continues to own the actual DAC/output path.
 
+If native abandons START, it shuts down the DSCP socket. The helper checks
+for that disconnect while waiting for the player queue, retrying a refused
+connection and negotiating RTSP. A disconnected client cancels setup and
+the helper exits through its existing failed-stream cleanup. The next Play
+can start a fresh helper after retirement. No extra reader consumes queued
+PCM. The 4-second START budget and 25 ms network wait slices still apply.
+
 The volume fixture is adapted from `receiver-volume/test_volume.py`: its four
 Rust tests exercise the actual extracted request/budget methods, and a Python
 check enforces RECORD → volume acknowledgment → ready/data ordering. Historical

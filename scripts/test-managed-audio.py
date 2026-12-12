@@ -7,9 +7,13 @@ import runpy
 import select
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
+
+
+OPTIONS_OK = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n"
 
 
 def read_options(connection):
@@ -73,7 +77,7 @@ def run_case(case, process, receiver, child, catalog, audio, modes, launched):
             deadline = min(launched + 0.65, time.monotonic() + 0.35)
             crash_service(process, pid, activation_deadline=deadline)
             return pid
-        connection.sendall(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n")
+        connection.sendall(OPTIONS_OK)
 
     ready = event(process, "disc_managed_helper_report_v1")
     assert ready["state"] == 1 and ready["kind"] == 0 and audio.is_socket()
@@ -95,6 +99,112 @@ def run_case(case, process, receiver, child, catalog, audio, modes, launched):
     return pid
 
 
+# The phase numbers come from the helper's StartupTrace.
+HANDSHAKE = ((2, b"OPTIONS"), (3, b"ANNOUNCE"), (4, b"SETUP"),
+             (5, b"RECORD"), (8, b"SET_PARAMETER"))
+
+
+def rtsp_request(reader, method, sequence):
+    assert reader.readline(4096).startswith(method + b" ")
+    headers = {}
+    for _ in range(32):
+        line = reader.readline(4096)
+        if line == b"\r\n":
+            break
+        name, value = line.split(b":", 1)
+        headers[name.lower()] = value.strip()
+    else:
+        raise AssertionError("missing RTSP header terminator")
+    assert int(headers[b"cseq"]) == sequence
+    size = int(headers.get(b"content-length", b"0"))
+    assert 0 <= size <= 4096
+    body = reader.read(size)
+    assert len(body) == size
+    if method == b"SET_PARAMETER":
+        assert headers[b"content-type"] == b"text/parameters"
+        assert body == b"volume: -24.000000\r\n"
+
+
+def rtsp_ok(connection, sequence):
+    extra = b""
+    if sequence == 3:
+        extra = (b"Session: 1\r\nTransport: RTP/AVP/UDP;unicast;mode=record;"
+                 b"server_port=61001;control_port=61002;timing_port=61003\r\n")
+    connection.sendall(b"RTSP/1.0 200 OK\r\nCSeq: %d\r\n" % sequence
+                       + extra + b"Content-Length: 0\r\n\r\n")
+
+
+def abandon(client, receiver, helper, phase):
+    # Match native IoCancellation. The receiver stays open without a reply.
+    client.shutdown(socket.SHUT_RDWR)
+    assert helper.wait(timeout=0.35) == 1
+    assert receiver.recv(1) == b""
+    failed = json.loads(helper.stdout.readline())
+    assert failed["state"] == 5 and failed["kind"] == 7
+    assert failed["peer_matched"] and failed["cleanup_confirmed"]
+    assert failed["start_phase"] == phase and failed["wire_packets"] == 0
+
+
+def handshake(client, receiver, helper, cancel_at):
+    with receiver.accept()[0] as connection:
+        read_options(connection)
+        if cancel_at == 7:
+            return abandon(client, connection, helper, 7)
+        connection.sendall(OPTIONS_OK)
+    with receiver.accept()[0] as connection, connection.makefile("rb") as reader:
+        connection.settimeout(2)
+        for sequence, (phase, method) in enumerate(HANDSHAKE, 1):
+            rtsp_request(reader, method, sequence)
+            if cancel_at == phase:
+                return abandon(client, connection, helper, phase)
+            rtsp_ok(connection, sequence)
+        # A live client must still reach START, STOP and a new idle epoch.
+        assert cancel_at is None
+        with client.makefile("rb") as acks:
+            assert acks.read(12) == b"DSCP\x02\x81" + bytes(6)
+            assert json.loads(helper.stdout.readline())["state"] == 2
+            client.sendall(b"DSCP\x02\x04" + bytes(6))
+            rtsp_request(reader, b"TEARDOWN", 6)
+            rtsp_ok(connection, 6)
+            assert acks.read(12) == b"DSCP\x02\x84" + bytes(6)
+            stopped = json.loads(helper.stdout.readline())
+            assert stopped["state"] == 4 and stopped["wire_packets"] == 0
+    assert json.loads(helper.stdout.readline())["state"] == 1
+    helper.terminate()
+    assert json.loads(helper.stdout.readline())["state"] == 6
+    assert helper.wait(timeout=5) == 0
+
+
+def exercise_start(audio, receiver, cancel_at):
+    # Take the native end of DSCP in the helper's actual parent process.
+    pem = Path("/receiver.pem").read_bytes()
+    config = b"DABR\x01\0\0\0" + struct.pack(
+        ">IIQIIIHxx", os.getpid(), os.geteuid(), 1, 5000, 5000, len(pem), len(bytes(audio))
+    )
+    start = b"DSCP\x02\x01\0\0" + struct.pack("<IIHH", 8, 44100, 2, 1)
+    with subprocess.Popen(["qemu-mipsel", "-cpu", "P5600", "/helper"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
+        try:
+            helper.stdin.write(config + pem + bytes(audio))
+            helper.stdin.close()
+            with receiver.accept()[0] as connection:
+                read_options(connection)
+                connection.sendall(OPTIONS_OK)
+            assert json.loads(helper.stdout.readline())["state"] == 1
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(2)
+                client.connect(str(audio))
+                client.sendall(start)
+                handshake(client, receiver, helper, cancel_at)
+            assert not audio.exists()
+            assert not select.select([receiver], [], [], 0)[0]
+            subprocess.run(["/tmp/launch", "check"], check=True)
+        finally:
+            if helper.poll() is None:
+                helper.kill()
+                helper.wait(timeout=5)
+
+
 def exercise(root):
     modes = runpy.run_path("/modes.py")
     catalog, audio = root / "catalog.sock", root / "audio.sock"
@@ -111,6 +221,8 @@ def exercise(root):
         receiver.bind(("127.0.0.1", 5000))
         receiver.listen()
         receiver.settimeout(8)
+        for phase in (7, 2, 3, 4, 5, 8, None):
+            exercise_start(audio, receiver, phase)
         seen = set()
         for case in ("activating", "clean", "listening", "helper", "clean"):
             child.unlink(missing_ok=True)
@@ -133,7 +245,7 @@ def exercise(root):
                     if process.poll() is None:
                         process.kill()
                         process.wait(timeout=10)
-    print("MIPS service and helper startup, clean shutdown, parent and child crash recovery passed")
+    print("MIPS service and helper startup cancellation, clean shutdown, parent and child crash recovery passed")
 
 
 if __name__ == "__main__":
