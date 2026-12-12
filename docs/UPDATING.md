@@ -127,11 +127,14 @@ No userdata shell configuration or manifest is sourced/evaluated.
 
 Each boot verifies the selected app's signature and all four component
 hashes before launch. A confirmed app needs only that one verification when
-there is no update file or the card file has a final or exhausted retry
-record. The updater still checks the card identity and trust roots. Before
-staging an eligible update it also verifies the current set so a damaged
-installation cannot become the rollback target. Pending downloads and
-unconfirmed trials keep their early rollback checks. No boot reuses a
+there is no update file or a different update has a final or exhausted
+retry record. The updater still checks the source identity and trust roots.
+A pending download whose manifest and signature match the installed set
+may be left over from an interrupted cleanup. Before deleting it, the updater
+verifies the full selected set and compares both metadata files again after
+any rollback. Unconfirmed trials keep their early rollback checks. Before
+staging an eligible update the updater also verifies the current set so a
+damaged installation cannot become the rollback target. No boot reuses a
 previous boot's verification.
 
 After a successful 30-second wait, S99 passes the first native launch's

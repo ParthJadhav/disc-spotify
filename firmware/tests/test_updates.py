@@ -927,6 +927,43 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.assertEqual(self.state()['previous'], '1.1')
         self.assertEqual(self.state()['attempts'], '1')
 
+    def test_exhausted_pending_download_does_not_triple_hash_the_installed_app(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        self.bundle('1.2', 2)
+        self.source.rename(pending)
+        self.compile(space=0)
+        for _ in range(3):
+            self.assertTrue(self.run_update())
+        self.assertEqual((self.data / 'update.log').read_text().count('SPACE_REJECTED'), 3)
+        calls = self.count_hashes()
+        installed = self.data / 'app/1.1'
+        self.assertTrue(self.run_update().startswith(str(installed)))
+        self.assertTrue(pending.is_file())
+        self.assertCountEqual(calls.read_text().splitlines(),
+                              [str(installed / name) for name in packager.COMPONENTS] +
+                              [str(self.root / 'etc/disc-spotify-update/keys/test.pem')])
+        decoder = installed / 'diskos-artdec'
+        data = bytearray(decoder.read_bytes())
+        data[-1] ^= 1
+        decoder.write_bytes(data)
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], 'baseline')
+        self.assertTrue(pending.is_file())
+
+    def test_pending_cleanup_requires_a_verified_installed_release(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        self.source.rename(pending)
+        (self.data / 'app/1.1/disc-audio').write_bytes(b'corrupt')
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], 'baseline')
+        self.assertTrue(pending.is_file())
+
     def test_pending_cleanup_recovers_interruption_after_state_commit(self):
         self.run_update()
         pending = self.data / 'updates/pending/disc-spotify-update.dspu'
