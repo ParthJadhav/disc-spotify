@@ -68,6 +68,9 @@ pub(super) struct Fixture {
     #[cfg(test)]
     pub clock_untrusted:bool,
     #[cfg(test)]
+    // Old timing fixtures use exactly one second. Fleet tests inject a seeded phase.
+    pub first_probe: Option<Duration>,
+    #[cfg(test)]
     pub paused_track: Option<librespot_playback::player::FixtureSeekSource>,
     pub skip_player: bool,
     pub auto_players_constructed: u32,
@@ -474,14 +477,27 @@ impl Context {
         *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner())=None;
         result
     }
+    // Sample immediately, then offset the first recheck to avoid aligning
+    // every device after a shared reboot. Keep the steady one-second cadence.
+    fn probe_delay(&self, first: &mut bool) -> Duration {
+        if !std::mem::take(first) {
+            return Duration::from_secs(1);
+        }
+        #[cfg(test)]
+        if let Some(f) = &self.fixture {
+            return f.lock().unwrap().first_probe.unwrap_or(Duration::from_secs(1));
+        }
+        first_probe_delay(&mut rand::rng())
+    }
+
     // Ends a backoff early: an IPv4 default route appearing, a wall-clock step, or recovery_retry.
-    // One /proc/net/route read and two clock reads per second, only while a backoff sleeps.
+    // One /proc/net/route read and two clock reads per sample while a backoff sleeps.
     async fn woken(&self, earliest: tokio::time::Instant) {
-        let mut tick=tokio::time::interval(Duration::from_secs(1));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut first = true;
+        let mut next = tokio::time::Instant::now();
         let mut sampled_after_floor = self.min_delay.is_zero();
         loop {
-            tokio::select! {biased; _=self.expedite.notified()=>return, _=tick.tick()=>{}}
+            tokio::select! {biased; _=self.expedite.notified()=>return, _=tokio::time::sleep_until(next)=>{}}
             let sampled_at = tokio::time::Instant::now();
             let up=self.network_up();
             let was_offline=self.offline.swap(!up,Ordering::Relaxed);
@@ -499,6 +515,7 @@ impl Context {
                 return;
             }
             sampled_after_floor = sampled_at >= earliest;
+            next = sampled_at + self.probe_delay(&mut first);
         }
     }
     /// A manual retry wakes a backoff subject to the provider minimum.
@@ -545,16 +562,17 @@ impl Context {
         let wall=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0,|d|d.as_millis() as i64);
         wall-mono
     }
-    pub async fn authenticate(&self, original: &Payload, cancel: &mut crate::Cancellation) -> Result<Authenticated> {
+    async fn wait_ready(&self, cancel: &mut crate::Cancellation) -> Result<()> {
         // Keep the same IPC instance while DHCP or the boot clock is pending.
         // The provider backoff (including Retry-After) has already completed.
         // Local readiness checks are not failed authentication attempts.
+        let mut first = true;
         loop {
             let up = self.network_up();
             self.offline.store(!up, Ordering::Relaxed);
             if up && !self.clock_untrusted() { break; }
 
-            let next = tokio::time::Instant::now() + Duration::from_secs(1);
+            let next = tokio::time::Instant::now() + self.probe_delay(&mut first);
             *self.backoff_until.lock().unwrap_or_else(|e| e.into_inner()) = Some(next);
             let interrupted = tokio::select! { biased;
                 _ = self.interrupted() => true,
@@ -567,6 +585,10 @@ impl Context {
             self.intent.lock().unwrap_or_else(|e| e.into_inner()).expedited = true;
             *self.skew_lock() = self.skew_ms();
         }
+        Ok(())
+    }
+    pub async fn authenticate(&self, original: &Payload, cancel: &mut crate::Cancellation) -> Result<Authenticated> {
+        self.wait_ready(cancel).await?;
         // Never move the only reusable credential out of retained original Payload.
         let credentials=crate::owned_credentials::OwnedCredentials::new(original.credentials.clone());
         #[cfg(any(test, feature = "qualification"))]
@@ -631,6 +653,10 @@ pub(super) fn network_usable(table:&str,mut operstate:impl FnMut(&str)->Option<S
         name && operstate(iface).is_none_or(|state|matches!(state.trim(),"up"|"unknown"))
     })
 }
+fn first_probe_delay(rng: &mut impl rand::Rng) -> Duration {
+    Duration::from_millis(rng.random_range(1..=1000))
+}
+
 pub(super) fn scheduled_delay(provider_minimum: Duration, jitter: Duration) -> Duration {
     // A shared minimum must not collapse every shorter sample onto the
     // same deadline. Both terms are capped at 30 s, so STATUS fits 60 s.
@@ -1327,6 +1353,32 @@ mod boot_recovery_tests {
         (Arc::new(Context::new(None,Duration::from_secs(delay),Some(f.clone()),global,local)),global_tx)
     }
     fn fixture(network:Option<bool>)->Arc<Mutex<Fixture>> {Arc::new(Mutex::new(Fixture{network,..Default::default()}))}
+    #[tokio::test(start_paused = true)]
+    async fn first_probe_offsets_only_the_first_recheck() {
+        let f = fixture(Some(true));
+        f.lock().unwrap().first_probe = Some(Duration::from_millis(245));
+        let (c, _global) = context(&f, 30);
+        let mut cancel: crate::Cancellation = Box::pin(std::future::pending());
+        let start = Instant::now();
+        assert!(c.wait_ready(&mut cancel).await.is_ok());
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        f.lock().unwrap().network = Some(false);
+        let wait = c.wait_ready(&mut cancel);
+        tokio::pin!(wait);
+        for (elapsed, remaining) in [(45, 200), (245, 955), (1000, 955)] {
+            tokio::select! { biased;
+                _ = &mut wait => panic!("left wait without a route"),
+                _ = tokio::time::sleep(Duration::from_millis(elapsed)) => {}
+            }
+            assert_eq!(c.hint().retry_in_ms, remaining);
+        }
+        f.lock().unwrap().network = Some(true);
+        assert!(c.retry_now());
+        assert!(wait.await.is_ok());
+        assert_eq!(start.elapsed(), Duration::from_millis(1290));
+    }
+
     #[tokio::test(flavor="current_thread",start_paused=true)]
     async fn boot_auth_waits_in_place_for_a_usable_route_and_clock() {
         let f = fixture(Some(false));
@@ -1559,6 +1611,56 @@ mod boot_recovery_tests {
 #[cfg(test)]
 mod resilience_backoff_tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn shared_route_or_clock_recovery_spreads_local_wakes() {
+        use rand::{SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(20261213);
+        let mut peaks = Vec::new();
+        // Replay each device against the same paused timeline. The route or
+        // clock changes 5.25 s after boot. No provider calls or credentials.
+        for backoff in [false, true] {
+            let mut counts = [0usize; 10];
+            for id in 0..5000 {
+                let clock = id % 2 == 0;
+                let f = Arc::new(Mutex::new(Fixture {
+                    network: Some(clock),
+                    clock_untrusted: clock,
+                    first_probe: Some(first_probe_delay(&mut rng)),
+                    ..Default::default()
+                }));
+                let (_global, stop) = watch::channel(false);
+                let (local, _) = watch::channel(false);
+                let c = Context::new(None, Duration::from_secs(30), Some(f.clone()), stop, local);
+                let mut cancel: crate::Cancellation = Box::pin(std::future::pending());
+                let wait = async {
+                    if backoff { c.backoff().await } else { c.wait_ready(&mut cancel).await }
+                };
+                tokio::pin!(wait);
+                tokio::select! { biased;
+                    _ = &mut wait => panic!("advanced before local readiness"),
+                    _ = tokio::time::sleep(Duration::from_millis(5250)) => {}
+                }
+                {
+                    let mut f = f.lock().unwrap();
+                    f.network = Some(true);
+                    f.clock_untrusted = false;
+                    if clock { f.clock_step_ms = 208_000_000_000; }
+                }
+                let released = tokio::time::Instant::now();
+                assert!(wait.await.is_ok());
+                let ms = released.elapsed().as_millis() as usize;
+                assert!((1..=1000).contains(&ms), "waited {ms} ms");
+                assert!(c.expedited());
+                assert!(!c.retry_now());
+                counts[(ms - 1) / 100] += 1;
+            }
+            println!("5000 simultaneous local recoveries, backoff={backoff}, wakes per 100 ms: {counts:?}");
+            peaks.push(*counts.iter().max().unwrap());
+        }
+        assert!(peaks.iter().all(|peak| *peak < 650), "peaks {peaks:?}");
+    }
+
+
     #[test]
     fn shared_throttle_preserves_the_spread_across_five_thousand_devices() {
         use rand::{Rng, SeedableRng, rngs::StdRng};

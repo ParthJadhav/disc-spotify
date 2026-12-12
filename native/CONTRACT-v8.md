@@ -861,8 +861,10 @@ interface's `/sys/class/net/<iface>/operstate` is `up` (or `unknown`). A wpa_sup
 and carrier and only turns operstate `dormant`, so the route alone misses Wi-Fi outages. Or the wall clock moves against the
 monotonic clock by more than 30 s (NTP makes TLS validation succeed); or the UI sends `recovery_retry`. The next
 backoff then restarts at 1 s. Both observations carry across recovery epochs, so a route or a clock step that arrives
-during an attempt wakes the following backoff at its first sample. Sampling is one `/proc/net/route` read, one operstate read and
-two clock reads per second while a backoff sleeps. The existing signed-in
+during an attempt wakes the following backoff at its first sample. Backoff and saved sign-in
+readiness checks sample immediately, recheck after a random 1–1000 ms, then sample
+once per second while waiting. This spreads automatic wakeups after a common outage.
+Manual retry still wakes the wait subject to the provider minimum. The existing signed-in
 epoch monitor also samples route/operstate (normally once per second, 250 ms
 while restoring playback), without a new
 timer, and invalidates the AP session after three continuous seconds down. A
