@@ -308,6 +308,57 @@ class Updates(unittest.TestCase):
         self.bundle('1.2', 2)
         self.assertTrue(self.run_update())
 
+    def test_boot_without_update_verifies_each_installed_component_once(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.source.unlink()
+        sha = os.environ.get('DISC_TEST_SHA256SUM', shutil.which('sha256sum'))
+        calls = self.root / 'hash-calls'
+        hasher = self.root / 'hasher'
+        hasher.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> ' + shlex.quote(str(calls))
+                          + '\nexec ' + shlex.quote(sha) + ' "$@"\n')
+        hasher.chmod(0o700)
+        self.compile(hasher=hasher)
+        installed = self.data / 'app/1.1'
+        for _ in range(2):
+            calls.write_text('')
+            self.assertTrue(self.run_update().startswith(str(installed)))
+            self.assertCountEqual(calls.read_text().splitlines(),
+                                  [str(installed / name) for name in packager.COMPONENTS])
+        # A later change still invalidates the selection on the next boot.
+        decoder = installed / 'diskos-artdec'
+        payload = bytearray(decoder.read_bytes())
+        payload[-1] ^= 1
+        decoder.write_bytes(payload)
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], 'baseline')
+
+    def test_new_bundle_rolls_back_failed_trial_before_install(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.run_update()
+        self.bundle('1.3', 3)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertFalse((self.data / 'app/1.2').exists())
+
+    def test_pending_trial_cannot_be_superseded_by_a_second_source(self):
+        self.run_update()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        shutil.copy2(self.bundle(), pending)
+        self.bundle('1.2', 2)
+        for attempt in ('1', '2'):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+            self.assertEqual(self.state()['attempts'], attempt)
+            self.assertFalse(pending.exists())
+            self.assertFalse((self.data / 'app/1.2').exists())
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], 'baseline')
+
     def test_confirmed_version_survives_short_boots_without_health_reconfirmation(self):
         self.bundle()
         self.run_update()

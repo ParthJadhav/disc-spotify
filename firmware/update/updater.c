@@ -31,6 +31,7 @@
 #endif
 #define DATA DISC_ROOT "/usr/data/disc-spotify"
 #define APP DATA "/app"
+#define PENDING DATA "/updates/pending/disc-spotify-update.dspu"
 #define STAGE APP "/.install"
 #define STATE DATA "/active"
 #define STATE_FORMAT DATA "/state-format"
@@ -384,7 +385,7 @@ static void cleanup_pending(struct state *s) {
     /* Also recover a crash/transient unlink failure after the state commit.
      * Delete only a source whose signed metadata exactly matches our verified
      * selected set. Rejected/new downloads must remain available for retry. */
-    const char *source=DATA "/updates/pending/disc-spotify-update.dspu";
+    const char *source=PENDING;
     if(!strcmp(s->version,"baseline") || !regular(source,MAX_PAYLOAD+4096))return;
     char dir[512],file[512];struct manifest m;
     path(dir,sizeof dir,APP,s->version);
@@ -471,10 +472,24 @@ static int final_source(const char *file, const char *source_id) {
     return (v=field(&p,"tries")) && number(v,&tries) && tries<=3 &&
            (v=field(&p,"final")) && number(v,&final) && final<=1 && !*p && (final || tries==3);
 }
+static void select_boot(struct state *s, int publish);
 static void install(const char *source, struct state *s, const char *slot) {
-    /* Source is untrusted removable media. No symlinks/FIFOs/devices, bounded bytes. */
-    if(publication_uncertain || (strcmp(s->version,"baseline") && !s->healthy)) return;
+    /* Only a potential install needs an early rollback check. Without a
+     * source, verify the installed files once, immediately before selection.
+     * All sources share one locked boot. A successful install starts a trial
+     * and must not consume that trial or be superseded by a later source. */
+    static int prepared;
     struct stat st;if(lstat(source,&st))return;
+    if(!prepared) {
+        select_boot(s,0);
+        prepared=1;
+    }
+    if(!strcmp(source,PENDING)) {
+        cleanup_pending(s);
+        if(lstat(source,&st))return;
+    }
+    if(publication_uncertain || (strcmp(s->version,"baseline") && !s->healthy)) return;
+    /* Source is untrusted removable media. No symlinks/FIFOs/devices, bounded bytes. */
     if(!S_ISREG(st.st_mode)||st.st_size<16||st.st_size>MAX_PAYLOAD+4096){log_event("SOURCE_REFUSED");return;}
     /* Debit a bounded boot budget BEFORE staging, including interrupted boots.
      * Only deterministic rejections get a permanent verdict for this identity. */
@@ -551,7 +566,7 @@ static void install(const char *source, struct state *s, const char *slot) {
     }
     *s=candidate;log_event("INSTALLED_TRIAL");
     /* State is durable before reclaiming the downloaded bundle. SD stays RO. */
-    if(!strcmp(source,DATA "/updates/pending/disc-spotify-update.dspu")) {
+    if(!strcmp(source,PENDING)) {
         if(unlink(source) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
     }
     goto done;
@@ -681,10 +696,7 @@ int main(int argc,char **argv) {
     struct state s;load_state(&s);
     if(!strcmp(argv[1],"healthy")){healthy(&s);return 0;}
     unlink(SELECTION);unlink(LINK);clean_dir(STAGE);
-    /* Roll back BEFORE accepting another release so a failed trial isn't retained as previous. */
-    select_boot(&s,0);
-    cleanup_pending(&s);
-    install(DATA "/updates/pending/disc-spotify-update.dspu",&s,"attempted-pending");
+    install(PENDING,&s,"attempted-pending");
     if(!publication_uncertain)card_update(&s);
     select_boot(&s,1);if(!publication_uncertain && !verification_rollback)gc(&s);return 0;
 }
