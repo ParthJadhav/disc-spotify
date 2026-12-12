@@ -67,6 +67,8 @@ pub(super) struct Fixture {
     pub clock_step_ms:i64,
     #[cfg(test)]
     pub clock_untrusted:bool,
+    #[cfg(test)]
+    pub paused_track: Option<librespot_playback::player::FixtureSeekSource>,
     pub skip_player: bool,
     pub auto_players_constructed: u32,
     pub paging: bool,

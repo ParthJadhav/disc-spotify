@@ -88,16 +88,20 @@ Commands:
 - `catalog_geometry`, `track_durations` read metadata for the current page;
   `library_probe` is diagnostic.
 - `select`, `pause`, `resume`, `stop`, `next`, `previous` control playback.
+  A refused selection preserves the current queue and resume intent.
+- `seek` and `lyrics` use the current playback generation. Rapid seeks keep
+  only the latest target. Stop and Sign out cancel queued and active seeks.
 - `save`, `shuffle`, `repeat` bind the current playback generation, independently
-  of browsing. Seek is not advertised.
+  of browsing.
 - `art_get`, `art_cancel` transfer bounded cover chunks.
 
 See [CONTRACT-v8](CONTRACT-v8.md) for every field, limit, error and integration
-rule. INFO advertises `page:20`, `position:1`, and conditional queue controls.
+rule. INFO advertises `page:20`, `position:1`, `seek:1`, `lyrics:1` and conditional queue controls.
 Position subtracts nominal helper/receiver buffering (328 ms); its acoustic
 error is unqualified without receiver telemetry. Save uses Login5 collection
-write + contains readback, and is advertised only after a successful real
-write/readback in the current instance. It is **untested live** in this change.
+write and contains readback. A signed-in session with queue enabled advertises
+Save until a provider refusal disables it for that session. Its presence in
+INFO does not confirm a write.
 The updated C client also accepts legacy natives; old strict client binaries
 need rebuilding with the updated parser before using this service.
 
