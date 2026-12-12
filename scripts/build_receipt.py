@@ -62,13 +62,18 @@ def finish(root, out, component, commit):
 
 def verify(root, commit, manifest):
     # Match the already validated transport hashes. Staging checks them again.
-    hashes = {item['source']: item['sha256'] for item in manifest['components'].values()
-              if item['source'].startswith('build/')}
-    for component, names in OUTPUTS.items():
-        path = receipt(root / 'build' / component, component)
-        expected = {name: hashes.pop(f'build/{component}/{name}') for name in names}
+    hashes = {item['source'].removeprefix('build/'): item['sha256']
+              for item in manifest['components'].values() if item['source'].startswith('build/')}
+    verify_hashes(root / 'build', commit, hashes, OUTPUTS)
+
+
+def verify_hashes(build, commit, hashes, components):
+    remaining = hashes.copy()
+    for component in components:
+        path = receipt(build / component, component)
+        expected = {name: remaining.pop(f'{component}/{name}', None) for name in OUTPUTS[component]}
         error = f'missing or stale build record for {component}; run scripts/build-{component}.sh'
-        if path.is_symlink() or not path.is_file():
+        if None in expected.values() or path.is_symlink() or not path.is_file():
             raise ValueError(error)
         try:
             record = json.loads(path.read_bytes())
@@ -76,8 +81,8 @@ def verify(root, commit, manifest):
             raise ValueError(error) from exc
         if record != {'commit': commit, 'sha256': expected}:
             raise ValueError(error)
-    if hashes:
-        raise ValueError('unrecorded release binaries: ' + ', '.join(sorted(hashes)))
+    if remaining:
+        raise ValueError('unrecorded release binaries: ' + ', '.join(sorted(remaining)))
 
 
 if __name__ == '__main__':
