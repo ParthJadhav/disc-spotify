@@ -141,6 +141,8 @@ control_lock() {
     count=0
     while ! mkdir -m 700 "$LOCK" 2>/dev/null; do
         [ "$count" -lt 10 ] || return 1
+        # A competing start might have just retired the previous marker.
+        if [ "$ACTION" = stop ] && [ ! -e "$STOP" ]; then publish_stop waiting; fi
         "$BB" sleep 1 || return 1
         count=$((count + 1))
     done
@@ -208,18 +210,21 @@ if [ "$ACTION" != stop ]; then
 fi
 private_dir "$RUN" || fail RUNTIME_REFUSED
 # Publish stop before waiting: the respawn parent must see it while holding lock.
-if [ "$1" = stop ]; then
+publish_stop() {
     [ ! -L "$STOP" ] && { [ ! -e "$STOP" ] || private_file "$STOP"; } || fail STOP_RECORD_REFUSED
-    : > "$STOP" || fail STOP_RECORD_REFUSED
-fi
+    if [ "$1" = waiting ]; then
+        printf 'waiting\n' > "$STOP" || fail STOP_RECORD_REFUSED
+    else
+        : > "$STOP" || fail STOP_RECORD_REFUSED
+    fi
+}
+if [ "$1" = stop ]; then publish_stop waiting; fi
 control_lock || fail CONTROL_BUSY
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 trap 'exit 1' HUP INT TERM
-# Restart publishes under the same lock used through new-owner publication.
-if [ "$ACTION" = restart ]; then
-    [ ! -L "$STOP" ] && { [ ! -e "$STOP" ] || private_file "$STOP"; } || fail STOP_RECORD_REFUSED
-    : > "$STOP" || fail STOP_RECORD_REFUSED
-fi
+# A concurrent start can clear the first marker before we acquire the lock.
+# Restore it before signaling so the parent cannot respawn the retiring child.
+if [ "$ACTION" != start ]; then publish_stop; fi
 stop_owner() {
     [ -f "$OWNER" ] || return 0
     # Recheck full custody immediately before each signal (including KILL).
@@ -285,6 +290,9 @@ if [ -e "$STOP" ] || [ -L "$STOP" ]; then
     private_file "$STOP" || fail STOP_RECORD_REFUSED
     count=0
     while watch_alive; do
+        # A nonempty marker means Stop still needs this lock to signal
+        # the live child. An earlier STOP_PENDING leaves an empty marker.
+        [ ! -s "$STOP" ] || fail STOP_PENDING
         [ "$count" -lt 60 ] || fail WATCH_STOP_PENDING
         "$BB" sleep 1 || fail WAIT_FAILED
         count=$((count + 1))
@@ -322,10 +330,14 @@ queue_view || fail MQUEUE_VIEW_REFUSED
 # creating or consuming either. This is appearance only, not reader/RTSP proof.
 count=0
 while ! queue_exists "$QUEUES/ui" || ! queue_exists "$QUEUES/player"; do
+    # Stop publishes before taking our lock. Do not hold it past the
+    # stop caller's ten-second budget just because stock is still starting.
+    [ ! -e "$STOP" ] || fail STOP_PENDING
     [ "$count" -lt 20 ] || fail STOCK_QUEUES_PENDING
     "$BB" sleep 1 || fail WAIT_FAILED
     count=$((count + 1))
 done
+[ ! -e "$STOP" ] || fail STOP_PENDING
 # Runtime-only logs contain native/helper public events, never the login vault.
 # A FIFO reader caps every line and truncates before 64 KiB. Unlike rotating a
 # file descriptor under the daemon this stays bounded for the whole run.
@@ -341,12 +353,13 @@ fi
 bounded_log() {
     _bytes=0
     while IFS= read -r _line || [ -n "$_line" ]; do
-        # Native emits line-oriented public events; cap even unexpected lines.
-        _line=$(printf '%.2048s' "$_line")
-        _next=$(( _bytes + ${#_line} + 1 ))
-        if [ "$_next" -gt 65536 ]; then : > "$LOG"; _bytes=0; fi
-        printf '%s\n' "$_line" >> "$LOG"
-        _bytes=$(( _bytes + ${#_line} + 1 ))
+        # LC_ALL=C makes the length and printf precision byte counts.
+        # Truncate at the write without spawning a shell for each event.
+        _size=${#_line}
+        [ "$_size" -le 2048 ] || _size=2048
+        _bytes=$(( _bytes + _size + 1 ))
+        if [ "$_bytes" -gt 65536 ]; then : > "$LOG"; _bytes=$(( _size + 1 )); fi
+        printf '%.2048s\n' "$_line" >> "$LOG"
     done
 }
 # Redirect permanently in the child. Some shells save the caller's pipes
