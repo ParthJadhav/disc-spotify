@@ -30,6 +30,26 @@ class BootContract(unittest.TestCase):
             self.assertTrue(log.read_text().endswith('last line without newline\n'))
             self.assertLessEqual(max(map(len, log.read_text().splitlines())), 2048)
 
+    def test_log_truncates_bytes_and_rotates_on_the_exact_boundary(self):
+        function = SOURCE[SOURCE.index('bounded_log() {'):SOURCE.index('( exec < "$PIPE"')]
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'native.log'
+            script = 'LC_ALL=C; export LC_ALL; LOG="$1"\n' + function + '\nbounded_log\n'
+            # A long line contributes exactly 2049 bytes, including the newline.
+            data = b'x' * 2047 + b'\xc3\xa9' * 1000 + b'\n' + (b'z' * 2047 + b'\n') * 30
+            data += b' ' * 2046 + b'\n'
+            expected = data[:2048] + data[data.index(b'\n'):]
+            self.assertEqual(len(expected), 65536)
+            for extra in (b'', b'\n', b'  %s\\end  '):
+                log.write_bytes(b'')
+                subprocess.run(['/bin/sh', '-c', script, 'log-test', str(log)],
+                               input=data + extra, check=True, timeout=10)
+                self.assertEqual(log.read_bytes(), expected if not extra else extra.rstrip(b'\n') + b'\n')
+
+    def test_log_uses_no_per_line_command_substitution(self):
+        function = SOURCE[SOURCE.index('bounded_log() {'):SOURCE.index('( exec < "$PIPE"')]
+        self.assertNotRegex(function, r'\$\((?!\()')
+
     def test_disappearance_during_proc_read_is_retirement(self):
         functions = SOURCE[SOURCE.index('proc_failure() {'):SOURCE.index('snapshot() {')]
         with tempfile.TemporaryDirectory() as directory:

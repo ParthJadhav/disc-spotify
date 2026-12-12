@@ -3,7 +3,7 @@
 Updated 12 December 2026 for [#21](https://github.com/ParthJadhav/disc-spotify/issues/21)
 and the profiling reference [#57](https://github.com/ParthJadhav/disc-spotify/issues/57).
 The test DISC did not respond to SSH. All new results are from the host.
-No firmware image was built or flashed. See also the [paging and artwork measurements](browsing-costs.md).
+No firmware was flashed. See also the [paging and artwork measurements](browsing-costs.md).
 
 ## Evidence and limits
 
@@ -145,6 +145,28 @@ and 53 decoder checks. These checks do not run the resident service on the DISC.
 The long outage case checks that simulated authentication starts only after
 both local conditions recover. The socket test also checks playback restoration
 and the one-second backoff ceiling after a network wake.
+
+## Startup and shutdown under contention
+
+The S99 queue wait can take 20 seconds while the stop command allows 10
+seconds to get the control lock. In the simulated shutdown case, the original
+wait consumed all 20 seconds or continued toward launch when the queues
+appeared. The queue wait now yields when it sees Stop. Stop uses a nonempty
+marker while waiting for the lock and restores it during retries. A slow
+restart also checks for a waiting stop before relaunching. A concurrent start can then release the lock instead of waiting for
+a child that Stop has yet to signal. Once Stop holds the lock it validates
+and clears the marker contents, keeping the file present through shutdown
+so the watcher cannot relaunch the child.
+
+The log reader now caps each write directly with the shell's built-in printf.
+In an isolated test of the shipping function with V2.57 BusyBox under
+qemu-mipsel, median elapsed time fell from 764.3 to 60.1 ms over three runs
+per version. The input had 512 synthetic status lines, one 8 KiB line and
+a final line without a newline. Both versions wrote the same 33,797 bytes.
+Separate tests covered truncation at 2,048 bytes and rotation after 65,536
+bytes. The container had one CPU and 128 MiB of RAM. Emulation can amplify
+subprocess costs. This measures the log reader alone and gives no estimate
+of time to sound on a DISC.
 
 ## Hardware procedure for the coordinating owner
 
