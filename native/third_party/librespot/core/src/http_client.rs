@@ -1,5 +1,5 @@
 use std::{
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
@@ -38,6 +38,9 @@ use crate::{
 // and may change at any time.
 pub const RATE_LIMIT_INTERVAL: Duration = Duration::from_secs(30);
 pub const RATE_LIMIT_MAX_WAIT: Duration = Duration::from_secs(10);
+// Match the maximum provider floor enforced by saved-auth recovery.
+const MAX_PROVIDER_WAIT: Duration = Duration::from_secs(30);
+const MAX_COOLDOWNS: usize = 8;
 pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
 
 #[derive(Debug, Error)]
@@ -141,6 +144,9 @@ pub struct HttpClient {
     #[cfg(feature = "__offline-http-fixture")]
     backend: Backend,
 
+    // Keep deadlines across cancelled request futures without retaining URLs,
+    // headers, tokens or response bodies. Entries exist only after a 429.
+    cooldowns: Mutex<Vec<(String, tokio::time::Instant)>>,
     rate_limiter:
         RateLimiter<String, DefaultKeyedStateStore<String>, MonotonicClock, NoOpMiddleware>,
 }
@@ -198,6 +204,7 @@ impl HttpClient {
             hyper_client: OnceLock::new(),
             #[cfg(feature = "__offline-http-fixture")]
             backend: Backend::Network(OnceLock::new()),
+            cooldowns: Mutex::new(Vec::new()),
             rate_limiter,
         }
     }
@@ -268,44 +275,70 @@ impl HttpClient {
             .get_or_init(|| self.try_create_hyper_client(self.proxy_url.as_ref()).unwrap())
     }
 
+    fn check_cooldown(&self, host: &str) -> Result<(), Error> {
+        let mut entries = self.cooldowns.lock().unwrap_or_else(|e| e.into_inner());
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let now = tokio::time::Instant::now();
+        entries.retain(|(_, until)| *until > now);
+        if let Some((_, until)) = entries.iter().find(|(name, _)| name.eq_ignore_ascii_case(host)) {
+            return Err(HttpClientError::RateLimited { retry_after: *until - now }.into());
+        }
+        Ok(())
+    }
+
+    fn throttle(&self, host: &str, wait: Duration) -> Duration {
+        let mut entries = self.cooldowns.lock().unwrap_or_else(|e| e.into_inner());
+        let now = tokio::time::Instant::now();
+        let until = now + wait;
+        if let Some((_, prior)) = entries.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(host)) {
+            // A late response from another request must not shorten this wait.
+            *prior = (*prior).max(until);
+            return *prior - now;
+        }
+        if entries.len() == MAX_COOLDOWNS {
+            // Keep the longest outstanding waits when the table fills.
+            if let Some((index, (_, earliest))) = entries.iter().enumerate().min_by_key(|(_, entry)| entry.1) {
+                if *earliest >= until {
+                    return wait;
+                }
+                entries.swap_remove(index);
+            }
+        }
+        entries.push((host.to_owned(), until));
+        wait
+    }
+
     pub async fn request(&self, req: Request<Bytes>) -> Result<Response<Incoming>, Error> {
         debug!("Requesting {}", req.uri());
-
-        // `Request` does not implement `Clone` because its `Body` may be a single-shot stream.
-        // As correct as that may be technically, we now need all this boilerplate to clone it
-        // ourselves, as any `Request` is moved in the loop.
-        let (parts, body_as_bytes) = req.into_parts();
-
-        let mut rate_retries=0;
+        let (parts, body) = req.into_parts();
+        let host = parts.uri.host().unwrap_or_default();
+        let mut retries = 0;
         loop {
             let mut req = Request::builder()
                 .method(parts.method.clone())
                 .uri(parts.uri.clone())
                 .version(parts.version)
-                .body(body_as_bytes.clone())?;
+                .body(body.clone())?;
             *req.headers_mut() = parts.headers.clone();
 
-            let request = self.request_fut(req)?;
-            let response = request.await;
-
-            if let Ok(response) = &response {
-                let code = response.status();
-
-                if code == StatusCode::TOO_MANY_REQUESTS {
-                    let duration=Self::get_retry_after(response.headers()).unwrap_or(Duration::from_secs(1));
-                    if rate_retries>=2 {return Err(HttpClientError::RateLimited{retry_after:duration}.into());}
-                    rate_retries+=1;
-                    tokio::time::sleep(duration).await;
-                    continue;
-                }
-
-                if !code.is_success() {
-                    return Err(HttpClientError::StatusCode(code).into());
-                }
+            let response = self.request_fut(req)?.await?;
+            let code = response.status();
+            if code.is_success() {
+                return Ok(response);
             }
-
-            let response = response?;
-            return Ok(response);
+            if code != StatusCode::TOO_MANY_REQUESTS {
+                return Err(HttpClientError::StatusCode(code).into());
+            }
+            let hint = Self::provider_wait(response.headers()).unwrap_or_default();
+            drop(response);
+            let wait = self.throttle(host, hint.max(Duration::from_secs(1)));
+            if retries >= 2 || wait > RATE_LIMIT_MAX_WAIT {
+                return Err(HttpClientError::RateLimited { retry_after: wait }.into());
+            }
+            retries += 1;
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -319,6 +352,9 @@ impl HttpClient {
     }
 
     pub fn request_fut(&self, mut req: Request<Bytes>) -> Result<ResponseFuture, Error> {
+        // Raw catalog and streaming requests share hosts with retrying calls.
+        // Preserve raw response status, but respect an existing cooldown.
+        self.check_cooldown(req.uri().host().unwrap_or_default())?;
         #[cfg(feature = "__offline-http-fixture")]
         if let Backend::Scripted { state, .. } = &self.backend {
             state.dispatch()?;
@@ -329,18 +365,10 @@ impl HttpClient {
         // For rate limiting we cannot *just* depend on Spotify sending us HTTP/429
         // Retry-After headers. For example, when there is a service interruption
         // and HTTP/500 is returned, we don't want to DoS the Spotify infrastructure.
-        let domain = match req.uri().host() {
-            Some(host) => {
-                // strip the prefix from *.domain.tld (assume rate limit is per domain, not subdomain)
-                let mut parts = host
-                    .split('.')
-                    .map(|s| s.to_string())
-                    .collect::<Vec<String>>();
-                let n = parts.len().saturating_sub(2);
-                parts.drain(n..).collect()
-            }
-            None => String::from(""),
-        };
+        // Keep the final two labels, including the dot, in one allocation.
+        let host = req.uri().host().unwrap_or_default();
+        let start = host.rmatch_indices('.').nth(1).map_or(0, |(i, _)| i + 1);
+        let domain = host[start..].to_ascii_lowercase();
         self.rate_limiter.check_key(&domain).map_err(|e| {
             Error::resource_exhausted(format!(
                 "rate limited for at least another {} seconds",
@@ -369,40 +397,36 @@ impl HttpClient {
         }
     }
 
+    // Audio range requests hold a streamer slot while waiting. Keep their
+    // existing maximum separate from saved-auth recovery's longer floor.
     pub fn get_retry_after(headers: &HeaderMap<HeaderValue>) -> Option<Duration> {
+        Self::provider_wait(headers).map(|wait| wait.min(RATE_LIMIT_MAX_WAIT))
+    }
+
+    fn provider_wait(headers: &HeaderMap<HeaderValue>) -> Option<Duration> {
         let now = Date::now_utc().as_timestamp_ms();
-
-        let mut retry_after_ms = None;
-        if let Some(header_val) = headers.get("X-RateLimit-Next") {
-            // *.akamaized.net (Akamai)
-            if let Ok(date_str) = header_val.to_str() {
-                if let Ok(target) = Date::from_iso8601(date_str) {
-                    retry_after_ms = Some(target.as_timestamp_ms().saturating_sub(now))
-                }
+        let value = |name: &str| headers.get(name)?.to_str().ok().map(str::trim);
+        let akamai = value("X-RateLimit-Next")
+            .and_then(|v| Date::from_iso8601(v).ok())
+            .map(|date| date.as_timestamp_ms().saturating_sub(now));
+        let fastly = value("Fastly-RateLimit-Reset")
+            .and_then(|v| v.parse::<i64>().ok())
+            .map(|ms| ms.saturating_sub(now));
+        let generic = value("Retry-After").and_then(|v| {
+            if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                // An oversized decimal duration still asks us to back off.
+                return Some(v.parse::<i64>().unwrap_or(i64::MAX).saturating_mul(1000));
             }
-        } else if let Some(header_val) = headers.get("Fastly-RateLimit-Reset") {
-            // *.scdn.co (Fastly)
-            if let Ok(timestamp) = header_val.to_str() {
-                if let Ok(target) = timestamp.parse::<i64>() {
-                    retry_after_ms = Some(target.saturating_sub(now))
-                }
+            if v.parse::<i64>().is_ok_and(|v| v < 0) {
+                return Some(0);
             }
-        } else if let Some(header_val) = headers.get("Retry-After") {
-            // Generic RFC compliant (including *.spotify.com)
-            if let Ok(retry_after) = header_val.to_str() {
-                if let Ok(duration) = retry_after.parse::<i64>() {
-                    retry_after_ms = Some(duration.saturating_mul(1000))
-                } else if let Ok(date)=time::OffsetDateTime::parse(retry_after,&time::format_description::well_known::Rfc2822) {
-                    retry_after_ms=Some((date.unix_timestamp_nanos()/1_000_000) as i64-now);
-                }
-            }
-        }
-
-        if let Some(retry_after) = retry_after_ms {
-            return Some(Duration::from_millis(retry_after.max(0) as u64).min(RATE_LIMIT_MAX_WAIT));
-        }
-
-        None
+            time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc2822)
+                .ok()
+                .map(|date| ((date.unix_timestamp_nanos() / 1_000_000) as i64).saturating_sub(now))
+        });
+        // An invalid or stale CDN header cannot mask a longer provider hint.
+        [akamai, fastly, generic].into_iter().flatten().max()
+            .map(|ms| Duration::from_millis(ms.max(0) as u64).min(MAX_PROVIDER_WAIT))
     }
 }
 

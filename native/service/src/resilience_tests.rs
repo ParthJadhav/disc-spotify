@@ -59,7 +59,7 @@ fn authentication_refusal_reasons_are_distinct_and_never_retry() {
 async fn http_retry_after_is_capped_and_retries_are_finite() {
     let steps=(0..3).map(|_| {
         let mut reply=Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS,vec![]);
-        reply.headers.insert("Retry-After","99999999999999".parse().unwrap());
+        reply.headers.insert("Retry-After","10".parse().unwrap());
         Step{origin:"https://fixture.invalid/".parse().unwrap(),check:|_|true,reply}
     }).collect();
     let (script,mut control)=Script::new(steps).unwrap();let client=HttpClient::new_scripted(script);
@@ -68,6 +68,97 @@ async fn http_retry_after_is_capped_and_retries_are_finite() {
     assert_eq!(start.elapsed(),Duration::from_secs(20));
     let failure=Failure::core("login5",error);assert!(failure.saved_auth_retry);assert_eq!(failure.retry_after,Duration::from_secs(10));
     control.finish().await.unwrap();
+}
+
+#[cfg(feature = "offline-native-catalog-test")]
+#[tokio::test(start_paused = true)]
+async fn http_long_throttle_is_immediate_and_shared_only_with_the_same_host() {
+    const FIRST: &str = "https://fixture.invalid/";
+    const OTHER: &str = "https://other.invalid/";
+    let mut limited = Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS, vec![]);
+    limited.headers.insert("Retry-After", "99999999999999".parse().unwrap());
+    let steps = [(FIRST, limited), (OTHER, Reply::ok(bytes::Bytes::new())),
+                 (FIRST, Reply::ok(bytes::Bytes::new()))]
+        .into_iter()
+        .map(|(url, reply)| Step { origin: url.parse().unwrap(), check: |_| true, reply })
+        .collect();
+    let (script, mut control) = Script::new(steps).unwrap();
+    let client = HttpClient::new_scripted(script);
+    let request = |url: &str| hyper::Request::builder().uri(url).body(bytes::Bytes::new()).unwrap();
+    let started = tokio::time::Instant::now();
+    let failure = Failure::core("login5", client.request(request(FIRST)).await.err().unwrap());
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert!(failure.saved_auth_retry);
+    assert_eq!(failure.recovery_reason, RecoveryReason::RateLimited);
+    assert_eq!(failure.retry_after, Duration::from_secs(30));
+    assert!(client.request(request(OTHER)).await.is_ok());
+    tokio::time::advance(Duration::from_secs(29)).await;
+    // Catalog and playback also send single-shot requests to this host.
+    let refused = client.request_fut(request(FIRST)).err().expect("raw dispatch bypassed cooldown");
+    let refused = Failure::core("catalog_metadata", refused);
+    assert_eq!(refused.recovery_reason, RecoveryReason::RateLimited);
+    assert_eq!(refused.retry_after, Duration::from_secs(1));
+    assert!(!refused.saved_auth_retry);
+    let failure = Failure::core("login5", client.request(request(FIRST)).await.err().unwrap());
+    assert_eq!(failure.retry_after, Duration::from_secs(1));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(client.request(request(FIRST)).await.is_ok());
+    control.finish().await.unwrap();
+}
+
+#[cfg(feature = "offline-native-catalog-test")]
+#[tokio::test(start_paused = true)]
+async fn http_throttle_survives_cancelled_wait_and_does_not_spin_on_stale_hints() {
+    const URL: &str = "https://fixture.invalid/";
+    let steps = ["-1", "0", "Sun, 06 Nov 1994 08:49:37 GMT"].into_iter().map(|value| {
+        let mut reply = Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS, vec![]);
+        reply.headers.insert("Retry-After", value.parse().unwrap());
+        Step { origin: URL.parse().unwrap(), check: |_| true, reply }
+    }).collect();
+    let (script, mut control) = Script::new(steps).unwrap();
+    let client = HttpClient::new_scripted(script);
+    let request = || hyper::Request::builder().uri(URL).body(bytes::Bytes::new()).unwrap();
+    for _ in 0..3 {
+        assert!(tokio::time::timeout(Duration::from_millis(100), client.request(request())).await.is_err());
+        let failure = Failure::core("login5", client.request(request()).await.err().unwrap());
+        assert!(failure.retry_after > Duration::from_millis(800));
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    control.finish().await.unwrap();
+}
+
+#[cfg(feature = "offline-native-catalog-test")]
+#[tokio::test(start_paused = true)]
+async fn http_throttle_keeps_longest_eight_host_deadlines() {
+    let origin = |n| format!("https://host-{n}.invalid/");
+    let mut steps: Vec<_> = (0..9).map(|n| {
+        let mut reply = Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS, vec![]);
+        reply.headers.insert("Retry-After", (11 + n).to_string().parse().unwrap());
+        Step { origin: origin(n).parse().unwrap(), check: |_| true, reply }
+    }).collect();
+    steps.push(Step { origin: origin(0).parse().unwrap(), check: |_| true, reply: Reply::ok(bytes::Bytes::new()) });
+    let (script, mut control) = Script::new(steps).unwrap();
+    let client = HttpClient::new_scripted(script);
+    let request = |n| hyper::Request::builder().uri(origin(n)).body(bytes::Bytes::new()).unwrap();
+    for n in 0..9 {
+        let error = client.request(request(n)).await.err().unwrap();
+        assert_eq!(Failure::core("login5", error).retry_after, Duration::from_secs(11 + n));
+    }
+    for n in 1..9 {
+        let error = client.request_fut(request(n)).err().expect("missing cooldown");
+        assert_eq!(Failure::core("login5", error).retry_after, Duration::from_secs(11 + n));
+    }
+    assert!(client.request(request(0)).await.is_ok());
+    control.finish().await.unwrap();
+}
+
+#[test]
+fn http_bad_cdn_hint_does_not_hide_the_provider_delay() {
+    let mut headers = hyper::HeaderMap::new();
+    headers.insert("X-RateLimit-Next", "invalid".parse().unwrap());
+    headers.insert("Fastly-RateLimit-Reset", "0".parse().unwrap());
+    headers.insert("Retry-After", "7".parse().unwrap());
+    assert_eq!(HttpClient::get_retry_after(&headers), Some(Duration::from_secs(7)));
 }
 
 #[cfg(feature="offline-native-catalog-test")]
@@ -93,7 +184,7 @@ async fn login5_protocol_transient_failures_retry_at_the_service_boundary() {
 #[test]
 fn retry_after_numeric_limits_and_http_date() {
     let mut headers=hyper::HeaderMap::new();
-    for (value,expected) in [("999999999999999",10),("-1",0),("Sun, 06 Nov 1994 08:49:37 GMT",0)] {
+    for (value,expected) in [("999999999999999",10),("999999999999999999999999999",10),("-1",0),("Sun, 06 Nov 1994 08:49:37 GMT",0)] {
         headers.insert("Retry-After",value.parse().unwrap());
         assert_eq!(HttpClient::get_retry_after(&headers),Some(Duration::from_secs(expected)));
     }
