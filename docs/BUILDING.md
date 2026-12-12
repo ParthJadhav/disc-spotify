@@ -197,9 +197,12 @@ Under QEMU it validates a temporary service configuration, starts the
 signed-out service three times, and checks exclusive socket ownership and
 rejection of research commands. One launch ends with a forced exit during
 partial requests. The next launch must recover the stale socket and serve a
-new instance. It runs the audio
-helper self-check, checks updater argument rejection and runs the shipping
-artwork decoder against the pinned upstream decoder with resource limits
+new instance. Four additional launches pair the UI catalog client with the
+service to verify offline sign-out, a failed erase, a retry and clean restarts.
+The host native suite runs this same sequence. Both use synthetic data in
+temporary storage. The MIPS script also runs the audio helper self-check,
+checks updater argument rejection and runs the shipping artwork decoder
+against the pinned upstream decoder with resource limits
 enabled. This does not start the UI, install updates, play audio or measure
 performance on the DISC.
 

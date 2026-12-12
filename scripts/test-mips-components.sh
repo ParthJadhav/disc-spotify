@@ -24,6 +24,7 @@ docker --context "$DOCKER_CONTEXT" run --rm --network none --cap-drop ALL \
   --security-opt no-new-privileges:true --cpus "$CPUS" --memory 512m \
   -v "$ROOT/ui:/ui:ro" -v "$OUT/ui/diskos-artdec:/decoder:ro" \
   -v "$ROOT/scripts/test-native-modes.py:/modes.py:ro" \
+  -v "$ROOT/scripts/test-native-logout.c:/logout.c:ro" \
   -v "$OUT/native/disc-resident-service:/service:ro" \
   -v "$OUT/helper/disc-audio:/helper:ro" -v "$OUT/updater/disc-update:/update:ro" \
   -v "$SOFT_SDK_VOLUME:/stage:ro" -e "CROSS=$SOFT_CROSS" -e "FLAGS=$SOFT_FLAGS" \
@@ -31,7 +32,8 @@ docker --context "$DOCKER_CONTEXT" run --rm --network none --cap-drop ALL \
     python3 -I -c "from PIL import Image" || {
       echo "Test image needs python3-pil. See docs/BUILDING.md" >&2; exit 1
     }
-    python3 -I -B /modes.py qemu-mipsel -cpu P5600 /service
+    "${CROSS}gcc" $FLAGS -Os -static -D_GNU_SOURCE -I/ui /logout.c /ui/catalog_ipc.c -o /tmp/logout-client
+    python3 -I -B /modes.py --logout-client /tmp/logout-client qemu-mipsel -cpu P5600 /service
     timeout -k 5 30 qemu-mipsel -cpu P5600 /helper --self-check
     status=0
     timeout -k 5 30 qemu-mipsel -cpu P5600 /update usage || status=$?

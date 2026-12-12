@@ -1,12 +1,12 @@
 """Check the default service binary in the disposable, networkless test container."""
-from contextlib import ExitStack
+import argparse
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 import select
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -36,21 +36,67 @@ def request(path, command):
         return response
 
 
-def wait_ready(process, path):
+def wait_ready(process, path, *, signed_out=True):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise RuntimeError("service exited before signed-out readiness")
+            raise RuntimeError("service exited before IPC readiness")
         try:
-            if request(path, "status")["state"]["phase"] == "signed_out":
+            if not signed_out or request(path, "status")["state"]["phase"] == "signed_out":
                 return request(path, "info")["info"]["instance_id"]
         except (FileNotFoundError, ConnectionRefusedError):
             pass
         time.sleep(0.02)
-    raise TimeoutError("no signed-out IPC response")
+    raise TimeoutError("service did not become ready")
 
 
-def check_service(binary, root, pressure):
+def check_logout(command, client, vault, catalog):
+    data = vault / "credentials.vault"
+
+    @contextmanager
+    def service():
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL) as process:
+            try:
+                wait_ready(process, catalog, signed_out=False)
+                yield
+                process.terminate()
+                assert process.wait(timeout=10) == 0
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+
+    def probe(*states):
+        subprocess.run([*client, *states], cwd=catalog.parent, check=True, timeout=15)
+
+    # Corrupt synthetic data must be removable without authorization or a network.
+    data.write_bytes(b"broken")
+    data.chmod(0o600)
+    with service():
+        probe("vault_failed", "clean")
+        assert not list(vault.iterdir())
+    with service():
+        probe("clean")
+    assert (vault / "key.bin").is_file() and not data.exists()
+
+    # A directory forces unlink to fail even when running as root. The service
+    # must report the failure, then allow a retry without a restart.
+    data.mkdir(mode=0o700)
+    with service():
+        probe("vault_failed", "logout_failed")
+        data.rmdir()
+        # Require a real second erase even if the first already removed the key.
+        data.write_bytes(b"broken")
+        data.chmod(0o600)
+        probe("logout_failed", "clean")
+        assert not list(vault.iterdir())
+    with service():
+        probe("clean")
+    assert (vault / "key.bin").is_file() and not data.exists()
+    print("Offline sign-out, failed erase, retry and restart passed", flush=True)
+
+
+def check_service(binary, root, pressure, logout_client):
     vault = root / "vault"
     scratch = root / "scratch"
     catalog = root / "catalog.sock"
@@ -109,6 +155,9 @@ def check_service(binary, root, pressure):
             assert not list(scratch.iterdir())
     print(f"{cycles} signed-out launches, {cycles * polls} status polls, "
           "exclusive ownership, partial requests and crash recovery passed", flush=True)
+    if logout_client:
+        # Share the emulator and CPU options with the service on MIPS.
+        check_logout(command, [*binary[:-1], logout_client], vault, catalog)
 
 
 def check_commands(binary):
@@ -125,9 +174,15 @@ def check_commands(binary):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable assertions")
-    check_artifact(sys.argv[-1])
-    pressure = sys.argv[1] == "--pressure"
-    binary = sys.argv[2:] if pressure else sys.argv[1:]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--pressure", action="store_true")
+    parser.add_argument("--logout-client")
+    parser.add_argument("binary", nargs=argparse.REMAINDER)
+    options = parser.parse_args()
+    if not options.binary:
+        parser.error("missing service executable")
+    binary, pressure = options.binary, options.pressure
+    check_artifact(binary[-1])
     check_commands(binary)
     print("Default binary refused research modes and invalid arguments", flush=True)
     # Keep the allocation live during all launches, including crash recovery.
@@ -138,8 +193,8 @@ if __name__ == "__main__":
         reserve = bytearray(88 * 1024 * 1024)
         for offset in range(0, len(reserve), 4096):
             reserve[offset] = 1
-    with tempfile.TemporaryDirectory(dir="/dev/shm") as directory:
-        check_service(binary, Path(directory), pressure)
+    with tempfile.TemporaryDirectory(prefix="disc-modes-", dir="/dev/shm") as directory:
+        check_service(binary, Path(directory), pressure, options.logout_client)
     if pressure:
         events = (cgroup / "memory.events").read_text().splitlines()
         counters = dict(line.split() for line in events)

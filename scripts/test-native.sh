@@ -39,7 +39,8 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     done
     # Leave the normal executable in the build directory after qualification.
     cargo build --offline --locked -p disc-resident-service
-    python3 -I -B /source/scripts/test-native-modes.py "$CARGO_TARGET_DIR/debug/disc-resident-service"
+    cc -O1 -D_GNU_SOURCE -I/source/ui /source/scripts/test-native-logout.c /source/ui/catalog_ipc.c -o /tmp/logout-client
+    python3 -I -B /source/scripts/test-native-modes.py --logout-client /tmp/logout-client "$CARGO_TARGET_DIR/debug/disc-resident-service"
     cd /source/helper
     cargo test --offline --locked -- --test-threads=1
     cargo build --offline --locked
