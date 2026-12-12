@@ -1,5 +1,6 @@
 """Artifact labels choose the ABI; they never bypass ELF validation."""
 import os
+import struct
 from pathlib import Path
 import sys
 import tempfile
@@ -38,6 +39,17 @@ class ArtifactFloat(unittest.TestCase):
             label.unlink()
             with self.assertRaisesRegex(ValueError, 'fp_abi'):
                 mips_elf.check_artifact(path)
+
+    def test_invalid_load_ranges(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'binary'
+            for filesz, memsz in [(4097, 4097), (4096, 4095)]:
+                with self.subTest(filesz=filesz, memsz=memsz):
+                    data = hard_elf()
+                    struct.pack_into('<II', data, 52 + 16, filesz, memsz)
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, 'PT_LOAD'):
+                        mips_elf.check_artifact(path)
 
     def test_invalid_labels_are_not_treated_as_legacy(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -213,8 +213,10 @@ scripts/package-update.sh --version 0.2.0 --epoch 2 \
   --key /outside/checkout/release-p256.key --public-key /outside/checkout/release.pem
 ```
 
-The output defaults to `build/disc-spotify-update.dspu`; existing outputs are
-refused. Each changed release needs a unique version (1–32 ASCII alphanumeric,
+The output defaults to `build/disc-spotify-update.dspu`. Build on a local
+filesystem that supports hard links. The packager publishes a complete file
+without overwriting another build's output or partial file. Copy the finished
+bundle separately to media that lack hard links. Each changed release needs a unique version (1–32 ASCII alphanumeric,
 `.`, `_`, `-`, starting alphanumeric) and strictly increasing numeric `epoch`
 (1–999999999). Semver text is informational; **epoch** enforces ordering.
 `--min-base 1` selects the minimum base ABI number. The separate compatibility

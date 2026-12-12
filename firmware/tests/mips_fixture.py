@@ -1,4 +1,4 @@
-"""Synthetic static hard O32 FP64 ELF for packaging boundary tests; never executed."""
+"""Synthetic static O32 ELF for packaging boundary tests; never executed."""
 import struct
 
 
@@ -15,4 +15,11 @@ def hard_elf(size=4096):
     data[140:140 + len(names)] = names
     struct.pack_into('<10I', data, 232, 1, 3, 0, 0, 140, len(names), 0, 0, 1, 0)
     struct.pack_into('<10I', data, 272, 11, 0x7000002a, 0, 0, 116, 24, 0, 0, 8, 24)
+    return data
+
+
+def component_elf(name, size=4096):
+    data = hard_elf(size)
+    if name in ('mq_ui', 'diskos-artdec', 'disc-update'):
+        data[121], data[123] = 0, 3
     return data
