@@ -54,6 +54,12 @@ preview; signing/notarization and a quarantined-download test are release gates,
 not implied by this workaround. See [RELEASING.md](RELEASING.md#macos-app-signing-and-notarization).
 Apple also documents the [Open Anyway flow](https://support.apple.com/en-us/102445).
 
+If image verification fails with **E232** before confirmation, the installer
+has written nothing to the DISC. Check the installer archive checksum and
+free disk space, then extract the installer into a fresh folder. If the error
+persists, report the code and the failing step. Keep the firmware and image private.
+
+For long errors, scroll through the details under the progress bar.
 If the app reports an uncertain flash outcome, retain the exact recovery
 instructions in its details and leave the player powered/connected for the
 stated interval. The app never retries a write automatically.

@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import queue
+import re
 import sys
 import threading
 import time
@@ -47,7 +48,24 @@ _bundle_development_env()
 import disc_installer as cli
 from product import DISCLAIMER, PRODUCT_NAME
 from diskos_installer import platform_probe, ui
+from diskos_installer.errors import WAIT_THEN_RECOVER
 from diskos_installer.reporter import QueueReporter
+
+BUILD_STOPPED = 'Image verification failed. Nothing was written to the DISC.'
+
+
+def failure_summary(message):
+    """Keep the recovery log visible even for long or multiline diagnostics."""
+    if message.startswith(BUILD_STOPPED):
+        return '[E232] ' + BUILD_STOPPED + ' See details below.'
+    if len(message) <= 150 and message.count('\n') < 2:
+        return message
+    code = re.match(r'\[[EF]\d{3}\] ', message)
+    prefix = code[0] if code else ''
+    if WAIT_THEN_RECOVER in message:
+        return prefix + ('Keep the DISC powered and connected for at least 25 minutes. '
+                         'Follow the recovery instructions in the details below.')
+    return prefix + 'Installer stopped. Read the details below before taking further action.'
 
 
 class Transcript(io.StringIO):
@@ -84,20 +102,38 @@ class DiskOSBackend:
     def run(self, command, firmware, events, confirm):
         from diskos_installer import __main__ as upstream
         transcript = Transcript(events)
-        original_confirm, original_reporter = ui.confirm, upstream.CLIReporter
+        original_confirm, original_error = ui.confirm, ui.err
+        original_reporter = upstream.CLIReporter
+        failure = None
+        prompted = False
+
+        def report_error(message):
+            # diskOS renders its coded exception here, then returns an exit code.
+            # Keep the full recovery action in the terminal state as well as the log.
+            nonlocal failure
+            failure = str(message)
+            original_error(message)
 
         def dialog(prompt, default=False):
             # This IS ui.confirm's GUI implementation, not an auto-yes. Keep the
             # CLI's complete summary and invoke a fresh modal for every prompt.
+            nonlocal prompted
+            prompted = True
             return confirm(transcript.getvalue()[-8192:] + '\n' + prompt)
 
         try:
-            ui.confirm = dialog
+            ui.confirm, ui.err = dialog, report_error
             upstream.CLIReporter = lambda: QueueReporter(events)
             with redirect_stdout(transcript), redirect_stderr(transcript):
-                return cli.run_diskos(command, firmware)
+                result = cli.run_diskos(command, firmware)
+            if result not in (0, 3) and failure:
+                if not prompted and failure.startswith('[E232]'):
+                    failure = BUILD_STOPPED + '\n' + failure
+                raise ValueError(failure)
+            return result
         finally:
-            ui.confirm, upstream.CLIReporter = original_confirm, original_reporter
+            ui.confirm, ui.err = original_confirm, original_error
+            upstream.CLIReporter = original_reporter
 
 
 class Controller:
@@ -129,7 +165,10 @@ class Controller:
             self.cancelled.clear()
             self._state('preparing', 'Checking / downloading the official FiiO V2.57 zip…')
             self.worker = threading.Thread(target=self._run, args=(path, download), daemon=False)
-            self.worker.start()
+            try:
+                self.worker.start()
+            except RuntimeError as error:
+                self._state('failed', f'Could not start the installer. Close other apps and try again. ({error})')
 
     def _confirm(self, summary):
         with self.lock:
@@ -208,6 +247,7 @@ class App:
     def __init__(self, root, controller=None):
         import tkinter as tk
         from tkinter import ttk
+        from tkinter.scrolledtext import ScrolledText
         self.root, self.controller = root, controller or Controller()
         self.started = None
         root.title(f'{PRODUCT_NAME} Installer')
@@ -254,7 +294,7 @@ class App:
         self.bar.pack(fill='x', pady=8)
         self.elapsed = ttk.Label(body)
         self.elapsed.pack(anchor='w')
-        self.details = tk.Text(body, height=8, wrap='word', state='disabled')
+        self.details = ScrolledText(body, height=8, wrap='word', state='disabled')
         self.details.pack(fill='both', expand=True, pady=6)
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.after(100, self.poll)
@@ -294,8 +334,9 @@ class App:
             except queue.Empty:
                 break
             if kind == 'state':
-                self.status.configure(text=data['message'])
-                self.log(data['message'])
+                message = data['message']
+                self.status.configure(text=failure_summary(message) if data['state'] == 'failed' else message)
+                self.log(message)
                 self.bar.stop()
                 if data['state'] not in Controller.TERMINAL:
                     self.bar.configure(mode='indeterminate')
@@ -306,8 +347,9 @@ class App:
                                                    default='cancel', icon='warning', parent=self.root)
                 except Exception:
                     self.controller.resolve(False)
-                    raise
-                self.controller.resolve(answer)
+                    self.log('Could not show confirmation. The operation was declined.')
+                else:
+                    self.controller.resolve(answer)
             elif kind in {'phase', 'status'}:
                 text = data.get('name', data.get('message', ''))
                 self.status.configure(text=text)
