@@ -131,6 +131,7 @@ struct Owner {
     line: Vec<u8>,
     nonblocking: bool,
     eof: [bool; 2],
+    drain_again: bool,
     exit: Option<ExitStatus>,
     socket: Option<(u64, u64)>,
     ready: bool,
@@ -143,6 +144,12 @@ struct Owner {
 
 impl Owner {
     async fn activity(&self, deadline: Instant) {
+        if self.drain_again {
+            // We consumed a readiness edge but stopped before WouldBlock.
+            // Let Stop, other tasks and deadlines run, then resume without
+            // waiting for another write or the periodic identity audit.
+            return tokio::task::yield_now().await;
+        }
         async fn readable(fd: &tokio::io::unix::AsyncFd<OwnedFd>, eof: bool) {
             if eof { std::future::pending::<()>().await; }
             match fd.readable().await {
@@ -225,6 +232,7 @@ impl Owner {
             line: Vec::new(),
             nonblocking,
             eof: [false; 2],
+            drain_again: false,
             exit: None,
             socket: None,
             ready: false,
@@ -270,11 +278,16 @@ impl Owner {
         if !self.nonblocking {
             return Err(fault());
         }
+        // Limit syscalls as well as bytes. A noisy child can keep a pipe
+        // readable indefinitely, including while we are trying to reap it.
+        const READS_PER_STREAM: usize = 32;
         let mut block = [0u8; 1024];
+        self.drain_again = false;
         for stream in 0..2 {
-            loop {
-                // Readiness was consumed: drain through WouldBlock so a queued tail
-                // never depends on another write or the one-second health audit.
+            if self.eof[stream] {
+                continue;
+            }
+            for read in 1..=READS_PER_STREAM {
                 let result = if stream == 0 {
                     self.output.read(&mut block)
                 } else {
@@ -300,8 +313,11 @@ impl Owner {
                     }
                     Ok(_) => {} // Stderr, including private implementation output, is discarded.
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) => return Err(e),
+                }
+                if read == READS_PER_STREAM {
+                    self.drain_again = true;
                 }
             }
         }
@@ -446,6 +462,9 @@ if sys.argv[1]=='early': sys.exit(0)
 if sys.argv[1]=='uncooperative':
  while True: signal.pause()
 signal.sigwait({signal.SIGTERM})
+if sys.argv[1]=='burst':
+ sys.stderr.buffer.write(b'x'*262144);sys.stderr.buffer.flush()
+ for _ in range(1600): report(2,False)
 if sys.argv[1]=='queued': report(1,False)
 server.close();os.unlink(path);report(6,True)
 "#;
