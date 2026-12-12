@@ -408,9 +408,9 @@ UI calls it Restart sign-in. Please update that line when the contract is next b
    the hung native exits later, the supervisor stands down, and nothing starts it again until the next boot. `restart`
    (above) must clear the marker on the KILL path. A plain `start` after `STOP_PENDING` should keep waiting for the
    parent rather than fail at 20 s.
-3. **Trial health.** A UI-initiated start re-arms the 30 s `disc-update healthy` trial for the first launch, just as boot
-   does. Confirm that this is wanted while an update is in trial. If it is not, skip the trial when the start was not
-   from rcS (an env flag the UI sets, such as `DISC_SPOTIFY_START=ui`).
+3. **Trial health.** A UI-initiated start sets `DISC_SPOTIFY_START=ui` and skips confirmation.
+   S99 schedules `disc-update confirm-trial` for the original boot owner after 30 seconds.
+   A respawn cannot confirm the original trial. See [signed updates](UPDATING.md).
 4. **Log rotation before a restart** (platform-review P3-2). Keep `native.log.1` so a user restart does not erase the
    evidence of the crash it recovers from.
 5. **Optionally, a UI restart path for S-16.** The incident's class of fault is in the UI itself, so restarting the

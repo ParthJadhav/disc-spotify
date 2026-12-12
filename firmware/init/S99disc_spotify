@@ -401,7 +401,7 @@ supervise() {
                 if [ "$first" = 1 ] && [ -n "$APP_DIR" ] && [ "${DISC_SPOTIFY_START:-}" != ui ]; then
                     first_owner=$SNAPSHOT
                     ( "$BB" sleep 30
-                      trial_healthy "$first_owner" && /opt/diskos/bin/disc-update healthy
+                      trial_healthy "$first_owner" && /opt/diskos/bin/disc-update confirm-trial
                     ) >/dev/null 2>&1 &
                 fi
                 break
