@@ -2179,7 +2179,8 @@ async fn worker_cycle(
                     if !c.restore_admitted(&mut state.lock().unwrap_or_else(|e|e.into_inner()),*stopping.borrow()) {return Err(Failure::new("session_recovery",1));}
                     observed
                 } else {
-                crate::managed_audio::ensure_available().await?;
+                c.during_restore(crate::managed_audio::ensure_available()).await?;
+                if !c.restore_admitted(&mut state.lock().unwrap_or_else(|e|e.into_inner()),*stopping.borrow()) {return Err(Failure::new("session_recovery",1));}
                 if !scratch_prepared {crate::service_config::prepare_scratch()?;scratch_prepared=true;}
                 let (uri,view)={let saved=c.resume.lock().unwrap_or_else(|e|e.into_inner());
                     let saved=saved.saved.as_ref().ok_or_else(||Failure::new("session_recovery",1))?;
@@ -2192,29 +2193,26 @@ async fn worker_cycle(
                 }
                 let p=player.as_ref().unwrap();
                 let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
-                tokio::select! {biased;
-                    _=async {while c.resume_pending()&&!c.logout(){tokio::time::sleep(Duration::from_millis(20)).await;}}=>return Err(Failure::new("session_recovery",1)),
-                    result=async {
-                        let (session,instance,generation)={let s=state.lock().unwrap_or_else(|e|e.into_inner());
-                            (s.active_session.clone().ok_or_else(||Failure::new("session_recovery",9))?,s.instance.clone(),s.generation)};
-                        // Host tests replace network preflight/encoded input only;
-                        // admission, resident controls and confirmation waits stay real.
+                c.during_restore(async {
+                    let (session,instance,generation)={let s=state.lock().unwrap_or_else(|e|e.into_inner());
+                        (s.active_session.clone().ok_or_else(||Failure::new("session_recovery",9))?,s.instance.clone(),s.generation)};
+                    // Host tests replace network preflight/encoded input only;
+                    // admission, resident controls and confirmation waits stay real.
+                    #[cfg(test)]
+                    let fixture_load=c.fixture.as_ref().is_some_and(|f|f.lock().unwrap().real_restore);
+                    #[cfg(not(test))]
+                    let fixture_load=false;
+                    let prepared=if fixture_load {None}else{Some(playback::preflight_resident(&session,&uri,false,&mut cancel).await?)};
+                    c.fixture_restore_boundary(false).await;
+                    {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
+                        if !c.restore_admitted(&mut s,*stopping.borrow())||s.instance!=instance||s.generation!=generation||session.is_invalid(){return Err(Failure::new("session_recovery",1));}
+                        let position=epoch_recovery::restore_position(view);
+                        if let Some(prepared)=prepared {p.load_restore(&uri,prepared,position,true)?;}
                         #[cfg(test)]
-                        let fixture_load=c.fixture.as_ref().is_some_and(|f|f.lock().unwrap().real_restore);
-                        #[cfg(not(test))]
-                        let fixture_load=false;
-                        let prepared=if fixture_load {None}else{Some(playback::preflight_resident(&session,&uri,false,&mut cancel).await?)};
-                        c.fixture_restore_boundary(false).await;
-                        {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
-                            if !c.restore_admitted(&mut s,*stopping.borrow())||s.instance!=instance||s.generation!=generation||session.is_invalid(){return Err(Failure::new("session_recovery",1));}
-                            let position=epoch_recovery::restore_position(view);
-                            if let Some(prepared)=prepared {p.load_restore(&uri,prepared,position,true)?;}
-                            #[cfg(test)]
-                            if fixture_load {let _loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,position,true)?;}
-                        }
-                        p.wait_restore(true,&mut cancel).await
-                    }=>result?,
-                }
+                        if fixture_load {let _loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,position,true)?;}
+                    }
+                    p.wait_restore(true,&mut cancel).await
+                }).await?;
                 p.handle().snapshot()?
                 };
                 c.fixture_restore_boundary(true).await;
@@ -2247,7 +2245,7 @@ async fn worker_cycle(
                     let p=player.as_ref().unwrap();
                     let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
                     tokio::select! {biased;
-                        _=async {while c.resume_pending()&&!c.logout(){tokio::time::sleep(Duration::from_millis(20)).await;}}=>{
+                        _=c.restore_interrupted()=>{
                             let _=p.cancel_restore();
                             return Err(Failure::new("session_recovery",1));
                         },

@@ -45,8 +45,63 @@ async fn audio_containment_replacement_inode_is_preserved() {
     drop(replacement);drop(owner);
     fs::remove_file(directory.join("audio.sock")).unwrap();fs::remove_file(original).unwrap();fs::remove_dir(directory).unwrap();
 }
+// Only one supervisor may register the process-wide retry sender.
+static SUPERVISOR_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn cancelled_play_does_not_restart_helper_after_backoff() {
+    check_cancelled_retry(false).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn fresh_play_replaces_cancelled_retry_but_respects_backoff() {
+    check_cancelled_retry(true).await;
+}
+
+async fn check_cancelled_retry(play_again: bool) {
+    let _serial = SUPERVISOR_TEST.lock().await;
+    let (stop, stopped) = watch::channel(false);
+    let (attempt, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+    let supervisor = supervise_helper(stopped, || {
+        attempt.send(tokio::time::Instant::now()).unwrap();
+        Err(fault())
+    });
+    let driver = async {
+        attempts.recv().await.unwrap(); // Initial startup failed.
+        let sender = RETRY.lock().unwrap().as_ref().unwrap().clone();
+        let (reply, wait) = tokio::sync::oneshot::channel();
+        sender.send(reply).await.unwrap();
+        let failed_at = attempts.recv().await.unwrap(); // First retry failed.
+
+        // A live waiter still owns its retry slot.
+        let (reply, duplicate) = tokio::sync::oneshot::channel();
+        sender.send(reply).await.unwrap();
+        assert!(!duplicate.await.unwrap());
+        drop(wait);
+        if play_again {
+            let (reply, mut next) = tokio::sync::oneshot::channel();
+            sender.send(reply).await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(500), &mut next).await.is_err(),
+                    "fresh Play rejected by the abandoned request");
+            let delay = attempts.recv().await.unwrap().duration_since(failed_at);
+            assert!((Duration::from_secs(1)..Duration::from_millis(1500)).contains(&delay));
+            stop.send_replace(true);
+            assert!(!next.await.unwrap());
+        } else {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            assert!(attempts.is_empty(), "retry ran after cancellation");
+            stop.send_replace(true);
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(supervisor, driver)
+    }).await.unwrap();
+    assert!(result.is_err());
+}
+
 #[tokio::test(flavor="current_thread")]
 async fn audio_containment_spawn_failures_retry_with_backoff_and_allow_a_later_request() {
+    let _serial = SUPERVISOR_TEST.lock().await;
     let (stop,stopped)=watch::channel(false);let mut attempts=0;let mut directory=None;
     let (result,())={
     let supervisor=supervise_helper(stopped,||{
