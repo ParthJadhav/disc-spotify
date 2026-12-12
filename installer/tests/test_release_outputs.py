@@ -26,9 +26,10 @@ class ReleaseOutputs(unittest.TestCase):
         for mock in (
             patch.object(package, 'ROOT', self.root),
             patch.object(package.recipe, 'component_manifest', return_value={'version': '1'}),
-            patch.object(package.subprocess, 'check_output', return_value=b''),
+            patch.object(package.build_receipt, 'clean_commit', return_value='first'),
+            patch.object(package.build_receipt, 'verify'),
             patch.object(package, 'check_app_host'),
-            patch.object(package, 'make_source', side_effect=lambda path: path.write_bytes(b'new')),
+            patch.object(package, 'make_source', side_effect=lambda path, commit: path.write_bytes(b'new')),
             patch.object(package, 'stage_components'),
             patch.object(package, 'stage_notices'),
             patch.object(package.subprocess, 'run'),
@@ -90,6 +91,17 @@ class ReleaseOutputs(unittest.TestCase):
                            self.dist / 'disc-spotify-1-installer-windows-x86_64.zip'])
         self.assertEqual(self.sums.read_text(), ''.join(
             f'{package.recipe.sha256(path)}  {path.name}\n' for path in expected))
+
+    def test_checkout_change_during_assembly_keeps_previous_release(self):
+        before = self.snapshot()
+        for revision in (None, 'second'):
+            with self.subTest(revision=revision):
+                package.build_receipt.clean_commit.side_effect = ['first', revision]
+                with self.assertRaisesRegex(ValueError, 'checkout changed'):
+                    package.main()
+                self.assertEqual(package.make_source.call_args.args[1], 'first')
+                self.assertEqual(package.stage_components.call_args.args[-1], 'first')
+                self.assertEqual(self.snapshot(), before)
 
     def test_app_failure_preserves_previous_complete_set(self):
         before = self.snapshot()

@@ -263,8 +263,8 @@ class Installer(unittest.TestCase):
             manifest = recipe.component_manifest(root)
             (root / 'docs/DEVICE-LOG.md').write_text('private device history')
             tracked = [p.relative_to(root) for p in root.rglob('*') if p.is_file()]
-            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
-                package.stage_components(stage, manifest, source)
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked):
+                package.stage_components(stage, manifest, source, 'fixture-commit')
             self.assertTrue((stage / 'build/updater/disc-update').is_file())
             self.assertEqual((stage / 'firmware/image/mips_elf.py').read_bytes(),
                              (ROOT / 'firmware/image/mips_elf.py').read_bytes())
@@ -284,16 +284,16 @@ class Installer(unittest.TestCase):
             (root / 'firmware/VERSION').write_text('different')
             mismatch = stage.parent / 'wrong-version'
             mismatch.mkdir()
-            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked):
                 with self.assertRaisesRegex(ValueError, 'version changed'):
-                    package.stage_components(mismatch, manifest, source)
+                    package.stage_components(mismatch, manifest, source, 'fixture-commit')
             (root / 'firmware/VERSION').write_text(manifest['version'])
             (root / 'build/native/disc-resident-service').write_bytes(b'new build')
             changed = stage.parent / 'changed'
             changed.mkdir()
-            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked):
                 with self.assertRaisesRegex(ValueError, 'component changed'):
-                    package.stage_components(changed, manifest, source)
+                    package.stage_components(changed, manifest, source, 'fixture-commit')
 
     def test_upstream_install_and_restore_keep_prompts_and_no_overrides(self):
         from diskos_installer import __main__ as upstream
@@ -382,8 +382,8 @@ class Installer(unittest.TestCase):
             (root / 'untracked').write_text('scratch')
             archive = root / 'source.tar.gz'
             with patch.object(package, 'ROOT', root):
-                self.assertNotIn(Path('untracked'), package.source_files())
-                package.make_source(archive)
+                self.assertNotIn(Path('untracked'), package.source_files('HEAD'))
+                package.make_source(archive, 'HEAD')
             with tarfile.open(archive) as source:
                 self.assertEqual(source.extractfile('disc-spotify-source/tracked').read(), b'committed')
                 self.assertFalse(any('DEVICE-LOG.md' in n or 'untracked' in n for n in source.getnames()))
@@ -511,6 +511,7 @@ class Installer(unittest.TestCase):
                     (root / name).write_text('notice')
                 hook = root / 'firmware/init/S98disc_dev_ssh'
                 hook.write_text('dev hook')
+                (root / '.gitignore').write_text('/build/\n/dist/\n')
                 subprocess.run(['git', 'init', '-q', str(root)], check=True)
                 subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
                 subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], check=True)
@@ -530,12 +531,32 @@ class Installer(unittest.TestCase):
                 with patch.dict(os.environ, {'DISC_DEV_SSH': '1' if dev else '0'}), patch.object(recipe, 'DEV_SSH', dev), patch.object(recipe, 'COMPONENTS', components), patch.object(package, 'ROOT', root), patch.object(package, 'download_tools', return_value=Path('unused')), patch.object(package, 'unpack_tools', side_effect=tools), patch.object(sys, 'argv', ['package_release', '--platform', 'linux-x86_64']):
                     (root / 'build/dependency-notices').mkdir()
                     with patch.object(package, 'stage_notices', side_effect=notices):
+                        with self.assertRaisesRegex(ValueError, 'build-ui.sh'):
+                            package.main()
+                        package.download_tools.assert_not_called()
+                        self.assertFalse((root / 'dist').exists())
+                        records = package.build_receipt
+                        for component in records.OUTPUTS:
+                            out = root / 'build' / component
+                            revision = records.begin(root, out, component)
+                            records.finish(root, out, component, revision)
+                        # A valid replacement ELF passes component_manifest and
+                        # gets a new transport hash, but the build didn't make it.
+                        decoder = root / 'build/ui/diskos-artdec'
+                        original = decoder.read_bytes()
+                        decoder.write_bytes(original + b'changed')
+                        with self.assertRaisesRegex(ValueError, 'build-ui.sh'):
+                            package.main()
+                        decoder.write_bytes(original)
+                        package.download_tools.assert_not_called()
                         package.main()
                 archives = list((root / 'dist').glob('*.zip'))
                 self.assertEqual(len(archives), 1)
                 self.assertEqual(archives[0].name.endswith('-devssh.zip'), dev)
                 with zipfile.ZipFile(archives[0]) as archive:
                     names = archive.namelist()
+                    self.assertEqual(archive.read('disc-spotify/SOURCE_COMMIT').decode().strip(), revision)
+                    self.assertFalse(any(n.startswith('disc-spotify/build/') and n.endswith('.json') for n in names))
                     for license_path in ('ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'cargo/SHA256SUMS'):
                         self.assertIn('disc-spotify/notices/' + license_path, names)
                     self.assertEqual('disc-spotify/firmware/init/S98disc_dev_ssh' in names, dev)
