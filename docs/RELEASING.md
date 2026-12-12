@@ -180,6 +180,20 @@ manifest, notices and complete corresponding source, never a checkout glob.
 macOS uses its `/etc/ssl/cert.pem` for HTTPS, not a build-machine Python path.
 See [PyInstaller's macOS signing notes](https://pyinstaller.org/en/stable/feature-notes.html#macos-binary-code-signing).
 
+The app includes `Contents/Resources/runtime-licenses/index.json`. Each entry
+gives the version, path relative to Resources and SHA-256 for the notice shipped
+with Python, Tcl, Tk, PyUSB, PyCryptodome or PyInstaller. The build checks those
+six files and the index in the assembled bundle before Developer ID signing.
+
+Some Python distributions omit the `license.terms` files referenced by Tcl and
+Tk. The packager preserves installed notices. When either is absent it reads the
+exact version from the corresponding startup script and uses a checked copy of
+the [Tcl](https://github.com/tcltk/tcl/blob/core-9-0-3/license.terms) or
+[Tk](https://github.com/tcltk/tk/blob/core-9-0-3/license.terms) terms. The
+copies match upstream tags 8.6.8 through 8.6.18, 9.0.0 through 9.0.4 and 9.1.0.
+For another version, supply the original notice beside the script or compare
+the new upstream tag and update `scripts/notices/macos.py` before freezing.
+
 The GUI calls `disc_installer.run_diskos`, including upstream's CLI dispatch,
 machine-wide lock and public/no-OTA component adapter. A scoped presentation
 adapter supplies QueueReporter and replaces the terminal implementation of
