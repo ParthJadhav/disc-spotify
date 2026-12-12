@@ -54,7 +54,7 @@ class PortableTools(unittest.TestCase):
         import guided_installer as guided
         (self.tools / 'usbboot').unlink()
         with patch.object(cli, 'obtain_firmware') as obtain, self.assertRaisesRegex(ValueError, 'installer'):
-            guided.DiskOSBackend().obtain(None, True, threading.Event(), threading.Lock())
+            guided.DiskOSBackend().obtain('install', None, True, threading.Event(), threading.Lock())
         obtain.assert_not_called()
 
     def test_damaged_shared_library_is_detected(self):

@@ -41,7 +41,7 @@ class HostEligibility(unittest.TestCase):
     def test_guided_refuses_before_file_selection_or_download(self):
         for download in (False, True):
             with self.subTest(download=download), self.assertRaisesRegex(ValueError, 'macOS or Linux'):
-                guided.DiskOSBackend().obtain(None, download, threading.Event(), threading.Lock())
+                guided.DiskOSBackend().obtain('install', None, download, threading.Event(), threading.Lock())
         self.obtain.assert_not_called()
 
     def test_windows_build_still_available_without_usb(self):

@@ -8,12 +8,14 @@ import sys
 import tempfile
 import urllib.request
 
-ROOT = Path(sys._MEIPASS) / 'release' if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
+from release_layout import release_root
+
+ROOT = release_root()
 sys.path.insert(0, str(ROOT / 'firmware/image'))
 import recipe
 if getattr(sys, 'frozen', False):
     # The app retains the portable release layout inside its read-only resources.
-    recipe.bundle.resource_root = lambda: str(ROOT / 'firmware/image/upstream')
+    recipe.bundle.resource_root = lambda: str(recipe.HERE / 'upstream')
 from update_trust import check_development_ssh
 from diskos_installer.errors import DiskOSError
 from product import DISCLAIMER, PRODUCT_NAME
@@ -25,6 +27,11 @@ def require_flash_host():
     if not flasher.flash_eligible(dev_requested=False):
         raise ValueError('Install and restore require macOS or Linux. '
                          'On Windows x86-64, use the installer CLI build command with your own firmware zip.')
+
+
+def check_install_components():
+    """Check before obtaining firmware and again when entering the install flow."""
+    check_development_ssh(ROOT, recipe.component_manifest(ROOT))
 
 
 def check_portable_tools():
@@ -129,8 +136,7 @@ def run_diskos(command, firmware=None):
         argv += ['--firmware', str(firmware)]
     if command == 'install':
         argv += ['--no-ota']
-    if command == 'install':
-        check_development_ssh(ROOT, recipe.component_manifest(ROOT))
+        check_install_components()
         with recipe.shipping_components(ROOT):
             return upstream.main(argv)
     return upstream.main(argv)
@@ -150,7 +156,7 @@ def main(argv=None):
     check_portable_tools()
     # Check the complete released set before firmware extraction or any USB flow.
     if args.command in ('build', 'install'):
-        check_development_ssh(ROOT, recipe.component_manifest(ROOT))
+        check_install_components()
     if args.command == 'build':
         recipe.check_image_destination(args.output)
     if args.command == 'setup-driver':

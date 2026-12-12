@@ -3,6 +3,7 @@ import hashlib
 import io
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -41,10 +42,94 @@ class Guided(unittest.TestCase):
         controller = gui.Controller(backend)
         controller.start('install', download=True)
         self.finish(controller)
-        backend.obtain.assert_called_once_with(None, True, controller.cancelled, controller.lock)
+        backend.obtain.assert_called_once_with('install', None, True, controller.cancelled, controller.lock)
         self.assertEqual(backend.count.call_count, 2)
         self.assertEqual(backend.run.call_args.args[:2], ('install', Path('/verified.zip')))
         self.assertEqual(controller.state, 'done')
+
+    def test_damaged_app_stops_install_before_firmware_and_usb_but_allows_restore(self):
+        for command in ('install', 'restore-stock'):
+            with self.subTest(command=command), \
+                 patch.object(gui.cli, 'require_flash_host'), \
+                 patch.object(gui.cli, 'check_portable_tools'), \
+                 patch.object(gui.cli.recipe, 'component_manifest',
+                              side_effect=ValueError('component bundle manifest mismatch')) as check, \
+                 patch.object(gui.cli, 'obtain_firmware', return_value=Path('/verified.zip')) as obtain:
+                controller = gui.Controller()
+                controller.backend.count = Mock(return_value=1)
+                controller.backend.run = Mock(return_value=0)
+                controller.start(command, download=True)
+                self.finish(controller)
+                if command == 'install':
+                    self.assertEqual(controller.state, 'failed')
+                    check.assert_called_once_with(gui.cli.ROOT)
+                    obtain.assert_not_called()
+                    controller.backend.count.assert_not_called()
+                    controller.backend.run.assert_not_called()
+                else:
+                    self.assertEqual(controller.state, 'done')
+                    check.assert_not_called()
+                    obtain.assert_called_once()
+                    controller.backend.count.assert_called_once()
+                    controller.backend.run.assert_called_once()
+
+    def test_frozen_mac_reads_original_metadata_in_resources(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'frozen', True, create=True), \
+             patch.object(sys, 'platform', 'darwin'), patch.dict(gui.os.environ, {}, clear=True):
+            contents = Path(tmp) / 'Contents'
+            frameworks = contents / 'Frameworks'
+            resources = contents / 'Resources/release'
+            resources.mkdir(parents=True)
+            (frameworks / 'release').mkdir(parents=True)
+            pin = resources / 'component-manifest.json'
+            pin.write_text('{"development_update_key": true}')
+            (frameworks / 'release/component-manifest.json').symlink_to(pin)
+            with patch.object(sys, '_MEIPASS', str(frameworks), create=True):
+                self.assertEqual(gui.cli.release_root(), resources)
+                gui._bundle_development_env()
+                self.assertEqual(gui.os.environ.get('DISC_DEV_KEY'), '1')
+
+    def test_unreadable_app_metadata_does_not_block_startup_for_restore(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sys, 'frozen', True, create=True), \
+             patch.object(sys, '_MEIPASS', tmp, create=True), patch.dict(gui.os.environ, {}, clear=True):
+            release = Path(tmp) / 'release'
+            release.mkdir()
+            pin = release / 'component-manifest.json'
+            for data in ('{', '[]', 'null', '[' * 2000 + ']' * 2000):
+                pin.write_text(data)
+                gui._bundle_development_env()
+            other = release / 'other.json'
+            other.write_text('{"development_ssh_at_boot": true}')
+            pin.unlink()
+            pin.symlink_to(other)
+            gui._bundle_development_env()
+            self.assertNotIn('DISC_DEV_SSH', gui.os.environ)
+            self.assertNotIn('DISC_DEV_KEY', gui.os.environ)
+
+    def test_stock_restore_starts_without_readable_app_version(self):
+        # Import a fresh copy so module-level access to VERSION cannot go unnoticed.
+        root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            shutil.copytree(root / 'firmware/image', stage / 'firmware/image')
+            shutil.copytree(root / 'installer', stage / 'installer')
+            version = stage / 'firmware/VERSION'
+            for data in (None, b'\xff'):
+                if data is not None:
+                    version.write_bytes(data)
+                with self.subTest(data=data):
+                    result = subprocess.run([sys.executable, '-IB', '-c', """
+import sys
+from unittest.mock import patch
+sys.path.insert(0, 'installer')
+import guided_installer as guided
+cli = guided.cli
+with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_tools'), \
+     patch.object(cli, 'obtain_firmware', return_value='fixture'), patch.object(cli, 'run_diskos', return_value=0) as run:
+    assert cli.main(['restore-stock', '--download']) == 0
+    run.assert_called_once_with('restore-stock', 'fixture')
+"""], cwd=stage, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_bad_zip_never_probes_usb_or_runs_backend(self):
         backend = self.backend()
@@ -116,7 +201,8 @@ class Guided(unittest.TestCase):
                     if when == 'verify':
                         controller.cancel()
 
-                with patch.object(Path, 'home', return_value=Path(home)), \
+                with patch.object(gui.cli, 'check_install_components'), \
+                     patch.object(Path, 'home', return_value=Path(home)), \
                      patch('urllib.request.urlopen', return_value=Stream(data)), \
                      patch.object(gui.cli.recipe, 'FIRMWARE_SHA256', hashlib.sha256(data).hexdigest()), \
                      patch.object(gui.cli.recipe, 'verify_firmware', side_effect=check):
@@ -229,7 +315,7 @@ class Guided(unittest.TestCase):
     def test_no_firmware_source_cannot_fall_back_to_terminal_input(self):
         with patch.object(gui.cli, 'obtain_firmware') as obtain:
             with self.assertRaises(ValueError):
-                gui.DiskOSBackend().obtain(None, False, threading.Event(), threading.Lock())
+                gui.DiskOSBackend().obtain('install', None, False, threading.Event(), threading.Lock())
             obtain.assert_not_called()
 
     def test_app_host_gate_rejects_other_platforms(self):

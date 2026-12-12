@@ -13,6 +13,11 @@ Riffnook is pre-release software for the **FiiO SNOWSKY DISC**. It needs
 The release has host build/test coverage; physical reboot and saved-login
 acceptance are still pending. Keep a restore path available.
 
+The guided installer and CLI check the app components against the packaged
+manifest before requesting firmware or waiting for the player. If this check
+fails, extract a fresh installer. **Restore stock firmware** remains available
+with a damaged app payload as long as the recovery tools are intact.
+
 **Windows users need a Mac or Linux computer to flash or restore.** Windows
 flashing remains disabled by diskOS. Intel Macs are not yet packaged.
 

@@ -25,8 +25,7 @@ class ReleaseOutputs(unittest.TestCase):
         self.sums.write_text(f'{package.recipe.sha256(self.source)}  {self.source.name}\n')
         for mock in (
             patch.object(package, 'ROOT', self.root),
-            patch.object(package.recipe, 'VERSION', '1'),
-            patch.object(package.recipe, 'component_manifest', return_value={}),
+            patch.object(package.recipe, 'component_manifest', return_value={'version': '1'}),
             patch.object(package.subprocess, 'check_output', return_value=b''),
             patch.object(package, 'check_app_host'),
             patch.object(package, 'make_source', side_effect=lambda path: path.write_bytes(b'new')),
