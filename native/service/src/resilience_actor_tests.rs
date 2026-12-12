@@ -15,7 +15,7 @@ async fn recoverable_failures_keep_the_actor_alive() {
     let root=std::path::PathBuf::from("/dev/shm").join(format!("disc-resilience-{}",std::process::id()));
     for path in [root.clone(),root.join("vault"),root.join("scratch")] {fs::create_dir(&path).unwrap();fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();}
     assert!(crate::service_config::install(crate::service_config::Settings{state_dir:root.clone(),vault_dir:root.join("vault"),scratch_dir:root.join("scratch"),catalog_socket:root.join("catalog.sock"),audio_socket:root.join("audio.sock"),audio_helper:root.join("helper"),manage_audio_helper:false,discard_audio:true,persistent:true}).is_ok());
-    for case in ["missing_key_logout","key_format_logout","permissions_logout","limit_logout","missing_key_authorize","key_format_authorize","permissions_authorize","limit_authorize","refusal_logout","refusal_authorize","premium_logout","premium_authorize","queued_save_logout","missing_page_result","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
+    for case in ["active_seek_logout","queued_seek_logout","queued_seek_stop","missing_key_logout","key_format_logout","permissions_logout","limit_logout","missing_key_authorize","key_format_authorize","permissions_authorize","limit_authorize","refusal_logout","refusal_authorize","premium_logout","premium_authorize","queued_save_logout","missing_page_result","helper_failure","close_timeout","accept","failed_vault_logout","erase_failure","logout_close_timeout","stale_cleanup"] {
         librespot_core::disc_eprintln!("resilience actor case: {case}");
         let vault=Vault::open(crate::service_config::vault_dir()).ok().unwrap();assert!(vault.save(&fixture_payload()).is_ok());drop(vault);
         if case=="failed_vault_logout" {
@@ -30,12 +30,15 @@ async fn recoverable_failures_keep_the_actor_alive() {
         let stale=crate::service_config::vault_dir().join(format!(".vault-{}","a".repeat(32)));
         if case=="stale_cleanup" {fs::write(&stale,[]).unwrap();fs::set_permissions(&stale,fs::Permissions::from_mode(0o600)).unwrap();}
         let (release,gate)=tokio::sync::oneshot::channel();
-        let fixture=Arc::new(Mutex::new(epoch_recovery::Fixture{skip_player:!matches!(case,"premium_logout"|"premium_authorize"|"helper_failure"|"close_timeout"|"logout_close_timeout"),
+        let seek_case = case.contains("_seek_");
+        let fixture=Arc::new(Mutex::new(epoch_recovery::Fixture{
+            paused_track:seek_case.then(Default::default),
+            skip_player:!seek_case && !matches!(case,"premium_logout"|"premium_authorize"|"helper_failure"|"close_timeout"|"logout_close_timeout"),
             premium_on_pairing:case=="premium_authorize",
             paging:case=="missing_page_result",missing_page_result:case=="missing_page_result",
             erase_failure:case=="erase_failure",logout_close_timeout:case=="logout_close_timeout",
             refuse:case.starts_with("refusal"),latch_invalid_failure:case=="helper_failure",close_timeout:case=="close_timeout",
-            paging_poll_gate:if case=="queued_save_logout"{Some(gate)}else{None},
+            paging_poll_gate:if seek_case || case=="queued_save_logout"{Some(gate)}else{None},
             accept_errors:if case=="accept"{[libc::EMFILE,libc::ENOMEM,libc::ENOBUFS,libc::ECONNABORTED,libc::EINTR].into()}else{Default::default()},..Default::default()}));
         let counts=Arc::new(Mutex::new(Stats::default()));let(stop,stopped)=watch::channel(false);
         {
@@ -122,6 +125,57 @@ async fn recoverable_failures_keep_the_actor_alive() {
                     assert_eq!(retry["accepted"],true);
                     until(||{let s=state.lock().unwrap();!s.busy&&s.phase=="ready"}).await;
                     assert_eq!(state.lock().unwrap().tracks.len(),20);
+                } else if seek_case {
+                    until(||fixture.lock().unwrap().paging_gate_waiting).await;
+                    let generation = {
+                        let mut s = state.lock().unwrap();
+                        s.refresh();
+                        assert_eq!(s.playback.phase, "paused");
+                        s.playback.generation
+                    };
+                    let source = fixture.lock().unwrap().paused_track.clone().unwrap();
+                    let active = case == "active_seek_logout";
+                    let mut release = Some(release);
+                    let before = source.reads();
+                    if active {
+                        source.throttle(60_000);
+                    }
+                    for position in [2900, 1500] {
+                        let reply = send(json!({"v":8,"command":"seek","instance_id":id,
+                            "generation":generation,"position_ms":position})).await.ok().unwrap();
+                        assert_eq!(reply["accepted"], true, "{reply}");
+                        if active && position == 2900 {
+                            release.take().unwrap().send(()).unwrap();
+                            until(||source.reads() > before).await;
+                            assert!(state.lock().unwrap().seek_target.is_none());
+                        }
+                    }
+                    assert_eq!(state.lock().unwrap().seek_target, Some((generation, 1500)));
+                    let logout = case.ends_with("logout");
+                    let command = if logout { "logout" } else { "stop" };
+                    let reply = send(json!({"v":8,"command":command,"instance_id":id,
+                        "generation":generation})).await.ok().unwrap();
+                    assert_eq!(reply["accepted"], true, "{reply}");
+                    if let Some(release) = release {
+                        release.send(()).unwrap();
+                    }
+                    until(||{
+                        let s = state.lock().unwrap();
+                        !s.busy && !s.control_queued
+                    }).await;
+                    let status = send(json!({"v":8,"command":"status"})).await.ok().unwrap();
+                    assert_eq!(status["state"]["playback"]["failed"], false, "{case}: {status}");
+                    assert_eq!(status["state"]["grant_present"], !logout);
+                    assert!(state.lock().unwrap().seek_target.is_none());
+                    if active {
+                        assert!(source.cancelled());
+                    }
+                    if logout {
+                        assert_eq!(status["state"]["phase"], "signed_out");
+                        assert!(fs::read_dir(crate::service_config::vault_dir()).unwrap().next().is_none());
+                    } else {
+                        assert_eq!(status["state"]["playback"]["phase"], "stopped");
+                    }
                 } else if case=="queued_save_logout" {
                     until(||fixture.lock().unwrap().paging_gate_waiting).await;
                     {

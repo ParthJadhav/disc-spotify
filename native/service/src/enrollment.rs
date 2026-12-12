@@ -1237,8 +1237,6 @@ fn dispatch(
                     let index = request.index.unwrap();
                     if state.library.as_ref().is_some_and(|v|v.is_container()) {return Err("stale_selection");}
                     let uri = state.tracks.get(index as usize).ok_or("stale_selection")?.uri.clone();
-                    // The new intent: neither the old queue's boundary nor its last active track may be restored.
-                    state.queue.select_admitted();state.last_active=None;
                     Job::Select(uri, index)
                 }
                 Command::Pause | Command::Resume | Command::Stop => {
@@ -1306,6 +1304,9 @@ fn dispatch(
                     state.phase="library_loading";state.work=WorkKind::Catalog;
                 }
                 Command::Select => {
+                    // Only a successfully queued selection supersedes the resume intent.
+                    state.queue.select_admitted();
+                    state.last_active = None;
                     // Catalog rows/generation remain intact. Only the separate native
                     // playback view may claim loading or playing.
                     let pair=state.tracks[request.index.unwrap() as usize].art;let before=state.playback.generation;
@@ -1857,7 +1858,7 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
                     return Ok(Operation::Logout);
                 }
                 if selecting && matches!(control.kind,ControlKind::Stop) { drop(future.take()); }
-                apply_control(control,player,state,counts,stopping,authorization_cancel,budget).await?;
+                apply_control(control,None,player,state,counts,stopping,authorization_cancel,budget).await?;
                 if selecting && state.lock().unwrap_or_else(|e|e.into_inner()).playback.failed {
                     drop(future.take());
                 }
@@ -1884,8 +1885,26 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
         }
     }
 }
+// Only the idle worker can still have a playback job in its single-slot
+// channel. A running job is canceled by dropping its future in during().
+fn discard_queued_playback(state: &mut State, jobs: &mut mpsc::Receiver<Job>) {
+    let expected = match state.work {
+        WorkKind::Select => matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_))),
+        WorkKind::Seek => matches!(jobs.try_recv(), Ok(Job::Seek)),
+        _ => return,
+    };
+    if !expected {
+        invariant_diagnostic("queued_playback");
+    }
+    state.seek_target = None;
+    state.load_queued = false;
+    state.busy = false;
+    state.work = WorkKind::None;
+}
+
 async fn apply_control(
     command: Control,
+    queued: Option<&mut mpsc::Receiver<Job>>,
     player: Option<&ResidentPlayer>,
     state: &Shared,
     counts: &Counters,
@@ -1923,6 +1942,13 @@ async fn apply_control(
         ControlKind::Logout => Err(Failure::new("resident_playback", 9)),
     };
     let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
+    // Resolve the displaced job before admitting another command. A stale
+    // Stop returns above and must never remove a newer generation's work.
+    if matches!(command.kind, ControlKind::Stop) {
+        if let Some(jobs) = queued {
+            discard_queued_playback(&mut status, jobs);
+        }
+    }
     status.control_queued = false;
     status.playback = match player {
         Some(p) => p.handle().snapshot().unwrap_or_else(|_|{let mut failed=view;failed.failed=true;failed}),
@@ -2192,6 +2218,17 @@ async fn worker_cycle(
             let (helper,start)={let mut f=fixture_state.lock().unwrap_or_else(|e|e.into_inner());let start=f.start_pcm;f.start_pcm=false;(f.helper_path.clone(),start)};
             let retained=if let Some(path)=helper {ResidentPlayer::new_helper_fixture(session.0.clone(),path)?}else{ResidentPlayer::new(session.0.clone())};
             {let mut f=fixture_state.lock().unwrap_or_else(|e|e.into_inner());f.auto_players_constructed=f.auto_players_constructed.saturating_add(1);}
+            #[cfg(test)]
+            {
+                let paused = fixture_state.lock().unwrap().paused_track.clone();
+                if let Some(source) = paused {
+                    let loaded = retained.enqueue_strict_ogg_source_fixture(
+                        crate::strict_ogg_fixtures::raw_encoded(), None, false, 0, true, Some(source),
+                    )?;
+                    loaded.await.ok().and_then(|result| result.ok())
+                        .ok_or_else(|| Failure::new("fixture_track", 9))?;
+                }
+            }
             if start {
                 // Publish the observation handle before the helper can inspect DATA.
                 let mut fixture = fixture_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2348,22 +2385,15 @@ async fn worker_cycle(
                 if matches!(command.kind,ControlKind::Logout) {
                     if context.as_ref().is_some_and(|c|c.observe_invalid(&state)) { break; }
                     let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-                    if matches!(status.work, WorkKind::Select | WorkKind::Catalog) {
-                        if !matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_) | Job::Save { .. } | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { invariant_diagnostic("logout_queued_job"); }
+                    if status.work == WorkKind::Catalog {
+                        if !matches!(jobs.try_recv(), Ok(Job::Save { .. } | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { invariant_diagnostic("logout_queued_job"); }
+                    } else {
+                        discard_queued_playback(&mut status, jobs);
                     }
                     status.control_queued=false;status.work=WorkKind::Logout;status.busy=true;status.queue.disarm();
                     status.clear();status.phase="signing_out";Job::Logout
                 } else {
-                    apply_control(command,player.as_ref(),&state,&counts,&stopping,&control,budget).await?;
-                    if matches!(command.kind,ControlKind::Stop) {
-                        // A SELECT accepted but not yet polled can be canceled without
-                        // sending a native load or inventing a Stopped confirmation.
-                        if state.lock().unwrap_or_else(|e|e.into_inner()).work==WorkKind::Select {
-                            if !matches!(jobs.try_recv(),Ok(Job::Select(_, _) | Job::QueueStep(_))) { invariant_diagnostic("stop_queued_job"); }
-                            let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-                            status.busy=false;status.load_queued=false;status.work=WorkKind::None;
-                        }
-                    }
+                    apply_control(command,Some(jobs),player.as_ref(),&state,&counts,&stopping,&control,budget).await?;
                     continue;
                 }
             },
@@ -2788,6 +2818,7 @@ async fn worker_cycle(
                 drop(library_browser.take());
                 async {
                 {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+                    status.seek_target = None;
                     status.active_session=None;status.lyrics.reset();status.artwork.reset();status.queue.session_reset();status.recent.clear();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
                 artwork_join(&state).await;
                 if let Some(retained) = player.as_mut() {
