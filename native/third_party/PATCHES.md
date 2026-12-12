@@ -26,6 +26,10 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   allowing the service's own vault to persist secrets. `diffie_hellman.rs`
   validates the remote key. `audio_key.rs` checks exact reply lengths, preserves
   refusal codes and provides synthetic packet checks without logging key bytes.
+- **short retries** in `http_client.rs` and `login5.rs` randomize the start
+  of the next attempt after a short HTTP 429 or a temporary Login5 error.
+  The HTTP delay stays within 10 seconds and the host cooldown remains
+  independent of the caller's random delay.
 - **concurrent refresh**: `token.rs`, `session.rs`, `login5.rs` and `spclient.rs`
   share an in-flight refresh among callers in the same session. Client and
   Login5 tokens have separate caches. Expired tokens and failed requests

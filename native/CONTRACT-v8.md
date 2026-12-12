@@ -944,15 +944,23 @@ and 5xx retry without abandoning the grant. Backoff uses full jitter from zero
 to an exponential ceiling (1 s doubling to 30 s). Only a session healthy for
 at least 60 s resets that ceiling; network/clock/user early wakes retain the
 v8.6 reset policy. The HTTP client retries a 429 at most twice inline, waiting
-1–10 s per retry. Longer provider delays go straight to saved authentication
-backoff. The final 429 carries the provider minimum capped at 30 s. Saved
-sign-in recovery adds its jitter after that minimum, so the total wait shown
-in `retry_in_ms` can reach 60 s. A route or clock change during the minimum
-keeps the scheduled spread. Try again skips only the jitter. Logout and
-shutdown interrupt the entire wait. Retrying calls record up to eight host deadlines per client across cancellation,
+1–10 s per retry. It adds up to 1 s of random delay after the greater of
+1 s and the provider minimum, using only the time left before the 10 s cap.
+Only the minimum is shared across requests. Longer provider delays go
+straight to saved authentication backoff. The final 429 carries the provider
+minimum capped at 30 s. Saved sign-in recovery adds its jitter after that
+minimum, so the total wait shown in `retry_in_ms` can reach 60 s.
+A route or clock change during the minimum keeps the scheduled spread.
+Try again skips only the jitter. Logout and shutdown interrupt the entire
+wait. Retrying calls record up to eight host deadlines per client across cancellation,
 keeping the longest waits. Single-shot calls respect these deadlines and
 handle their own responses without adding deadlines. Audio range requests
 retain their separate 10 s maximum and support cancellation during that wait.
+For a Login5 protocol timeout, too many attempts or a request to try again
+later, each of up to two retries waits 3 s plus 1–500 ms of jitter. A third
+transient reply keeps the existing 3 s cooldown before reporting failure.
+Permanent refusals return immediately.
+
 Helper failures fence playback while auth/catalog and
 Logout remain available. A timed-out Player join is owned by a reaper thread;
 STATUS must not claim a completed join before it is observed. At most three
