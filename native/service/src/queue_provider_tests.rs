@@ -47,3 +47,36 @@ fn queue_snapshots_share_metadata_until_eviction() {
     assert_eq!(context.cache.len(), 53);
     assert!(context.row(&uri(2)).is_some());
 }
+
+#[test]
+fn queue_eviction_keeps_surviving_metadata_shared() {
+    let context = full_queue_cache();
+    let mut next = context.clone();
+    let first = uri(1);
+    next.retain(|id| id != first);
+    assert_eq!(next.cache.len(), 52);
+    assert_eq!(context.cache.len(), 53);
+    assert_eq!(next.cache[0].uri, context.cache[1].uri);
+    assert_eq!(next.cache[0].title.as_ptr(), context.cache[1].title.as_ptr());
+    assert!(context.row(&first).is_some() && next.row(&first).is_none());
+}
+
+#[test]
+fn queue_radio_snapshots_share_unread_pages() {
+    let mut context = full_queue_cache();
+    let mut cursor = Radio::new(uri(1));
+    cursor.pages.push_back(RadioPage {
+        tracks: (2..=237).map(uri).collect(), page: None, next: None,
+    });
+    context.source = Source::Radio(Arc::new(cursor));
+    let mut staged = context.clone();
+    let (Source::Radio(original), Source::Radio(snapshot)) = (&context.source, &mut staged.source)
+        else { panic!("expected radio") };
+    assert!(Arc::ptr_eq(original, snapshot));
+    let next = Arc::make_mut(snapshot);
+    assert_eq!(next.pages[0].tracks.pop_front(), Some(uri(2)));
+    next.visited.push_back("p1".into());
+    assert_eq!(next.pages[0].tracks[0], uri(3));
+    assert!(original.visited.is_empty());
+    assert_eq!(original.pages[0].tracks[0], uri(2));
+}

@@ -92,7 +92,9 @@ fn v8_queue_retains_at_most_history_current_and_one_window_under_shuffle() {
         for _ in 0..20 {
             let t=q.manual(Direction::Next,Playback{generation,..stopped()}).unwrap();
             if t.target==Target::FetchNext {q.provide(t,(0..20).map(|n|uri(2+batch*20+n)).collect(),true).unwrap();}
-            generation+=1;q.started(t,generation).unwrap();assert!(q.items.len()<=53);assert_eq!(q.items.len(),q.order.len());
+            generation+=1;q.started(t,generation).unwrap();assert!(q.items.len()<=53);
+            let positions: std::collections::HashSet<_> = q.items.iter().map(|(_, id)| *id).collect();
+            assert_eq!(q.items.len(), positions.len());
         }
     }
 }
@@ -133,4 +135,27 @@ fn unavailable_first_provider_item_fetches_next_window_and_repeat_track_does_not
     let t=q.skip_unavailable(t).unwrap();assert_eq!(t.target,Target::Cached);
     assert_eq!(q.target(t).unwrap(),Some(uri(2).as_str()));
     assert_eq!(q.skip_unavailable(t),Err(Error::Exhausted));assert!(!q.view().auto_enabled);
+}
+
+#[test]
+fn queue_snapshot_shares_uris_and_keeps_occurrence_order_independent() {
+    let original = Queue::new(9, Kind::Playlist, (1..=20).map(|i| uri(i % 7)).collect(), 3, false, 10).unwrap();
+    let mut staged = original.clone();
+    let pointers = |q: &Queue| q.retained().map(|s| s.as_ptr()).collect::<Vec<_>>();
+    assert_eq!(pointers(&original), pointers(&staged));
+    staged.settings(live(), Some(true), None).unwrap();
+    let positions = |q: &Queue| q.items.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+    assert_eq!(positions(&staged), [0,1,2,3,17,8,6,7,4,13,9,19,12,11,15,5,16,18,14,10]);
+    assert_eq!(staged.recent(), original.recent());
+    let next = staged.manual(Direction::Next, live()).unwrap();
+    assert_eq!(staged.target(next).unwrap(), Some(uri(4).as_str()));
+    let new_ticket = staged.skip_unavailable(next).unwrap();
+    staged.disarm();
+    assert_eq!(staged.target(new_ticket), Err(Error::Stale));
+    staged.settings(live(), Some(false), None).unwrap();
+    let mut expected = pointers(&original);
+    expected.remove(17);
+    assert_eq!(pointers(&staged), expected);
+    assert_eq!(positions(&staged), (0..20).filter(|id| *id != 17).collect::<Vec<_>>());
+    assert_eq!(original.view().retained, 20);
 }
