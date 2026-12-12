@@ -25,7 +25,7 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     cd /source/native
     cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test -- --test-threads=1
     # Include the service to retain its vendored OpenSSL feature unification.
-    cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test scratch::tests -- --test-threads=1
+    cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test --lib -- --test-threads=1
     # Include session limits, HTTP reuse, decoder buffers, structural EOF and seek tests.
     cargo test --offline --locked -p disc-resident-service -p librespot-core -p librespot-playback --features offline-native-catalog-test --lib -- --test-threads=1
     cargo test --offline --locked -p disc-trust -- --test-threads=1

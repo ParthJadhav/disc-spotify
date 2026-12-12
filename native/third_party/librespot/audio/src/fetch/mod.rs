@@ -853,52 +853,56 @@ impl Read for AudioFileStreaming {
             length
         };
 
-        let mut ranges_to_request = RangeSet::new();
-        ranges_to_request.add_range(&Range::new(offset, length_to_request));
-
-        let mut download_status = self
+        let mut status = self
             .shared
             .download_status
             .lock()
             .expect(DOWNLOAD_STATUS_POISON_MSG);
+        // The common sequential read already has a whole window on disk
+        // or in flight. Only build a list of gaps for a partial window.
+        let mut available = status.downloaded.contained_length_from_value(offset);
+        if available < length_to_request
+            && status.requested.contained_length_from_value(offset) < length_to_request
+        {
+            let mut gaps = RangeSet::new();
+            gaps.add_range(&Range::new(offset, length_to_request));
+            gaps.subtract_range_set(&status.downloaded);
+            gaps.subtract_range_set(&status.requested);
 
-        ranges_to_request.subtract_range_set(&download_status.downloaded);
-        ranges_to_request.subtract_range_set(&download_status.requested);
-
-        for &range in ranges_to_request.iter() {
-            self.shared.cancellation.check_io()?;
-            self.stream_loader_command_tx
-                .send(StreamLoaderCommand::Fetch(range))
-                .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
+            for &range in gaps.iter() {
+                self.shared.cancellation.check_io()?;
+                self.stream_loader_command_tx
+                    .send(StreamLoaderCommand::Fetch(range))
+                    .map_err(|err| io::Error::new(io::ErrorKind::BrokenPipe, err))?;
+            }
         }
 
-        let download_timeout = AudioFetchParams::get().download_timeout;
-        while !download_status.downloaded.contains(offset) {
-            self.shared.cancellation.check_io()?;
-            let (new_download_status, wait_result) = self
+        if available == 0 {
+            // All ranges share this condition variable. Only the requested
+            // offset becoming readable can satisfy this wait. Other traffic
+            // and spurious wakes must not renew the stall budget.
+            let (updated, wait) = self
                 .shared
                 .cond
-                .wait_timeout(download_status, download_timeout)
+                .wait_timeout_while(status, AudioFetchParams::get().download_timeout, |s| {
+                    !self.shared.cancellation.is_cancelled() && !s.downloaded.contains(offset)
+                })
                 .expect(DOWNLOAD_STATUS_POISON_MSG);
-
-            download_status = new_download_status;
             self.shared.cancellation.check_io()?;
-            if wait_result.timed_out() {
+            if wait.timed_out() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     Error::deadline_exceeded(AudioFileError::WaitTimeout),
                 ));
             }
+            status = updated;
+            available = status.downloaded.contained_length_from_value(offset);
         }
-        let available_length = download_status
-            .downloaded
-            .contained_length_from_value(offset);
-
-        drop(download_status);
+        drop(status);
         self.shared.cancellation.check_io()?;
-        self.position = self.read_file.seek(SeekFrom::Start(offset as u64))?;
-        let read_len = min(length, available_length);
-        let read_len = self.read_file.read(&mut output[..read_len])?;
+        // ScratchFile reopens the reader independently of the writer.
+        // Only our own Read and Seek operations move this cursor.
+        let read_len = self.read_file.read(&mut output[..min(length, available)])?;
         self.shared.cancellation.check_io()?;
         self.position += read_len as u64;
         self.shared.set_read_position(self.position);
@@ -911,47 +915,15 @@ impl Read for AudioFileStreaming {
 impl Seek for AudioFileStreaming {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         self.shared.cancellation.check_io()?;
-        // If we are already at this position, we don't need to switch download mode.
-        // These checks and locks are less expensive than interrupting streaming.
-        let current_position = self.position as i64;
-        let requested_pos = match pos {
-            SeekFrom::Start(pos) => pos as i64,
-            SeekFrom::End(pos) => self.shared.file_size as i64 - pos - 1,
-            SeekFrom::Current(pos) => current_position + pos,
-        };
-        if requested_pos == current_position {
-            return Ok(current_position as u64);
+        if pos == SeekFrom::Current(0) || pos == SeekFrom::Start(self.position) {
+            return Ok(self.position);
         }
 
-        // Again if we have already downloaded this part.
-        let available = self
-            .shared
-            .download_status
-            .lock()
-            .expect(DOWNLOAD_STATUS_POISON_MSG)
-            .downloaded
-            .contains(requested_pos as usize);
-
-        let mut was_streaming = false;
-        if !available {
-            // Ensure random access mode if we need to download this part.
-            // Checking whether we are streaming now is a micro-optimization
-            // to save an atomic load.
-            was_streaming = self.shared.is_download_streaming();
-            if was_streaming {
-                self.shared.set_download_streaming(false);
-            }
-        }
-
-        self.shared.cancellation.check_io()?;
+        // ScratchFile resolves relative offsets with checked arithmetic
+        // and rejects seeks outside the file before moving the cursor.
         self.position = self.read_file.seek(pos)?;
         self.shared.cancellation.check_io()?;
         self.shared.set_read_position(self.position);
-
-        if !available && was_streaming {
-            self.shared.set_download_streaming(true);
-        }
-
         Ok(self.position)
     }
 }
@@ -1279,3 +1251,6 @@ pub fn cancellation_fixture_checks() -> Result<u32, Error> {
     checks += async_checks;
     Ok(checks)
 }
+
+#[cfg(test)]
+mod tests;
