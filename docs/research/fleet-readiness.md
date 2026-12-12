@@ -65,6 +65,33 @@ QEMU checks covered signed-out startup, exclusive ownership, shutdown,
 relaunch, invalid arguments, 2,495 helper checks, updater usage and 53
 decoder checks. The UI, helper, decoder and updater were reused unchanged.
 
+## Concurrent token refresh
+
+When browsing and playback need the same expired token, one caller refreshes
+it. Other callers in that session wait for its result. A later call can retry
+a failure. Each new session starts with empty caches. The existing HTTP
+deadlines, provider cooldowns and retry counts apply to the shared operation.
+
+The offline `refresh_fixtures` tests in `scripts/test-native.sh` run 32
+concurrent callers with an empty cache and with a cached client token.
+Each run completes with one client-token exchange and one Login5 exchange
+including any warm-up. The script rejects duplicate connections. Held replies
+exercise cancellation and shutdown. A 503, a 25-second provider delay and a
+malformed reply exercise recovery after a shared error.
+
+In a separate offline comparison, each of 32 Login5 calls was polled once
+before any reply. A test counter at the start of `request_auth_body` held
+the first uncached request pending. With an empty cache, 32 client-token
+requests reached that point at `15f4384` and one did after the change. With
+the client token already cached, the Login5 counts were also 32 and one.
+The comparison measures request starts under synchronized load. It sent no provider traffic.
+
+On the Linux host test build, the client-token future decreased from 2,768
+bytes at `15f4384` to 400 and the Login5 future from 3,520 to 424. These
+measurements use `size_of_val` on the caller's future. Only the caller doing
+the refresh allocates the network future on the heap. These figures exclude
+heap storage and cannot predict total RAM or latency on DISC.
+
 ## Combined startup and installer checks
 
 At `543b9f6` the Linux firmware suite passed 87 tests and the macOS installer

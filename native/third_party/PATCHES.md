@@ -26,6 +26,12 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   allowing the service's own vault to persist secrets. `diffie_hellman.rs`
   validates the remote key. `audio_key.rs` checks exact reply lengths, preserves
   refusal codes and provides synthetic packet checks without logging key bytes.
+- **concurrent refresh**: `token.rs`, `session.rs`, `login5.rs` and `spclient.rs`
+  share an in-flight refresh among callers in the same session. Client and
+  Login5 tokens have separate caches. Expired tokens and failed requests
+  start a fresh attempt on the next call. Shutdown interrupts waiters and
+  cancelling the active caller lets a waiter take over. `http_client.rs`
+  keeps typed status and throttling errors available to each caller.
 - **core connections/TLS**: `config.rs`, `session.rs`, `http_client.rs`,
   `dealer/{mod,manager}.rs` propagate the process-owned TLS connector. The HTTP
   client/session also provide the nondefault `__offline-http-fixture` in-memory

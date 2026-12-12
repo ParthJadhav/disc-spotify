@@ -22,7 +22,7 @@ use crate::{
         extended_metadata::{BatchedExtensionResponse, EntityRequest, ExtensionQuery},
         extension_kind::ExtensionKind,
     },
-    token::Token,
+    token::{Token, TokenCache},
     util,
     version::spotify_semantic_version,
 };
@@ -47,7 +47,7 @@ component! {
     SpClient : SpClientInner {
         accesspoint: Option<SocketAddress> = None,
         strategy: RequestStrategy = RequestStrategy::default(),
-        client_token: Option<Token> = None,
+        client_token: TokenCache = TokenCache::default(),
     }
 }
 
@@ -158,19 +158,17 @@ impl SpClient {
     }
 
     pub async fn client_token(&self) -> Result<String, Error> {
-        let client_token = self.lock(|inner| {
-            if let Some(token) = &inner.client_token {
-                if token.is_expired() {
-                    inner.client_token = None;
-                }
-            }
-            inner.client_token.clone()
-        });
+        let session = self
+            .try_session()
+            .ok_or(crate::session::SessionError::NotConnected)?;
+        let cache = self.lock(|inner| inner.client_token.current());
+        let token = cache
+            .get_or_refresh(&session, || self.refresh_client_token())
+            .await?;
+        Ok(token.access_token.clone())
+    }
 
-        if let Some(client_token) = client_token {
-            return Ok(client_token.access_token);
-        }
-
+    async fn refresh_client_token(&self) -> Result<Token, Error> {
         debug!("Client token unavailable or expired, requesting new token.");
 
         let mut request = ClientTokenRequest::new();
@@ -349,32 +347,22 @@ impl SpClient {
         };
 
         let granted_token = token_response.granted_token();
-        let access_token = granted_token.token.to_owned();
-
-        self.lock(|inner| {
-            let client_token = Token {
-                access_token: access_token.clone(),
-                expires_in: Duration::from_secs(
-                    granted_token
-                        .refresh_after_seconds
-                        .try_into()
-                        .unwrap_or(7200),
-                ),
-                token_type: "client-token".to_string(),
-                scopes: granted_token
-                    .domains
-                    .iter()
-                    .map(|d| d.domain.clone())
-                    .collect(),
-                timestamp: SystemTime::now(),
-            };
-
-            inner.client_token = Some(client_token);
-        });
-
-        trace!("Got client token: {granted_token:?}");
-
-        Ok(access_token)
+        Ok(Token {
+            access_token: granted_token.token.clone(),
+            expires_in: Duration::from_secs(
+                granted_token
+                    .refresh_after_seconds
+                    .try_into()
+                    .unwrap_or(7200),
+            ),
+            token_type: "client-token".to_string(),
+            scopes: granted_token
+                .domains
+                .iter()
+                .map(|d| d.domain.clone())
+                .collect(),
+            timestamp: SystemTime::now(),
+        })
     }
 
     pub async fn request_with_protobuf<M: Message + MessageFull>(
@@ -447,12 +435,18 @@ impl SpClient {
         body: Option<&[u8]>,
         options: &RequestOptions,
     ) -> SpClientResult {
+        let session = self
+            .try_session()
+            .ok_or(crate::session::SessionError::NotConnected)?;
         let mut tries: usize = 0;
         let mut last_response;
 
         let body = body.unwrap_or_default();
 
         loop {
+            if session.is_invalid() {
+                return Err(crate::session::SessionError::NotConnected.into());
+            }
             tries += 1;
 
             // Reconnection logic: retrieve the endpoint every iteration, so we can try
@@ -472,7 +466,7 @@ impl SpClient {
                     url,
                     "{}product=0&country={}",
                     util::get_next_query_separator(&url),
-                    self.session().country()
+                    session.country()
                 );
             }
 
@@ -493,7 +487,7 @@ impl SpClient {
                 .body(Bytes::copy_from_slice(body))?;
 
             // Reconnection logic: keep getting (cached) tokens because they might have expired.
-            let token = self.session().login5().auth_token().await?;
+            let token = session.login5().auth_token().await?;
 
             let headers_mut = request.headers_mut();
             if let Some(ref headers) = headers {
@@ -507,7 +501,13 @@ impl SpClient {
                 HeaderValue::from_str(&format!("{} {}", token.token_type, token.access_token,))?,
             );
 
-            match self.client_token().await {
+            let client_token = self.client_token().await;
+            // The optional client-token fallback must never continue a request
+            // after shutdown cancelled its refresh.
+            if session.is_invalid() {
+                return Err(crate::session::SessionError::NotConnected.into());
+            }
+            match client_token {
                 Ok(client_token) => {
                     let _ = headers_mut.insert(CLIENT_TOKEN, HeaderValue::from_str(&client_token)?);
                 }
@@ -517,7 +517,7 @@ impl SpClient {
                 }
             }
 
-            last_response = self.session().http_client().request_body(request).await;
+            last_response = session.http_client().request_body(request).await;
 
             if last_response.is_ok() {
                 return last_response;
