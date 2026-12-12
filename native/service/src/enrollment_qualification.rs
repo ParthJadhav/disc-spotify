@@ -437,6 +437,8 @@ fn fixture_checks() -> Result<u32> {
             .id
             == 2,
     )?;
+    // The worker took the second job before trying to save its grant.
+    check(matches!(receiver.try_recv(), Ok(Job::Authorize(2))))?;
     {
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         s.auth_phase("saving", true);
@@ -465,7 +467,31 @@ fn fixture_checks() -> Result<u32> {
         )["error"]
             == "authorization_not_cancelable",
     )?;
+    // Recovery is still required if neither a grant nor permission to
+    // enroll is available. No authorization or logout may be queued.
+    let unavailable = Arc::new(Mutex::new(State::new(instance.into(), 12345)));
+    {
+        let mut s = unavailable.lock().unwrap_or_else(|e| e.into_inner());
+        s.auth_phase("error", false);
+        s.enrollment_allowed = false;
+    }
+    for action in [
+        json!({"v":7,"command":"authorize","instance_id":instance}),
+        json!({"v":7,"command":"logout","instance_id":instance,"generation":0}),
+    ] {
+        let reply = dispatch(request(action)?, &unavailable, &jobs, &playback_controls, &cancel, &counts);
+        check(reply["error"] == "recovery_required" && reply["accepted"] == false)?;
+    }
+    check(receiver.try_recv().is_err() && playback_receiver.try_recv().is_err())?;
+
     recovery(&state, &counts, "save_unconfirmed");
+    {
+        let s = state.lock().unwrap_or_else(|e| e.into_inner());
+        check(s.error == Some("vault_unconfirmed") && !s.grant_present
+            && s.refused_grant && s.enrollment_allowed && !s.busy)?;
+    }
+    // A retry must enqueue a fresh attempt. Its worker erases the refused
+    // grant before starting another authorization.
     check(
         dispatch(
             request(json!({"v":7,"command":"authorize","instance_id":instance}))?,
@@ -474,9 +500,11 @@ fn fixture_checks() -> Result<u32> {
             &playback_controls,
             &cancel,
             &counts,
-        )["error"]
-            == "recovery_required",
+        )["accepted"]
+            == true,
     )?;
+    check(matches!(receiver.try_recv(), Ok(Job::Authorize(3))))?;
+    recovery(&state, &counts, "save_unconfirmed");
     check(
         dispatch(
             request(json!({"v":7,"command":"logout","instance_id":instance,"generation":0}))?,
@@ -485,9 +513,12 @@ fn fixture_checks() -> Result<u32> {
             &playback_controls,
             &cancel,
             &counts,
-        )["error"]
-            == "recovery_required",
+        )["accepted"]
+            == true,
     )?;
+    check(matches!(playback_receiver.try_recv(), Ok(Control {
+        kind: ControlKind::Logout, generation: 0
+    })))?;
     check(summary(true, &Ok(()), &counts)["success"] == false)?;
     let mut s = State::new(instance.into(), 777);
     s.auth_phase("awaiting_user", true);

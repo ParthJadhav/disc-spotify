@@ -386,6 +386,23 @@ pub(crate) fn create_audio_spool(
 }
 
 impl ScratchFile {
+    pub(crate) fn write_chunk(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        // Reject the entire chunk before touching the sparse reservation.
+        if offset > self.size || bytes.len() as u64 > self.size - offset {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "scratch chunk outside track"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            self.file.write_all_at(bytes, offset)
+        }
+        #[cfg(not(unix))]
+        {
+            self.seek(SeekFrom::Start(offset))?;
+            self.write_all(bytes)
+        }
+    }
+
     pub fn metadata(&self) -> io::Result<fs::Metadata> {
         self.file.metadata()
     }
@@ -422,6 +439,25 @@ impl Seek for ScratchFile {
 mod tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    #[test]
+    fn chunk_writes_are_bounded_before_any_bytes_are_changed() -> io::Result<()> {
+        let root = tempfile::tempdir_in("/dev/shm")?;
+        let (mut writer, mut reader) = create_audio_spool(8, root.path())?;
+        writer.seek(SeekFrom::Start(3))?;
+        writer.write_chunk(4, b"5678")?;
+        writer.write_chunk(0, b"1234")?;
+        writer.write_chunk(8, &[])?;
+        for offset in [7, 8, 9, u64::MAX] {
+            assert!(writer.write_chunk(offset, b"XX").is_err());
+        }
+        let mut buffer = [0; 8];
+        reader.read_exact(&mut buffer)?;
+        assert_eq!(&buffer, b"12345678");
+        assert_eq!(writer.stream_position()?, 3);
+        assert_eq!(writer.metadata()?.len(), 8);
+        Ok(())
+    }
 
     fn limits() -> ScratchLimits {
         ScratchLimits {

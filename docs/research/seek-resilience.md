@@ -223,3 +223,65 @@ The coordinating root reports that `/sbin/tc` exists on the device but qdisc
 dump returns `Operation not supported`; no traffic-control changes were made.
 This is root-provided context, not a device observation by this implementation
 agent. Root may separately test ordinary and long-track seeks.
+
+## Buffered reads and stalled ranges (12 December 2026)
+
+A streaming decoder waiting for a byte used to restart its eight-second
+timeout on every download notification, including progress on a different
+range. The reader now waits for the missing offset with a single timeout
+and still wakes on cancellation. In the offline regression a different
+range grows every 50 ms. The old reader was still waiting when cancelled
+at 11 seconds. The new reader reports a timeout without claiming progress.
+
+Relative seeks now use the scratch file's checked offsets. Previously a
+seek to EOF from the last byte could incorrectly stay at that byte. The
+reader has its own open file description, so a writer seeking elsewhere
+cannot move its cursor. Sequential reads no longer seek again, and windows
+already downloaded or fully requested skip allocating a temporary range
+list. Partial windows still request only the missing ranges.
+
+A temporary MIPS32r2 release probe compared the reader at `0fbd6c0` with
+this change under QEMU, one CPU and 128 MiB. It filled an 8 MiB synthetic
+spool, marked the whole file available, enabled streaming and checked every
+returned byte. A counting allocator and QEMU syscall trace measured the
+read loop only, excluding setup and rewinds.
+
+| Read size | Reads | Allocations before → after | Seek calls before → after |
+| --- | ---: | ---: | ---: |
+| 4096 bytes | 2,048 | 2,048 → 0 | 2,048 → 0 |
+| 512 bytes | 16,384 | 16,384 → 0 | 16,384 → 0 |
+
+Run `scripts/test-native.sh` for the streaming reader, scratch, decoder and
+player regressions. The probe excludes network transfers, decryption, Ogg
+validation and audio output. The strict reader still replays the prefix
+when seeking. Physical seek and Stop latency remain unmeasured.
+
+## Incoming audio chunks on MIPS32r2
+
+The old rate calculation multiplied bytes by 1,000 in a 32-bit integer
+before dividing by elapsed milliseconds. For an 8 MiB response in two
+seconds, a MIPS release probe reported 2,046,820 bytes/s. Widening before
+multiplication gave the expected 4,194,304 bytes/s. The moving average
+and range limit also handle a saturated estimate.
+
+A separate measurement in the same temporary probe wrote an 8 MiB
+synthetic spool in reverse chunk order under QEMU with one CPU and 128 MiB.
+It compared the write and pending-byte calculations from `c875b04` with
+the new helpers. The probe marked the entire file requested and computed
+pending bytes after each chunk, checking the count each time. It then
+read the file in order and verified every byte.
+
+| Chunk size | Writes | Allocations for pending bytes before → after | File positioning calls before → after |
+| --- | ---: | ---: | ---: |
+| 4096 bytes | 2,048 | 2,048 → 0 | 4,096 → 0 |
+| 512 bytes | 16,384 | 16,384 → 0 | 32,768 → 0 |
+
+The allocation counter and syscall trace cover just this loop. In the
+service, pending bytes are checked when streaming with a free download
+slot. A transfer may hold that slot across many chunks. These figures
+exclude HTTP, decoder and audio output costs. Device performance remains
+unmeasured.
+
+The Linux audio tests also check failed ranges, out-of-order completion
+and rejection of an oversized write before it changes any bytes. The
+receiver still publishes each range only after the whole write succeeds.

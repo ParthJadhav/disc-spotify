@@ -55,6 +55,18 @@ async fn info()->Result<String> {
     loop {if let Ok(v)=request(json!({"v":7,"command":"info"})).await {if let Some(id)=v.pointer("/info/instance_id").and_then(Value::as_str){return Ok(id.into());}}
         if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(10)).await;}
 }
+// Both the retiring and replacement epochs can report "recovering".
+// Wait for the replacement to enter backoff before addressing its socket.
+async fn wait_backoff(fixture: &Arc<Mutex<epoch_recovery::Fixture>>) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fixture.lock().unwrap_or_else(|e| e.into_inner()).backoffs == 0 {
+        if Instant::now() > deadline {
+            return Err(fail());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Ok(())
+}
 async fn control(kind:&str,instance:&str,generation:u64)->Result<Value> {
     request(json!({"v":7,"command":kind,"instance_id":instance,"generation":generation})).await
 }
@@ -178,10 +190,7 @@ pub(super) async fn checks()->Result<Value> {
             }
             if case=="startup_network" {
                 wait_state("recovering").await?;
-                let deadline=Instant::now()+Duration::from_secs(3);
-                while fixture.lock().unwrap_or_else(|e|e.into_inner()).backoffs==0 {
-                    if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;
-                }
+                wait_backoff(&fixture).await?;
                 check(fingerprint()?==seeded,&mut checks)?;
             }
             let first=wait_state("signed_in").await?;let original=info().await?;
@@ -224,25 +233,28 @@ pub(super) async fn checks()->Result<Value> {
                 let status=wait_state("signed_in").await?;check(status["state"]["playback"]["failed"]==true,&mut checks)?;
                 return Ok(json!({"case":case,"helper_ack_refusal_contained":true}));
             }
-            if case=="signal_erase" {
-                let recovery=wait_state("recovering").await?;let current=info().await?;
-                let generation=recovery.pointer("/state/playback/generation").and_then(Value::as_u64).ok_or_else(fail)?;
-                check(control("logout",&current,generation).await?["accepted"]==true,&mut checks)?;
-                return Ok(json!({"case":case,"actual_ipc":true,"signal_from_owned_erase":true}));
+            if matches!(case, "signal_erase" | "logout_backoff" | "signal_backoff") {
+                wait_backoff(&fixture).await?;
+                let current = info().await?;
+                check(current != original, &mut checks)?;
+                let recovery = wait_state("recovering").await?;
+                if case == "signal_backoff" {
+                    check(fingerprint()? == before, &mut checks)?;
+                } else {
+                    let generation = recovery.pointer("/state/playback/generation")
+                        .and_then(Value::as_u64).ok_or_else(fail)?;
+                    let reply = control("logout", &current, generation).await?;
+                    check(reply["ok"] == true && reply["accepted"] == true, &mut checks)?;
+                    if case == "signal_erase" {
+                        return Ok(json!({"case":case,"actual_ipc":true,"signal_from_owned_erase":true}));
+                    }
+                }
             }
             if matches!(case,"logout_cutover"|"logout_backoff") {
-                if case=="logout_backoff" {
-                    let recovery=wait_state("recovering").await?;let current=info().await?;
-                    let generation=recovery.pointer("/state/playback/generation").and_then(Value::as_u64).ok_or_else(fail)?;
-                    check(control("logout",&current,generation).await?["ok"]==true,&mut checks)?;
-                }
                 let signedout=wait_state("signed_out").await?;
                 check(!signedout["state"]["grant_present"].as_bool().ok_or_else(fail)?,&mut checks)?;
                 check(fs::read_dir(crate::service_config::vault_dir()).map_err(|_|fail())?.next().is_none(),&mut checks)?;
-            } else if case=="signal_backoff" {
-                wait_state("recovering").await?;
-                check(fingerprint()?==before,&mut checks)?;
-            } else if case!="startup_network" {
+            } else if !matches!(case, "startup_network" | "signal_backoff") {
                 let recovery=wait_state("recovering").await?;
                 check(recovery["state"]["error"].is_null()&&recovery["state"]["tracks"].as_array().is_some_and(Vec::is_empty),&mut checks)?;
                 let deadline=Instant::now()+Duration::from_secs(4);let mut current=info().await?;
