@@ -194,12 +194,22 @@ DISC_BUILD_IMAGE=disc-component-tests scripts/test-mips-components.sh
 
 The script exercises the ABI checker against mutated copies of each binary.
 Under QEMU it validates a temporary service configuration, starts the
-signed-out service twice with a shutdown in between, and checks exclusive
-socket ownership and rejection of research commands. It runs the audio
+signed-out service three times, and checks exclusive socket ownership and
+rejection of research commands. One launch ends with a forced exit during
+partial requests. The next launch must recover the stale socket and serve a
+new instance. It runs the audio
 helper self-check, checks updater argument rejection and runs the shipping
 artwork decoder against the pinned upstream decoder with resource limits
 enabled. This does not start the UI, install updates, play audio or measure
 performance on the DISC.
+
+For a longer signed-out test, run `scripts/test-native-pressure.sh` after
+building native. It needs a Docker daemon with cgroup v2 memory and swap
+controls. The test runs the MIPS service under QEMU with a 128 MiB container
+limit, no swap and 88 MiB occupied by the test driver. It checks 40 launches,
+40,000 status requests, ten abrupt exits, and recovery using the same
+temporary state directory. This is a process lifecycle test. The container
+includes emulator overhead and excludes the UI, audio helper and playback.
 
 For a credential-free decoder comparison, the build image needs `qemu-user`
 (included in `Dockerfile.rust`; the retained historical image also has it):

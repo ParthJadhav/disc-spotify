@@ -1,6 +1,9 @@
 """Check the default service binary in the disposable, networkless test container."""
+from contextlib import ExitStack
 import json
 from pathlib import Path
+import select
+import signal
 import socket
 import subprocess
 import sys
@@ -47,7 +50,7 @@ def wait_ready(process, path):
     raise TimeoutError("no signed-out IPC response")
 
 
-def check_service(binary, root):
+def check_service(binary, root, pressure):
     vault = root / "vault"
     scratch = root / "scratch"
     catalog = root / "catalog.sock"
@@ -64,25 +67,48 @@ def check_service(binary, root):
     }
     assert not catalog.exists() and not list(vault.iterdir())
     command = [*binary, "--resident-service", *args]
-    # Reusing exactly the same state also checks signal cleanup and relaunch.
-    previous = None
-    for _ in range(2):
-        with subprocess.Popen(command, stdout=subprocess.DEVNULL) as process:
+    # Leave three incomplete UI requests in flight when stopping. The last
+    # handler must still serve INFO, and a crash must leave a real stale socket.
+    cycles, polls = (40, 1000) if pressure else (3, 1)
+    seen = set()
+    for cycle in range(cycles):
+        crash = cycle % 4 == 1
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL) as process, ExitStack() as clients:
             try:
                 current = wait_ready(process, catalog)
-                assert current and current != previous
-                previous = current
-                duplicate = subprocess.run(command, timeout=10, capture_output=True)
-                assert duplicate.returncode == 1
+                assert current and current not in seen
+                seen.add(current)
+                if not pressure or cycle == 0:
+                    duplicate = subprocess.run(command, timeout=10, capture_output=True)
+                    assert duplicate.returncode == 1
+                for _ in range(polls):
+                    assert request(catalog, "status")["state"]["phase"] == "signed_out"
+                partial = []
+                for _ in range(3):
+                    client = clients.enter_context(socket.socket(socket.AF_UNIX))
+                    partial.append(client)
+                    client.settimeout(2)
+                    client.connect(str(catalog))
+                    client.sendall(b'{"v":8')
                 assert request(catalog, "info")["info"]["instance_id"] == current
-            finally:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
+                # Readable covers a reply as well as EOF or a reset. A slow
+                # INFO must not pass after all partial requests expired.
+                assert not select.select(partial, [], [], 0)[0], "partial request already closed"
+                if crash:
                     process.kill()
-                    raise
-            assert process.returncode == 0 and not catalog.exists()
+                    assert process.wait(timeout=10) == -signal.SIGKILL
+                    assert catalog.is_socket()
+                else:
+                    process.terminate()
+                    assert process.wait(timeout=10) == 0
+                    assert not catalog.exists()
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+            assert not list(scratch.iterdir())
+    print(f"{cycles} signed-out launches, {cycles * polls} status polls, "
+          "exclusive ownership, partial requests and crash recovery passed", flush=True)
 
 
 def check_commands(binary):
@@ -97,9 +123,25 @@ def check_commands(binary):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run without Python optimization to enable assertions")
     check_artifact(sys.argv[-1])
+    pressure = sys.argv[1] == "--pressure"
+    binary = sys.argv[2:] if pressure else sys.argv[1:]
+    check_commands(binary)
+    print("Default binary refused research modes and invalid arguments", flush=True)
+    # Keep the allocation live during all launches, including crash recovery.
+    if pressure:
+        cgroup = Path("/sys/fs/cgroup")
+        assert (cgroup / "memory.max").read_text().strip() == str(128 * 1024 * 1024)
+        assert (cgroup / "memory.swap.max").read_text().strip() == "0"
+        reserve = bytearray(88 * 1024 * 1024)
+        for offset in range(0, len(reserve), 4096):
+            reserve[offset] = 1
     with tempfile.TemporaryDirectory(dir="/dev/shm") as directory:
-        check_service(sys.argv[1:], Path(directory))
-    print("Signed-out startup, exclusive ownership, shutdown and relaunch passed", flush=True)
-    check_commands(sys.argv[1:])
-    print("Default binary refused research modes and invalid arguments")
+        check_service(binary, Path(directory), pressure)
+    if pressure:
+        events = (cgroup / "memory.events").read_text().splitlines()
+        counters = dict(line.split() for line in events)
+        print(f"Memory events: {counters}", flush=True)
+        assert int(counters["oom"]) == 0 and int(counters["oom_kill"]) == 0
