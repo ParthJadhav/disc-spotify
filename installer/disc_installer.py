@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Portable installer CLI; the product's display name is in product.py. 'build' never enumerates or opens USB devices."""
 import argparse
+from contextlib import nullcontext
 from pathlib import Path
 import sys
+import tempfile
 import urllib.request
 
 ROOT = Path(sys._MEIPASS) / 'release' if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
@@ -16,7 +18,12 @@ from diskos_installer.errors import DiskOSError
 from product import DISCLAIMER, PRODUCT_NAME
 
 
-def obtain_firmware(path, download, cache):
+def obtain_firmware(path, download, cache, cancelled=None, publish_lock=nullcontext()):
+    def check_cancelled():
+        if cancelled is not None and cancelled.is_set():
+            raise InterruptedError('Download cancelled')
+
+    check_cancelled()
     if path is None and not download:
         answer = input('Path to official FiiO V2.57 zip (Enter to download from FiiO): ').strip().strip('"')
         path = Path(answer) if answer else None
@@ -26,20 +33,32 @@ def obtain_firmware(path, download, cache):
             raise ValueError('choose --firmware or --download')
         cache.mkdir(parents=True, exist_ok=True)
         path = cache / 'SNOWSKY_DISC_update_20260909_v257.zip'
-        if not path.exists():
-            temporary = path.with_suffix('.zip.partial')
-            try:
-                with urllib.request.urlopen(recipe.FIRMWARE_URL, timeout=60) as response, temporary.open('wb') as output:
-                    total = 0
-                    while block := response.read(1024 * 1024):
-                        total += len(block)
-                        if total > 512 * 1024 * 1024:
-                            raise ValueError('firmware download exceeds 512 MiB')
-                        output.write(block)
-                recipe.verify_firmware(temporary)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError('firmware cache entry must be a regular file')
+        if path.exists() and recipe.sha256(path) == recipe.FIRMWARE_SHA256:
+            return path.resolve()
+        # Publish only a verified replacement. A concurrent installer owns
+        # its own temporary directory on this same filesystem.
+        check_cancelled()
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            temporary = Path(work) / path.name
+            with urllib.request.urlopen(recipe.FIRMWARE_URL, timeout=60) as response, temporary.open('xb') as output:
+                total = 0
+                while True:
+                    check_cancelled()
+                    block = response.read1(1024 * 1024)
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > 512 * 1024 * 1024:
+                        raise ValueError('firmware download exceeds 512 MiB')
+                    output.write(block)
+            check_cancelled()
+            recipe.verify_firmware(temporary)
+            # Serialize the final check and rename with guided cancellation.
+            with publish_lock:
+                check_cancelled()
                 temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
     path = path.expanduser().resolve()
     recipe.verify_firmware(path)
     return path

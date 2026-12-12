@@ -93,18 +93,18 @@ def download_tools(tag, cache):
     item = config['assets'][tag]
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / item['name']
-    if not archive.exists():
-        temporary = archive.with_suffix(archive.suffix + '.partial')
-        try:
-            with urllib.request.urlopen(config['url_prefix'] + item['name'], timeout=60) as response, temporary.open('wb') as output:
+    if archive.is_symlink() or (archive.exists() and not archive.is_file()):
+        raise ValueError('tool cache entry must be a regular file')
+    if not archive.exists() or recipe.sha256(archive) != item['sha256']:
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            temporary = Path(work) / archive.name
+            with urllib.request.urlopen(config['url_prefix'] + item['name'], timeout=60) as response, temporary.open('xb') as output:
                 shutil.copyfileobj(response, output)
             if recipe.sha256(temporary) != item['sha256']:
                 raise ValueError('diskOS tool download hash mismatch')
             temporary.replace(archive)
-        finally:
-            temporary.unlink(missing_ok=True)
-    if recipe.sha256(archive) != item['sha256']:
-        raise ValueError('diskOS release archive hash mismatch: ' + str(archive))
+        if recipe.sha256(archive) != item['sha256']:
+            raise ValueError('diskOS release archive hash mismatch: ' + str(archive))
     return archive
 
 

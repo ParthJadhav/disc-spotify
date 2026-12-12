@@ -1,4 +1,5 @@
 """All USB and flash boundaries are mocked; no device is enumerated."""
+import hashlib
 import io
 from pathlib import Path
 import queue
@@ -40,7 +41,7 @@ class Guided(unittest.TestCase):
         controller = gui.Controller(backend)
         controller.start('install', download=True)
         self.finish(controller)
-        backend.obtain.assert_called_once_with(None, True)
+        backend.obtain.assert_called_once_with(None, True, controller.cancelled, controller.lock)
         self.assertEqual(backend.count.call_count, 2)
         self.assertEqual(backend.run.call_args.args[:2], ('install', Path('/verified.zip')))
         self.assertEqual(controller.state, 'done')
@@ -78,11 +79,55 @@ class Guided(unittest.TestCase):
         controller.start('install', download=True)
         self.assertTrue(entered.wait(3))
         self.assertTrue(controller.cancel())
+        self.assertEqual(controller.state, 'cancelling')
         release.set()
         self.finish(controller)
         self.assertEqual(controller.state, 'cancelled')
         backend.count.assert_not_called()
         backend.run.assert_not_called()
+
+    def test_cancel_cache_repair_during_read_error_or_verification(self):
+        data = b'synthetic zip'
+        for when in ('read', 'timeout', 'verify'):
+            with self.subTest(when=when), tempfile.TemporaryDirectory() as home:
+                cache = Path(home) / '.disc-spotify/firmware'
+                cache.mkdir(parents=True)
+                target = cache / 'SNOWSKY_DISC_update_20260909_v257.zip'
+                target.write_bytes(b'old')
+                controller = gui.Controller()
+                controller.backend.count = Mock(return_value=1)
+                controller.backend.run = Mock(return_value=0)
+                reads = []
+
+                class Stream(io.BytesIO):
+                    def read(self, size):
+                        reads.append(size)
+                        if when != 'verify':
+                            controller.cancel()
+                        if when == 'timeout':
+                            raise TimeoutError
+                        return super().read(size)
+
+                    read1 = read
+
+                verify = gui.cli.recipe.verify_firmware
+                def check(path):
+                    verify(path)
+                    if when == 'verify':
+                        controller.cancel()
+
+                with patch.object(Path, 'home', return_value=Path(home)), \
+                     patch('urllib.request.urlopen', return_value=Stream(data)), \
+                     patch.object(gui.cli.recipe, 'FIRMWARE_SHA256', hashlib.sha256(data).hexdigest()), \
+                     patch.object(gui.cli.recipe, 'verify_firmware', side_effect=check):
+                    controller.start('install', download=True)
+                    self.finish(controller)
+                self.assertEqual(controller.state, 'cancelled')
+                controller.backend.count.assert_not_called()
+                controller.backend.run.assert_not_called()
+                self.assertEqual(target.read_bytes(), b'old')
+                self.assertEqual(list(cache.iterdir()), [target])
+                self.assertEqual(len(reads), 2 if when == 'verify' else 1)
 
     def test_cancellation_while_waiting_and_duplicate_run(self):
         backend = self.backend()
@@ -183,7 +228,7 @@ class Guided(unittest.TestCase):
     def test_no_firmware_source_cannot_fall_back_to_terminal_input(self):
         with patch.object(gui.cli, 'obtain_firmware') as obtain:
             with self.assertRaises(ValueError):
-                gui.DiskOSBackend().obtain(None, False)
+                gui.DiskOSBackend().obtain(None, False, threading.Event(), threading.Lock())
             obtain.assert_not_called()
 
     def test_app_host_gate_rejects_other_platforms(self):

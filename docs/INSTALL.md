@@ -84,7 +84,14 @@ Its zip SHA-256 must be:
 
 The extracted rootfs is independently pinned by diskOS to 80,596,992 bytes and
 `111e4dd7ee3d7ff91ba7e61181690be7ffd22bd1bbd13ad513f5f015ffb302ae`.
-The zip is cached locally under `~/.disc-spotify/firmware`. The installer builds
+The zip is cached locally under `~/.disc-spotify/firmware`. With `--download`,
+the installer reuses a verified copy. If a cached download is corrupt, it
+downloads another copy and verifies the checksum before replacing it. A zip
+selected with `--firmware` is always left untouched. In the guided installer,
+Cancel stops a download after the current read or checksum finishes. Cancelling
+before replacement leaves the existing cache entry in place.
+
+The installer builds
 your image locally from your zip and the released matching component set. **Do
 not share the zip or generated image**: both contain FiiO's firmware.
 
