@@ -262,9 +262,14 @@ class Installer(unittest.TestCase):
             stage.mkdir()
             manifest = recipe.component_manifest(root)
             (root / 'docs/DEVICE-LOG.md').write_text('private device history')
+            (root / 'docs/PRIVACY.md').write_text('Offline guide')
             tracked = [p.relative_to(root) for p in root.rglob('*') if p.is_file()]
             with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked):
                 package.stage_components(stage, manifest, source, 'fixture-commit')
+                (root / 'docs/PRIVACY.md').write_text('  ')
+                with self.assertRaisesRegex(ValueError, 'privacy and support guide'):
+                    package.stage_components(Path(temporary) / 'empty-guide', manifest, source, 'fixture-commit')
+                (root / 'docs/PRIVACY.md').write_text('Offline guide')
             self.assertTrue((stage / 'build/updater/disc-update').is_file())
             self.assertEqual((stage / 'firmware/image/mips_elf.py').read_bytes(),
                              (ROOT / 'firmware/image/mips_elf.py').read_bytes())
@@ -509,6 +514,7 @@ class Installer(unittest.TestCase):
                 (root / 'helper').mkdir()
                 for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
                     (root / name).write_text('notice')
+                (root / 'docs/PRIVACY.md').write_text('Offline guide')
                 hook = root / 'firmware/init/S98disc_dev_ssh'
                 hook.write_text('dev hook')
                 (root / '.gitignore').write_text('/build/\n/dist/\n')
@@ -562,7 +568,11 @@ class Installer(unittest.TestCase):
                     self.assertEqual('disc-spotify/firmware/init/S98disc_dev_ssh' in names, dev)
                     self.assertFalse(any('DEVICE-LOG' in n or 'untracked.txt' in n for n in names))
                     manifest = json.loads(archive.read('disc-spotify/component-manifest.json'))
-                    self.assertIn(product.DISCLAIMER, archive.read('disc-spotify/README.txt').decode())
+                    readme = archive.read('disc-spotify/README.txt').decode()
+                    self.assertIn(product.DISCLAIMER, readme)
+                    self.assertIn('Privacy and support.txt', readme)
+                    self.assertEqual(archive.read('disc-spotify/Privacy and support.txt'),
+                                     archive.read('disc-spotify/docs/PRIVACY.md'))
                     self.assertEqual(manifest.get('development_ssh_at_boot', False), dev)
                     source_name = next(n for n in names if n.endswith('-source.tar.gz'))
                     import io

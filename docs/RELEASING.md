@@ -235,6 +235,9 @@ volumes and libusb access. No broad library-validation/JIT entitlements are adde
 Qualify the chosen Python/Tk runtime under hardened runtime before release.
 
 The app zip uses `ditto` to preserve framework symlinks and executable modes.
+Extract it and check that the app and `Privacy and support.txt` appear side
+by side. Check that the guide matches `docs/PRIVACY.md` in each portable
+installer and the component archive.
 `SHA256SUMS` hashes the final transport zip; the portable
 `PACKAGE-SHA256.json` is omitted from app resources because freezing/signing
 changes Mach-O bytes. Component/writer pins remain enforced at runtime.

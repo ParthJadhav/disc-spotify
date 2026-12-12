@@ -15,6 +15,11 @@ The October claims about fatal recovery errors, missing jitter and manual
 restart after every exit are historical. The new tests do not establish
 provider approval, account compatibility or available request capacity.
 
+Installers now include [data handling, sign-out and support guidance](PRIVACY.md).
+A public privacy policy still needs owner review. [Spotify's sign-out guide](https://support.spotify.com/us/article/how-to-log-out/)
+excludes some devices from remote sign-out. Remove the saved login on the
+DISC itself before handing it over.
+
 ## Verdict
 
 **Not ready for thousands of users, and the main blocker is not technical scale.** The service talks to Spotify as
@@ -373,7 +378,7 @@ We meet none of these. It isn't a near-term path.
   - what is stored: the vault with reusable Spotify credentials, the device ID and username; a local recently-played
     list; logs;
   - how to erase it (Sign out erases the vault, `enrollment.rs:3950-3955`);
-  - how to revoke access from Spotify's side (account page → "Sign out everywhere").
+  - how to secure the Spotify account if the device is lost, including the limits of remote sign-out.
 - **Token storage is honest but weak.**
   - AES-256-GCM vault with `key.bin` beside it on the same UBIFS volume (`native/README.md` "Vault and scratch",
     `vault.rs:27`). Copying the volume or getting root gives an attacker the account session.

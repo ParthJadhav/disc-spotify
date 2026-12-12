@@ -24,10 +24,16 @@ installable-release checks and optional donation setup.
 
 ## Report a problem without sending raw logs
 
-Include your release version, the action you took, what happened and whether
-it happens again. For sign-in problems, include only the short error label
-shown by the player. Never share a pairing code, account details or a screenshot
-that shows your library.
+Use the short checklist in [Privacy and support](PRIVACY.md) or the copy
+beside your installer. No debug access is required. You can use this template.
+
+- Version from Settings → About Riffnook or the installer filename
+- Action and step that failed
+- Wi-Fi connected or offline, if relevant
+- Short error label, expected result and actual result
+
+Leave out account details, pairing codes, screenshots, paths, logs and
+firmware. Never repeat a firmware write to gather a report.
 
 If you already have authorized debug access to your DISC, you can also collect
 a short report before rebooting. From the extracted portable installer folder

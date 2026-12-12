@@ -23,6 +23,8 @@ import recipe
 from update_trust import check_development_ssh
 from product import DISCLAIMER, PRODUCT_NAME
 
+PRIVACY_NOTICE = 'Privacy and support.txt'
+
 
 def check_app_host(tags):
     if tags not in (None, ['macos-arm64']) or sys.platform != 'darwin' or platform.machine() != 'arm64':
@@ -48,9 +50,14 @@ def build_app(stage, out, archive_name):
         app = work / 'dist' / f'{PRODUCT_NAME} Installer.app'
         # Refuses incomplete credentials. With no credentials this is ad-hoc only.
         subprocess.run([str(python), str(ROOT / 'installer/sign_macos.py'), str(app)], check=True)
-        # ditto preserves the framework symlinks and executable modes in a .app.
-        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent',
-                        str(app), str(out / archive_name)], check=True)
+        # Keep the guide outside the signed bundle. dist also contains PyInstaller's
+        # unbundled executable tree, so archive only these two entries.
+        delivery = work / 'delivery'
+        delivery.mkdir()
+        app.rename(delivery / app.name)
+        shutil.copyfile(stage / PRIVACY_NOTICE, delivery / PRIVACY_NOTICE)
+        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc',
+                        str(delivery), str(out / archive_name)], check=True)
 
 
 def safe_name(name):
@@ -159,6 +166,10 @@ def stage_components(stage, manifest, source, commit):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)
+    guide = stage / 'docs/PRIVACY.md'
+    if not guide.is_file() or not guide.read_bytes().strip():
+        raise ValueError('missing or empty privacy and support guide')
+    shutil.copyfile(guide, stage / PRIVACY_NOTICE)
     keys = stage / 'firmware/update/keys'
     keys.mkdir(parents=True, exist_ok=True)
     for name, path in recipe.update_trust.public_keys(ROOT).items():
@@ -181,6 +192,7 @@ def stage_components(stage, manifest, source, commit):
     shutil.copy2(source, stage / source.name)
     (stage / 'SOURCE_COMMIT').write_text(commit + '\n')
     (stage / 'README.txt').write_text(f'{PRODUCT_NAME} pre-release installer.\n{DISCLAIMER}\n'
+        f'Read {PRIVACY_NOTICE} before installing or signing in.\n'
         'See notices/ for UI and helper licenses and native/helper Cargo dependency reports.\n'
         'See docs/INSTALL.md. Python 3.10+ required; Docker is not required.\n'
         'Create a venv, then pip install --require-hashes -r installer/requirements.txt.\n'

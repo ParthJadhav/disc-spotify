@@ -13,6 +13,10 @@ Riffnook is pre-release software for the **FiiO SNOWSKY DISC**. It needs
 The release has host build/test coverage; physical reboot and saved-login
 acceptance are still pending. Keep a restore path available.
 
+Read [Privacy and support](PRIVACY.md) before installing. The extracted
+installer includes the same guide as **Privacy and support.txt**. Keep it
+for offline help if you need to remove a saved sign-in or report a problem.
+
 The guided installer and CLI check the app components against the packaged
 manifest before requesting firmware or waiting for the player. If this check
 fails, extract a fresh installer. **Restore stock firmware** remains available
@@ -158,6 +162,10 @@ diskOS development override stays disabled. `setup-driver` only opens the
 separate diskOS WinUSB setup and consent flow.
 
 ## First sign-in
+
+Only sign in on a player you control. The saved sign-in and the means to
+decrypt it live together on the DISC. Before lending or restoring the player,
+[sign out locally](PRIVACY.md#how-do-i-remove-my-sign-in-before-lending-selling-or-restoring).
 
 Connect the player to Wi-Fi, open Spotify, choose Sign in, and follow the code on
 screen at **https://spotify.com/pair** on your phone or computer. Login is stored

@@ -448,8 +448,27 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
     def test_app_packaging_installs_hash_checked_wheels_then_freezes_signs_and_zips(self):
         with tempfile.TemporaryDirectory() as temporary:
             out = Path(temporary)
-            with patch.object(package.subprocess, 'run') as run:
-                package.build_app(out / 'staged-release', out, 'app.zip')
+            stage = out / 'staged-release'
+            stage.mkdir()
+            notice = 'Privacy and support.txt'
+            (stage / notice).write_bytes(b'Offline guide')
+            app_name = f'{package.PRODUCT_NAME} Installer.app'
+
+            def simulate(command, **kwargs):
+                if 'PyInstaller' in command:
+                    dist = Path(command[command.index('--distpath') + 1])
+                    (dist / app_name).mkdir(parents=True)
+                    (dist / app_name / 'executable').write_bytes(b'app')
+                    (dist / 'unbundled').write_bytes(b'exclude')
+                elif command[0] == '/usr/bin/ditto':
+                    self.assertNotIn('--keepParent', command)
+                    delivery = Path(command[-2])
+                    self.assertEqual({p.name for p in delivery.iterdir()}, {app_name, notice})
+                    self.assertEqual((delivery / notice).read_bytes(), b'Offline guide')
+                    self.assertEqual((delivery / app_name / 'executable').read_bytes(), b'app')
+
+            with patch.object(package.subprocess, 'run', side_effect=simulate) as run:
+                package.build_app(stage, out, 'app.zip')
             commands = [call.args[0] for call in run.call_args_list]
             self.assertEqual(commands[0][1:3], ['-m', 'venv'])
             self.assertIn('--require-hashes', commands[1])
