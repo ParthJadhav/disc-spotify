@@ -166,6 +166,7 @@ impl Pacer {
         self.first = false;
         Ok(())
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn cancel(&mut self, plan: Plan) -> Result<(), Error> {
         if self.epoch != Some(plan.epoch) || self.pending != Some(plan.nonce) {
             return Err(Error::StalePlan);
@@ -181,9 +182,11 @@ impl Pacer {
         self.stop();
         self.closed = true;
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn admitted_frames(&self) -> u64 {
         self.admitted
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn exhaust_fixture(&mut self) {
         self.admitted = MAX_QUALIFICATION_FRAMES;
     }
@@ -199,6 +202,7 @@ pub fn packet_frames(samples: &[f64]) -> Result<u64, Error> {
     Ok((samples.len() / CHANNELS) as u64)
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture_checks() -> Result<u32, Error> {
     let mut checks = 0;
     let mut check = |value: bool| {
@@ -272,6 +276,7 @@ pub fn fixture_checks() -> Result<u32, Error> {
 }
 
 /// More than two minutes of admitted pacing, using arithmetic clock advances only.
+#[cfg(any(test, feature = "qualification"))]
 pub fn persistent_fixture_checks() -> Result<u32,Error> {
     let mut persistent=Pacer::persistent();persistent.start(1,Duration::ZERO)?;
     let mut now=Duration::ZERO;
@@ -288,6 +293,7 @@ pub fn persistent_fixture_checks() -> Result<u32,Error> {
 }
 
 /// Fake-clock regressions include real post-deadline work, not just perfect clocks.
+#[cfg(any(test, feature = "qualification"))]
 pub fn clock_fixture_checks() -> Result<u32, Error> {
     let mut checks = 0u32;
     let mut check = |valid: bool| -> Result<(), Error> {

@@ -38,6 +38,7 @@ pub enum Error {
     OutputMismatch,
     SinkStopUnconfirmed,
     LoadLimit,
+    #[cfg(any(test, feature = "qualification"))]
     FixtureFailure,
 }
 
@@ -696,6 +697,7 @@ fn canonical_track(track: &str) -> bool {
 }
 
 /// Pure fixtures exercise the actual model and never create a Session, Player or sink.
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture_checks() -> Result<u32, Error> {
     const A: &str = "spotify:track:14XWXWv5FoCbFzLksawpEe";
     const B: &str = "spotify:track:4cOdK2wGLETKBW3PvgPWqT";
@@ -1340,6 +1342,7 @@ pub fn fixture_checks() -> Result<u32, Error> {
 }
 
 /// Persistent service accepts more than 32 loads; qualification constructor stays bounded.
+#[cfg(any(test, feature = "qualification"))]
 pub fn persistent_fixture_checks()->Result<u32,Error> {
     const TRACK:&str="spotify:track:14XWXWv5FoCbFzLksawpEe";
     let mut model=Controller::persistent();

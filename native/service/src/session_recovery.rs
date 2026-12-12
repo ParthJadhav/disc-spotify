@@ -1,6 +1,8 @@
 //! Private native epoch handoff. No credentials are serialized by this module.
 use crate::diagnostics::{self, RecoveryReason};
-use super::{Authenticated, Failure, Payload, Result, Shared, State, Vault, WorkKind, config, fixture_payload, memory_session};
+use super::{Authenticated, Failure, Payload, Result, Shared, State, Vault, WorkKind, config};
+#[cfg(any(test, feature = "qualification"))]
+use super::{fixture_payload, memory_session};
 use std::{sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}}, time::Duration};
 use tokio::sync::{Notify, watch};
 
@@ -22,6 +24,7 @@ struct Intent {
     retry_after: Duration,
     held: Option<Held>,
 }
+#[cfg(any(test, feature = "qualification"))]
 #[derive(Default)]
 pub(super) struct Fixture {
     #[cfg(test)]
@@ -134,6 +137,7 @@ pub(super) struct Context {
     wake: watch::Sender<u64>,
     pub delay: Duration,
     pub min_delay: Duration,
+    #[cfg(any(test, feature = "qualification"))]
     pub fixture: Option<Arc<Mutex<Fixture>>>,
     pub continuation: bool,
     expedite: Notify,
@@ -158,10 +162,14 @@ pub(super) struct Hint {
 // NTP stepping the clock after a boot without RTC makes TLS validation start to succeed.
 const CLOCK_STEP_MS: i64 = 30_000;
 impl Context {
-    pub fn new(held: Option<Held>, delay: Duration, fixture: Option<Arc<Mutex<Fixture>>>, global_stop: watch::Receiver<bool>, local_stop: watch::Sender<bool>) -> Self {
+    pub fn new(held: Option<Held>, delay: Duration,
+        #[cfg(any(test, feature = "qualification"))] fixture: Option<Arc<Mutex<Fixture>>>,
+        global_stop: watch::Receiver<bool>, local_stop: watch::Sender<bool>) -> Self {
         let continuation = held.is_some();
         let (wake, _) = watch::channel(0);
-        Self { diagnostics:Arc::new(Mutex::new((RecoveryReason::Unknown,0))), resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, min_delay:Duration::ZERO, fixture, continuation,
+        Self { diagnostics:Arc::new(Mutex::new((RecoveryReason::Unknown,0))), resume:Arc::new(Mutex::new(ResumeState::default())), intent: Mutex::new(Intent { held, ..Default::default() }), global_stop, local_stop, wake, delay, min_delay:Duration::ZERO,
+            #[cfg(any(test, feature = "qualification"))] fixture,
+            continuation,
             expedite:Notify::new(), backoff_until:Mutex::new(None), offline:AtomicBool::new(false), skew:Mutex::new(0) }
             .sampled()
     }
@@ -186,6 +194,12 @@ impl Context {
     }
     pub fn playback_started(&self) {
         let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());resume.canceled=false;resume.failed=None;
+    }
+    pub fn is_fixture(&self) -> bool {
+        #[cfg(any(test, feature = "qualification"))]
+        { self.fixture.is_some() }
+        #[cfg(not(any(test, feature = "qualification")))]
+        { false }
     }
     pub fn resume_pending(&self)->bool {self.resume.lock().unwrap_or_else(|e|e.into_inner()).saved.is_some()}
     pub fn resume_attempt(&self)->bool {
@@ -278,6 +292,7 @@ impl Context {
         }
         Ok(None)
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn fixture_logout_cutover(&self) {
         if let Some(fixture)=&self.fixture {
             let fixture=fixture.lock().unwrap_or_else(|e|e.into_inner());
@@ -287,14 +302,17 @@ impl Context {
             if fixture.signal_on_logout {unsafe{libc::kill(libc::getpid(),libc::SIGTERM);}}
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn fixture_shutdown_fenced(&self) {
         if let Some(f)=&self.fixture {f.lock().unwrap_or_else(|e|e.into_inner()).shutdown_fenced=true;}
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub async fn fixture_shutdown_hold(&self) {
         if self.fixture.as_ref().is_some_and(|f|{let f=f.lock().unwrap_or_else(|e|e.into_inner());f.hold_shutdown&&f.shutdown_fenced}) {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn fixture_fs(&self, started: bool) {
         if let Some(f)=&self.fixture {
             let mut f=f.lock().unwrap_or_else(|e|e.into_inner());
@@ -302,6 +320,7 @@ impl Context {
             drop(f);self.wake.send_modify(|v|*v=v.saturating_add(1));
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub async fn fixture_accept_error(&self)->std::io::Error {
         let mut wake=self.wake.subscribe();
         loop {
@@ -404,6 +423,7 @@ impl Context {
         }
     }
     pub async fn backoff(&self) -> Result<()> {
+        #[cfg(any(test, feature = "qualification"))]
         if let Some(f)=&self.fixture {
             let mut f=f.lock().unwrap_or_else(|e|e.into_inner());f.backoffs+=1;
             #[cfg(test)]
@@ -460,7 +480,7 @@ impl Context {
         }
         // Standalone fixture binaries run with loopback only. Their synthetic
         // sessions must not wait for an external route that host_only forbids.
-        #[cfg(not(test))]
+        #[cfg(all(not(test), feature = "qualification"))]
         if self.fixture.is_some() { return true; }
         network_usable(&std::fs::read_to_string("/proc/net/route").unwrap_or_default(),
             |iface|std::fs::read_to_string(format!("/sys/class/net/{iface}/operstate")).ok())
@@ -469,6 +489,7 @@ impl Context {
         // Synthetic tests never depend on the host's current wall time.
         #[cfg(test)]
         if let Some(f)=&self.fixture {return f.lock().unwrap_or_else(|e|e.into_inner()).clock_untrusted;}
+        #[cfg(all(not(test), feature = "qualification"))]
         if self.fixture.is_some() {return false;}
         diagnostics::clock_untrusted()
     }
@@ -504,7 +525,8 @@ impl Context {
             *self.skew_lock() = self.skew_ms();
         }
         // Never move the only reusable credential out of retained original Payload.
-        let credentials=crate::persistence::OwnedCredentials::new(original.credentials.clone());
+        let credentials=crate::owned_credentials::OwnedCredentials::new(original.credentials.clone());
+        #[cfg(any(test, feature = "qualification"))]
         if let Some(f)=&self.fixture {
             crate::host_only(true)?;
             let (fail,refuse)={let mut f=f.lock().unwrap_or_else(|e|e.into_inner());f.attempts+=1;let fail=f.transient_failures>0;if fail{f.transient_failures-=1;}(fail,f.refuse)};
@@ -518,8 +540,9 @@ impl Context {
                 drop(credentials);
                 Ok(Authenticated { session:Some(session),payload:fixture_payload() })
             };
-            tokio::select! {biased; _=self.interrupted()=>Err(Failure::new("session_recovery",1)), result=crate::bounded("enrollment_auth",75,operation,cancel)=>result}
-        } else {
+            return tokio::select! {biased; _=self.interrupted()=>Err(Failure::new("session_recovery",1)), result=crate::bounded("enrollment_auth",75,operation,cancel)=>result};
+        }
+        {
             tokio::select! {biased;
                 _=self.interrupted()=>Err(Failure::new("session_recovery",1)),
                 result=super::authenticate(credentials,config(Some(&original.device_id))?,"session_recovery",cancel)=>result,

@@ -47,8 +47,11 @@ configuration/storage without authentication. Both accept `--state-dir`,
 the other defaults: supply all child paths too. The helper default is
 `/opt/diskos/bin/disc-audio`. `--manage-audio-helper` opts into child ownership.
 `--simulation-discard` is a host simulation mode and cannot accompany managed
-audio. Other `--fixture-*` / `--qualification-*` entrypoints are retained research
-interfaces; use the test script for offline verification.
+audio. The default executable accepts only the two service modes above.
+The `qualification` Cargo feature adds the standalone `--fixture-*`,
+`--qualification-*` and benchmark commands to a debug host build. MIPS
+builds and builds with debug assertions disabled refuse that feature.
+Use `scripts/test-native.sh` for offline verification.
 
 Feature flags are enabled only by the exact value `1`:
 

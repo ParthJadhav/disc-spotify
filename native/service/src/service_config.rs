@@ -1,10 +1,12 @@
 //! Explicit persistent policy. Installing this policy never changes qualification defaults.
 use crate::{Failure, Result};
+#[cfg(any(test, feature = "qualification"))]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs::{self, OpenOptions},
     os::{
         fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Component, Path, PathBuf},
     sync::OnceLock,
@@ -262,6 +264,7 @@ pub(crate) fn guard() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn fixture_checks() -> Result<u32> {
     let mut nonce = [0u8; 8];
     openssl::rand::rand_bytes(&mut nonce).map_err(|_| bad(13))?;

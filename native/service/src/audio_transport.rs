@@ -445,6 +445,7 @@ impl Transport {
 }
 
 /// Offline real Unix-socket checks. Synthetic bytes only; every owned worker joins.
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture_checks() -> io::Result<u32> {
     use std::{fs, io::{Read,Write}, os::unix::{fs::{DirBuilderExt,PermissionsExt},net::UnixListener}, sync::mpsc, thread};
     static SERIAL:AtomicU32=AtomicU32::new(0);

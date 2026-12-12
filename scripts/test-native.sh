@@ -27,11 +27,17 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     cargo test --offline --locked -p disc-trust -- --test-threads=1
     # Exercise the real entrypoints without cfg(test) or access to a network.
     # Only synthetic state in the disposable container, never a host vault.
-    cargo build --offline --locked -p disc-resident-service
+    cargo build --offline --locked -p disc-resident-service --features qualification
+    for mode in entropy-ready service-config; do
+      timeout -k 5 90 "$CARGO_TARGET_DIR/debug/disc-resident-service" --fixture-"$mode"
+    done
     mkdir -m 700 /private /vault /scratch
     for mode in logout-state catalog-paging session-recovery; do
       timeout -k 5 90 "$CARGO_TARGET_DIR/debug/disc-resident-service" --fixture-"$mode"
     done
+    # Leave the normal executable in the build directory after qualification.
+    cargo build --offline --locked -p disc-resident-service
+    python3 -I -B /source/scripts/test-native-modes.py "$CARGO_TARGET_DIR/debug/disc-resident-service"
     cd /source/helper
     cargo test --offline --locked -- --test-threads=1
     cargo build --offline --locked
