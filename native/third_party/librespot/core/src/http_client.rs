@@ -45,6 +45,8 @@ pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
 
 #[derive(Debug, Error)]
 pub enum HttpClientError {
+    #[error("Response body exceeds the client limit")]
+    ResponseTooLarge,
     #[error("Response status code: {0}")]
     StatusCode(hyper::StatusCode),
     #[error("Response status code: 429")]
@@ -54,6 +56,7 @@ pub enum HttpClientError {
 impl From<HttpClientError> for Error {
     fn from(err: HttpClientError) -> Self {
         match err {
+            HttpClientError::ResponseTooLarge => Error::data_loss(err),
             HttpClientError::RateLimited { .. } => Error::resource_exhausted(err),
             HttpClientError::StatusCode(code) => {
                 // not exhaustive, but what reasonably could be expected
@@ -343,8 +346,35 @@ impl HttpClient {
     }
 
     pub async fn request_body(&self, req: Request<Bytes>) -> Result<Bytes, Error> {
-        let response = self.request(req).await?;
-        Ok(response.into_body().collect().await?.to_bytes())
+        self.read_body(req, 1024 * 1024).await
+    }
+
+    // AP discovery, client tokens and Login5 only need small control replies.
+    pub(crate) async fn request_auth_body(&self, req: Request<Bytes>) -> Result<Bytes, Error> {
+        self.read_body(req, 64 * 1024).await
+    }
+
+    async fn read_body(&self, req: Request<Bytes>, limit: usize) -> Result<Bytes, Error> {
+        use hyper::body::Body;
+
+        let mut body = self.request(req).await?.into_body();
+        if body.size_hint().lower() > limit as u64 {
+            return Err(HttpClientError::ResponseTooLarge.into());
+        }
+        // Accumulate data in one buffer. Retaining a Bytes per chunk can
+        // consume much more memory than the payload for tiny HTTP chunks.
+        let mut result = Vec::new();
+        while let Some(frame) = body.frame().await {
+            let Ok(data) = frame?.into_data() else { continue };
+            if data.len() > limit - result.len() {
+                return Err(HttpClientError::ResponseTooLarge.into());
+            }
+            if result.is_empty() && body.is_end_stream() {
+                return Ok(data);
+            }
+            result.extend_from_slice(&data);
+        }
+        Ok(Bytes::from(result))
     }
 
     pub fn request_stream(&self, req: Request<Bytes>) -> Result<IntoStream<ResponseFuture>, Error> {
@@ -1180,5 +1210,86 @@ mod keepalive_tests {
             }
             server.await.unwrap();
         }).await.unwrap();
+    }
+}
+
+#[cfg(all(test, feature = "native-tls", not(feature = "__rustls")))]
+mod response_limit_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn reply(wire: Vec<u8>, auth: bool) -> Result<Bytes, Error> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(&wire).await.unwrap();
+        });
+        let request = Request::builder()
+            .uri(format!("http://{address}/"))
+            .body(Bytes::new())
+            .unwrap();
+        let client = HttpClient::new(None);
+        let response = tokio::time::timeout(Duration::from_secs(3), async {
+            if auth {
+                client.request_auth_body(request).await
+            } else {
+                client.request_body(request).await
+            }
+        })
+        .await
+        .unwrap();
+        server.await.unwrap();
+        response
+    }
+
+    #[tokio::test]
+    async fn response_limit_covers_chunked_bodies_and_known_lengths() {
+        let mut wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+        for _ in 0..256 {
+            wire.extend_from_slice(b"1000\r\n");
+            wire.extend_from_slice(&[42; 4096]);
+            wire.extend_from_slice(b"\r\n");
+        }
+        let mut exact = wire.clone();
+        exact.extend_from_slice(b"0\r\n\r\n");
+        assert_eq!(
+            reply(exact, false).await.unwrap().as_ref(),
+            vec![42; 1024 * 1024].as_slice()
+        );
+        wire.extend_from_slice(b"1\r\nx\r\n0\r\n\r\n");
+        assert_limit(reply(wire, false).await);
+        // An excessive declared length must be rejected before waiting
+        // for a body, even when it cannot fit a 32-bit usize.
+        for length in [1_048_577_u64, 1 << 33] {
+            let headers = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+            assert_limit(reply(headers.into_bytes(), false).await);
+        }
+    }
+
+    fn assert_limit(result: Result<Bytes, Error>) {
+        let err = result.unwrap_err();
+        assert!(matches!(
+            err.error.downcast_ref::<HttpClientError>(),
+            Some(HttpClientError::ResponseTooLarge)
+        ));
+    }
+
+    #[tokio::test]
+    async fn auth_responses_have_a_smaller_budget_and_keep_transport_errors() {
+        let mut wire = b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\r\n".to_vec();
+        wire.extend_from_slice(&[42; 65536]);
+        assert_eq!(reply(wire, true).await.unwrap().len(), 65536);
+        let mut wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000\r\n".to_vec();
+        wire.extend_from_slice(&[42; 65536]);
+        wire.extend_from_slice(b"\r\n1\r\nx\r\n0\r\n\r\n");
+        assert_limit(reply(wire, true).await);
+        let short = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nx".to_vec();
+        let error = reply(short, true).await.unwrap_err();
+        assert!(error.error.is::<hyper::Error>());
     }
 }

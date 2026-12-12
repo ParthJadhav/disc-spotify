@@ -89,6 +89,10 @@ impl Failure {
             }
             if let Some(http)=current.downcast_ref::<HttpClientError>() {
                 match http {
+                    HttpClientError::ResponseTooLarge => {
+                        recovery_reason = RecoveryReason::ServerError;
+                        transient = true;
+                    }
                     HttpClientError::StatusCode(code)=>{
                         recovery_reason=if code.is_server_error(){RecoveryReason::ServerError}else if code.as_u16()==429{RecoveryReason::RateLimited}else if code.as_u16()==408{RecoveryReason::Unreachable}else{recovery_reason};
                         transient=code.is_server_error() || code.as_u16()==429 || matches!(code.as_u16(),408);

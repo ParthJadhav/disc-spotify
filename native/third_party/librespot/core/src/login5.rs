@@ -70,7 +70,7 @@ impl Login5Manager {
             .header(CLIENT_TOKEN, HeaderValue::from_str(&client_token)?)
             .body(body.into())?;
 
-        self.session().http_client().request_body(request).await
+        self.session().http_client().request_auth_body(request).await
     }
 
     async fn login5_request(&self, login: Login_method) -> Result<LoginOk, Error> {
