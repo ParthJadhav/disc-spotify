@@ -438,10 +438,11 @@ impl Context {
             _=self.interrupted()=>Err(Failure::new("session_recovery",1)),
             _=tokio::time::sleep(self.delay)=>Ok(()),
             _=async {
-                self.woken().await;
-                // Network/user wakes can shorten exponential backoff, but may
-                // not bypass a provider's capped Retry-After minimum.
-                tokio::time::sleep_until(start+self.min_delay).await;
+                let earliest = start + self.min_delay;
+                self.woken(earliest).await;
+                // A manual retry can skip the jitter, never the provider floor.
+                *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner()) = Some(earliest);
+                tokio::time::sleep_until(earliest).await;
             }=>{self.intent.lock().unwrap_or_else(|e|e.into_inner()).expedited=true;Ok(())},
         };
         *self.backoff_until.lock().unwrap_or_else(|e|e.into_inner())=None;
@@ -449,20 +450,33 @@ impl Context {
     }
     // Ends a backoff early: an IPv4 default route appearing, a wall-clock step, or recovery_retry.
     // One /proc/net/route read and two clock reads per second, only while a backoff sleeps.
-    async fn woken(&self) {
+    async fn woken(&self, earliest: tokio::time::Instant) {
         let mut tick=tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut sampled_after_floor = self.min_delay.is_zero();
         loop {
             tokio::select! {biased; _=self.expedite.notified()=>return, _=tick.tick()=>{}}
+            let sampled_at = tokio::time::Instant::now();
             let up=self.network_up();
             let was_offline=self.offline.swap(!up,Ordering::Relaxed);
             let skew=self.skew_ms();
-            {let mut last=self.skew_lock();if (skew-*last).abs()>CLOCK_STEP_MS {*last=skew;return;}}
-            if up&&was_offline {return;}
+            let stepped = {
+                let mut last = self.skew_lock();
+                let changed = skew.abs_diff(*last) > CLOCK_STEP_MS as u64;
+                if changed { *last = skew; }
+                changed
+            };
+            // A transition first seen at the deadline could predate it.
+            // Require a baseline sample at or after the provider minimum
+            // before a route or clock change can shorten the spread.
+            if sampled_after_floor && (stepped || (up && was_offline)) {
+                return;
+            }
+            sampled_after_floor = sampled_at >= earliest;
         }
     }
-    /// recovery_retry: true when a backoff was waiting and now attempts at once. An attempt already
-    /// running is left alone (false); it is not repeated or cancelled.
+    /// A manual retry wakes a backoff subject to the provider minimum.
+    /// An attempt already running is left alone (false).
     pub fn retry_now(&self)->bool {
         let waiting=self.backoff_until.lock().unwrap_or_else(|e|e.into_inner()).is_some();
         if waiting {self.expedite.notify_one();}
@@ -591,6 +605,12 @@ pub(super) fn network_usable(table:&str,mut operstate:impl FnMut(&str)->Option<S
         name && operstate(iface).is_none_or(|state|matches!(state.trim(),"up"|"unknown"))
     })
 }
+pub(super) fn scheduled_delay(provider_minimum: Duration, jitter: Duration) -> Duration {
+    // A shared minimum must not collapse every shorter sample onto the
+    // same deadline. Both terms are capped at 30 s, so STATUS fits 60 s.
+    provider_minimum + jitter
+}
+
 pub(super) fn next_delay(previous: Duration) -> (Duration,Duration) {
     use rand::Rng;
     let ceiling=if previous.is_zero() {Duration::from_secs(1)}else{previous.saturating_mul(2).min(Duration::from_secs(30))};
@@ -1309,7 +1329,7 @@ mod boot_recovery_tests {
         }
     }
     #[tokio::test(flavor="current_thread",start_paused=true)]
-    async fn boot_clock_deferral_uses_ntp_wake_without_bypassing_retry_after() {
+    async fn boot_clock_step_during_retry_after_preserves_the_scheduled_spread() {
         let f=fixture(Some(true));f.lock().unwrap().clock_untrusted=true;
         let(c,_global)=context(&f,30);let mut c=Arc::try_unwrap(c).ok().unwrap();
         c.min_delay=Duration::from_secs(10);let c=Arc::new(c);
@@ -1321,8 +1341,11 @@ mod boot_recovery_tests {
         {let mut f=f.lock().unwrap();f.clock_untrusted=false;f.clock_step_ms=208_000_000_000;}
         tokio::time::sleep(Duration::from_secs(7)).await;
         assert!(!wait.is_finished(),"NTP cannot bypass the provider floor");
-        assert!(wait.await.unwrap());assert_eq!(start.elapsed(),Duration::from_secs(10));
-        assert!(c.expedited());
+        assert!(wait.await.unwrap());
+        // The NTP step was during a provider wait. It must not erase the
+        // scheduled spread or reset the next retry ceiling.
+        assert_eq!(start.elapsed(),Duration::from_secs(30));
+        assert!(!c.expedited());
         assert!(c.authenticate(&fixture_payload(),&mut cancel).await.is_ok());
         assert_eq!(f.lock().unwrap().attempts,1);
         c.mark_authenticated();assert_eq!(c.detailed_hint().attempts,Some(0));
@@ -1472,6 +1495,64 @@ mod boot_recovery_tests {
 mod resilience_backoff_tests {
     use super::*;
     #[test]
+    fn shared_throttle_preserves_the_spread_across_five_thousand_devices() {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(20261212);
+        for ceiling_ms in [1000, 30000] {
+            let floor = Duration::from_secs(30);
+            let mut counts = std::collections::HashMap::new();
+            for _ in 0..5000 {
+                let jitter = Duration::from_millis(rng.random_range(0..=ceiling_ms));
+                let delay = scheduled_delay(floor, jitter);
+                assert!(delay >= floor && delay <= Duration::from_secs(60));
+                assert_eq!(scheduled_delay(Duration::ZERO, jitter), jitter);
+                *counts.entry(delay.as_millis() / 100).or_insert(0usize) += 1;
+            }
+            let peak = counts.values().max().copied().unwrap();
+            println!("5000 simulated devices, jitter ceiling {ceiling_ms} ms, peak per 100 ms: {peak}");
+            assert!(peak < if ceiling_ms == 1000 { 650 } else { 50 });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_during_a_shared_throttle_preserves_spread_and_logout() {
+        // The 30 s tick first sees a route that returned halfway through
+        // the preceding interval. Only an observed post-floor outage can
+        // safely justify waking early.
+        for (return_ms, logout) in [(2000, true), (2000, false), (29500, false), (30500, false)] {
+            let (_global, stop) = watch::channel(false);
+            let (local, _) = watch::channel(false);
+            let f = Arc::new(Mutex::new(Fixture { network: Some(false), ..Default::default() }));
+            let floor = Duration::from_secs(30);
+            let delay = scheduled_delay(floor, Duration::from_secs(30));
+            let mut c = Context::new(None, delay, Some(f.clone()), stop, local);
+            c.min_delay = floor;
+            let c = Arc::new(c);
+            let start = tokio::time::Instant::now();
+            let task = tokio::spawn({
+                let c = c.clone();
+                async move { (c.backoff().await.is_ok(), start.elapsed()) }
+            });
+            tokio::task::yield_now().await;
+            assert_eq!(c.hint().retry_in_ms, 60_000);
+            tokio::time::sleep(Duration::from_millis(return_ms)).await;
+            f.lock().unwrap().network = Some(true);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert!(!c.hint().waiting_for_network);
+            if logout {
+                c.request_logout();
+                assert_eq!(task.await.unwrap(), (false, Duration::from_secs(4)));
+            } else if return_ms > 30000 {
+                assert_eq!(task.await.unwrap(), (true, Duration::from_secs(31)));
+                assert!(c.expedited());
+            } else {
+                assert_eq!(task.await.unwrap(), (true, delay));
+                assert!(!c.expedited());
+            }
+        }
+    }
+
+    #[test]
     fn full_jitter_stays_within_a_growing_capped_ceiling() {
         let mut previous=Duration::ZERO;
         for expected in [1,2,4,8,16,30,30] {
@@ -1503,6 +1584,7 @@ mod resilience_backoff_tests {
         tokio::select!{_=&mut wait=>panic!("backoff returned early"),_=tokio::time::sleep(Duration::from_millis(1))=>{}}
         assert!(c.retry_now());
         tokio::select!{_=&mut wait=>panic!("Retry-After was bypassed"),_=tokio::time::sleep(Duration::from_secs(9))=>{}}
+        assert!(c.hint().retry_in_ms <= 1000);
         assert!(wait.await.is_ok());assert_eq!(start.elapsed(),Duration::from_secs(10));
     }
 

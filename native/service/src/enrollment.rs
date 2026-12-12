@@ -3268,7 +3268,7 @@ async fn supervise_epochs(counts: Counters,
         ceiling=next;
         delay=if context.is_fixture(){next}else{wait};
         retry_floor=context.retry_floor();
-        delay=delay.max(retry_floor);
+        delay=epoch_recovery::scheduled_delay(retry_floor,delay);
         observed=Some(context.observed());
     }
 }
