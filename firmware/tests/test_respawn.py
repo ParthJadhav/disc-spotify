@@ -40,7 +40,7 @@ exit 0
         self.assertEqual(result.returncode, 0, result.stderr)
         # The only health launch is inside first-owner publication, before any
         # respawn can replace native.owner. No parent poll can adopt a retry.
-        self.assertEqual(SOURCE.count('disc-update healthy'), 1)
+        self.assertEqual(SOURCE.count('disc-update confirm-trial'), 1)
 
     def test_actual_supervisor_never_marks_a_respawned_trial_healthy(self):
         # app=False: a baseline image (no trial app selected, APP_DIR empty) never schedules a health verdict.
@@ -96,7 +96,7 @@ owned() { read_pid && snapshot && [ "$(cat "$OWNER")" = "$SNAPSHOT" ]; result=$?
 retired() { return 0; }
 remove_records() { rm -f "$OWNER" "$PIDFILE"; }
 ''' + ('DISC_SPOTIFY_START=ui\n' if ui else '') + function('trial_healthy', 'retired') + SUPERVISE.replace(
-                    '/opt/diskos/bin/disc-update healthy', 'touch "$RUN/healthy"') + '\nsupervise\n'
+                    '/opt/diskos/bin/disc-update confirm-trial', 'touch "$RUN/healthy"') + '\nsupervise\n'
                 process = subprocess.Popen(['/bin/sh', '-c', script, 'fixture', str(root)],
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
                 try:

@@ -125,12 +125,22 @@ its trial launcher must not roll the UI back independently of native/helper.
 A failed updater revokes the boot selection and S97 returns to the baseline pin.
 No userdata shell configuration or manifest is sourced/evaluated.
 
-On boots with no update file, the updater verifies the installed signature
-and all four component hashes once before selecting the app. With an update
-file present, it also verifies the current selection before processing the
-first file so a failed trial cannot become the rollback target. It checks the
-final selection again before launch. Verification results never carry over
-to the next boot.
+Each boot verifies the selected app's signature and all four component
+hashes before launch. A confirmed app needs only that one verification when
+there is no update file or the card file has a final or exhausted retry
+record. The updater still checks the card identity and trust roots. Before
+staging an eligible update it also verifies the current set so a damaged
+installation cannot become the rollback target. Pending downloads and
+unconfirmed trials keep their early rollback checks. No boot reuses a
+previous boot's verification.
+
+After 30 seconds S99 calls `disc-update confirm-trial` for the original
+native owner. The updater checks that the boot selection matches the
+active record. A trial must pass full file and process checks before the
+updater records confirmation. For a previously confirmed release this
+call leaves the active record alone and skips the extra hashes. An explicit
+`disc-update healthy` still verifies the files and running processes even
+on a confirmed release. Both changes require an updated base image.
 
 New files are written to a private same-filesystem `.install` directory, fsynced,
 verified again, then renamed to the immutable version directory. Its parent is

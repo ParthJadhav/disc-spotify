@@ -474,17 +474,18 @@ static int final_source(const char *file, const char *source_id) {
 }
 static void select_boot(struct state *s, int publish);
 static void install(const char *source, struct state *s, const char *slot) {
-    /* Only a potential install needs an early rollback check. Without a
-     * source, verify the installed files once, immediately before selection.
-     * All sources share one locked boot. A successful install starts a trial
-     * and must not consume that trial or be superseded by a later source. */
+    /* All sources share one locked boot. Resolve trials before touching a
+     * retry budget, and verify the selection before pending-file cleanup.
+     * A confirmed app can defer its rollback check until a card file is
+     * eligible to stage. The final boot selection is always verified. */
     static int prepared;
     struct stat st;if(lstat(source,&st))return;
-    if(!prepared) {
+    int pending=!strcmp(source,PENDING);
+    if(!prepared && (pending || !s->healthy)) {
         select_boot(s,0);
         prepared=1;
     }
-    if(!strcmp(source,PENDING)) {
+    if(pending) {
         cleanup_pending(s);
         if(lstat(source,&st))return;
     }
@@ -522,6 +523,11 @@ static void install(const char *source, struct state *s, const char *slot) {
     } else if(!sync_dir(DATA)){log_event("ATTEMPT_RECORD_FAILED");return;}
     snprintf(identity,sizeof identity,"%s %s",source_id,trust);
     if(!attempt_budget(attempted,identity,&tries))return;
+    if(!prepared) {
+        select_boot(s,0);
+        prepared=1;
+        if(publication_uncertain)return;
+    }
     if(!save_attempt(attempted,identity,++tries,0)){log_event("ATTEMPT_RECORD_FAILED");return;}
     int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0){log_event("SOURCE_IO_FAILED");return;}
     struct stat opened;if(fstat(fd,&opened)||opened.st_dev!=st.st_dev||opened.st_ino!=st.st_ino||opened.st_size!=st.st_size){close(fd);return;}
@@ -566,7 +572,7 @@ static void install(const char *source, struct state *s, const char *slot) {
     }
     *s=candidate;log_event("INSTALLED_TRIAL");
     /* State is durable before reclaiming the downloaded bundle. SD stays RO. */
-    if(!strcmp(source,PENDING)) {
+    if(pending) {
         if(unlink(source) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
     }
     goto done;
@@ -627,11 +633,14 @@ static int process_exists(const char *file) {
         if(!stat(p,&got)&&got.st_dev==want.st_dev&&got.st_ino==want.st_ino){ok=1;break;}}
     closedir(d);return ok;
 }
-static void healthy(struct state *s) {
+static void healthy(struct state *s, int trial_only) {
     char selected[64], dir[512], file[512];struct manifest m;
     if(!read_text(SELECTION,selected,sizeof selected))die("NO_SELECTION");
     selected[strlen(selected)-1]=0;
     if(strcmp(selected,s->version))die("SELECTION_CHANGED");
+    /* S99 only needs to confirm a trial. An explicit health check must
+     * still verify the running set even after permanent confirmation. */
+    if(trial_only && s->healthy)return;
     path(dir,sizeof dir,APP,s->version);if(bundle_ok(dir,&m)!=RUN_OK)die("HEALTH_VERIFY_FAILED");
     /* Startup liveness only: exact inodes, independent of comm/argv0 (often 'exe'). */
     for(int i=0;i<3;i++){
@@ -644,7 +653,9 @@ static void healthy(struct state *s) {
         } else path(file,sizeof file,dir,names[i]);
         if(!process_exists(file))die("STARTUP_NOT_HEALTHY");
     }
-    s->healthy=1;s->attempts=0;save_state(s);log_event("STARTUP_HEALTHY");
+    if(!s->healthy) {
+        s->healthy=1;s->attempts=0;save_state(s);log_event("STARTUP_HEALTHY");
+    }
 }
 static void gc(struct state *s) {
     DIR *d=opendir(APP);if(!d)return;struct dirent *e;
@@ -681,7 +692,9 @@ static void card_update(struct state *s) {
 }
 int main(int argc,char **argv) {
     umask(077);alarm(140);
-    if(argc!=2 || (strcmp(argv[1],"boot")&&strcmp(argv[1],"healthy")))return 2;
+    if(argc!=2)return 2;
+    int trial_only=!strcmp(argv[1],"confirm-trial");
+    if(!trial_only && strcmp(argv[1],"boot") && strcmp(argv[1],"healthy"))return 2;
     /* Refuse symlinked userdata and private state ancestors. */
     struct stat st;if(lstat(DISC_ROOT "/usr/data",&st)||!S_ISDIR(st.st_mode))die("USERDATA_REFUSED");
     directory(DATA);directory(APP);directory(DATA "/updates");directory(DATA "/updates/pending");
@@ -694,7 +707,7 @@ int main(int argc,char **argv) {
     floor[strlen(floor)-1]=0;
     if(!number(floor,&base_epoch))die("BASE_EPOCH_REFUSED");
     struct state s;load_state(&s);
-    if(!strcmp(argv[1],"healthy")){healthy(&s);return 0;}
+    if(trial_only || !strcmp(argv[1],"healthy")){healthy(&s,trial_only);return 0;}
     unlink(SELECTION);unlink(LINK);clean_dir(STAGE);
     install(PENDING,&s,"attempted-pending");
     if(!publication_uncertain)card_update(&s);

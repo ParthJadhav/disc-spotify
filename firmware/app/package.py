@@ -69,7 +69,7 @@ def startup(source, host):
         "# Firmware-integrated runtime: host firmware owns component updates.\n"
         "# Never consume another flavor's combined UI selection.\nAPP_DIR=\n"
     ) + result[end:]
-    old = 'trial_healthy "$first_owner" && /opt/diskos/bin/disc-update healthy'
+    old = 'trial_healthy "$first_owner" && /opt/diskos/bin/disc-update confirm-trial'
     result = replace_once(result, old, 'trial_healthy "$first_owner"')
     return result
 

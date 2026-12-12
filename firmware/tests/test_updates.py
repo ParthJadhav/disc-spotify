@@ -279,7 +279,7 @@ class Updates(SigningInputs):
     def attempt(self):
         return dict(line.split('=', 1) for line in (self.data / 'attempted-external').read_text().splitlines())
 
-    def fake_healthy(self):
+    def fake_healthy(self, command='healthy'):
         version = self.state()['version']
         # S97 can retain the existing equal-hash UI inode on its fast path.
         installed_ui = self.root / 'usr/data/mq_ui'
@@ -289,7 +289,7 @@ class Updates(SigningInputs):
             folder.mkdir(exist_ok=True)
             (folder / 'exe').unlink(missing_ok=True)
             (folder / 'exe').symlink_to(installed_ui if index == 0 else self.data / 'app' / version / name)
-        self.run_update('healthy')
+        self.run_update(command)
 
     def test_accept_boot_pin_hashes_and_health(self):
         self.bundle()
@@ -401,11 +401,7 @@ class Updates(SigningInputs):
         self.bundle('1.2', 2)
         self.assertTrue(self.run_update())
 
-    def test_boot_without_update_verifies_each_installed_component_once(self):
-        self.bundle()
-        self.run_update()
-        self.fake_healthy()
-        self.source.unlink()
+    def count_hashes(self):
         sha = os.environ.get('DISC_TEST_SHA256SUM', shutil.which('sha256sum'))
         calls = self.root / 'hash-calls'
         hasher = self.root / 'hasher'
@@ -413,6 +409,100 @@ class Updates(SigningInputs):
                           + '\nexec ' + shlex.quote(sha) + ' "$@"\n')
         hasher.chmod(0o700)
         self.compile(hasher=hasher)
+        calls.touch()
+        return calls
+
+    def test_confirmed_card_boot_verifies_once_and_still_detects_corruption(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.run_update()  # Same epoch now has a final downgrade verdict.
+        self.assertEqual(self.attempt()['final'], '1')
+        installed = self.data / 'app/1.1'
+        calls = self.count_hashes()
+        self.assertTrue(self.run_update().startswith(str(installed)))
+        self.assertCountEqual(calls.read_text().splitlines(),
+                              [str(installed / name) for name in packager.COMPONENTS] +
+                              [str(self.root / 'etc/disc-spotify-update/keys/test.pem')])
+        self.assertTrue(self.source.is_file())
+        decoder = installed / 'diskos-artdec'
+        data = bytearray(decoder.read_bytes())
+        data[-1] ^= 1
+        decoder.write_bytes(data)
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], 'baseline')
+        self.assertEqual(self.state()['highest'], '1')
+
+    def test_startup_confirmation_does_not_recheck_or_rewrite_a_confirmed_set(self):
+        command = 'confirm-trial'
+        self.bundle()
+        self.run_update()
+        self.source.unlink()
+        self.run_update(command, success=False)  # No running trial processes.
+        self.assertEqual(self.state()['healthy'], '0')
+        calls = self.count_hashes()
+        self.fake_healthy(command)
+        self.assertEqual(self.state()['healthy'], '1')
+        self.assertEqual(len(calls.read_text().splitlines()), 5)
+        self.run_update()
+        calls.write_text('')
+        record = self.data / 'active'
+        with record.open() as prior:
+            self.run_update(command)
+            self.assertEqual(calls.read_text(), '')
+            self.assertEqual(record.stat().st_ino, os.fstat(prior.fileno()).st_ino)
+            self.assertEqual((self.data / 'update.log').read_text().count('STARTUP_HEALTHY'), 1)
+            self.run_update('healthy')  # Explicit checks still check the entire running set.
+            self.assertEqual(len(calls.read_text().splitlines()), 5)
+            self.assertEqual(record.stat().st_ino, os.fstat(prior.fileno()).st_ino)
+        (self.root / 'proc/101/exe').unlink()
+        self.run_update('healthy', success=False)
+        (self.root / 'tmp/.disc_spotify_selection').write_text('other\n')
+        self.run_update(command, success=False)
+
+    def test_new_card_update_never_preserves_a_damaged_confirmed_set_as_previous(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.fake_healthy()
+        (self.data / 'app/1.2/disc-audio').write_bytes(b'corrupt')
+        self.bundle('1.3', 3)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertEqual(self.state()['attempts'], '1')
+        self.run_update()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertEqual(self.state()['highest'], '3')
+
+    def test_new_card_update_waits_for_confirmed_verification_without_losing_retry(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        before = self.attempt()
+        self.bundle('1.2', 2)
+        verifier = self.root / 'verifier'
+        openssl = os.environ.get('DISC_TEST_OPENSSL', shutil.which('openssl'))
+        verifier.write_text('#!/bin/sh\ncase "$*" in *"/app/1.1/manifest"*) exit 2;; esac\n'
+                            + 'exec ' + shlex.quote(openssl) + ' "$@"\n')
+        verifier.chmod(0o700)
+        self.compile(verifier=verifier)
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], '1.1')
+        self.assertEqual(self.attempt(), before)
+        self.assertFalse((self.data / 'app/1.2').exists())
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.attempt()['tries'], '1')
+        self.assertEqual(self.state()['previous'], '1.1')
+
+    def test_boot_without_update_verifies_each_installed_component_once(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.source.unlink()
+        calls = self.count_hashes()
         installed = self.data / 'app/1.1'
         for _ in range(2):
             calls.write_text('')

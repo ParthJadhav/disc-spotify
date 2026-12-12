@@ -76,7 +76,7 @@ class AppPackage(unittest.TestCase):
                                     check=True, capture_output=True)
             self.assertEqual(result.stdout, b"restart\n")
             self.assertNotIn(".disc_spotify_selection", text)
-            self.assertNotIn("disc-update healthy", text)
+            self.assertNotIn("/opt/diskos/bin/disc-update ", text)
             for guard in ("RUNTIME_TMPFS_REQUIRED", "OWNER_REFUSED", "queue_view",
                           "CONTROL_BUSY", "STOP_PENDING"):
                 self.assertIn(guard, text)
