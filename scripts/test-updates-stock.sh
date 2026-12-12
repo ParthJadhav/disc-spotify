@@ -44,6 +44,7 @@ PY
   chmod 644 "$work/public.pem" "$work/update.dspu"
   STOCK=$volume
   set -- -v "$work/public.pem:/candidate/public.pem:ro" -v "$work/update.dspu:/candidate/update.dspu:ro" \
+    --tmpfs /budget:rw,nosuid,nodev,noexec,size=51000000 -e DISC_TEST_USERDATA=/budget \
     -e DISC_TEST_CANDIDATE=/candidate
 elif [[ $# == 1 && -d $1 ]]; then
   STOCK=$(cd "$1" && pwd)
