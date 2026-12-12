@@ -124,3 +124,101 @@ async fn audio_containment_spawn_failures_retry_with_backoff_and_allow_a_later_r
     };assert!(result.is_err());
     assert_eq!(attempts,5);fs::remove_dir(directory.unwrap()).unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn helper_bursts_yield_and_resume_without_a_new_readiness_edge() {
+    use std::io::Seek;
+    let (directory, mut owner) = fixture("normal");
+    while !owner.ready {
+        owner.poll().unwrap();
+        if !owner.ready {
+            owner.activity(owner.deadline).await;
+        }
+    }
+
+    // Finite, always-readable inputs stand in for a continuously refilled
+    // pipe. File offsets let us inspect progress without consuming any data.
+    let out = directory.join("reports");
+    let err = directory.join("errors");
+    let line = b"{\"state\":2,\"kind\":0,\"entropy_ready\":true,\"cleanup_confirmed\":false}\n";
+    fs::write(&out, line.repeat(1600)).unwrap();
+    fs::write(&err, [b'x'; 96 * 1024]).unwrap();
+    let mut reports = File::open(&out).unwrap();
+    let mut errors = File::open(&err).unwrap();
+    let stdout = std::mem::replace(
+        &mut owner.output,
+        ChildStdout::from(OwnedFd::from(reports.try_clone().unwrap())),
+    );
+    let stderr = std::mem::replace(
+        &mut owner.errors,
+        ChildStderr::from(OwnedFd::from(errors.try_clone().unwrap())),
+    );
+    owner.drain(true).unwrap();
+    for offset in [
+        reports.stream_position().unwrap(),
+        errors.stream_position().unwrap(),
+    ] {
+        assert!(
+            (1..=32 * 1024).contains(&offset),
+            "stream consumed {offset} bytes in one turn"
+        );
+    }
+    assert!(
+        !owner.line.is_empty(),
+        "expected a report split across turns"
+    );
+    // The real watched pipes are idle. A budget yield must schedule its own
+    // continuation instead of waiting for another write or a health audit.
+    tokio::select! {
+        biased;
+        _ = owner.activity(Instant::now()) => panic!("expected a cooperative yield"),
+        _ = std::future::ready(()) => {}
+    }
+    for _ in 0..5 {
+        if owner.eof == [true; 2] {
+            break;
+        }
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            owner.activity(Instant::now() + Duration::from_secs(2)),
+        )
+        .await
+        .expect("queued tail stranded");
+        owner.drain(true).unwrap();
+    }
+    assert_eq!(owner.eof, [true; 2]);
+    assert!(owner.line.is_empty());
+    assert_eq!(
+        reports.stream_position().unwrap(),
+        fs::metadata(&out).unwrap().len()
+    );
+    assert_eq!(
+        errors.stream_position().unwrap(),
+        fs::metadata(&err).unwrap().len()
+    );
+    owner.output = stdout;
+    owner.errors = stderr;
+    owner.eof = [false; 2];
+    owner.shutdown().await.unwrap();
+    drop(owner);
+    fs::remove_file(out).unwrap();
+    fs::remove_file(err).unwrap();
+    fs::remove_dir(directory).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shutdown_drains_a_large_helper_burst_before_the_final_report() {
+    let (directory, mut owner) = fixture("burst");
+    while !owner.ready {
+        owner.poll().unwrap();
+        if !owner.ready {
+            owner.activity(owner.deadline).await;
+        }
+    }
+    owner.shutdown().await.unwrap();
+    assert!(owner.shutdown_seen);
+    assert_eq!(owner.eof, [true; 2]);
+    assert!(!owner.forced);
+    drop(owner);
+    fs::remove_dir(directory).unwrap();
+}
