@@ -6,6 +6,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#ifdef __linux__
+#include <sys/vfs.h>
+#endif
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <sys/mount.h>
@@ -347,6 +350,10 @@ static int try_save_state(struct state *s) {
 #ifdef DISC_TEST_STATE_IO
     (void)s; return 0;
 #endif
+#ifdef DISC_TEST_STATE_SECOND
+    static unsigned second;
+    if(++second==2){errno=EIO;return 0;}
+#endif
     char buf[512];state_text(s,buf,sizeof buf);
     return try_atomic_text(STATE,buf,DATA);
 }
@@ -427,13 +434,66 @@ static int pending_matches(const char *version, const struct stat *expected) {
     close(fd);
     return consumed;
 }
-static int space_ok(uint64_t required) {
-    struct statvfs s;if(statvfs(DATA,&s))return 0;
-    uint64_t reserve=required/16; if(reserve<MIN_RESERVE)reserve=MIN_RESERVE;
 #ifdef DISC_TEST_SPACE
-    return (uint64_t)DISC_TEST_SPACE>=required+reserve;
+/* Host model: a fixed figure plus what this run released. The percentage
+ * stands in for a filesystem that returns less than a file's length. */
+#ifndef DISC_TEST_RECLAIM_PERCENT
+#define DISC_TEST_RECLAIM_PERCENT 100
+#endif
+static uint64_t test_reclaimed;
+#endif
+static uint64_t space_available(void) {
+#ifdef DISC_TEST_SPACE
+    return (uint64_t)DISC_TEST_SPACE+test_reclaimed;
 #else
-    return (uint64_t)s.f_bavail*s.f_frsize>=required+reserve;
+    struct statvfs s;if(statvfs(DATA,&s))return 0;
+    return (uint64_t)s.f_bavail*s.f_frsize;
+#endif
+}
+static uint64_t space_required(uint64_t required) {
+    uint64_t reserve=required/16;
+    return required+(reserve<MIN_RESERVE ? MIN_RESERVE : reserve);
+}
+static int space_ok(uint64_t required) {
+    return space_available()>=space_required(required);
+}
+/* Apparent bytes that unlinking one set's names would release. S97 can keep
+ * the installed UI as a hard link to an unchanged older file: removing that
+ * name frees nothing, so it is not counted. */
+static uint64_t set_bytes(const char *dir) {
+    char file[512];struct stat st;uint64_t total=0;
+    for(int i=0;i<6;i++) {
+        path(file,sizeof file,dir,i<4?names[i]:(i==4?"manifest":"signature"));
+        if(!lstat(file,&st) && S_ISREG(st.st_mode) && st.st_nlink==1 && st.st_blocks>0)
+            total+=(uint64_t)st.st_blocks*512;
+    }
+    return total;
+}
+/* UBIFS reports a file's length in st_blocks but stores it compressed, so a
+ * deletion returns less than that. LZO seldom halves machine code, which
+ * makes half a cautious figure. An unidentified filesystem gets the same. */
+#define UBIFS_MAGIC 0x24051905UL
+static uint64_t expected_credit(uint64_t apparent) {
+    unsigned long type=0;int known=1;
+#if defined(DISC_TEST_FS_TYPE)
+    type=DISC_TEST_FS_TYPE;
+#elif defined(__linux__) && !defined(DISC_TEST_SPACE)
+    struct statfs fs;
+    known=!statfs(DATA,&fs);
+    if(known)type=(unsigned long)fs.f_type;
+#endif
+    return known && type!=UBIFS_MAGIC ? apparent : apparent/2;
+}
+static void released(uint64_t apparent) {
+#ifdef DISC_TEST_SPACE
+    test_reclaimed+=apparent*DISC_TEST_RECLAIM_PERCENT/100;
+#else
+    (void)apparent;
+#ifdef __linux__
+    /* UBIFS credits deleted files to statvfs only after a commit. */
+    int data=open(DATA,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(data>=0){(void)syncfs(data);close(data);}
+#endif
 #endif
 }
 static int save_attempt(const char *file, const char *identity, unsigned tries, unsigned final) {
@@ -495,6 +555,51 @@ static int final_source(const char *file, const char *source_id) {
            (v=field(&p,"final")) && number(v,&final) && final<=1 && !*p && (final || tries==3);
 }
 static void select_boot(struct state *s, int publish);
+static uint64_t gc(struct state *s);
+/* Two installed sets can leave no room for a third on the 69 MB volume. Give
+ * up the OLDER rollback set, never the current one, and only when all of this
+ * holds: the incoming manifest is authenticated and newer, the current set is
+ * confirmed and was verified on this boot, and the space expected back would
+ * admit the update. The current set then becomes the incoming trial's
+ * rollback target, with the flashed baseline below it. */
+static int retire_previous(struct state *s, uint64_t required) {
+    if(!s->healthy || !strcmp(s->version,"baseline") || !strcmp(s->previous,"baseline") ||
+       !strcmp(s->previous,s->version))return 0;
+    char dir[512];struct stat st;
+    path(dir,sizeof dir,APP,s->previous);
+    if(bundle_directory(dir)!=RUN_OK)return 0;
+    uint64_t apparent=set_bytes(dir),expected=expected_credit(apparent),available=space_available();
+    /* Zero is also a failed statvfs, and no record fits on a full volume. */
+    if(!available || available+expected<space_required(required))return 0;
+    if(expected!=apparent)log_event("RETIREMENT_EXPECTS_HALF");
+    /* Publish the shorter rollback chain BEFORE unlinking, so no durable
+     * record ever names a set that is being removed. */
+    struct state kept=*s;strcpy(kept.previous,"baseline");
+    if(!try_save_state(&kept)) {
+        log_event("STATE_PUBLICATION_FAILED");
+        publication_uncertain=1;
+        if(!try_save_state(s))log_event("STATE_RESTORE_FAILED");
+        return 0;
+    }
+    *s=kept;clean_dir(dir);
+    if(!sync_dir(APP))log_event("GC_SYNC_FAILED");
+    released(apparent);
+    log_event(lstat(dir,&st) && errno==ENOENT ? "PREVIOUS_RETIRED" : "PREVIOUS_RETIRE_INCOMPLETE");
+    /* The expected figure was an estimate. Admission uses the measured one. */
+    return space_ok(required);
+}
+/* Called only after the space check refused an authenticated newer update.
+ * Leftovers of an interrupted publication or retirement go first, because
+ * they would otherwise hold their blocks until the end of this boot. */
+static int make_room(struct state *s, uint64_t required) {
+    if(publication_uncertain || verification_rollback)return 0;
+    uint64_t swept=gc(s);
+    if(swept) {
+        released(swept);
+        if(space_ok(required))return 1;
+    }
+    return retire_previous(s,required);
+}
 static void install(const char *source, struct state *s, const char *slot) {
     /* All sources share one locked boot. Resolve trials before touching a
      * retry budget, and verify the selection before pending-file cleanup.
@@ -577,7 +682,7 @@ static void install(const char *source, struct state *s, const char *slot) {
     if(!strcmp(m.version,s->version)||!strcmp(m.version,s->previous)){log_event("VERSION_REUSED");goto rejected;}
     uint64_t size=16+ml+sl;for(int i=0;i<4;i++)size+=m.size[i];
     if(size!=(uint64_t)st.st_size){log_event("LENGTH_REJECTED");goto rejected;}
-    if(!space_ok(m.space)){log_event("SPACE_REJECTED");goto done;}
+    if(!space_ok(m.space) && !make_room(s,m.space)){log_event("SPACE_REJECTED");goto done;}
     for(int i=0;i<4;i++){char p[512];path(p,sizeof p,STAGE,names[i]);if(!copy_exact(fd,p,m.size[i],0755))goto io_failed;}
     if(bundle_ok(STAGE,&m)!=RUN_OK){log_event("PAYLOAD_REJECTED");goto done;}
     char target[512];path(target,sizeof target,APP,m.version);
@@ -735,12 +840,13 @@ static void healthy(struct state *s, const char *trial_owner) {
         s->healthy=1;s->attempts=0;save_state(s);log_event("STARTUP_HEALTHY");
     }
 }
-static void gc(struct state *s) {
-    DIR *d=opendir(APP);if(!d)return;struct dirent *e;
+static uint64_t gc(struct state *s) {
+    DIR *d=opendir(APP);if(!d)return 0;struct dirent *e;uint64_t apparent=0;
     while((e=readdir(d))){if(!version_ok(e->d_name)||!strcmp(e->d_name,s->version)||!strcmp(e->d_name,s->previous))continue;
         char dir[512];struct stat st;path(dir,sizeof dir,APP,e->d_name);
-        if(!lstat(dir,&st)&&S_ISDIR(st.st_mode))clean_dir(dir);}
+        if(!lstat(dir,&st)&&S_ISDIR(st.st_mode)&&st.st_uid==geteuid()){apparent+=set_bytes(dir);clean_dir(dir);}}
     closedir(d);if(!sync_dir(APP))log_event("GC_SYNC_FAILED");
+    return apparent;
 }
 /* The stock player/UI mounts music at /tmp/sdcard AFTER S97. At boot only,
  * borrow a READ-ONLY SD view in a private mount namespace. Namespace teardown

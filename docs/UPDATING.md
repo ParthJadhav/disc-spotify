@@ -191,14 +191,55 @@ bundle still needs room alongside its installed payload until commit; SD is
 preferable when userdata cannot hold both.
 
 Installation streams directly from the source into the private `.install`
-directory without a second bundle copy or full payload in RAM. The selected and
-previous sets remain intact until complete files are authenticated, fsynced and
-renamed, then the state record is atomically committed. Garbage collection keeps
+directory without a second bundle copy or full payload in RAM. The selected set
+remains intact until complete files are authenticated, fsynced and renamed, then
+the state record is atomically committed. So does the previous set, unless it
+is retired for space as described below. Garbage collection keeps
 the active/previous sets. This makes an interrupted install leave a bootable
 selection; it does not establish real UBIFS power-cut or capacity qualification.
-A third update can require removing an older retained set through a future
-supported recovery policy or using a smaller payload; no selected set is deleted
-to make space. Native scratch uses RAM tmpfs.
+Native scratch uses RAM tmpfs.
+
+Two installed full-size sets can leave too little room for a third on the
+69 MB volume. When an authenticated, newer update fails the space check, the updater
+first removes unselected leftovers, such as a trial that ran out of attempts
+or the remains of an interrupted retirement, and checks again. A boot that
+rolled back because verification failed skips this, as it skips garbage
+collection. If the update still does not
+fit, it retires the **older rollback set**. It does this only when:
+
+- the current set is confirmed (`healthy=1`) and passed verification on this boot;
+- no verification rollback or uncertain state write happened on this boot;
+- the space expected back, added to the available space, admits the update.
+
+UBIFS reports a file's length but stores it compressed, so on that volume the
+updater expects only half of the set's length back, and logs
+`RETIREMENT_EXPECTS_HALF` when it retires on that basis. It does the same when
+it cannot identify the filesystem. This keeps it from giving up a rollback set
+for an update that would be refused anyway. The actual ratio on a DISC has not
+been measured: if the volume returns less than half, a rollback set can still
+be given up for a refused update, and if it compresses very little, the third
+full-size update is refused with both sets kept.
+
+The state record is first published with `previous=baseline`, then the older
+directory is unlinked and the filesystem synced, because UBIFS credits deleted
+files to `statvfs` only after a commit. The log records `PREVIOUS_RETIRED`,
+or `PREVIOUS_RETIRE_INCOMPLETE` if the directory could not be removed.
+Files that still have another hard link, such as an unchanged UI that S97 kept
+installed, are not counted as reclaimable. The current set is never removed to
+make space. It becomes the rollback target of the incoming trial, and the
+flashed baseline remains the last resort below it.
+
+If the incoming payload then fails verification or staging, the device keeps
+running the current set with the baseline as its only fallback until the next
+successful update. An unconfirmed trial keeps its rollback set: a further
+update waits until that trial is confirmed or rolled back. The expected figure
+is an estimate, so admission always uses the available space measured after
+the retirement. If that is still short the update is refused with
+`SPACE_REJECTED` and the rollback set is not restored.
+
+This does not make a full-size download fit beside two installed sets. A
+bundle in `updates/pending` occupies the same volume (issue #59), so repeated
+full-size updates need the card as the source.
 
 Base and app bundles must use compatibility family
 `disc-spotify-v2-fiio257-mipsel`; v1 and v2 are deliberately rejected across the
@@ -341,8 +382,13 @@ updater reads available blocks with `statvfs`. An extra allocation forces a
 low-space rejection. After that allocation is released, the same download
 must install, disappear from pending, and survive confirmation and reboot.
 The test reports free bytes before and after download and the installation
-threshold. It exercises a first update from baseline. NAND overhead, actual
-free space and subsequent updates with retained releases need separate checks.
+threshold. It exercises a first update from baseline.
+
+A second test on the same volume installs four full-size releases in a row
+from a source outside the budget. The third and fourth each retire the older
+rollback set, and the unconfirmed fourth rolls back to the third. tmpfs has
+no compression or NAND overhead, so the retirement estimate, the commit that
+credits deleted files and the actual free space still need a check on a DISC.
 
 The updater suite compiles/runs the real parser and state machine in private
 host directories. The stock variant cross-compiles and executes the actual static MIPS updater

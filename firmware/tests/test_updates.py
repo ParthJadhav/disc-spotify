@@ -157,7 +157,8 @@ class Updates(SigningInputs):
     def tearDown(self):
         self.testdir.cleanup()
 
-    def compile(self, space=None, stage_fault=False, state_fault=None, verifier=None, trial_fault=False, source=None, hasher=None):
+    def compile(self, space=None, stage_fault=False, state_fault=None, verifier=None, trial_fault=False, source=None, hasher=None,
+                reclaim_percent=None, compressed=False):
         flags = [os.environ.get('DISC_TEST_CC', 'cc'), '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                  '-DDISC_ROOT="' + str(self.root) + '"',
                  '-DOPENSSL="' + str(verifier or os.environ.get('DISC_TEST_OPENSSL', shutil.which('openssl'))) + '"',
@@ -170,6 +171,10 @@ class Updates(SigningInputs):
             flags.append("-DDISC_TEST_STATE_" + state_fault + "=1")
         if trial_fault:
             flags.append('-DDISC_TEST_TRIAL_IO=1')
+        if reclaim_percent is not None:
+            flags.append('-DDISC_TEST_RECLAIM_PERCENT=' + str(reclaim_percent))
+        if compressed:
+            flags.append('-DDISC_TEST_FS_TYPE=0x24051905UL')  # UBIFS_SUPER_MAGIC
         target = self.exe
         qemu = os.environ.get('DISC_TEST_QEMU')
         if qemu:
@@ -285,11 +290,12 @@ class Updates(SigningInputs):
     def attempt(self):
         return dict(line.split('=', 1) for line in (self.data / 'attempted-external').read_text().splitlines())
 
-    def stage_processes(self):
+    def stage_processes(self, keep_ui=False):
         version = self.state()['version']
         # S97 can retain the existing equal-hash UI inode on its fast path.
         installed_ui = self.root / 'usr/data/mq_ui'
-        shutil.copyfile(self.data / 'app' / version / 'mq_ui', installed_ui)
+        if not keep_ui:
+            shutil.copyfile(self.data / 'app' / version / 'mq_ui', installed_ui)
         for index, name in enumerate(list(packager.COMPONENTS)[:3]):
             folder = self.root / 'proc' / str(100 + index)
             folder.mkdir(exist_ok=True)
@@ -853,6 +859,327 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.assertEqual(self.state()['healthy'], '1')
         print(f'Pending update had {free} bytes free before download, {after_download} after, '
               f'{threshold} required for installation', flush=True)
+
+    def two_confirmed_releases(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.3', 3)
+        required = 8 * 1024**2
+        return required + 8 * 1024**2  # Admission threshold of these small sets.
+
+    def events(self):
+        return (self.data / 'update.log').read_text()
+
+    def blocks(self, version, names=tuple(packager.COMPONENTS) + ('manifest', 'signature')):
+        return sum((self.data / 'app' / version / name).lstat().st_blocks * 512 for name in names)
+
+    def write_state(self, version, previous, highest):
+        (self.data / 'active').write_text(
+            f'version={version}\nprevious={previous}\nhighest={highest}\nattempts=0\nhealthy=1\n')
+
+    def test_third_update_retires_the_older_rollback_set_to_make_room(self):
+        threshold = self.two_confirmed_releases()
+        # One byte short until the files of 1.1 are released.
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state(), {'version': '1.3', 'previous': '1.2', 'highest': '3',
+                                        'attempts': '1', 'healthy': '0'})
+        self.assertFalse((self.data / 'app/1.1').exists())
+        self.assertIn('PREVIOUS_RETIRED', self.events())
+        self.assertNotIn('SPACE_REJECTED', self.events())
+        # The unconfirmed third release still rolls back to the second.
+        self.run_update()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['version'], '1.2')
+
+    def test_rollback_set_is_kept_when_removing_it_would_not_make_room(self):
+        threshold = self.two_confirmed_releases()
+        self.compile(space=threshold - 1024**2)
+        for _ in range(2):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
+        self.assertIn('SPACE_REJECTED', self.events())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        # Corrupting the current set still reaches the retained older one.
+        (self.data / 'app/1.2/disc-audio').write_bytes(b'broken')
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+
+    def test_shared_ui_file_is_not_counted_as_reclaimable(self):
+        threshold = self.two_confirmed_releases()
+        installed = self.root / 'usr/data/mq_ui'
+        installed.unlink()
+        os.link(self.data / 'app/1.1/mq_ui', installed)  # S97 kept the unchanged UI inode.
+        others = self.blocks('1.1', [n for n in packager.COMPONENTS if n != 'mq_ui'] + ['manifest', 'signature'])
+        # Enough only if the shared UI were wrongly counted.
+        self.compile(space=threshold - others - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertIn('SPACE_REJECTED', self.events())
+        self.bundle('1.3', 3)
+        self.compile(space=threshold - others)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertFalse((self.data / 'app/1.1').exists())
+        self.assertEqual(installed.read_bytes(), (self.build / 'ui/mq_ui').read_bytes())
+
+    def test_damaged_third_update_after_retirement_keeps_current_release(self):
+        threshold = self.two_confirmed_releases()
+        with self.source.open('r+b') as bundle:
+            bundle.seek(-1, 2)
+            last = bundle.read(1)[0]
+            bundle.seek(-1, 2)
+            bundle.write(bytes([last ^ 1]))
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertIn('PAYLOAD_REJECTED', self.events())
+        self.assertEqual(self.state(), {'version': '1.2', 'previous': 'baseline', 'highest': '2',
+                                        'attempts': '0', 'healthy': '1'})
+        self.assertFalse((self.data / 'app/.install').exists())
+        # A repaired copy installs, and the flashed baseline remains the last resort.
+        self.bundle('1.3', 3)
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.2')
+        for version in ('1.3', '1.2'):
+            (self.data / 'app' / version / 'disc-audio').write_bytes(b'broken')
+        self.assertEqual(self.run_update(), '')
+        self.assertFalse((self.root / 'tmp/.disc_spotify_selection').exists())
+
+    def test_rollback_set_survives_a_failed_retirement_record(self):
+        threshold = self.two_confirmed_releases()
+        for fault in ('IO', 'SYNC'):
+            with self.subTest(fault=fault):
+                self.compile(space=threshold - 1, state_fault=fault)
+                self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+                self.assertEqual(self.state()['version'], '1.2')
+                self.assertEqual(self.state()['healthy'], '1')
+                self.assertEqual(self.state()['previous'], '1.1')
+                self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
+                self.assertNotIn('PREVIOUS_RETIRED', self.events())
+                self.assertEqual(self.events().count('STATE_PUBLICATION_FAILED'), 1 + ('IO', 'SYNC').index(fault))
+        self.bundle('1.3', 3)
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+
+    def test_unrestored_retirement_record_leaves_every_set_in_place(self):
+        threshold = self.two_confirmed_releases()
+        # The shorter record is renamed, reported as failed, and cannot be restored.
+        self.compile(space=threshold - 1, state_fault='RESTORE')
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertIn('STATE_RESTORE_FAILED', self.events())
+        self.assertEqual(self.state()['previous'], 'baseline')
+        for version in ('1.1', '1.2'):
+            for name in list(packager.COMPONENTS) + ['manifest', 'signature']:
+                self.assertTrue((self.data / 'app' / version / name).is_file(), (version, name))
+        self.assertFalse((self.data / 'app/1.3').exists())
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.2')
+
+    def test_failed_trial_record_after_retirement_names_only_installed_sets(self):
+        threshold = self.two_confirmed_releases()
+        # The retirement record succeeds, the trial record fails, the restore succeeds.
+        self.compile(space=threshold - 1, state_fault='SECOND')
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertIn('PREVIOUS_RETIRED', self.events())
+        self.assertIn('STATE_PUBLICATION_FAILED', self.events())
+        self.assertNotIn('STATE_RESTORE_FAILED', self.events())
+        self.assertEqual(self.state(), {'version': '1.2', 'previous': 'baseline', 'highest': '2',
+                                        'attempts': '0', 'healthy': '1'})
+        self.assertFalse((self.data / 'app/1.1').exists())
+        self.compile()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.2')
+
+    def test_space_is_measured_again_after_retirement(self):
+        threshold = self.two_confirmed_releases()
+        apparent = self.blocks('1.1')
+        # The estimate admits the update, but only half of it comes back.
+        self.compile(space=threshold - apparent, reclaim_percent=50)
+        for _ in range(2):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.events().count('PREVIOUS_RETIRED'), 1)
+        self.assertEqual(self.events().count('SPACE_REJECTED'), 2)
+        self.assertEqual(self.state(), {'version': '1.2', 'previous': 'baseline', 'highest': '2',
+                                        'attempts': '0', 'healthy': '1'})
+        self.assertFalse((self.data / 'app/1.3').exists())
+        self.assertFalse((self.data / 'app/.install').exists())
+
+    def test_compressed_volume_expects_half_and_keeps_the_rollback_set(self):
+        threshold = self.two_confirmed_releases()
+        apparent = self.blocks('1.1')
+        self.compile(space=threshold - apparent, reclaim_percent=50, compressed=True)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        self.assertNotIn('RETIREMENT_EXPECTS_HALF', self.events())
+        # Half is enough here, and half is what the volume returns.
+        self.bundle('1.3', 3)
+        self.compile(space=threshold - apparent // 2, reclaim_percent=50, compressed=True)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.2')
+        self.assertIn('RETIREMENT_EXPECTS_HALF', self.events())
+
+    def test_other_filesystems_get_full_credit(self):
+        threshold = self.two_confirmed_releases()
+        self.compile(space=threshold - self.blocks('1.1'))
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertNotIn('RETIREMENT_EXPECTS_HALF', self.events())
+
+    def test_space_is_measured_again_after_clearing_a_leftover(self):
+        threshold = self.two_confirmed_releases()
+        leftover = self.data / 'app/leftover'
+        leftover.mkdir(mode=0o700)
+        shutil.copyfile(self.data / 'app/1.1/manifest', leftover / 'manifest')
+        short = self.blocks('1.1') + self.blocks('leftover', ['manifest'])
+        # The leftover alone is not enough, so the rollback set still has to go.
+        self.compile(space=threshold - short)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertFalse(leftover.exists())
+        self.assertIn('PREVIOUS_RETIRED', self.events())
+
+    def test_leftovers_wait_on_a_boot_that_rolled_back_for_verification(self):
+        threshold = self.two_confirmed_releases()
+        (self.data / 'app/1.2/disc-audio').write_bytes(b'broken')
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertIn('ROLLED_BACK', self.events())
+        self.assertIn('SPACE_REJECTED', self.events())
+        self.assertTrue((self.data / 'app/1.2/mq_ui').exists())
+        # A later boot clears the damaged set and installs.
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+
+    def test_retirement_that_cannot_remove_the_directory_says_so(self):
+        threshold = self.two_confirmed_releases()
+        (self.data / 'app/1.1/unexpected').write_bytes(b'x')
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertIn('PREVIOUS_RETIRE_INCOMPLETE', self.events())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        self.assertEqual(self.state()['previous'], '1.2')
+
+    def test_leftover_set_is_removed_before_the_rollback_set(self):
+        threshold = self.two_confirmed_releases()
+        # Power was lost after an earlier retirement was recorded and before its files went.
+        self.write_state('1.2', 'baseline', 2)
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertNotIn('SPACE_REJECTED', self.events())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        self.assertEqual(self.attempt()['tries'], '1')
+
+        # With a leftover present, the real rollback set is not the one given up.
+        self.fake_healthy()
+        shutil.copytree(self.data / 'app/1.2', self.data / 'app/leftover')
+        self.bundle('1.4', 4)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.4')))
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        self.assertEqual(self.state()['previous'], '1.3')
+
+    def test_current_set_is_never_retired_by_a_record_that_repeats_it(self):
+        threshold = self.two_confirmed_releases()
+        shutil.rmtree(self.data / 'app/1.1')
+        self.write_state('1.2', '1.2', 2)
+        self.compile(space=threshold - 1)
+        for _ in range(2):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertIn('SPACE_REJECTED', self.events())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+
+    def test_rollback_directory_that_is_a_link_is_left_alone(self):
+        threshold = self.two_confirmed_releases()
+        elsewhere = self.root / 'elsewhere'
+        (self.data / 'app/1.1').rename(elsewhere)
+        (self.data / 'app/1.1').symlink_to(elsewhere, target_is_directory=True)
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertIn('SPACE_REJECTED', self.events())
+        self.assertEqual(sorted(p.name for p in elsewhere.iterdir()),
+                         sorted(list(packager.COMPONENTS) + ['manifest', 'signature']))
+
+    def test_damaged_download_retires_and_card_copy_installs_on_the_same_boot(self):
+        threshold = self.two_confirmed_releases()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        shutil.copyfile(self.source, pending)
+        with pending.open('r+b') as bundle:
+            bundle.seek(-1, 2)
+            last = bundle.read(1)[0]
+            bundle.seek(-1, 2)
+            bundle.write(bytes([last ^ 1]))
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.events().count('PREVIOUS_RETIRED'), 1)
+        self.assertEqual(self.events().count('PAYLOAD_REJECTED'), 1)
+        self.assertNotIn('SPACE_REJECTED', self.events())
+        self.assertEqual(self.state()['previous'], '1.2')
+        # Its signed header matches the installed set, so the next boot reclaims the download.
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertFalse(pending.exists())
+
+    def test_unconfirmed_release_keeps_its_rollback_set(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()  # 1.2 is still on trial.
+        self.bundle('1.3', 3)
+        self.compile(space=16 * 1024**2 - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        # The trial runs out and is rolled back. Its files make room at once,
+        # and the confirmed 1.1 becomes the rollback target of the new trial.
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertIn('ROLLED_BACK', self.events())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertFalse((self.data / 'app/1.2').exists())
+
+    @unittest.skipUnless(os.environ.get('DISC_TEST_USERDATA'), 'requires the stock test volume')
+    def test_four_full_size_upgrades_fit_the_observed_free_space(self):
+        # Real statvfs on a volume sized to the observed 51 MB budget. The
+        # update source stands in for the card, outside that budget.
+        volume = tempfile.TemporaryDirectory(dir=os.environ['DISC_TEST_USERDATA'])
+        self.addCleanup(volume.cleanup)
+        self.prepare_root(Path(volume.name))
+        self.source.parent.rmdir()
+        self.source.parent.symlink_to(self.folder)
+        self.addCleanup(self.source.unlink, missing_ok=True)
+        build = ROOT / 'build'
+        threshold = self.install_threshold(build)
+        installed = self.root / 'usr/data/mq_ui'
+        for epoch in range(1, 5):
+            ver = f'full{epoch}'
+            packager.package(build, self.source, self.key, self.public, ver, epoch)
+            if epoch >= 3:
+                self.assertLess(shutil.disk_usage(self.data).free, threshold)
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app' / ver)), self.events())
+            self.source.unlink()
+            if epoch == 1:
+                os.link(self.data / 'app/full1/mq_ui', installed)
+            if epoch < 4:
+                self.run_update('confirm-trial', owner=self.stage_processes(keep_ui=True))
+        # S97 kept the unchanged UI inode throughout, including after its set was retired.
+        self.assertEqual(installed.stat().st_nlink, 1)
+        self.assertEqual(self.events().count('PREVIOUS_RETIRED'), 2)
+        self.assertEqual(sorted(p.name for p in (self.data / 'app').iterdir()), ['full3', 'full4'])
+        free = shutil.disk_usage(self.data).free
+        self.assertLess(free, threshold)
+        # The fourth release is unconfirmed, so two more boots return to the third.
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/full4')))
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/full3')))
+        self.assertEqual(self.state()['highest'], '4')
+        print(f'{free} bytes free with two sets installed, '
+              f'{threshold} required per installation', flush=True)
 
     def test_19_mb_updates_fit_50_mb_then_31_mb_free(self):
         # Independent payload files rather than a second full bundle copy on userdata.
