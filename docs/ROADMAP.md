@@ -2,7 +2,7 @@
 
 Public name: **Riffnook** (owner decision, 20 October 2026), formerly SpotiDisc. Internal identifiers remain unchanged.
 
-Updated 20 October 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
+Updated 12 December 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
 done after it was seen working on a real DISC (screenshots/taps over SSH, or a person listening).
 
 ## Where we are
@@ -19,6 +19,15 @@ release qualification, a fresh-account test (#61), and macOS signing/notarizatio
 remain separate work.
 
 ## Current delivery
+
+[Startup and browsing](research/browsing-costs.md) and the smaller service
+passed CI in PRs #72 and #73. The [combined recovery candidate](research/fleet-readiness.md)
+adds bounded connection queues, spreads saved sign-in retries after throttling,
+and keeps account recovery available after a Premium refusal. Its evidence
+comes from synthetic host tests and MIPS emulation. The DISC was unreachable.
+The October device results above cover older binaries.
+
+## October delivery history
 
 PR #66 is merged at `03025ba`, and PR #67 at `3b11de4` adds exact-query and
 library-request ownership fixes (including a missed-failure/Pause race).
@@ -64,8 +73,7 @@ passed the initial runtime checks below. These updates were not flashed.
 | Open source with donations | Product decision accepted. No paywall or in-app donation prompts. Fresh-machine setup corrected; native/helper notice reports generated (256/29 packages), with reviewed, pinned supplements for all 21 native fallback cases and 15 passing notice tests. Inventory-preserving report reuse is independently reviewed. [Notice evidence](research/dependency-notices.md), [publication checklist](PUBLICATION.md) and [support plan](SUPPORT.md). Source coverage, packaging, publication audit and donation destination remain pending. |
 
 PR #66's GitHub Actions jobs did not start because GitHub reported failed account
-payments or an insufficient spending limit. This is a CI infrastructure blocker,
-not a completed test run. Local evidence does not waive required repository checks.
+payments or an insufficient spending limit. That run provided no test evidence. Later checks ran successfully for PRs #72 and #73.
 
 The milestone tables below are the original issue inventory, not a statement
 that every historical item is still unimplemented. Consult each issue and its

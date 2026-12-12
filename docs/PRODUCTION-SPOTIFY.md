@@ -5,6 +5,16 @@ legal advice. Read it together with [LICENSING.md](LICENSING.md) (terms, tradema
 [BUSINESS.md](BUSINESS.md) (pricing). Request rates below are estimated from the code, not measured on devices.
 No device, account or network capture was used.
 
+## Engineering update, 12 December 2026
+
+The findings below describe the October revision. For current retry behavior,
+account refusals and the limits of the host evidence, see the
+[December candidate](research/fleet-readiness.md). The
+[init script now supervises native](UPDATING.md#native-oom-recovery-limit).
+The October claims about fatal recovery errors, missing jitter and manual
+restart after every exit are historical. The new tests do not establish
+provider approval, account compatibility or available request capacity.
+
 ## Verdict
 
 **Not ready for thousands of users, and the main blocker is not technical scale.** The service talks to Spotify as
