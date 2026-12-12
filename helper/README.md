@@ -265,7 +265,8 @@ with `cargo test --offline --locked --test bridge performance_tests`.
 In a temporary MIPS32r2 release probe under QEMU, a local socket pair
 alternated 4,096-byte and 1,408-byte DATA blocks with an idle synthetic
 receiver. The probe checked every body and ACK and included the control
-poll before each ACK. For 4,000 exchanges the Rust allocation count fell
+poll before each ACK. The following measurements compare the first revision
+(`a623a50`) with the previous helper. For 4,000 exchanges the Rust allocation count fell
 from 4,000 at `65d75ac` to zero, saving 11,008,000 cumulative bytes.
 A separate trace across 60 exchanges counted 301 polls before and 181
 after, including process setup. The probe ran with one CPU and 128 MiB.
@@ -293,3 +294,9 @@ per build gave median CPU times of 18.8–18.9 µs before and 14.0 µs
 after. The slowest new exchange in this probe used 2.49 ms of CPU
 over 8.13 ms elapsed. The 156 ms outlier did not recur and its cause
 remains unknown.
+
+Sharing the read and write error checks then avoided 64 KiB of MIPS
+segment padding. Both the baseline and the final helper occupy 3,375,616
+bytes. Repeating the 30-batch comparison with the shared checks gave
+median times of 78.6 ms before and 54.5 ms after. The allocation and
+poll counts were unchanged from the first revision.

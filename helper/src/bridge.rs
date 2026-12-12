@@ -922,6 +922,22 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
     }
     *counts=wire.counts;Ok(())
 }
+// A transient error means poll again within the same budget. An actual
+// zero-byte transfer means the peer is gone and must never be retried.
+fn socket_progress(n: isize, end: Instant, cancel: &AtomicBool) -> Result<usize> {
+    if n < 0 {
+        let kind = io::Error::last_os_error().kind();
+        admitted(end, cancel)?;
+        return match kind {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => Ok(0),
+            _ => Err(Fault::Dscp),
+        };
+    }
+    admitted(end, cancel)?;
+    if n == 0 { return Err(Fault::Dscp); }
+    Ok(n as usize)
+}
+
 fn helper_read(stream: &UnixStream, bytes: &mut [u8], minimum: usize, end: Instant,
     control: Option<&control::ControlSession>) -> Result<usize> {
     let mut got = 0;
@@ -933,15 +949,7 @@ fn helper_read(stream: &UnixStream, bytes: &mut [u8], minimum: usize, end: Insta
         if !ready { continue; }
         let rest = &mut bytes[got..];
         let n = unsafe { libc::recv(fd, rest.as_mut_ptr().cast(), rest.len(), libc::MSG_DONTWAIT) };
-        if n < 0 {
-            let error = io::Error::last_os_error();
-            admitted(end, &CANCEL)?;
-            if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) { continue; }
-            return Err(Fault::Dscp);
-        }
-        admitted(end, &CANCEL)?;
-        if n == 0 { return Err(Fault::Dscp); }
-        got += n as usize;
+        got += socket_progress(n, end, &CANCEL)?;
     }
     Err(Fault::Bounds)
 }
@@ -956,18 +964,9 @@ fn helper_ack(stream: &UnixStream, op: u8, end: Instant, cancel: &AtomicBool) ->
         if blocked && !poll_fd(stream.as_raw_fd(), libc::POLLOUT, end, cancel)? { continue; }
         let n = unsafe { libc::send(stream.as_raw_fd(), bytes.as_ptr().cast(), bytes.len(),
             libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-        if n <= 0 {
-            let error = io::Error::last_os_error();
-            admitted(end, cancel)?;
-            if n == 0 { return Err(Fault::Dscp); }
-            match error.kind() {
-                io::ErrorKind::WouldBlock => blocked = true,
-                io::ErrorKind::Interrupted => {}
-                _ => return Err(Fault::Dscp),
-            }
-            continue;
-        }
-        bytes = &bytes[n as usize..];
+        let sent = socket_progress(n, end, cancel)?;
+        blocked = sent == 0;
+        bytes = &bytes[sent..];
     }
     Err(Fault::Bounds)
 }
