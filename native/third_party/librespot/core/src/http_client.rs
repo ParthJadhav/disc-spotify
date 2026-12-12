@@ -323,6 +323,22 @@ impl HttpClient {
         wait
     }
 
+    fn record_throttle(&self, host: &str, headers: &HeaderMap<HeaderValue>) -> Duration {
+        let hint = Self::provider_wait(headers).unwrap_or_default();
+        self.throttle(host, hint.max(Duration::from_secs(1)))
+    }
+
+    /// Return the original status without retrying. Use on dedicated hosts
+    /// where a 429 should pause subsequent requests to the same host.
+    pub async fn request_once_with_cooldown(&self, req: Request<Bytes>) -> Result<Response<Incoming>, Error> {
+        let uri = req.uri().clone();
+        let response = self.request_fut(req)?.await.map_err(Error::unavailable)?;
+        if response.status() == StatusCode::TOO_MANY_REQUESTS {
+            self.record_throttle(uri.host().unwrap_or_default(), response.headers());
+        }
+        Ok(response)
+    }
+
     pub async fn request(&self, req: Request<Bytes>) -> Result<Response<Incoming>, Error> {
         debug!("Requesting {}", req.uri());
         let (parts, body) = req.into_parts();
@@ -344,9 +360,8 @@ impl HttpClient {
             if code != StatusCode::TOO_MANY_REQUESTS {
                 return Err(HttpClientError::StatusCode(code).into());
             }
-            let hint = Self::provider_wait(response.headers()).unwrap_or_default();
+            let wait = self.record_throttle(host, response.headers());
             drop(response);
-            let wait = self.throttle(host, hint.max(Duration::from_secs(1)));
             if retries >= 2 || wait > RATE_LIMIT_MAX_WAIT {
                 return Err(HttpClientError::RateLimited { retry_after: wait }.into());
             }

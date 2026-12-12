@@ -660,6 +660,7 @@ async fn load_frame(
     username: &str,
     frame: &mut Frame,
     budget: &mut Budget,
+    search_slot: &mut usize,
 ) -> Result<()> {
     let mut cursor = frame
         .history
@@ -678,8 +679,7 @@ async fn load_frame(
         filter_page(frame)?;
         return Ok(());
     } else if frame.kind == Kind::Search {
-        let body = pathfinder_search(session, username, &frame.uri, budget).await?;
-        frame.sections = search_reply_sections(body)?;
+        frame.sections = pathfinder_search(session, username, &frame.uri, budget, search_slot).await?;
         frame.rows = section_rows(&frame.sections);
         frame.next.terminal = true;
         return Ok(());
@@ -900,14 +900,14 @@ pub async fn native(
     prior: Option<&Browser>,
     cancel: &mut Cancellation,
 ) -> Result<Browser> {
-    native_cached(session, action, prior, cancel, &mut FilterCache::default()).await
+    native_cached(session, action, prior, cancel, &mut BrowserCache::default()).await
 }
 pub async fn native_cached(
     session: &Session,
     action: Action,
     prior: Option<&Browser>,
     cancel: &mut Cancellation,
-    cache: &mut FilterCache,
+    cache: &mut BrowserCache,
 ) -> Result<Browser> {
     let username = Zeroizing::new(session.username());
     if !account::valid_native_username(&username) {
@@ -926,6 +926,7 @@ pub async fn native_cached(
                 &username,
                 &mut browser.current,
                 &mut Budget { remaining: REQUESTS },
+                &mut cache.search_slot,
             )
             .await?;
         }

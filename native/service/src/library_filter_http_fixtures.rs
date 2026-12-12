@@ -133,14 +133,14 @@ async fn exercise_filter(
     total: usize,
     open: bool,
 ) {
-    use super::super::library_browser::{Action, FilterCache, native, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native, native_cached};
     let expected = steps.len();
     let (session, mut control) = session(steps);
     let mut accounting = EventAccounting::new(expected, None);
     let result = {
         let mut operation = Box::pin(async {
             let mut cancel: Cancellation = Box::pin(std::future::pending());
-            let mut cache = FilterCache::default();
+            let mut cache = BrowserCache::default();
             let first = native_cached(
                 &session,
                 Action::Filter(root, query.into()),
@@ -478,7 +478,7 @@ fn check_any_filter_owner(request: &Request<Bytes>) -> bool {
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn v85_http_multiple_owners_soft_404_429_lookup_cap_and_session_lru() {
-    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
     let mut steps = bootstrap();
     steps.push(step(
         AP,
@@ -515,7 +515,7 @@ async fn v85_http_multiple_owners_soft_404_429_lookup_cap_and_session_lru() {
     let expected = steps.len();
     let (session, mut control) = session(steps);
     let mut accounting = EventAccounting::new(expected, None);
-    let mut cache = FilterCache::default();
+    let mut cache = BrowserCache::default();
     let result = {
         let mut operation = Box::pin(async {
             let mut cancel: Cancellation = Box::pin(std::future::pending());
@@ -575,7 +575,7 @@ async fn v85_http_multiple_owners_soft_404_429_lookup_cap_and_session_lru() {
 // Hold a real scan in its second metadata batch: the first three requests take
 // eight seconds each, so the 30s operation cap wins over the 10s request cap.
 async fn interrupted_filter(timeout: bool, invalidate: bool) {
-    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
     let mut steps = bootstrap();
     let point = HoldPoint::Headers;
     steps.push(step(
@@ -605,7 +605,7 @@ async fn interrupted_filter(timeout: bool, invalidate: bool) {
     ));
     let expected = steps.len();
     let (session, mut control) = session(steps);
-    let mut cache = FilterCache::default();
+    let mut cache = BrowserCache::default();
     let mut accounting = EventAccounting::new(expected, (!invalidate).then_some((held, point)));
     let (send, recv) = oneshot::channel();
     let mut send = Some(send);
@@ -671,7 +671,7 @@ async fn v85_http_session_invalidation_mid_scan() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
-    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
     use librespot_protocol::collection2v2::PageResponse;
     for (root, requests) in [(FilterRoot::Liked, 192), (FilterRoot::Albums, 64)] {
         let mut steps = bootstrap();
@@ -691,7 +691,7 @@ async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
         let expected = steps.len();
         let (session, mut control) = session(steps);
         let mut accounting = EventAccounting::new(expected, None);
-        let mut cache = FilterCache::default();
+        let mut cache = BrowserCache::default();
         let mut cancel: Cancellation = Box::pin(std::future::pending());
         let result = {
             let mut operation = Box::pin(native_cached(
@@ -710,7 +710,7 @@ async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn v85_playlist_filter_back_then_next_hides_owner_names_across_folder_gap() {
-    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
     use librespot_protocol::playlist4_external::SelectedListContent;
     let mut steps = bootstrap();
     for offset in [0, ROWS] {
@@ -740,7 +740,7 @@ async fn v85_playlist_filter_back_then_next_hides_owner_names_across_folder_gap(
     let result = {
         let mut operation = Box::pin(async {
             let mut cancel: Cancellation = Box::pin(std::future::pending());
-            let mut cache = FilterCache::default();
+            let mut cache = BrowserCache::default();
             let first = native_cached(&session, Action::Filter(FilterRoot::Playlists, "owner".into()),
                 None, &mut cancel, &mut cache).await?;
             let matches = native_cached(&session, Action::Next, Some(&first), &mut cancel, &mut cache).await?;
