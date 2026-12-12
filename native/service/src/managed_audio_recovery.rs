@@ -1,4 +1,4 @@
-// Included within managed_audio. One supervisor; requests come only from Select.
+// Included within managed_audio. One supervisor; requests come from Select and automatic restore.
 type RetryReply = tokio::sync::oneshot::Sender<bool>;
 static RETRY: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<RetryReply>>> =
     std::sync::Mutex::new(None);
@@ -96,6 +96,9 @@ async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut
                 if let Some(reply)=pending.take(){let _=reply.send(true);}
             }
         }
+        // Stop, logout or a timeout can drop the caller during backoff.
+        // Keep retry_at in force, but do not start a helper for a closed reply.
+        pending.take_if(|reply| reply.is_closed());
         if owner.is_none() && retry_allowed && pending.is_some() && tokio::time::Instant::now()>=retry_at {
             spawn_attempts+=1;
             match spawn() {
@@ -112,6 +115,8 @@ async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut
                 let Some(reply)=request else {break;};
                 if reply.is_closed(){continue;}
                 if available(){let _=reply.send(true);continue;}
+                // A new Play can wake us before the previous retry timer.
+                pending.take_if(|previous| previous.is_closed());
                 if pending.is_some() {let _=reply.send(false);continue;}
                 if held_until.is_some() && retirement_attempts>=3 {
                     retirement_attempts=0;

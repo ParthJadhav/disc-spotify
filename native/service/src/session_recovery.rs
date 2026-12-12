@@ -184,12 +184,13 @@ impl Context {
     pub fn logout(&self) -> bool { self.intent.lock().unwrap_or_else(|e|e.into_inner()).logout }
     pub fn request_logout(&self) -> bool {
         let mut i=self.intent.lock().unwrap_or_else(|e|e.into_inner());
-        let fresh=!i.logout; i.logout=true; drop(i);self.request_stop();
-        self.wake.send_modify(|v|*v=v.saturating_add(1)); fresh
+        let fresh=!i.logout; i.logout=true; drop(i);self.request_stop();fresh
     }
     pub fn request_stop(&self) {
         self.intent.lock().unwrap_or_else(|e|e.into_inner()).stop=true;
         let mut resume=self.resume.lock().unwrap_or_else(|e|e.into_inner());resume.saved=None;resume.canceled=true;resume.failed=None;
+        drop(resume);
+        self.wake.send_modify(|v|*v=v.saturating_add(1));
     }
     pub fn fail_resume(&self,state:&mut State) {
         self.request_stop();state.playback_failed();state.reconnecting=false;
@@ -217,6 +218,8 @@ impl Context {
             // clear the intent and then have expiry publish a spurious failure.
             resume.saved.take();resume.canceled=true;
             state.playback_failed();state.reconnecting=false;resume.failed=Some(state.playback);
+            drop(resume);
+            self.wake.send_modify(|v|*v=v.saturating_add(1));
         }
     }
     pub fn authenticated(&self)->bool {
@@ -417,6 +420,27 @@ impl Context {
         }
         self.diagnostics.lock().unwrap_or_else(|e|e.into_inner()).0=RecoveryReason::SessionLost;
         s.active_session=None;recovering(&mut s);self.local_stop.send_replace(true);true
+    }
+    // Stop cancels this track, but must not cancel account authentication.
+    // Subscribe before checking the saved intent so a concurrent Stop cannot be missed.
+    pub async fn restore_interrupted(&self) {
+        let mut wake = self.wake.subscribe();
+        let mut global = self.global_stop.clone();
+        let mut local = self.local_stop.subscribe();
+        loop {
+            if !self.resume_pending() || self.logout() { return; }
+            tokio::select! {
+                _ = global.wait_for(|stop| *stop) => return,
+                _ = local.wait_for(|stop| *stop) => return,
+                _ = wake.changed() => {},
+            }
+        }
+    }
+    pub async fn during_restore<T>(&self, work: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        tokio::select! { biased;
+            _ = self.restore_interrupted() => Err(Failure::new("session_recovery", 1)),
+            result = work => result,
+        }
     }
     pub async fn interrupted(&self) {
         let mut global=self.global_stop.clone(); let mut wake=self.wake.subscribe();
@@ -633,6 +657,45 @@ mod wifi_resume_tests {
         let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
         session.shutdown();s.active_session=Some(session);
         (Arc::new(Mutex::new(s)),c,global_tx)
+    }
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn wifi_restore_cancels_pending_helper_without_waiting_for_timeout() {
+        for case in ["stop", "logout", "expired", "invalidated", "shutdown"] {
+            let (state, context, global) = fixture(false);
+            assert!(context.observe_invalid(&state));
+            context.local_stop.send_replace(false);
+            let context = Arc::new(context);
+            let worker = context.clone();
+            let (reply, wait) = tokio::sync::oneshot::channel::<bool>();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let restore = tokio::spawn(async move {
+                worker.during_restore(async {
+                    started.send(()).unwrap();
+                    let _ = wait.await;
+                    Ok(())
+                }).await
+            });
+            ready.await.unwrap();
+            let start = tokio::time::Instant::now();
+            match case {
+                "stop" => context.request_stop(),
+                "logout" => { assert!(context.request_logout()); }
+                "expired" => {
+                    context.resume.lock().unwrap().saved.as_mut().unwrap().deadline = start;
+                    context.expire_resume(&mut state.lock().unwrap());
+                }
+                "invalidated" => { context.local_stop.send_replace(true); }
+                "shutdown" => { global.send_replace(true); }
+                _ => unreachable!(),
+            }
+            let result = tokio::time::timeout(Duration::from_millis(50), restore).await
+                .unwrap_or_else(|_| panic!("{case} left the helper request alive")).unwrap();
+            assert!(result.is_err() && reply.is_closed(), "{case}");
+            assert_eq!(start.elapsed(), Duration::ZERO, "{case} polled a timer");
+            // Cancellation before the first poll must also beat a ready helper.
+            let result: Result<()> = context.during_restore(async { panic!("started after {case}") }).await;
+            assert!(result.is_err());
+        }
     }
     #[tokio::test(flavor="current_thread")]
     async fn wifi_snapshot_preserves_position_pause_context_and_fresh_generation() {
