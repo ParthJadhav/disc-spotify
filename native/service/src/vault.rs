@@ -555,6 +555,7 @@ impl Vault {
     }
 }
 
+#[cfg(any(test, feature = "qualification"))]
 fn synthetic() -> Payload {
     Payload {
         client_id: CLIENT.into(),
@@ -574,6 +575,7 @@ fn same(a: &Payload, b: &Payload) -> bool {
         && a.credentials == b.credentials
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture(mode: &str) -> Result<u32> {
     let path = Path::new("/vault");
     let expected = synthetic();
@@ -646,6 +648,7 @@ pub fn fixture(mode: &str) -> Result<u32> {
     Ok(checks)
 }
 
+#[cfg(any(test, feature = "qualification"))]
 fn fixture_faults(path: &Path) -> Result<u32> {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let mut checks = 0;

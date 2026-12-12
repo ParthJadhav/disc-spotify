@@ -164,6 +164,7 @@ impl Pager {
     pub fn matches(&self, root: &Root, binding: &Binding, previous: u64) -> bool {
         self.root == *root && self.binding.same_epoch(binding) && self.binding.generation == previous
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn retained_checkpoints(&self) -> usize { self.history.len() }
 }
 
@@ -270,20 +271,32 @@ fn continuation_page(body: &[u8]) -> Result<Page> {
     Ok(page)
 }
 
-enum Source<'a> { Native(&'a Session,u16), NativeQueue(&'a Session,u16), Generated(&'a mut Generated,u16) }
+enum Source<'a> {
+    Native(&'a Session,u16),
+    NativeQueue(&'a Session,u16),
+    #[cfg(any(test, feature = "qualification"))]
+    Generated(&'a mut Generated,u16),
+}
 impl Source<'_> {
     fn queue_budget(&mut self)->Result<()> {
         let phase=if matches!(self,Self::NativeQueue(..)) {"queue_limit"} else {"catalog_page_limit"};
-        let (Self::Native(_,remaining)|Self::NativeQueue(_,remaining)|Self::Generated(_,remaining))=self;
+        let remaining = match self {
+            Self::Native(_, n) | Self::NativeQueue(_, n) => n,
+            #[cfg(any(test, feature = "qualification"))]
+            Self::Generated(_, n) => n,
+        };
         if *remaining==0 {return Err(fail(phase,8));}
         *remaining-=1;Ok(())
     }
 
     fn check(&self, binding:&Binding)->Result<()> {
-        if let Self::Native(session,_)|Self::NativeQueue(session,_)=self {
-            if session.is_invalid(){return Err(fail("session_invalidated",1));}
-            if session.username()!=binding.account.as_str(){return Err(fail("catalog_page_account",9));}
-        }
+        let session = match self {
+            Self::Native(session,_) | Self::NativeQueue(session,_) => session,
+            #[cfg(any(test, feature = "qualification"))]
+            Self::Generated(..) => return Ok(()),
+        };
+        if session.is_invalid(){return Err(fail("session_invalidated",1));}
+        if session.username()!=binding.account.as_str(){return Err(fail("catalog_page_account",9));}
         Ok(())
     }
     async fn fetch(&mut self, root:bool, target:&str, binding:&Binding, cancel:&mut Cancellation)->Result<Bytes> {
@@ -298,6 +311,7 @@ impl Source<'_> {
                 };
                 bounded(PHASE,10,future,cancel).await
             },
+            #[cfg(any(test, feature = "qualification"))]
             Self::Generated(generated,_)=>{
                 bounded(PHASE,10,generated.fetch(root,target),cancel).await
             },
@@ -314,6 +328,7 @@ impl Source<'_> {
         let mut stats=Stats::default();
         let rows=match self {
             Self::Native(session,_)|Self::NativeQueue(session,_)=>bounded("catalog_metadata",10,metadata_request(session,uris,&mut stats),cancel).await?,
+            #[cfg(any(test, feature = "qualification"))]
             Self::Generated(_,_)=>{
                 // Generated protobuf metadata follows the same identity-checked
                 // hydrator. No fixture row bypass or real-account fallback.
@@ -492,6 +507,7 @@ pub(super) async fn filter_liked_scan(session: &Session, cancel: &mut Cancellati
 
 // The generated source is only constructed by the explicitly host-guarded
 // fixture CLI. It supplies protobuf JSON, never arbitrary IPC URLs or tokens.
+#[cfg(any(test, feature = "qualification"))]
 pub struct Generated {
     pub requests:u32,
     pub root_requests:u32,
@@ -501,9 +517,11 @@ pub struct Generated {
     pub total:u32,
 }
 use std::time::Duration;
+#[cfg(any(test, feature = "qualification"))]
 impl Default for Generated {
     fn default()->Self{Self{requests:0,root_requests:0,delay:Duration::ZERO,cycle:false,empty:false,total:360}}
 }
+#[cfg(any(test, feature = "qualification"))]
 impl Generated {
     async fn fetch(&mut self,root:bool,target:&str)->Result<Bytes> {
         self.requests=self.requests.checked_add(1).ok_or_else(||fail(PHASE,8))?;
@@ -512,6 +530,7 @@ impl Generated {
         generated_page(root,target,self.cycle,self.empty,self.total).map(Bytes::from)
     }
 }
+#[cfg(any(test, feature = "qualification"))]
 pub async fn generated(source:&mut Generated,root:Root,instance:String,generation:u64,
     previous:Option<&Pager>,previous_generation:Option<u64>,offset:u32,cancel:&mut Cancellation)->Result<Window> {
     crate::host_only(true)?;
@@ -519,6 +538,7 @@ pub async fn generated(source:&mut Generated,root:Root,instance:String,generatio
     window(&mut Source::Generated(source,WINDOW_REQUESTS),root,binding,previous,previous_generation,offset,cancel).await
 }
 
+#[cfg(any(test, feature = "qualification"))]
 fn generated_page(root:bool,target:&str,cycle:bool,empty:bool,total:u32)->Result<Vec<u8>> {
     use librespot_protocol::{context::Context as ProtoContext,context_page::ContextPage,context_track::ContextTrack as ProtoTrack};
     let mut page=ContextPage::new();
@@ -552,6 +572,7 @@ fn generated_page(root:bool,target:&str,cycle:bool,empty:bool,total:u32)->Result
         }else{Ok(serialized.into_bytes())}
     } else {protobuf_json_mapping::print_to_string(&page).map(|s|s.into_bytes()).map_err(|_|fail(PHASE,3))}
 }
+#[cfg(any(test, feature = "qualification"))]
 fn generated_metadata(uris:&[String])->Result<Vec<u8>> {
     use librespot_protocol::{entity_extension_data::{EntityExtensionData,EntityExtensionDataHeader},
         extended_metadata::{EntityExtensionDataArray,EntityExtensionDataArrayHeader},metadata::Artist};
@@ -571,6 +592,7 @@ fn generated_metadata(uris:&[String])->Result<Vec<u8>> {
     response.extended_metadata.push(array);response.write_to_bytes().map_err(|_|fail(PHASE,3))
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub async fn fixture_checks()->Result<u32> {
     crate::host_only(true)?;let mut checks=0u32;
     let mut check=|value:bool|->Result<()>{if !value{return Err(fail("catalog_paging_fixture",9));}checks=checks.checked_add(1).ok_or_else(||fail(PHASE,8))?;Ok(())};

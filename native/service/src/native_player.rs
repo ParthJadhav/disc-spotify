@@ -33,6 +33,7 @@ impl Drop for PlayerPermit {
 }
 
 // Separate synthetic output accounting; never included in admitted media samples.
+#[cfg(any(test, feature = "qualification"))]
 static EOS_SYNTHETIC_FRAMES: Mutex<u64> = Mutex::new(0);
 const EOS_PACKETS:u64=50;
 const EOS_PACKET_FRAMES:u64=352;
@@ -40,6 +41,7 @@ const EOS_PLAYOUT:Duration=Duration::from_millis(160); // One configured 7056-fr
 const EOS_FINISH_CAP:Duration=Duration::from_secs(2);
 const EOS_EXCHANGE_RESERVE:Duration=Duration::from_millis(750);
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn eos_synthetic_frames_fixture()->crate::Result<u64> {
     crate::host_only(true)?;
     Ok(*EOS_SYNTHETIC_FRAMES.lock().map_err(|_|crate::Failure::new("completion_fixture",9))?)
@@ -171,6 +173,7 @@ impl PcmState {
     pub fn seek_baseline(&self)->Result<u64,()> {Ok(self.0.output.lock().map_err(|_|())?.seek_baseline)}
     // The loopback helper must not acknowledge the first packet until
     // recovery has actually interrupted admission of the next one.
+    #[cfg(any(test, feature = "qualification"))]
     pub fn wait_for_interrupt_fixture(&self, timeout: Duration) -> Result<(), ()> {
         let output = self.0.output.lock().map_err(|_| ())?;
         let (state, _) = self.0.wake.wait_timeout_while(output, timeout, |state| {
@@ -178,9 +181,11 @@ impl PcmState {
         }).map_err(|_| ())?;
         if state.admission_interrupted && !state.closing && !state.failed { Ok(()) } else { Err(()) }
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn waiting_fixture(&self) -> Result<bool, ()> {
         Ok(self.0.output.lock().map_err(|_| ())?.waiting)
     }
+    #[cfg(any(test, feature = "qualification"))]
     fn exhaust_fixture(&self) -> Result<(), ()> {
         self.0
             .output
@@ -491,7 +496,8 @@ impl HelperSink {
                 if closing {return self.stop();}
                 return Err(self.paced.helper_failure());
             }
-            // Count only a matching actual DATA ACK, independently of real PCM.
+            // The fixture counts only a matching DATA ACK, independently of real PCM.
+            #[cfg(any(test, feature = "qualification"))]
             {
                 let mut counted=EOS_SYNTHETIC_FRAMES.lock().map_err(|_|sink_error())?;
                 *counted=counted.checked_add(EOS_PACKET_FRAMES).ok_or_else(sink_error)?;
@@ -628,6 +634,7 @@ impl NativeOwner {
         let helper=crate::service_config::settings().filter(|s|!s.discard_audio).map(|s|s.audio_socket.clone());
         Self::new_inner(session,output,helper)
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn new_helper_fixture(session: Session, output: PcmState, path: std::path::PathBuf) -> crate::Result<Self> {
         crate::host_only(true)?;
         Ok(Self::new_inner(session,output,Some(path)))
@@ -767,6 +774,7 @@ impl ClosingOwner {
         }
         Ok(true)
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn held_fixture(release: Arc<(Mutex<bool>, Condvar)>) -> Self {
         let permit=PlayerPermit::acquire().expect("fixture player capacity");
         let cleanup = std::thread::spawn(move || {
@@ -799,6 +807,7 @@ impl Drop for ClosingOwner {
     }
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn sink_fixtures() -> Result<u32, ()> {
     let mut checks = 0;
     let mut check = |v: bool| {
@@ -910,6 +919,7 @@ pub fn sink_fixtures() -> Result<u32, ()> {
 
 /// Actual helper Sink admission checks against a private synthetic DSCP v2 peer.
 /// Never opens ALSA or retains PCM outside the fixed-size framing buffer.
+#[cfg(any(test, feature = "qualification"))]
 pub fn helper_fixture_checks() -> std::io::Result<u32> {
     use std::{fs, io::{Read,Write}, os::unix::{fs::{DirBuilderExt,PermissionsExt},net::UnixListener}, sync::atomic::{AtomicU32,Ordering}};
     static SERIAL:AtomicU32=AtomicU32::new(0);
@@ -955,6 +965,7 @@ pub fn helper_fixture_checks() -> std::io::Result<u32> {
 }
 
 /// Normal control during a delayed DATA ACK remains graceful; close interrupts it.
+#[cfg(any(test, feature = "qualification"))]
 pub fn helper_control_fixture_checks()->std::io::Result<u32> {
     use std::{fs, io::{Read,Write}, os::unix::{fs::{DirBuilderExt,PermissionsExt},net::UnixListener}, sync::{mpsc,atomic::{AtomicU32,Ordering}}};
     static SERIAL:AtomicU32=AtomicU32::new(0);
@@ -1024,6 +1035,7 @@ pub fn helper_control_fixture_checks()->std::io::Result<u32> {
 }
 
 /// Acknowledged chunks survive a later packet failure; unacknowledged PCM never admits.
+#[cfg(any(test, feature = "qualification"))]
 pub fn helper_partial_ack_fixture_checks()->std::io::Result<u32> {
     use std::{fs,io::{Read,Write},os::unix::{fs::{DirBuilderExt,PermissionsExt},net::UnixListener},sync::atomic::{AtomicU32,Ordering}};
     static SERIAL:AtomicU32=AtomicU32::new(0);
@@ -1075,6 +1087,7 @@ pub fn helper_partial_ack_fixture_checks()->std::io::Result<u32> {
 /// Real externally owned helper qualification: explicit DSCP v2 discard peer only.
 /// The launcher owns/joins that helper and proves its --discard invocation; this
 /// function starts no process, creates no PCM files and performs no authentication.
+#[cfg(any(test, feature = "qualification"))]
 pub fn external_helper_fixture_checks(path:&std::path::Path)->std::io::Result<u32> {
     let bad=||std::io::Error::from(std::io::ErrorKind::InvalidData);
     let mut checks=0u32;
@@ -1114,6 +1127,7 @@ pub fn external_helper_fixture_checks(path:&std::path::Path)->std::io::Result<u3
     drop(check);Ok(checks)
 }
 
+#[cfg(any(test, feature = "qualification"))]
 #[derive(Default)]
 pub struct PacingClockProof {
     pub checks: u32,
@@ -1130,6 +1144,7 @@ pub struct PacingClockProof {
 
 /// Generated PCM through the actual helper sink, never Session/authentication/DAC.
 /// Only the host-guarded CLI calls this; the host owns and joins the discard helper.
+#[cfg(any(test, feature = "qualification"))]
 pub fn pacing_clock_fixture_checks(path: &std::path::Path) -> std::io::Result<PacingClockProof> {
     crate::host_only(true).map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?;
     let bad = || std::io::Error::from(std::io::ErrorKind::InvalidData);
@@ -1204,6 +1219,7 @@ pub fn pacing_clock_fixture_checks(path: &std::path::Path) -> std::io::Result<Pa
 
 /// Generated-only exact DSCP bytes through the actual HelperSink; no Session/Player.
 /// Private peer buffers are bounded to one production DATA chunk and never exported.
+#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn pcm_conversion_sink_checks() -> std::io::Result<(u32,u64,u64)> {
     use std::{fs,io::{Read,Write},os::unix::{fs::{DirBuilderExt,PermissionsExt},net::UnixListener},
         sync::atomic::{AtomicU32,Ordering}};

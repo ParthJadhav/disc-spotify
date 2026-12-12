@@ -72,6 +72,7 @@ pub(crate) enum FixtureFault {
     PendingAfterRestore, PendingBeforeDispatch, PendingQuery,
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub(crate) struct FixtureObservation {
     pub gate_called: bool,
     pub callback_admitted: bool,
@@ -80,6 +81,7 @@ pub(crate) struct FixtureObservation {
     pub kind: &'static str,
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn fixture_admission(
     gate: impl FnOnce() -> Result<(), WaitError>,
     fault: FixtureFault,
@@ -198,6 +200,7 @@ mod signals {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "qualification"))]
     pub(super) struct PendingFixture {
         original_mask: libc::sigset_t,
         controlled: libc::sigset_t,
@@ -205,6 +208,7 @@ mod signals {
         old_term: libc::sigaction,
     }
 
+    #[cfg(any(test, feature = "qualification"))]
     fn same_mask(left: &libc::sigset_t, right: &libc::sigset_t) -> Result<bool, StartupError> {
         for signal in 1..=libc::SIGRTMAX() {
             let before = unsafe { libc::sigismember(left, signal) };
@@ -215,12 +219,14 @@ mod signals {
         Ok(true)
     }
 
+    #[cfg(any(test, feature = "qualification"))]
     fn same_action(left: &libc::sigaction, right: &libc::sigaction) -> Result<bool, StartupError> {
         Ok(left.sa_sigaction == right.sa_sigaction && left.sa_flags == right.sa_flags
             && left.sa_restorer.map(|function| function as usize) == right.sa_restorer.map(|function| function as usize)
             && same_mask(&left.sa_mask, &right.sa_mask)?)
     }
 
+    #[cfg(any(test, feature = "qualification"))]
     impl PendingFixture {
         pub(super) fn begin() -> Result<Self, StartupError> {
             let mut controlled: libc::sigset_t = unsafe { std::mem::zeroed() };

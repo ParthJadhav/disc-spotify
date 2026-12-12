@@ -30,6 +30,8 @@ libc = "0.2"
 openssl = { version = "0.10", features = ["vendored"] }
 
 [features]
+# Standalone research and synthetic command entrypoints for isolated host tests.
+qualification = []
 offline-native-catalog-test = ["librespot-core/__offline-http-fixture"]
 
 [dev-dependencies]

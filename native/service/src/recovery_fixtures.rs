@@ -3,7 +3,15 @@ use super::*;
 use std::{io::{Read,Write}, os::unix::{fs::PermissionsExt,net::UnixListener}, path::PathBuf};
 
 fn fail()->Failure {Failure::new("session_recovery_fixture",9)}
-fn check(v:bool,checks:&mut u32)->Result<()> {if !v{return Err(fail());}*checks=checks.checked_add(1).ok_or_else(fail)?;Ok(())}
+#[track_caller]
+fn check(v:bool,checks:&mut u32)->Result<()> {
+    if !v {
+        librespot_core::disc_eprintln!("session recovery assertion failed at {}", std::panic::Location::caller());
+        return Err(fail());
+    }
+    *checks=checks.checked_add(1).ok_or_else(fail)?;
+    Ok(())
+}
 fn fingerprint()->Result<(u64,u64,i64,i64,u64)> {
     let p=crate::service_config::vault_dir().join("credentials.vault");
     let m=fs::symlink_metadata(p).map_err(|_|fail())?;
@@ -38,7 +46,7 @@ async fn wait_state(phase:&str)->Result<Value> {
         if let Ok(value)=request(json!({"v":7,"command":"status"})).await {
             if value.pointer("/state/phase").and_then(Value::as_str)==Some(phase){return Ok(value);}
         }
-        if Instant::now()>deadline{return Err(fail());}
+        if Instant::now()>deadline{librespot_core::disc_eprintln!("timeout waiting for {}",phase);return Err(fail());}
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
@@ -62,6 +70,7 @@ struct Helper {
     path:PathBuf,
     thread:Option<std::thread::JoinHandle<std::io::Result<()>>>,
     facts:Arc<Mutex<HelperFacts>>,
+    allow_data:std::sync::mpsc::SyncSender<()>,
 }
 impl Helper {
     fn start(fixture:Arc<Mutex<epoch_recovery::Fixture>>,bad_stop:bool)->Result<Self> {
@@ -71,6 +80,7 @@ impl Helper {
         fixture.lock().unwrap_or_else(|e|e.into_inner()).helper_path=Some(path.clone());
         fixture.lock().unwrap_or_else(|e|e.into_inner()).start_pcm=true;
         let facts=Arc::new(Mutex::new(HelperFacts::default()));let observed=facts.clone();
+        let (allow_data, observed_session) = std::sync::mpsc::sync_channel(1);
         let thread=std::thread::spawn(move||->std::io::Result<()> {
             listener.set_nonblocking(true)?;let deadline=std::time::Instant::now()+Duration::from_secs(5);
             let mut socket=loop {match listener.accept(){Ok((s,_))=>break s,Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{if std::time::Instant::now()>deadline{return Err(std::io::ErrorKind::TimedOut.into());}std::thread::sleep(Duration::from_millis(2));},Err(e)=>return Err(e)}};
@@ -80,7 +90,12 @@ impl Helper {
                 if h[..5]!=*b"DSCP\x02"||h[6..8]!=[0,0]||length>4096{return Err(std::io::ErrorKind::InvalidData.into());}
                 let mut payload=vec![0u8;length];socket.read_exact(&mut payload)?;
                 match op {
-                    crate::audio_transport::START if payload==[0x44,0xac,0,0,2,0,1,0]=>{},
+                    crate::audio_transport::START if payload==[0x44,0xac,0,0,2,0,1,0]=>{
+                        // DATA invalidates the session. Hold START until the driver has
+                        // captured the original instance, before the DATA deadline runs.
+                        observed_session.recv_timeout(Duration::from_secs(4))
+                            .map_err(|_| std::io::ErrorKind::TimedOut)?;
+                    },
                     crate::audio_transport::DATA if length==4096=>{
                         let f=fixture.lock().unwrap_or_else(|e|e.into_inner());
                         let failed=f.latch_invalid_failure;
@@ -112,7 +127,7 @@ impl Helper {
                 socket.write_all(&crate::audio_transport::header(op|0x80,0))?;
             }
         });
-        Ok(Self{path,thread:Some(thread),facts})
+        Ok(Self{path,thread:Some(thread),facts,allow_data})
     }
     fn join(&mut self)->Result<()> {
         self.thread.take().ok_or_else(fail)?.join().map_err(|_|fail())?.map_err(|_|fail())?;
@@ -127,6 +142,7 @@ pub(super) async fn checks()->Result<Value> {
     host_only(true)?;
     let mut checks=0;let mut cases=Vec::new();
     for case in ["idle","catalog_pending","helper_inflight","failed_old_player","logout_cutover","logout_backoff","signal_backoff","signal_erase","logout_before_signal","logout_during_signal","startup_network","credential_refusal","helper_refusal","uncertain_commit","accept_owned_fs"] {
+        librespot_core::disc_eprintln!("recovery case {}",case);
         seed()?;
         let seeded=fingerprint()?;
         let fixture=Arc::new(Mutex::new(epoch_recovery::Fixture::default()));
@@ -159,12 +175,6 @@ pub(super) async fn checks()->Result<Value> {
                     if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 return Ok(json!({"case":case,"signed_out_recovery":true,"logout_erased":true}));
-            }
-            if case=="helper_refusal" {
-                let deadline=Instant::now()+Duration::from_secs(5);
-                while fixture.lock().unwrap_or_else(|e|e.into_inner()).sessions<2 {if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;}
-                let status=wait_state("signed_in").await?;check(status["state"]["playback"]["failed"]==true,&mut checks)?;
-                return Ok(json!({"case":case,"helper_ack_refusal_contained":true}));
             }
             if case=="startup_network" {
                 wait_state("recovering").await?;
@@ -200,12 +210,19 @@ pub(super) async fn checks()->Result<Value> {
             }
             if case=="startup_network" {
                 check(fixture.lock().unwrap_or_else(|e|e.into_inner()).attempts==2,&mut checks)?;
-            } else if matches!(case,"helper_inflight"|"failed_old_player") {
-                // The helper itself injects active-session invalidation during DATA.
+            } else if let Some(helper)=&helper {
+                check(fixture.lock().unwrap_or_else(|e|e.into_inner()).sessions==1,&mut checks)?;
+                helper.allow_data.send(()).map_err(|_|fail())?;
             } else {
                 if case=="catalog_pending" {let response=request(json!({"v":7,"command":"search","query":"a","offset":0})).await?;check(response["accepted"]==true,&mut checks)?;}
                 if case=="logout_cutover" {let response=control("logout",&original,0).await?;check(response["accepted"]==true,&mut checks)?;}
                 invalidate(&fixture)?;
+            }
+            if case=="helper_refusal" {
+                let deadline=Instant::now()+Duration::from_secs(5);
+                while fixture.lock().unwrap_or_else(|e|e.into_inner()).sessions<2 {if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;}
+                let status=wait_state("signed_in").await?;check(status["state"]["playback"]["failed"]==true,&mut checks)?;
+                return Ok(json!({"case":case,"helper_ack_refusal_contained":true}));
             }
             if case=="signal_erase" {
                 let recovery=wait_state("recovering").await?;let current=info().await?;
@@ -228,11 +245,13 @@ pub(super) async fn checks()->Result<Value> {
             } else if case!="startup_network" {
                 let recovery=wait_state("recovering").await?;
                 check(recovery["state"]["error"].is_null()&&recovery["state"]["tracks"].as_array().is_some_and(Vec::is_empty),&mut checks)?;
-                if case=="failed_old_player" {check(recovery["state"]["playback"]["failed"]==true,&mut checks)?;}
                 let deadline=Instant::now()+Duration::from_secs(4);let mut current=info().await?;
                 while current==original {if Instant::now()>deadline{return Err(fail());}tokio::time::sleep(Duration::from_millis(5)).await;current=info().await?;}
                 check(control("stop",&original,0).await?["error"]=="stale_instance",&mut checks)?;
                 let state=request(json!({"v":7,"command":"status"})).await?;
+                // The failed-player latch is published during the old owner's join.
+                // Check the replacement instance, not the first cutover snapshot.
+                if case=="failed_old_player" {check(state["state"]["playback"]["failed"]==true,&mut checks)?;}
                 if state["state"]["phase"]=="recovering" {
                     let stopped=control("stop",&current,0).await?;
                     check(stopped["accepted"]==true && stopped["state"]["playback"]["phase"]=="stopped"

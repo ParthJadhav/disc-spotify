@@ -35,6 +35,7 @@ const MAX_PAGES: usize = 64;
 const MAX_TRACKS: usize = 256;
 pub const ROWS: usize = 20;
 pub const RESPONSE_MAX: usize = 32767;
+#[cfg(any(test, feature = "qualification"))]
 const SEARCH: &str = "Riders on the Storm The Doors";
 
 #[derive(Clone)]
@@ -45,6 +46,7 @@ pub struct CatalogRow {
     pub artist: String,
     pub duration_ms: Option<u32>,
 }
+#[cfg(any(test, feature = "qualification"))]
 pub struct CatalogRows {
     pub search: Vec<CatalogRow>,
     pub collection: Vec<CatalogRow>,
@@ -535,6 +537,7 @@ async fn metadata_request(
     hydrate(&body, uris, stats)
 }
 
+#[cfg(any(test, feature = "qualification"))]
 async fn one(
     session: &Session,
     mode: &str,
@@ -605,6 +608,7 @@ fn qualify_context(mode: &str, stats: &mut Stats) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub async fn probe(session: &Session, cancellation: &mut Cancellation) -> Result<CatalogRows> {
     let username = Zeroizing::new(session.username());
     if !account::valid_native_username(&username) {
@@ -667,6 +671,7 @@ pub(super) fn valid_track(uri: &str) -> bool {
     identity(uri, "metadata").is_ok()
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture_checks() -> Result<u32> {
     use librespot_protocol::{
         entity_extension_data::{EntityExtensionData, EntityExtensionDataHeader},

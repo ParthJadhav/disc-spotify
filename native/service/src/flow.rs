@@ -8,12 +8,14 @@ use hyper::{
 };
 use librespot_core::http_client::HttpClient;
 use serde::Deserialize;
+#[cfg(any(test, feature = "qualification"))]
 use serde_json::json;
+use std::time::Duration;
+#[cfg(any(test, feature = "qualification"))]
 use std::{
     fs::OpenOptions,
     io::Write,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
-    time::Duration,
 };
 use tokio::time::Instant;
 use url::{Url, form_urlencoded};
@@ -25,14 +27,20 @@ const MAX_POLLS: u32 = 240;
 const SCOPES: &str = "streaming user-read-private";
 const AUTHORIZE: &str = "https://accounts.spotify.com/oauth2/device/authorize";
 const TOKEN: &str = "https://accounts.spotify.com/api/token";
+#[cfg(any(test, feature = "qualification"))]
 const FIXTURE_AUTHORIZE: &str = "http://127.0.0.1:37383/oauth2/device/authorize";
+#[cfg(any(test, feature = "qualification"))]
 const FIXTURE_TOKEN: &str = "http://127.0.0.1:37383/api/token";
+#[cfg(any(test, feature = "qualification"))]
 const PRIVATE: &str = "/private";
+#[cfg(any(test, feature = "qualification"))]
 const PAIRING: &str = "/private/pairing.json";
+#[cfg(any(test, feature = "qualification"))]
 const PAIRING_TEMP: &str = "/private/pairing.json.tmp";
 
 #[derive(Default)]
 pub struct Stats {
+    #[cfg(any(test, feature = "qualification"))]
     pub authorization_accepted: bool,
     pub grant_received: bool,
     pub scope_echoed: bool,
@@ -116,7 +124,10 @@ async fn poll_grant(client:&HttpClient, client_id:&str, grant:&DeviceAuthorizati
             .append_pair("client_id",client_id)
             .append_pair("grant_type","urn:ietf:params:oauth:grant-type:device_code")
             .append_pair("device_code",&grant.device_code).finish();
-        post(client,if fixture {FIXTURE_TOKEN}else{TOKEN},form,"device_poll",fixture)
+        let endpoint = TOKEN;
+        #[cfg(any(test, feature = "qualification"))]
+        let endpoint = if fixture { FIXTURE_TOKEN } else { endpoint };
+        post(client,endpoint,form,"device_poll",fixture)
     }).await
 }
 
@@ -324,6 +335,7 @@ async fn post(
         .map_err(|_| Failure::new(phase, 4))?
 }
 
+#[cfg(any(test, feature = "qualification"))]
 fn private_payload(grant: &DeviceAuthorization, expires: u64) -> Result<Zeroizing<Vec<u8>>> {
     serde_json::to_vec(&json!({"verification_uri": grant.verification_uri,
         "user_code": grant.user_code.as_str(), "expires_in_seconds": expires}))
@@ -331,6 +343,7 @@ fn private_payload(grant: &DeviceAuthorization, expires: u64) -> Result<Zeroizin
     .map_err(|_| Failure::new("private_export", 13))
 }
 
+#[cfg(any(test, feature = "qualification"))]
 fn export_private(grant: &DeviceAuthorization, expires: u64) -> Result<()> {
     let directory =
         std::fs::symlink_metadata(PRIVATE).map_err(|_| Failure::new("private_export", 9))?;
@@ -362,11 +375,13 @@ fn export_private(grant: &DeviceAuthorization, expires: u64) -> Result<()> {
     publication
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture_private_export() -> Result<()> {
     let grant = parse_authorize(br#"{"device_code":"SYNTHETIC-DEVICE-NOT-EXPORTED","user_code":"TEST-CODE","verification_uri":"https://spotify.com/pair","expires_in":240,"interval":5}"#)?;
     export_private(&grant, 240)
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub async fn receive_token(
     client: &HttpClient,
     client_id: &str,
@@ -424,6 +439,7 @@ pub async fn receive_token(
     poll_grant(client,client_id,&grant,deadline,unit,fixture,stats).await
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture_parser_checks() -> Result<u32> {
     let mut checks = 0;
     let mut check = |passed: bool| -> Result<()> {

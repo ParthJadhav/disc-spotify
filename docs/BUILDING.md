@@ -108,8 +108,11 @@ historical binaries in [native/REPRODUCIBILITY.md](../native/REPRODUCIBILITY.md)
 the public alternative image/SDK rebuild is not claimed byte-identical to that
 historical local toolchain.
 
-The host suite runs all service unit fixtures with the synthetic HTTP feature,
-the three trust-bundle tests, helper pure self-check and receiver-volume tests.
+The host suite runs service unit tests with synthetic HTTP, scratch and trust
+tests, the helper self-check and receiver-volume tests. A separate debug
+build with `--features qualification` exercises the standalone entropy,
+configuration, logout, paging and recovery commands. The script then builds
+the default service and checks its command set and signed-out lifecycle.
 Its container has networking disabled, zero capabilities and no-new-privileges,
 as required by the retained fixture host guards.
 `.github/workflows/native.yml` runs the same command on Linux; it has no firmware,
@@ -190,10 +193,13 @@ DISC_BUILD_IMAGE=disc-component-tests scripts/test-mips-components.sh
 ```
 
 The script exercises the ABI checker against mutated copies of each binary.
-Under QEMU it runs the audio helper self-check, checks updater argument
-rejection and runs the shipping artwork decoder against the pinned upstream
-decoder with resource limits enabled. It does not start the UI or the resident
-service, install updates, play audio or measure performance on the DISC.
+Under QEMU it validates a temporary service configuration, starts the
+signed-out service twice with a shutdown in between, and checks exclusive
+socket ownership and rejection of research commands. It runs the audio
+helper self-check, checks updater argument rejection and runs the shipping
+artwork decoder against the pinned upstream decoder with resource limits
+enabled. This does not start the UI, install updates, play audio or measure
+performance on the DISC.
 
 For a credential-free decoder comparison, the build image needs `qemu-user`
 (included in `Dockerfile.rust`; the retained historical image also has it):

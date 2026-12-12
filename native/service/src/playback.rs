@@ -1,7 +1,10 @@
-//! One fixed native track, decoded into a bounded counter/discard sink.
+//! Playback preflight, track selection and host-only decode probes.
 use crate::{Cancellation, Failure, Result, bounded};
 use librespot_core::{FileId, Session, SpotifyId, SpotifyUri};
-use librespot_metadata::audio::{AudioFileFormat, AudioFiles, AudioItem, UniqueFields};
+use librespot_metadata::audio::{AudioFileFormat, AudioItem};
+#[cfg(any(test, feature = "qualification"))]
+use librespot_metadata::audio::{AudioFiles, UniqueFields};
+#[cfg(any(test, feature = "qualification"))]
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
     config::{Bitrate, PlayerConfig},
@@ -12,9 +15,12 @@ use librespot_playback::{
 };
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
+#[cfg(any(test, feature = "qualification"))]
+use std::sync::Arc;
+#[cfg(any(test, feature = "qualification"))]
 use zeroize::Zeroize;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -132,12 +138,18 @@ fn audio_key_failure(error: librespot_core::Error) -> Failure {
     Failure::core("audio_key", error)
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub const TRACK: &str = "spotify:track:14XWXWv5FoCbFzLksawpEe";
+#[cfg(any(test, feature = "qualification"))]
 pub const SAMPLE_RATE: u64 = 44100;
+#[cfg(any(test, feature = "qualification"))]
 pub const CHANNELS: u64 = 2;
+#[cfg(any(test, feature = "qualification"))]
 pub const MAX_SAMPLES: u64 = SAMPLE_RATE * CHANNELS * 8;
+#[cfg(any(test, feature = "qualification"))]
 const MIN_SAMPLES: u64 = SAMPLE_RATE * CHANNELS;
 
+#[cfg(any(test, feature = "qualification"))]
 #[derive(Clone)]
 pub struct State {
     pub metadata_accepted: bool,
@@ -152,6 +164,7 @@ pub struct State {
     capped: bool,
     failure: Option<i32>,
 }
+#[cfg(any(test, feature = "qualification"))]
 impl Default for State {
     fn default() -> Self {
         Self {
@@ -169,6 +182,7 @@ impl Default for State {
         }
     }
 }
+#[cfg(any(test, feature = "qualification"))]
 impl State {
     pub fn pcm_qualified(&self) -> bool {
         self.metadata_accepted
@@ -184,7 +198,9 @@ impl State {
             && self.failure.is_none()
     }
 }
+#[cfg(any(test, feature = "qualification"))]
 pub type Shared = Arc<Mutex<State>>;
+#[cfg(any(test, feature = "qualification"))]
 pub fn snapshot(state: &Shared) -> State {
     state
         .lock()
@@ -192,9 +208,11 @@ pub fn snapshot(state: &Shared) -> State {
         .clone()
 }
 
+#[cfg(any(test, feature = "qualification"))]
 struct CountSink {
     state: Shared,
 }
+#[cfg(any(test, feature = "qualification"))]
 impl Sink for CountSink {
     fn start(&mut self) -> SinkResult<()> {
         self.state
@@ -265,6 +283,7 @@ pub(super) fn select_file(item: &AudioItem) -> Option<FileId> {
     .find_map(|format| item.files.get(format).copied())
 }
 
+#[cfg(any(test, feature = "qualification"))]
 fn observe(event: &PlayerEvent, expected: &SpotifyUri, file: FileId, state: &Shared) {
     let mut state = state.lock().unwrap_or_else(|error| error.into_inner());
     match event {
@@ -292,6 +311,7 @@ fn observe(event: &PlayerEvent, expected: &SpotifyUri, file: FileId, state: &Sha
     }
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub async fn probe(
     session: &Session,
     state: &Shared,
@@ -306,6 +326,7 @@ pub(super) fn prepare_scratch() -> Result<()> {
         librespot_audio::scratch::RAM_LIMITS).map_err(|_| Failure::new("scratch", 9))
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub(super) async fn probe_resident(
     session: &Session,
     uri: &str,
@@ -599,6 +620,7 @@ async fn wait_scratch_idle_at(path:&Path,mut reserved:impl FnMut()->u64,cancella
     }
 }
 
+#[cfg(any(test, feature = "qualification"))]
 async fn probe_track(
     session: &Session,
     uri: &str,
@@ -714,6 +736,7 @@ async fn probe_track(
     Ok(())
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub fn fixture_checks() -> Result<u32> {
     let mut checks = 0;
     let mut check = |passed: bool| -> Result<()> {

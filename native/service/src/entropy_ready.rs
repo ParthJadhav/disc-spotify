@@ -87,6 +87,7 @@ pub(crate) fn wait_for_observed(
 
 /// Exercises the identical wait policy but cannot return or manufacture a Ready permit.
 /// The caller must establish its fixture-only guard before supplying simulated outcomes.
+#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn fixture_wait(
     budget: Duration,
     probe: impl FnMut() -> ProbeOutcome,
@@ -214,6 +215,7 @@ fn classify(count: isize, error: Option<std::io::Error>) -> ProbeOutcome {
 }
 
 /// Tests the production return classifier without a syscall, buffer, or Ready constructor.
+#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn fixture_classify(count: isize, errno: i32) -> ProbeOutcome {
     classify(count, if count < 0 { Some(std::io::Error::from_raw_os_error(errno)) } else { None })
 }

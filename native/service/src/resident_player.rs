@@ -3,7 +3,9 @@ use crate::controller::{Controller, NativeEvent, Observation, Phase};
 use crate::native_player::{ClosingOwner, NativeOwner, PcmState};
 use crate::{Cancellation, Failure, Result, bounded, playback};
 use librespot_core::{FileId, Session, SpotifyUri};
-use librespot_playback::player::{FixtureDecoderStep, PlayerEvent, TerminalReason};
+use librespot_playback::player::{PlayerEvent, TerminalReason};
+#[cfg(any(test, feature = "qualification"))]
+use librespot_playback::player::FixtureDecoderStep;
 use librespot_playback::decoder::DecoderStructuralEvidence;
 use serde::Serialize;
 use std::{
@@ -133,6 +135,7 @@ struct Model {
     failure_latched: bool,
     callbacks: u64,
 }
+#[cfg(any(test, feature = "qualification"))]
 struct FixtureTerminalGate {
     stamped:tokio::sync::oneshot::Sender<()>,
     release:std::sync::mpsc::Receiver<()>,
@@ -141,6 +144,7 @@ struct FixtureTerminalGate {
 pub struct PlaybackHandle {
     model: Arc<Mutex<Model>>,
     ingress: Arc<AtomicU32>,
+    #[cfg(any(test, feature = "qualification"))]
     fixture_terminal_gate:Arc<Mutex<Option<FixtureTerminalGate>>>,
     output: PcmState,
     session: Option<Session>,
@@ -188,6 +192,7 @@ impl PlaybackHandle {
                 callbacks: 0,
             })),
             ingress: Arc::new(AtomicU32::new(0)),
+            #[cfg(any(test, feature = "qualification"))]
             fixture_terminal_gate:Arc::new(Mutex::new(None)),
             output: PcmState::new(),
             session: None,
@@ -199,6 +204,7 @@ impl PlaybackHandle {
         Ok(self.model.lock().map_err(|_|failure())?.completion)
     }
     /// Typed internal evidence; default INFO/STATUS and completion serialization stay unchanged.
+    #[cfg(any(test, feature = "qualification"))]
     pub fn structural_snapshot(&self)->Result<Option<DecoderStructuralEvidence>> {
         Ok(self.model.lock().map_err(|_|failure())?.structural_evidence)
     }
@@ -322,6 +328,7 @@ impl PlaybackHandle {
         };
         // Fixture-only deterministic ordering seam: the public constructor is
         // host-guarded and production IPC has no route to install this gate.
+        #[cfg(any(test, feature = "qualification"))]
         if matches!(event,PlayerEvent::TrackTerminated {..}) {
             let gate=self.fixture_terminal_gate.lock().ok().and_then(|mut held|held.take());
             if let Some(gate)=gate {
@@ -549,6 +556,7 @@ pub struct ResidentPlayer {
     handle: PlaybackHandle,
 }
 impl ResidentPlayer {
+    #[cfg(any(test, feature = "qualification"))]
     pub fn new(session: Session) -> Self {
         let mut handle = PlaybackHandle::new();
         handle.session = Some(session.clone());
@@ -563,6 +571,7 @@ impl ResidentPlayer {
         let owner=NativeOwner::new(session.clone(),handle.output.clone());
         Ok(Self::from_owner(session,handle,owner))
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn new_helper_fixture(session: Session, path: std::path::PathBuf) -> Result<Self> {
         crate::host_only(true)?;
         let mut handle=PlaybackHandle::new();handle.session=Some(session.clone());
@@ -588,6 +597,10 @@ impl ResidentPlayer {
         self.handle.clone()
     }
     pub fn is_session_invalid(&self) -> bool {self.session.is_invalid()}
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl ResidentPlayer {
     pub fn fixture_start_pcm(&self) -> Result<(PcmState, tokio::sync::oneshot::Receiver<()>)> {
         crate::host_only(true)?;
         self.handle.output.begin_epoch(1).map_err(|_|failure())?;
@@ -695,6 +708,10 @@ impl ResidentPlayer {
         if !self.session.is_invalid(){return Err(failure());}
         self.handle.latch_failure();Ok(())
     }
+}
+
+impl ResidentPlayer {
+    #[cfg(any(test, feature = "qualification"))]
     pub async fn select(&self, uri: &str, cancellation: &mut Cancellation) -> Result<()> {
         self.select_at(uri,cancellation,Instant::now(),0).await
     }
@@ -738,6 +755,7 @@ impl ResidentPlayer {
     pub async fn wait_restore(&self,paused:bool,cancel:&mut Cancellation)->Result<()> {
         self.handle.wait_for(if paused {"paused"}else{"playing"},45,cancel).await
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub async fn select_fixture_no_preflight(
         &self,
         uri: &str,
@@ -751,6 +769,7 @@ impl ResidentPlayer {
         let source_uri=prepared.item.uri.clone();
         self.enqueue_load_inner(&source_uri, Some(prepared.file), Some(prepared))
     }
+    #[cfg(any(test, feature = "qualification"))]
     fn enqueue_load(&self, uri: &str, file: Option<FileId>) -> Result<()> {
         self.enqueue_load_inner(uri, file, None)
     }
@@ -983,6 +1002,7 @@ impl Drop for ResidentPlayer {
     }
 }
 
+#[cfg(any(test, feature = "qualification"))]
 pub async fn fixture_checks() -> Result<(u32, u64)> {
     use librespot_core::config::SessionConfig;
     let mut checks = 0;
@@ -1078,6 +1098,7 @@ pub async fn fixture_checks() -> Result<(u32, u64)> {
 }
 
 /// Real enum-to-controller mapping, with explicitly fabricated events and PCM.
+#[cfg(any(test, feature = "qualification"))]
 pub fn synthetic_callback_checks() -> Result<u32> {
     use crate::native_player::PacedSink;
     use librespot_metadata::artist::ArtistsWithRole;
@@ -1224,9 +1245,11 @@ pub fn synthetic_callback_checks() -> Result<u32> {
     Ok(checks)
 }
 
+#[cfg(any(test, feature = "qualification"))]
 #[path = "ended_stop_fixtures.rs"]
 mod ended_stop_fixtures;
 
+#[cfg(any(test, feature = "qualification"))]
 pub async fn ended_stop_fixture_checks() -> Result<(u32, u32)> {
     ended_stop_fixtures::checks().await
 }

@@ -1,6 +1,6 @@
 //! Service-boundary classifications use generated errors and in-memory HTTP only.
 use super::*;
-use librespot_core::{error::ErrorKind, http_client::HttpClientError};
+use librespot_core::{error::ErrorKind, http_client::{HttpClient, HttpClientError}};
 #[cfg(feature="offline-native-catalog-test")]
 use librespot_core::http_client::offline_http::{Reply,Script,Step};
 use std::io;
