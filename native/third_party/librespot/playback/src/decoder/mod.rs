@@ -130,16 +130,27 @@ pub enum AudioPacketError {
 
 pub type AudioPacketResult<T> = Result<T, AudioPacketError>;
 
-pub enum AudioPacket {
+pub enum AudioPacket<'a> {
+    /// Interleaved storage lent by the player for one synchronous sink write.
+    Borrowed(&'a mut [f64]),
     Samples(Vec<f64>),
     Raw(Vec<u8>),
 }
 
-impl AudioPacket {
+impl AudioPacket<'_> {
+    pub(crate) fn samples_mut(&mut self) -> AudioPacketResult<&mut [f64]> {
+        match self {
+            Self::Borrowed(s) => Ok(s),
+            Self::Samples(s) => Ok(s),
+            Self::Raw(_) => Err(AudioPacketError::Raw),
+        }
+    }
+
     #[inline]
     pub fn samples(&self) -> AudioPacketResult<&[f64]> {
         match self {
-            AudioPacket::Samples(s) => Ok(s),
+            Self::Borrowed(s) => Ok(s),
+            Self::Samples(s) => Ok(s),
             AudioPacket::Raw(_) => Err(AudioPacketError::Raw),
         }
     }
@@ -148,14 +159,15 @@ impl AudioPacket {
     pub fn raw(&self) -> AudioPacketResult<&[u8]> {
         match self {
             AudioPacket::Raw(d) => Ok(d),
-            AudioPacket::Samples(_) => Err(AudioPacketError::Samples),
+            Self::Borrowed(_) | Self::Samples(_) => Err(AudioPacketError::Samples),
         }
     }
 
     #[inline]
     pub fn is_empty(&self) -> bool {
         match self {
-            AudioPacket::Samples(s) => s.is_empty(),
+            Self::Borrowed(s) => s.is_empty(),
+            Self::Samples(s) => s.is_empty(),
             AudioPacket::Raw(d) => d.is_empty(),
         }
     }
@@ -294,7 +306,15 @@ pub trait AudioDecoder {
         DecoderTerminalDiagnostic::default()
     }
     fn seek(&mut self, position_ms: u32) -> Result<u32, DecoderError>;
-    fn next_packet(&mut self) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket)>>;
+    fn next_packet(&mut self) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket<'static>)>>;
+
+    /// Decoders with owned packets (fixtures, passthrough) need no scratch space.
+    fn next_packet_into<'a>(
+        &mut self,
+        _buffer: &'a mut Option<symphonia::core::audio::SampleBuffer<f64>>,
+    ) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket<'a>)>> {
+        self.next_packet()
+    }
 }
 
 impl From<DecoderError> for librespot_core::error::Error {

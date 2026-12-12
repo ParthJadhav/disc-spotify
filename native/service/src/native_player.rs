@@ -292,10 +292,10 @@ impl PacedSink {
         converter: &mut Converter,
         mut helper: Option<&mut Transport>,
     ) -> SinkResult<()> {
-        let AudioPacket::Samples(samples) = packet else {
+        let Ok(samples) = packet.samples() else {
             return Err(self.fail_packet());
         };
-        let frames = pacing::packet_frames(&samples).map_err(|_| self.fail_packet())?;
+        let frames = pacing::packet_frames(samples).map_err(|_| self.fail_packet())?;
         if frames == 0 {
             return Ok(());
         }
