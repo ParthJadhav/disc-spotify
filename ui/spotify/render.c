@@ -627,12 +627,15 @@ static void render_service(trouble_stage stage,uint64_t now,const char **title,c
 /* native's sign-in recovery: the cause it waits on, and since when (a code shows once it has lasted) */
 static recovery_cause shown_cause;
 static uint64_t cause_since;
+static trouble_clock_watch clock_watch;   /* whether native's "clock" is stale or repeating, in this recovery */
 static void render_recovery(bool restoring,bool link,uint64_t now,const char **title,const char **hint,const char **code) {
     const cat_recovery *r=&client.state.recovery;static char text[80];
     static bool retry_known;if(valid) retry_known=client.recovery_retry_capable;
     /* v8.8 (an opted-in STATUS): why native's last attempt failed, and how many have failed in this recovery */
     const char *reason=r->present?r->reason:"";uint32_t attempts=r->present&&r->has_attempts?r->attempts:0;
-    recovery_cause cause=trouble_recovery_cause(link,r->present,r->waiting_for_network,r->retry_in_ms,trouble_clock_set(wall_s()),reason);
+    int64_t wall=wall_s();bool clock_set=trouble_clock_set(wall);
+    bool clock_stale=trouble_clock_stale(&clock_watch,wall*1000-(int64_t)now,r->present,attempts,r->retry_in_ms,clock_set,reason);
+    recovery_cause cause=trouble_recovery_cause(link,r->present,r->waiting_for_network,r->retry_in_ms,clock_set,reason,clock_stale);
     if(cause!=shown_cause||!cause_since) { shown_cause=cause;cause_since=now?now:1; }
     uint64_t lasted=now-cause_since;
     *code=trouble_escalated(lasted,attempts,TROUBLE_RECOVERY_CODE_MS,TROUBLE_RECOVERY_CODE_ATTEMPTS)?trouble_recovery_ref(cause):NULL;
@@ -723,7 +726,7 @@ static void render(void) {
     style_num(recovery_signout,LV_STYLE_X,left?RECOVERY_RIGHT_X:RECOVERY_ALONE_X,0);
     enabled(recovery_stop,can_control(CAT_STOP));enabled(recovery_signout,can_logout());enabled(recovery_retry,can_recovery_retry());
     if(!offline) { hidden(trouble_primary,true);hidden(trouble_secondary,true);trouble_actions[0]=trouble_actions[1]=TROUBLE_ACT_NONE; }
-    if(!recovery) { cause_since=0;rate_wait.active=false; }   /* a later recovery's rate limit is a new one */
+    if(!recovery) { cause_since=0;rate_wait.active=false;memset(&clock_watch,0,sizeof clock_watch); }   /* a later recovery's rate limit, or clock, is a new one */
     const char *code=NULL;
     if(auth||offline) {
         const char *title="Restoring Spotify", *hint="Opening the sign-in saved\non this DISC";

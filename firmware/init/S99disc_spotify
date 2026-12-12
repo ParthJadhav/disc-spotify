@@ -349,8 +349,10 @@ bounded_log() {
         _bytes=$(( _bytes + ${#_line} + 1 ))
     done
 }
-bounded_log < "$PIPE" >/dev/null 2>&1 &
-supervise() (
+# Redirect permanently in the child. Some shells save the caller's pipes
+# for function redirections and hold a restart client open until service exit.
+( exec < "$PIPE" >/dev/null 2>&1; bounded_log ) &
+supervise() {
     # The caller owns the initial control lock; later launches acquire it here.
     trap - EXIT HUP INT TERM
     first=1
@@ -411,8 +413,8 @@ supervise() (
         done
         delay=$next
     done
-)
-supervise > "$PIPE" 2>&1 < /dev/null &
+}
+( exec > "$PIPE" 2>&1 < /dev/null; supervise ) &
 watch_pid=$!
 PID=$watch_pid
 if process_start; then

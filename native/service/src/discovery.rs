@@ -185,10 +185,7 @@ async fn pathfinder_post(session: &Session, body: Vec<u8>, status: &mut u16) -> 
 // One budgeted search: each known hash in turn, at most 10 s each, stopping at the first real answer.
 async fn pathfinder_search(session: &Session, username: &str, query: &str, budget: &mut Budget) -> Result<SearchReply> {
     session_matches(session, username)?;
-    if budget.used == REQUESTS {
-        return Err(limit());
-    }
-    budget.used += 1;
+    budget.charge()?;
     let mut last = fail(7);
     for (slot, hash) in SEARCH_HASHES.iter().enumerate() {
         let mut status = 0;

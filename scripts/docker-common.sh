@@ -19,3 +19,17 @@ fi
 SOFT_SDK_VOLUME=${DISC_SOFT_SDK_VOLUME:-disc-softfloat-sdk}
 SOFT_CROSS=/stage/sdk/bin/mipsel-linux-muslsf-
 SOFT_FLAGS='-mips32r2 -msoft-float -mnan=2008'
+
+# Docker refuses --cpus above the daemon's capacity (including two-core CI
+# runners). The client and daemon can be on different machines.
+docker_cpu_limit() {
+  local available limit=${1:-4}
+  available=$(docker --context "$DOCKER_CONTEXT" info --format '{{.NCPU}}') || return
+  if [[ ! $available =~ ^[1-9][0-9]*$ ]]; then
+    echo 1
+  elif (( available < limit )); then
+    echo "$available"
+  else
+    echo "$limit"
+  fi
+}

@@ -171,14 +171,36 @@ bool trouble_restart_poll(trouble_restart *r, uint64_t now) {
 
 /* ---------------- Wi-Fi, clock, Spotify: what native's sign-in recovery waits on ---------------- */
 bool trouble_clock_set(int64_t wall_seconds) { return wall_seconds >= TROUBLE_CLOCK_FLOOR; }
+/* v8.8 recovery.reason "clock" is native's last failure, and stays until an attempt fails otherwise. Once this DISC's clock
+ * is past the floor and an attempt runs now (retry 0), it may be stale: the NTP step that set the clock woke native early.
+ * The same reason also comes from a certificate-time failure with the clock set (set wrong into the future; an expired
+ * certificate from a captive portal or proxy), which every attempt repeats. So the reason is taken as stale for one
+ * attempt per clock change: once native's count (failed attempts in this recovery) moves past the attempt it covered and
+ * the reason is still "clock", it is the cause again until the wall clock steps (wall minus monotonic moves by more than
+ * TROUBLE_CLOCK_STEP_MS) or the count starts again. Without a count (0) nothing ever looks repeated: as before. */
+bool trouble_clock_stale(trouble_clock_watch *w, int64_t skew_ms, bool reported, uint32_t attempts, uint32_t retry_in_ms, bool clock_set, const char *reason) {
+    int64_t step = skew_ms - w->skew_ms;
+    if(w->known && (step > TROUBLE_CLOCK_STEP_MS || step < -(int64_t)TROUBLE_CLOCK_STEP_MS)) { w->used = false; w->persistent = false; }
+    w->known = true; w->skew_ms = skew_ms;
+    if(attempts < w->attempts) { w->used = false; w->persistent = false; w->attempts = 0; }   /* native's count restarted */
+    if(!reported || !clock_set || !reason || strcmp(reason, "clock")) return false;
+    if(w->used && attempts > w->attempts) w->persistent = true;
+    if(w->persistent || retry_in_ms) return false;
+    if(!w->used) { w->used = true; w->attempts = attempts; }
+    return true;
+}
 /* link: the DISC's own Wi-Fi link; reported: native sent recovery{} (v8.6); reason: v8.8 recovery.reason ("" when not
  * reported). The deepest missing layer wins: no Wi-Fi explains no route, no route explains no clock, and no clock
  * explains every TLS failure. The UI's own Wi-Fi and clock checks stay the fallback under native's reason; only past
  * them does the reason say how Spotify's side failed. Without a reason, a backoff is "Can't reach Spotify". */
-recovery_cause trouble_recovery_cause(bool link, bool reported, bool waiting_for_network, uint32_t retry_in_ms, bool clock_set, const char *reason) {
+recovery_cause trouble_recovery_cause(bool link, bool reported, bool waiting_for_network, uint32_t retry_in_ms, bool clock_set, const char *reason, bool clock_stale) {
     const char *why = reason ? reason : "";
     if(!link) return RECOVERY_WIFI;
     if((reported && waiting_for_network) || !strcmp(why, "no_network")) return RECOVERY_INTERNET;
+    /* "clock" is native's last failure. With this DISC's clock past the floor and an attempt running now (retry 0), it may
+     * be stale (clock_stale: trouble_clock_stale): DISC is connecting, so it must not still say "Setting the clock". A
+     * backoff keeps it (native still defers), and so does a clock failure that repeats. */
+    if(clock_stale && reported && !retry_in_ms && clock_set && !strcmp(why, "clock")) return RECOVERY_SIGNING_IN;
     if(!clock_set || !strcmp(why, "clock")) return RECOVERY_CLOCK;
     if(!strcmp(why, "dns") || !strcmp(why, "unreachable")) return RECOVERY_SPOTIFY;
     if(!strcmp(why, "rate_limited")) return RECOVERY_RATE_LIMITED;

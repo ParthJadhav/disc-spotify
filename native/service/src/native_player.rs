@@ -169,6 +169,15 @@ impl PcmState {
         Ok(())
     }
     pub fn seek_baseline(&self)->Result<u64,()> {Ok(self.0.output.lock().map_err(|_|())?.seek_baseline)}
+    // The loopback helper must not acknowledge the first packet until
+    // recovery has actually interrupted admission of the next one.
+    pub fn wait_for_interrupt_fixture(&self, timeout: Duration) -> Result<(), ()> {
+        let output = self.0.output.lock().map_err(|_| ())?;
+        let (state, _) = self.0.wake.wait_timeout_while(output, timeout, |state| {
+            !state.admission_interrupted && !state.closing && !state.failed
+        }).map_err(|_| ())?;
+        if state.admission_interrupted && !state.closing && !state.failed { Ok(()) } else { Err(()) }
+    }
     pub fn waiting_fixture(&self) -> Result<bool, ()> {
         Ok(self.0.output.lock().map_err(|_| ())?.waiting)
     }

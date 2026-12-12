@@ -125,7 +125,8 @@ static void parser_cases(void) {
 }
 
 /* ---------------- requests ---------------- */
-static char dir[64], path[128]; static int listener = -1;
+/* path fits sun_path (104 macOS, 108 Linux): never truncated into another socket's path */
+static char dir[64], path[sizeof ((struct sockaddr_un *)0)->sun_path]; static int listener = -1;
 static void serve(void) {
     snprintf(dir, sizeof dir, "/tmp/disc-libtest-XXXXXX"); if(!mkdtemp(dir)) { perror("mkdtemp"); exit(2); }
     chmod(dir, 0700); snprintf(path, sizeof path, "%s/catalog.sock", dir);

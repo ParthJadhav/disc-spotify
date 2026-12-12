@@ -31,7 +31,8 @@ PYKEY
 fi
 "$ROOT/scripts/build-updater.sh"
 docker --context "$DOCKER_CONTEXT" build -f "$ROOT/firmware/image/Dockerfile" -t "$BUILDER" "$ROOT"
-docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 4 --memory 2g \
+CPUS=$(docker_cpu_limit)
+docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus "$CPUS" --memory 2g \
   --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
   --security-opt no-new-privileges \
   "${TRUST_ARGS[@]}" -e DISC_FLOAT="${DISC_FLOAT:-hard}" -e DISC_DEV_SSH="${DISC_DEV_SSH:-}" -v "$ROOT:/source:ro" -v "$FW:/firmware/official.zip:ro" -v "$OUT:/out" \

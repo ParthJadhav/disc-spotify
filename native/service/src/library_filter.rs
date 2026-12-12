@@ -1,6 +1,9 @@
 // Session-owned, memory-only caches. No credentials, raw bodies or diagnostics.
 const OWNER_CACHE: usize = 64;
 const OWNER_LOOKUPS: usize = 8;
+// Normal scans use 20 calls for albums or 25 for playlists, plus the
+// separately bounded optional owner lookups. Empty pages still cost a call.
+const FILTER_REQUESTS: u8 = 64;
 const SCAN_TTL: Duration = Duration::from_secs(600);
 #[derive(Default)]
 pub struct FilterCache {
@@ -299,7 +302,9 @@ async fn native_filter(
         if root == FilterRoot::Liked {
             let mut never: Cancellation = Box::pin(std::future::pending());
             let (liked, first, tail) =
-                super::paging::filter_liked_scan(session, &mut never).await?;
+                super::paging::filter_liked_scan(session, &mut never).await.map_err(|error| {
+                    if error.phase == "catalog_page_limit" { limit() } else { error }
+                })?;
             parent = Frame::new(Kind::Liked, String::new(), "Liked Songs".into());
             parent.rows = liked.iter().take(ROWS).map(entry).collect();
             parent.next.offset = parent.rows.len() as u32;
@@ -326,15 +331,11 @@ async fn native_filter(
             let mut cursor = Cursor::default();
             let mut seen = HashSet::new();
             let mut scanned = 0;
-            let mut scans = 0;
+            let mut budget = Budget { remaining: FILTER_REQUESTS };
             let mut matches = Vec::with_capacity(root.bound());
             let mut saved_parent = false;
             let mut owner_lookups = 0;
             while scanned < root.bound() && !cursor.terminal {
-                if scans == root.bound() {
-                    return Err(limit());
-                }
-                scans += 1;
                 let remaining = root.bound() - scanned;
                 let mut rows = if root == FilterRoot::Albums {
                     let request = PageRequest {
@@ -351,7 +352,7 @@ async fn native_filter(
                         username,
                         Target::Collection,
                         Some(request),
-                        &mut Budget { used: 0 },
+                        &mut budget,
                     )
                     .await?;
                     let count = decode::<PageResponse>(&body)?.items.len();
@@ -372,7 +373,7 @@ async fn native_filter(
                         username,
                         Target::Rootlist(cursor.offset, remaining.min(ROWS)),
                         None,
-                        &mut Budget { used: 0 },
+                        &mut budget,
                     )
                     .await?;
                     let rows = list_page(&body, &mut cursor, true)?;
@@ -391,7 +392,7 @@ async fn native_filter(
                             username,
                             Target::Metadata,
                             Some(album_request(&uris)?),
-                            &mut Budget { used: 0 },
+                            &mut budget,
                         )
                         .await?;
                         let metadata = albums_from_metadata(&body, &uris)?;

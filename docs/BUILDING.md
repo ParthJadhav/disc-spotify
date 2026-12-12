@@ -176,6 +176,25 @@ rejected, as are setuid/setgid output files. This check is independent of
 readelf's presentation and runs after stripping. Use it manually with
 `python3 scripts/check-mips-elf.py --float hard PATH`.
 
+To check all five built binaries, run the following after the fresh-machine
+builds above. The extra test image adds Pillow to generate synthetic JPEG and
+PNG inputs. Building that image needs network access. The tests run offline.
+
+```sh
+scripts/build-updater.sh
+docker --context "$DOCKER_CONTEXT" build -t disc-component-tests - <<'EOF'
+FROM disc-spotify-rust
+RUN apt-get update && apt-get install -y --no-install-recommends qemu-user python3-pil
+EOF
+DISC_BUILD_IMAGE=disc-component-tests scripts/test-mips-components.sh
+```
+
+The script exercises the ABI checker against mutated copies of each binary.
+Under QEMU it runs the audio helper self-check, checks updater argument
+rejection and runs the shipping artwork decoder against the pinned upstream
+decoder with resource limits enabled. It does not start the UI or the resident
+service, install updates, play audio or measure performance on the DISC.
+
 For a credential-free decoder comparison, the build image needs `qemu-user`
 (included in `Dockerfile.rust`; the retained historical image also has it):
 

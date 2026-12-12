@@ -74,6 +74,14 @@ typedef enum { RECOVERY_WIFI, RECOVERY_INTERNET, RECOVERY_CLOCK, RECOVERY_SPOTIF
  * reason or a new failed attempt. Native's backoff already honours it; the screen counts it down when native's own
  * countdown says nothing (0) and holds Try again until it is over. */
 typedef struct { bool active; uint32_t attempts; uint64_t until; } trouble_wait;
+/* native's "clock" reason with this DISC's clock set (trouble_clock_stale): stale for one attempt per clock change, then
+ * persistent (a certificate-time failure: a clock set wrong, an expired certificate in the path) until the clock steps */
+#define TROUBLE_CLOCK_STEP_MS 30000     /* wall minus monotonic moving this much is the clock being set (native's CLOCK_STEP_MS) */
+typedef struct {
+    bool known; int64_t skew_ms;  /* wall minus monotonic as last seen */
+    bool used; uint32_t attempts; /* the stale rule took effect with native's count at this */
+    bool persistent;              /* an attempt it covered failed on the clock again */
+} trouble_clock_watch;
 /* the native process as the detail INFOs show it (trouble_process_seen) */
 typedef struct {
     bool known;
@@ -96,7 +104,8 @@ int trouble_restart_begin(trouble_restart *r, uint64_t now);
 bool trouble_restart_poll(trouble_restart *r, uint64_t now);
 
 bool trouble_clock_set(int64_t wall_seconds);
-recovery_cause trouble_recovery_cause(bool link, bool reported, bool waiting_for_network, uint32_t retry_in_ms, bool clock_set, const char *reason);
+bool trouble_clock_stale(trouble_clock_watch *w, int64_t skew_ms, bool reported, uint32_t attempts, uint32_t retry_in_ms, bool clock_set, const char *reason);
+recovery_cause trouble_recovery_cause(bool link, bool reported, bool waiting_for_network, uint32_t retry_in_ms, bool clock_set, const char *reason, bool clock_stale);
 const char *trouble_recovery_ref(recovery_cause cause);
 bool trouble_escalated(uint64_t lasted, uint32_t attempts, uint64_t after_ms, uint32_t after_attempts);
 void trouble_wait_seen(trouble_wait *w, const char *reason, uint32_t attempts, bool has_retry_after, uint32_t retry_after_ms, uint32_t retry_in_ms, uint64_t now);

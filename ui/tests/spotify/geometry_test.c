@@ -90,10 +90,22 @@ lv_color_t theme_color(theme_color_role_t role) { (void)role; return lv_color_he
 lv_color_t theme_color_from_rgb(uint32_t rgb) { return lv_color_hex(rgb & 0xFFFFFFu); }   /* theme.c, verbatim */
 static struct { const char *name; lv_obj_t *obj; } actions[512];
 static int action_count;
+/* A deleted object leaves the registry: glibc hands its address straight to the next lv_obj_create (a 3 px probe once
+ * inherited a deleted launcher tile's name and failed the >= 36 px rule), so a stale entry would audit the wrong object. */
+static void action_forget(lv_event_t *e) {
+    lv_obj_t *obj = lv_event_get_current_target(e); int kept = 0;
+    for(int i = 0; i < action_count; i++) if(actions[i].obj != obj) actions[kept++] = actions[i];
+    action_count = kept;
+}
 void ui_on(lv_obj_t *obj, lv_event_cb_t cb, lv_event_code_t code, void *data, const char *action, ui_tier_t tier) {
     (void)tier;
     CHECK(action_count < 512, "action registry full: %s would go unaudited", action);
-    if(action_count < 512) { actions[action_count].name = action; actions[action_count].obj = obj; action_count++; }
+    if(action_count < 512) {
+        bool known = false;
+        for(int i = 0; i < action_count; i++) known |= actions[i].obj == obj;
+        if(!known) lv_obj_add_event_cb(obj, action_forget, LV_EVENT_DELETE, NULL);
+        actions[action_count].name = action; actions[action_count].obj = obj; action_count++;
+    }
     lv_obj_add_event_cb(obj, cb, code, data);
 }
 static const char *action_of(const lv_obj_t *obj) {
@@ -1472,7 +1484,7 @@ static void global_flows(void) {
     cat_state restarted = cover; art_id(restarted.art.now.image_id, 0xdef);   /* same epoch and playback generation, other handle */
     status(&restarted); view = VIEW_PLAYING; render();
     CHECK(art_job.active && art_job.now && !strcmp(art_job.image_id, restarted.art.now.image_id), "a restarted native's cover is asked for despite equal counters (job %d now %d np %d usable %d failed %d valid %d inst %s)", art_job.active, art_job.now, art_np, art_usable(), art_now_ref() ? art_failed_match(true, art_now_ref()) : -1, valid, client.native_instance);
-    failed_match_case: {
+    {
         /* even without the reset, the failure table compares the instance */
         snprintf(art_failed[0].instance, sizeof art_failed[0].instance, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); art_failed[0].used = art_failed[0].now = art_failed[0].wide = true;
         art_failed[0].epoch = 6; art_failed[0].playback_generation = 30;
@@ -1800,8 +1812,8 @@ static void lib_window(cat_state *st, const char *viewname, const char *title, u
     static const char *const ckinds[] = { "tracks", "artists", "albums", "playlists" };
     for(unsigned i = 0; i < n; i++) {
         bool c = !strcmp(kind, "category");
-        snprintf(l->entries[i].title, sizeof l->entries[i].title, c ? "%s" : "Fixture Artist %u", c ? cats[i] : "", i + 1);
-        if(!c) snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s %u", !strcmp(kind, "artist") ? "fixture artist" : "Entry", i + 1);
+        if(c) snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s", cats[i]);
+        else snprintf(l->entries[i].title, sizeof l->entries[i].title, "%s %u", !strcmp(kind, "artist") ? "fixture artist" : "Entry", i + 1);
         snprintf(l->entries[i].kind, sizeof l->entries[i].kind, "%s", c ? ckinds[i] : kind);
     }
 }
@@ -2874,7 +2886,8 @@ static void error_ux_flows(void) {
     service_screen("E4b-service-restart-overdue", "Restart is taking too long", NULL, "Restart DISC", "Try now", "S-20");
     CHECK(restart_job.pid && strstr(text(auth_hint), "s so far"), "overdue: still followed, not killed (%s)", text(auth_hint));
     sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
-    if(cat_busy(&client)) respond(1, true, false, NULL, &in); render();
+    if(cat_busy(&client)) respond(1, true, false, NULL, &in);
+    render();
     CHECK(shown(home) && !restart_job.pid, "overdue restart ended, the service answers: Home");
     /* review 2: a restart that ends OK after the 3 min mark gets its 20 s, at the restart pace, never straight to STUCK */
     fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, 175000);
@@ -2895,7 +2908,8 @@ static void error_ux_flows(void) {
     spotify_catalog_screen_off(false); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
     spotify_catalog_visibility(true); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
     sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
-    if(cat_busy(&client)) respond(1, true, false, NULL, &in); render();
+    if(cat_busy(&client)) respond(1, true, false, NULL, &in);
+    render();
     CHECK(!spotify_service_restarting() && shown(home), "restart over: Home");
     /* nit: CONNECTING shows no number, so a tick between checks redraws nothing */
     fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, 3000);
@@ -3033,7 +3047,7 @@ static void diagnostic_flows(void) {
     hidden_reset(); spotify_catalog_visibility(true); sheet = SHEET_NONE; view = VIEW_HOME;
     fake_queue_cap = false; fake_v8 = true; fake_page = 20; fake_filter = false; fake_recovery_retry = true; fake_auth_recovery = true; fake_detail = true; fake_uptime = 0;
     sp_test_wifi = true; sp_test_uptime = 1000; sp_test_wall = 1790000000;
-    memset(&native_process, 0, sizeof native_process); memset(&rate_wait, 0, sizeof rate_wait);
+    memset(&native_process, 0, sizeof native_process); memset(&rate_wait, 0, sizeof rate_wait); memset(&clock_watch, 0, sizeof clock_watch);
     cat_state r = base_state(); r.grant_present = false; r.busy = true; snprintf(r.phase, sizeof r.phase, "recovering");
     snprintf(r.authorization.phase, sizeof r.authorization.phase, "idle"); playback(&r, "idle", 0, false); r.recovery.present = true;
 
@@ -3078,8 +3092,27 @@ static void diagnostic_flows(void) {
     /* T-01 from native's reason while the UI's clock looks set; its stronger words after 4 attempts */
     reason(&r, "clock", 1, 2000); status(&r);
     CHECK(!strcmp(text(auth_title), "Setting the clock"), "clock reason: T-01 (%s)", text(auth_title));
+    /* the next attempt runs now (retry 0) with this DISC's clock set: "clock" is only the last failure, so it says connecting */
+    reason(&r, "clock", 1, 0); status(&r);
+    recovery_scene("E19c-recovery-clock-stale-connecting", "Connecting to Spotify", "Signing in with the sign-in\nsaved on this DISC...", NULL);
+    /* that attempt failed on the clock again (a certificate-time failure: a clock set wrong, an expired certificate in the
+     * path): no longer stale. The next attempt keeps T-01, and its time adds up to the code (#70) */
+    reason(&r, "clock", 2, 2000); status(&r);
+    CHECK(!strcmp(text(auth_title), "Setting the clock") && clock_watch.persistent, "clock failed again: T-01 (%s)", text(auth_title));
+    reason(&r, "clock", 2, 0); status(&r);
+    recovery_scene("E19d-recovery-clock-persistent-attempt", "Setting the clock", "DISC needs the right time\nto reach Spotify. One moment...", NULL);
+    uint64_t clock_from = cause_since;
+    for(int i = 0; fake_now - clock_from < TROUBLE_RECOVERY_CODE_MS + 600; i++) { reason(&r, "clock", 2, i & 1 ? 0 : 2000); status(&r); }
+    CHECK(cause_since == clock_from && shown(trouble_code) && !strcmp(text(trouble_code), "Code T-01") && !strcmp(text(auth_title), "Setting the clock"),
+          "backoffs and attempts alternate: T-01 lasts, and its code shows after 15 s");
     reason(&r, "clock", 4, 2000); status(&r);
     recovery_scene("E19b-recovery-clock-attempts", "DISC's clock isn't set", NULL, "T-01");
+    reason(&r, "clock", 4, 0); status(&r);
+    CHECK(!strcmp(text(auth_title), "DISC's clock isn't set") && shown(trouble_code), "attempt 5 running: still the clock (%s)", text(auth_title));
+    /* NTP corrects that clock (a step of a day): the next attempt may be stale again, once */
+    sp_test_wall -= 86400; reason(&r, "clock", 4, 0); status(&r);
+    CHECK(!strcmp(text(auth_title), "Connecting to Spotify") && !shown(trouble_code), "the clock stepped: connecting (%s)", text(auth_title));
+    sp_test_wall += 86400;
     /* an older native (no reason): exactly the v8.7 screens */
     r.recovery.reason[0] = 0; r.recovery.has_attempts = false; r.recovery.attempts = 0; r.recovery.retry_in_ms = 8000; status(&r);
     CHECK(!strcmp(text(auth_title), "Can't reach Spotify") && !strcmp(text(auth_hint), "Your sign-in is saved.\nTrying again in 8 s") && !shown(trouble_code),

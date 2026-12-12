@@ -15,7 +15,8 @@ static int parse_file(const char *path, bool opted, const char *reason, bool qui
        || strcmp(client.state.phase,"signed_out") || client.state.grant_present
        || client.state.busy || strcmp(client.state.error,reason) || client.state.authorization.id
        || strcmp(client.state.authorization.phase,"idle")) {
-        if(!quiet) fprintf(stderr,"signed-out STATUS rejected (%s): %s\n",opted?"opted in":"default",path);return 1;
+        if(!quiet) fprintf(stderr,"signed-out STATUS rejected (%s): %s\n",opted?"opted in":"default",path);
+        return 1;
     }
     return 0;
 }

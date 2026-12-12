@@ -60,6 +60,13 @@ int cat_begin_seek(cat_client *c, const char *p, const char *i, uint64_t g, uint
 int cat_begin_lyrics(cat_client *c, const char *p, const char *i, uint64_t g, uint32_t o, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)o; (void)n; return -1; }
 bool cat_library_is_container(const cat_library *l) { return l->present && (!strcmp(l->view, "playlists") || !strcmp(l->view, "albums")); }
 int cat_begin_search_categories(cat_client *c, const char *p, const char *i, uint64_t g, const char *q, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)q; (void)n; return -1; }
+/* every request builder commands.c names: GCC keeps the references clang's -O1 drops, so stub them all (refused) */
+int cat_begin_library_filter(cat_client *c, const char *p, const char *i, uint64_t g, const char *r, const char *q, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)r; (void)q; (void)n; return -1; }
+int cat_begin_queue(cat_client *c, const char *p, cat_command m, const char *i, uint64_t g, uint64_t n) { (void)c; (void)p; (void)m; (void)i; (void)g; (void)n; return -1; }
+int cat_begin_save(cat_client *c, const char *p, const char *i, uint64_t g, bool on, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)on; (void)n; return -1; }
+int cat_begin_shuffle(cat_client *c, const char *p, const char *i, uint64_t g, bool on, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)on; (void)n; return -1; }
+int cat_begin_repeat(cat_client *c, const char *p, const char *i, uint64_t g, cat_repeat m, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)m; (void)n; return -1; }
+int cat_begin_recovery_retry(cat_client *c, const char *p, const char *i, uint64_t n) { (void)c; (void)p; (void)i; (void)n; return -1; }
 bool spotify_art_submit(const spotify_art_job *job) { (void)job; return true; }
 void spotify_art_cancel(void) {}
 bool spotify_art_take(spotify_art_result *out) { (void)out; return false; }

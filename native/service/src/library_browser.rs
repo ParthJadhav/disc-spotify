@@ -584,7 +584,13 @@ fn session_matches(session: &Session, username: &str) -> Result<()> {
     }
 }
 struct Budget {
-    used: u8,
+    remaining: u8,
+}
+impl Budget {
+    fn charge(&mut self) -> Result<()> {
+        self.remaining = self.remaining.checked_sub(1).ok_or_else(limit)?;
+        Ok(())
+    }
 }
 async fn fetch(
     session: &Session,
@@ -594,10 +600,10 @@ async fn fetch(
     budget: &mut Budget,
 ) -> Result<Bytes> {
     session_matches(session, username)?;
-    if budget.used == REQUESTS || body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
+    if body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
         return Err(limit());
     }
-    budget.used += 1;
+    budget.charge()?;
     let media = if matches!(target, Target::Collection) {
         RequestMedia::Collection
     } else {
@@ -904,7 +910,7 @@ pub async fn native_cached(
                 session,
                 &username,
                 &mut browser.current,
-                &mut Budget { used: 0 },
+                &mut Budget { remaining: REQUESTS },
             )
             .await?;
         }

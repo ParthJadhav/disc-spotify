@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 SOURCE = (Path(__file__).resolve().parents[1] / 'init/S99disc_spotify').read_text()
-SUPERVISE = SOURCE[SOURCE.index('supervise() ('):SOURCE.index('\nsupervise >')]
+SUPERVISE = SOURCE[SOURCE.index('supervise() {'):SOURCE.index('\n( exec > "$PIPE"')]
 
 
 def function(name, following):

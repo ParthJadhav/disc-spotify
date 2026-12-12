@@ -102,13 +102,13 @@ static void escalation(void) {
 
 static void recovery_and_account(void) {
     CHECK(!trouble_clock_set(1583020800) && trouble_clock_set(1790000000) && trouble_clock_set(TROUBLE_CLOCK_FLOOR), "2020 (no RTC) is unset; 2026 is set");
-    CHECK(trouble_recovery_cause(false, true, true, 5000, false, "") == RECOVERY_WIFI, "no link: Wi-Fi first, whatever else");
-    CHECK(trouble_recovery_cause(true, true, true, 5000, false, "") == RECOVERY_INTERNET, "link, no route: the internet");
-    CHECK(trouble_recovery_cause(true, true, false, 5000, false, "") == RECOVERY_CLOCK, "route, 2020 clock: the clock");
-    CHECK(trouble_recovery_cause(true, false, false, 0, false, "") == RECOVERY_CLOCK, "a legacy native, 2020 clock: the clock");
-    CHECK(trouble_recovery_cause(true, true, false, 5000, true, "") == RECOVERY_SPOTIFY, "all fine here, backing off: Spotify");
-    CHECK(trouble_recovery_cause(true, true, false, 0, true, "") == RECOVERY_SIGNING_IN, "an attempt running: signing in");
-    CHECK(trouble_recovery_cause(true, false, false, 0, true, "") == RECOVERY_SIGNING_IN, "a legacy native: signing in");
+    CHECK(trouble_recovery_cause(false, true, true, 5000, false, "", true) == RECOVERY_WIFI, "no link: Wi-Fi first, whatever else");
+    CHECK(trouble_recovery_cause(true, true, true, 5000, false, "", true) == RECOVERY_INTERNET, "link, no route: the internet");
+    CHECK(trouble_recovery_cause(true, true, false, 5000, false, "", true) == RECOVERY_CLOCK, "route, 2020 clock: the clock");
+    CHECK(trouble_recovery_cause(true, false, false, 0, false, "", true) == RECOVERY_CLOCK, "a legacy native, 2020 clock: the clock");
+    CHECK(trouble_recovery_cause(true, true, false, 5000, true, "", true) == RECOVERY_SPOTIFY, "all fine here, backing off: Spotify");
+    CHECK(trouble_recovery_cause(true, true, false, 0, true, "", true) == RECOVERY_SIGNING_IN, "an attempt running: signing in");
+    CHECK(trouble_recovery_cause(true, false, false, 0, true, "", true) == RECOVERY_SIGNING_IN, "a legacy native: signing in");
     CHECK(!strcmp(trouble_recovery_ref(RECOVERY_WIFI), "W-01") && !strcmp(trouble_recovery_ref(RECOVERY_INTERNET), "W-02")
           && !strcmp(trouble_recovery_ref(RECOVERY_CLOCK), "T-01") && !strcmp(trouble_recovery_ref(RECOVERY_SPOTIFY), "N-01")
           && !trouble_recovery_ref(RECOVERY_SIGNING_IN), "recovery codes");
@@ -128,25 +128,82 @@ static void recovery_and_account(void) {
 
 /* v8.8 diagnostics: native's reasons on the recovery screen (the UI's Wi-Fi and clock checks stay first), escalation on
  * attempts as well as time, Spotify's requested wait, the playback failures and the restore reasons, crash loops */
+/* native's "clock" with this DISC's clock set, over a recovery's attempts (issue #70): stale once per clock change, so
+ * the NTP step that woke native says connecting, but a certificate-time failure that repeats stays T-01 between attempts */
+static recovery_cause clock_seen(trouble_clock_watch *w, int64_t skew, uint32_t attempts, uint32_t retry, bool clock_set, const char *reason) {
+    bool stale = trouble_clock_stale(w, skew, true, attempts, retry, clock_set, reason);
+    return trouble_recovery_cause(true, true, false, retry, clock_set, reason, stale);
+}
+static void clock_staleness(void) {
+    int64_t boot = 1583020800000 - 9000, set = 1790000000000 - 30000;   /* wall minus monotonic: 2020, then after NTP */
+    /* the first attempt deferred on the 2020 clock; NTP steps it and native wakes at once: connecting */
+    trouble_clock_watch w = {0};
+    CHECK(clock_seen(&w, boot, 1, 2000, false, "clock") == RECOVERY_CLOCK, "2020 clock, backing off: T-01");
+    CHECK(clock_seen(&w, boot + 400, 1, 0, false, "clock") == RECOVERY_CLOCK, "2020 clock, attempt running: still T-01");
+    CHECK(clock_seen(&w, set, 1, 0, true, "clock") == RECOVERY_SIGNING_IN, "NTP set the clock, attempt running: connecting");
+    CHECK(clock_seen(&w, set + 500, 1, 0, true, "clock") == RECOVERY_SIGNING_IN, "the same attempt, polled again: still connecting");
+    CHECK(clock_seen(&w, set + 900, 2, 1000, true, "dns") == RECOVERY_SPOTIFY, "that attempt failed on DNS: N-01");
+    CHECK(clock_seen(&w, set + 1900, 2, 0, true, "dns") == RECOVERY_SPOTIFY, "and keeps N-01 while the next runs");
+    /* a persistent certificate-time failure with the clock set: the first attempt may look stale, then T-01 stays */
+    w = (trouble_clock_watch){0};
+    CHECK(clock_seen(&w, set, 1, 2000, true, "clock") == RECOVERY_CLOCK, "clock set, clock failure, backing off: T-01");
+    CHECK(clock_seen(&w, set + 2000, 1, 0, true, "clock") == RECOVERY_SIGNING_IN, "attempt 2 running: once, it may be stale");
+    CHECK(clock_seen(&w, set + 2300, 2, 2000, true, "clock") == RECOVERY_CLOCK, "attempt 2 failed on the clock: T-01");
+    CHECK(clock_seen(&w, set + 4300, 2, 0, true, "clock") == RECOVERY_CLOCK, "attempt 3 running: T-01 stays (no flash of connecting)");
+    CHECK(clock_seen(&w, set + 4600, 3, 4000, true, "clock") == RECOVERY_CLOCK && clock_seen(&w, set + 8600, 3, 0, true, "clock") == RECOVERY_CLOCK,
+          "attempt 3 failed, attempt 4 running: T-01 throughout");
+    CHECK(clock_seen(&w, set + 9000, 4, 8000, true, "dns") == RECOVERY_SPOTIFY && clock_seen(&w, set + 17000, 5, 8000, true, "clock") == RECOVERY_CLOCK
+          && clock_seen(&w, set + 25000, 5, 0, true, "clock") == RECOVERY_CLOCK, "a DNS failure between them does not make the clock stale again");
+    CHECK(!trouble_clock_stale(&w, set + 25000, true, 5, 0, true, "clock") && w.persistent, "persistent, as the watch says");
+    /* NTP corrects a clock set wrong (a step > 30 s): the next attempt may be stale again, once */
+    int64_t fixed = set - 86400000;
+    CHECK(clock_seen(&w, fixed, 5, 0, true, "clock") == RECOVERY_SIGNING_IN, "the clock stepped: connecting again");
+    CHECK(clock_seen(&w, fixed + 400, 6, 1000, true, "clock") == RECOVERY_CLOCK && clock_seen(&w, fixed + 1400, 6, 0, true, "clock") == RECOVERY_CLOCK,
+          "and failed on the clock again: T-01 stays");
+    CHECK(clock_seen(&w, fixed + 1400 + TROUBLE_CLOCK_STEP_MS, 6, 0, true, "clock") == RECOVERY_CLOCK, "a drift of exactly 30 s is no step");
+    /* native's count starting again (a new recovery behind the UI's back) forgets the repeat */
+    CHECK(clock_seen(&w, fixed + 32000, 0, 0, true, "clock") == RECOVERY_SIGNING_IN, "count restarted: the stale rule once more");
+    /* a native that does not count (0): never repeated, as before */
+    w = (trouble_clock_watch){0};
+    for(int i = 0; i < 3; i++) {
+        CHECK(clock_seen(&w, set, 0, 2000, true, "clock") == RECOVERY_CLOCK && clock_seen(&w, set, 0, 0, true, "clock") == RECOVERY_SIGNING_IN, "no count: as before (%d)", i);
+    }
+    /* not reported, no clock reason, 2020 clock: the watch never says stale */
+    w = (trouble_clock_watch){0};
+    CHECK(!trouble_clock_stale(&w, set, false, 1, 0, true, "clock") && !trouble_clock_stale(&w, set, true, 1, 0, true, "dns")
+          && !trouble_clock_stale(&w, set, true, 1, 0, true, NULL) && !trouble_clock_stale(&w, boot, true, 1, 0, false, "clock")
+          && !trouble_clock_stale(&w, set, true, 1, 3000, true, "clock") && !w.used, "stale only for a running attempt on a set clock");
+}
 static void diagnostics(void) {
     static const struct { const char *reason; recovery_cause cause; const char *ref; } map[] = {
         { "clock", RECOVERY_CLOCK, "T-01" }, { "dns", RECOVERY_SPOTIFY, "N-01" }, { "unreachable", RECOVERY_SPOTIFY, "N-01" },
         { "rate_limited", RECOVERY_RATE_LIMITED, "N-02" }, { "server_error", RECOVERY_SPOTIFY_TROUBLE, "N-03" },
         { "session_lost", RECOVERY_SESSION_LOST, "N-04" }, { "no_network", RECOVERY_INTERNET, "W-02" } };
     for(unsigned i = 0; i < sizeof map / sizeof *map; i++) {
-        recovery_cause c = trouble_recovery_cause(true, true, false, 4000, true, map[i].reason);
+        recovery_cause c = trouble_recovery_cause(true, true, false, 4000, true, map[i].reason, true);
         CHECK(c == map[i].cause && !strcmp(trouble_recovery_ref(c), map[i].ref), "reason %s -> %s (%s)", map[i].reason, map[i].ref, trouble_recovery_ref(c) ? trouble_recovery_ref(c) : "-");
         /* while an attempt runs (retry_in_ms 0) the cause stays: no flash of "Connecting to Spotify" between attempts */
-        CHECK(trouble_recovery_cause(true, true, false, 0, true, map[i].reason) == map[i].cause, "reason %s: kept while an attempt runs", map[i].reason);
+        if(strcmp(map[i].reason, "clock"))
+            CHECK(trouble_recovery_cause(true, true, false, 0, true, map[i].reason, true) == map[i].cause, "reason %s: kept while an attempt runs", map[i].reason);
         /* the UI's own checks stay the fallback: no Wi-Fi link is W-01, a 2020 clock is T-01, whatever native says */
-        CHECK(trouble_recovery_cause(false, true, false, 4000, true, map[i].reason) == RECOVERY_WIFI, "reason %s without a Wi-Fi link: W-01", map[i].reason);
+        CHECK(trouble_recovery_cause(false, true, false, 4000, true, map[i].reason, true) == RECOVERY_WIFI, "reason %s without a Wi-Fi link: W-01", map[i].reason);
         if(strcmp(map[i].reason, "no_network"))
-            CHECK(trouble_recovery_cause(true, true, false, 4000, false, map[i].reason) == RECOVERY_CLOCK, "reason %s with a 2020 clock: T-01", map[i].reason);
+            CHECK(trouble_recovery_cause(true, true, false, 4000, false, map[i].reason, true) == RECOVERY_CLOCK, "reason %s with a 2020 clock: T-01", map[i].reason);
     }
-    CHECK(trouble_recovery_cause(true, true, true, 4000, true, "dns") == RECOVERY_INTERNET, "no route beats a DNS failure");
-    CHECK(trouble_recovery_cause(true, true, false, 4000, true, "unknown") == RECOVERY_SPOTIFY && trouble_recovery_cause(true, true, false, 0, true, "unknown") == RECOVERY_SIGNING_IN,
+    CHECK(trouble_recovery_cause(true, true, true, 4000, true, "dns", true) == RECOVERY_INTERNET, "no route beats a DNS failure");
+    /* a stale "clock": the DISC's own clock is set and native is attempting now, so it is connecting, not setting the clock */
+    CHECK(trouble_recovery_cause(true, true, false, 0, true, "clock", true) == RECOVERY_SIGNING_IN, "stale clock, clock set, attempt running: connecting");
+    CHECK(trouble_recovery_cause(true, true, false, 0, true, "clock", false) == RECOVERY_CLOCK, "clock reason that repeats, attempt running: still the clock");
+    CHECK(trouble_recovery_cause(true, true, false, 0, false, "clock", true) == RECOVERY_CLOCK, "clock reason, 2020 clock, attempt running: still the clock");
+    CHECK(trouble_recovery_cause(true, true, false, 2000, true, "clock", true) == RECOVERY_CLOCK, "clock reason while native backs off: still the clock");
+    CHECK(trouble_recovery_cause(true, true, true, 0, true, "clock", true) == RECOVERY_INTERNET, "no route still beats a stale clock");
+    CHECK(trouble_recovery_cause(false, true, false, 0, true, "clock", true) == RECOVERY_WIFI, "no Wi-Fi link still beats a stale clock");
+    CHECK(trouble_recovery_cause(true, true, false, 0, true, "no_network", true) == RECOVERY_INTERNET, "no_network is current, never stale");
+    CHECK(trouble_recovery_cause(true, false, false, 0, false, "", true) == RECOVERY_CLOCK, "a legacy native, 2020 clock: unchanged");
+    CHECK(trouble_recovery_cause(true, true, false, 4000, true, "unknown", true) == RECOVERY_SPOTIFY && trouble_recovery_cause(true, true, false, 0, true, "unknown", true) == RECOVERY_SIGNING_IN,
           "unknown: as a native that does not say");
-    CHECK(trouble_recovery_cause(true, true, false, 4000, true, NULL) == RECOVERY_SPOTIFY, "no reason at all: as before");
+    CHECK(trouble_recovery_cause(true, true, false, 4000, true, NULL, true) == RECOVERY_SPOTIFY, "no reason at all: as before");
+    clock_staleness();
     /* escalation: time or attempts, whichever comes first; a native that does not count attempts escalates on time */
     CHECK(!trouble_escalated(1000, 2, TROUBLE_RECOVERY_CODE_MS, TROUBLE_RECOVERY_CODE_ATTEMPTS) && trouble_escalated(1000, 3, TROUBLE_RECOVERY_CODE_MS, TROUBLE_RECOVERY_CODE_ATTEMPTS)
           && trouble_escalated(TROUBLE_RECOVERY_CODE_MS, 0, TROUBLE_RECOVERY_CODE_MS, TROUBLE_RECOVERY_CODE_ATTEMPTS), "code: after 15 s or 3 failed attempts");

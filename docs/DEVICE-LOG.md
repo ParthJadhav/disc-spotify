@@ -3,6 +3,12 @@
 Short record of what was checked on a real DISC, newest first. Screenshots stay on the development Mac
 (`artifacts/device-testing/<date>/<label>` in the research tree); this log keeps the outcome.
 
+## 2026-12-12
+
+| What | Build | Result |
+|---|---|---|
+| Startup and browsing qualification | Installed hashes unavailable | SSH to the configured test DISC timed out before authentication. A second connection after the MIPS builds returned “No route to host”. No transfer, flash, display, boot, playback or account check took place. |
+
 ## 2026-10-20
 
 | What | Build | Result |

@@ -57,7 +57,7 @@ fn terminate_self()->Result<()> {
     if unsafe{libc::kill(libc::getpid(),libc::SIGTERM)}!=0{return Err(fail());}Ok(())
 }
 #[derive(Default)]
-struct HelperFacts {data:u32,stop:u32,first_ack_after_invalidation:bool}
+struct HelperFacts {data:u32,stop:u32,first_ack_after_invalidation:bool,disconnected:bool}
 struct Helper {
     path:PathBuf,
     thread:Option<std::thread::JoinHandle<std::io::Result<()>>>,
@@ -82,11 +82,25 @@ impl Helper {
                 match op {
                     crate::audio_transport::START if payload==[0x44,0xac,0,0,2,0,1,0]=>{},
                     crate::audio_transport::DATA if length==4096=>{
-                        let mut f=fixture.lock().unwrap_or_else(|e|e.into_inner());
+                        let f=fixture.lock().unwrap_or_else(|e|e.into_inner());
+                        let failed=f.latch_invalid_failure;
+                        let output=f.pcm_packet.as_ref().ok_or(std::io::ErrorKind::InvalidData)?.0.clone();
                         f.active.as_ref().ok_or(std::io::ErrorKind::InvalidData)?.shutdown();drop(f);
-                        // Holds a genuine DATA exchange across the 250ms monitor tick.
-                        std::thread::sleep(Duration::from_millis(350));
-                        let mut facts=observed.lock().unwrap_or_else(|e|e.into_inner());facts.data+=1;facts.first_ack_after_invalidation=true;
+                        observed.lock().unwrap_or_else(|e|e.into_inner()).data+=1;
+                        // A latched output failure closes the transport without
+                        // accepting the pending packet or sending a clean STOP.
+                        if failed {
+                            if socket.read(&mut [0u8;1])? != 0 {
+                                return Err(std::io::ErrorKind::InvalidData.into());
+                            }
+                            observed.lock().unwrap_or_else(|e|e.into_inner()).disconnected=true;
+                            return Ok(());
+                        }
+                        output.wait_for_interrupt_fixture(Duration::from_millis(700))
+                            .map_err(|_| std::io::ErrorKind::TimedOut)?;
+                        socket.write_all(&crate::audio_transport::header(op|0x80,0))?;
+                        observed.lock().unwrap_or_else(|e|e.into_inner()).first_ack_after_invalidation=true;
+                        continue;
                     }
                     crate::audio_transport::STOP if length==0=>{
                         if bad_stop {socket.write_all(&crate::audio_transport::header(crate::audio_transport::FLUSH|0x80,0))?;return Ok(());}
@@ -135,7 +149,10 @@ pub(super) async fn checks()->Result<Value> {
         let driver=async {
             if matches!(case,"uncertain_commit"|"accept_owned_fs") {return Ok::<_,Failure>(json!({"case":case,"failure_expected":true}));}
             if case=="credential_refusal" {
-                let status=wait_state("signed_out").await?;check(status["state"]["error"]=="credentials_refused",&mut checks)?;
+                let legacy=wait_state("signed_out").await?;
+                check(legacy["state"]["error"].is_null(),&mut checks)?;
+                let status=request(json!({"v":8,"command":"status","auth_reason":1})).await?;
+                check(status["state"]["error"]=="credentials_refused",&mut checks)?;
                 let current=info().await?;check(control("logout",&current,0).await?["accepted"]==true,&mut checks)?;
                 let deadline=Instant::now()+Duration::from_secs(3);
                 while fs::read_dir(crate::service_config::vault_dir()).map_err(|_|fail())?.next().is_some() {
@@ -217,7 +234,9 @@ pub(super) async fn checks()->Result<Value> {
                 check(control("stop",&original,0).await?["error"]=="stale_instance",&mut checks)?;
                 let state=request(json!({"v":7,"command":"status"})).await?;
                 if state["state"]["phase"]=="recovering" {
-                    check(control("stop",&current,0).await?["accepted"]==false,&mut checks)?;
+                    let stopped=control("stop",&current,0).await?;
+                    check(stopped["accepted"]==true && stopped["state"]["playback"]["phase"]=="stopped"
+                        && stopped["state"]["playback"]["sink_running"]==false,&mut checks)?;
                     check(fingerprint()?==before,&mut checks)?;
                 } else {return Err(fail());}
                 let restored=wait_state("signed_in").await?;
@@ -248,10 +267,11 @@ pub(super) async fn checks()->Result<Value> {
         }
         if let Some(helper)=helper.as_mut() {
             helper.join()?;let facts=helper.facts.lock().unwrap_or_else(|e|e.into_inner());
-            check(facts.data==1&&facts.first_ack_after_invalidation,&mut checks)?;
-            check(facts.stop==u32::from(case!="helper_refusal"),&mut checks)?;
+            let failed=case=="failed_old_player";
+            check(facts.data==1 && facts.disconnected==failed && facts.first_ack_after_invalidation!=failed,&mut checks)?;
+            check(facts.stop==u32::from(case=="helper_inflight"),&mut checks)?;
             if matches!(case,"helper_inflight"|"failed_old_player") {
-                check(fixture.lock().unwrap_or_else(|e|e.into_inner()).joined_samples==Some(2048),&mut checks)?;
+                check(fixture.lock().unwrap_or_else(|e|e.into_inner()).joined_samples==Some(if failed {0}else{2048}),&mut checks)?;
             }
         }
         if case=="signal_erase" {

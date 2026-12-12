@@ -10,17 +10,31 @@ if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then
   fetch_crate helper "$OUT"
 fi
 docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
-  -v "$OUT:/out" -e CARGO_TARGET_DIR=/out/target \
+  -v "$OUT:/out" \
   -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
   -e CARGO_BUILD_JOBS=2 "$IMAGE" sh -euc '
+    # Without DAC_OVERRIDE the container cannot write a Linux runner-owned
+    # bind mount. Keep the cache when usable, otherwise build on the disposable
+    # filesystem. The host tee below always owns the log.
+    export CARGO_TARGET_DIR=/out/target
+    if ! mkdir -p "$CARGO_TARGET_DIR" 2>/dev/null || [ ! -w "$CARGO_TARGET_DIR" ]; then
+      CARGO_TARGET_DIR=$(mktemp -d)
+    fi
     cd /source/native
     cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test -- --test-threads=1
     # Include the service to retain its vendored OpenSSL feature unification.
     cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test scratch::tests -- --test-threads=1
     cargo test --offline --locked -p disc-trust -- --test-threads=1
+    # Exercise the real entrypoints without cfg(test) or access to a network.
+    # Only synthetic state in the disposable container, never a host vault.
+    cargo build --offline --locked -p disc-resident-service
+    mkdir -m 700 /private /vault /scratch
+    for mode in logout-state catalog-paging session-recovery; do
+      timeout -k 5 90 "$CARGO_TARGET_DIR/debug/disc-resident-service" --fixture-"$mode"
+    done
     cd /source/helper
     cargo test --offline --locked -- --test-threads=1
     cargo build --offline --locked
-    /out/target/debug/disc-audio --self-check
+    "$CARGO_TARGET_DIR/debug/disc-audio" --self-check
     python3 tests/test_volume.py
   ' 2>&1 | tee "$OUT/tests.log"

@@ -201,11 +201,12 @@ static uint8_t art_darken(uint8_t c,lv_opa_t opa) {
 static uint8_t *art_bake(const uint8_t *bgr) {
     uint8_t *out=lv_malloc((size_t)360*360*4);
     if(!out) return NULL;
-    uint8_t lut[256];
+    uint8_t lut[256];int last=-1;
     for(int32_t y=0;y<360;y++) {
         lv_opa_t top=y<SCRIM_TOP_H?art_grad_opa(y,SCRIM_TOP_H,0,LV_OPA_50,255,LV_OPA_TRANSP):LV_OPA_TRANSP;
         lv_opa_t bottom=y>=SCRIM_BOTTOM_Y?art_grad_opa(y-SCRIM_BOTTOM_Y,360-SCRIM_BOTTOM_Y,0,LV_OPA_TRANSP,120,LV_OPA_80):LV_OPA_TRANSP;
-        for(unsigned c=0;c<256;c++) lut[c]=art_darken(art_darken(art_darken((uint8_t)c,LV_OPA_40),top),bottom);
+        /* the table depends only on the two opacities: rows that repeat them (the clear middle, the solid bottom) reuse it */
+        if(last!=(top<<8|bottom)) { last=top<<8|bottom;for(unsigned c=0;c<256;c++) lut[c]=art_darken(art_darken(art_darken((uint8_t)c,LV_OPA_40),top),bottom); }
         const uint8_t *in=bgr+(size_t)y*360*3;uint8_t *o=out+(size_t)y*360*4;
         for(unsigned x=0;x<360;x++) { o[x*4]=lut[in[x*3]];o[x*4+1]=lut[in[x*3+1]];o[x*4+2]=lut[in[x*3+2]];o[x*4+3]=0xFF; }
     }
