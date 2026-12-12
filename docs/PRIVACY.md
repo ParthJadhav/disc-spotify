@@ -10,16 +10,24 @@ sign-in on the player.
 ## Remove your saved sign-in
 
 1. In the Spotify app on the DISC, open **Settings → Spotify account → Sign out**.
-   If the player is reconnecting, use **Sign out** on the recovery screen when available.
-2. Confirm **Sign out** and wait for the sign-in screen. If you see
-   **Couldn't sign out**, assume the login remains. Select **Try again**.
-   Keep the player until you can confirm removal.
-3. Restart the player and reopen the app. Check that it asks you to sign in
-   before handing it to someone else.
+   If the player is reconnecting or has refused your login, use **Sign out**
+   on that screen when available.
+2. Confirm **Sign out**. If you see **Couldn't sign out**, assume the login
+   remains and select **Try again**.
+3. Look for **Listen on DISC**. Restart the player and check for that same
+   welcome screen when you reopen the app. Keep the player if you cannot
+   confirm removal.
+
+**A refusal screen can leave the saved login in place.** Even a message
+saying **Signed out** can mean Spotify refused the login. If your December
+preview only offers **Sign in again** or **Use another account** after a
+refusal, connect to Wi-Fi and select that option. This build removes the
+refused login before requesting a fresh code. When the new code appears,
+select **Cancel** without pairing. Restart and check for **Listen on DISC**.
 
 Successful sign-out deletes the local saved credentials and their encryption
 key. It leaves your Spotify account, library, listening history on Spotify,
-Wi-Fi settings and local music intact. Deleting files does not guarantee
+Wi-Fi settings, Last.fm data and local music intact. Deleting files does not guarantee
 secure erasure from flash storage or remove copies made earlier.
 
 ## If the player is lost or inaccessible
@@ -59,3 +67,26 @@ Riffnook has no remote erase service.
   [support report](SUPPORT.md#report-a-problem-without-sending-raw-logs)
   prints a summary for you to review. Share only what you intend to disclose.
   Treat anything posted to a public issue as public.
+
+## Other player features
+
+These diskOS settings operate separately from Spotify. In the player's
+**Settings → Display** you can turn off the following lookups.
+
+- **Weather on Home** defaults to on. The player contacts wttr.in at startup
+  and periodically, using the location you set or an estimate based on your
+  IP address. The request uses unencrypted HTTP. Turning it off stops future
+  background lookups.
+- **Online Lyrics** defaults to on. When you open lyrics for local music
+  with none available on the player, diskOS can send the track title and
+  artist to LRCLIB.
+- **Online Album Art** defaults to off. If enabled, diskOS can search
+  Apple's iTunes service by artist, album or track title for missing covers
+  and cache the results on the memory card.
+
+**Last.fm** is optional and off by default. Setup can use an unencrypted
+web page on your local Wi-Fi. Use only a trusted network. When connected
+and enabled, the player sends listening activity to Last.fm and queues
+unsent tracks locally. **Disconnect** in Last.fm clears the session but
+can leave app credentials and queued tracks on the player. Before a
+transfer, account for these and other personal settings separately.
