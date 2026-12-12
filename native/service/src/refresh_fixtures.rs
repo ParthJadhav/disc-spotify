@@ -12,11 +12,15 @@ fn client() -> Step {
 }
 
 fn client_with_lifetime(lifetime: i32) -> Step {
+    client_with_deadlines(lifetime, 3600)
+}
+
+fn client_with_deadlines(lifetime: i32, expires: i32) -> Step {
     let mut response = ClientTokenResponse::new();
     response.response_type = ClientTokenResponseType::RESPONSE_GRANTED_TOKEN_RESPONSE.into();
     let granted = response.mut_granted_token();
     granted.token = "fixture".into();
-    granted.expires_after_seconds = 3600;
+    granted.expires_after_seconds = expires;
     granted.refresh_after_seconds = lifetime;
     Step {
         origin: "https://clienttoken.spotify.com/".parse().unwrap(),
@@ -26,10 +30,14 @@ fn client_with_lifetime(lifetime: i32) -> Step {
 }
 
 fn login() -> Step {
+    login_with_lifetime(3600)
+}
+
+fn login_with_lifetime(lifetime: i32) -> Step {
     let mut response = LoginResponse::new();
     response.response = Some(Response::Ok(LoginOk {
         access_token: "test-only".into(),
-        access_token_expires_in: 3600,
+        access_token_expires_in: lifetime,
         ..Default::default()
     }));
     Step {
@@ -45,6 +53,54 @@ fn fixture(steps: Vec<Step>) -> (Session, Control) {
     session.set_username("SYNTHETIC");
     session.set_auth_data(b"SYNTHETIC");
     (session, control)
+}
+
+#[tokio::test(start_paused = true)]
+async fn elapsed_time_expires_both_caches_once_without_wall_time_advancing() {
+    for (refresh, expires) in [(60, 3600), (3600, 60)] {
+        let (session, mut control) = fixture(vec![
+            client_with_deadlines(refresh, expires),
+            login_with_lifetime(60),
+            client(),
+            login(),
+        ]);
+        let token = session.login5().auth_token().await.unwrap();
+        tokio::time::advance(Duration::from_secs(49)).await;
+        assert!(!token.is_expired());
+        session.spclient().client_token().await.unwrap();
+        session.login5().auth_token().await.unwrap();
+        // Ten seconds of headroom, including the exact refresh boundary.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert!(token.is_expired());
+        let (access, client, other) = tokio::join!(
+            session.login5().auth_token(),
+            session.spclient().client_token(),
+            session.login5().auth_token()
+        );
+        assert_eq!(access.unwrap().expires_in, Duration::from_secs(3600));
+        assert!(client.is_ok());
+        assert!(other.is_ok());
+        control.finish().await.unwrap();
+        session.shutdown();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_lifetimes_do_not_grant_extra_cache_time() {
+    for (refresh, expires) in [(-1, 3600), (3600, 0), (3600, -1)] {
+        let (session, mut control) = fixture(vec![
+            client_with_deadlines(refresh, expires),
+            login_with_lifetime(-1),
+            client(),
+            login(),
+        ]);
+        let token = session.login5().auth_token().await.unwrap();
+        assert!(token.is_expired());
+        let fresh = session.login5().auth_token().await.unwrap();
+        assert!(!fresh.is_expired());
+        control.finish().await.unwrap();
+        session.shutdown();
+    }
 }
 
 #[tokio::test(start_paused = true)]
