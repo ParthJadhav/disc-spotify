@@ -106,6 +106,71 @@ class NoticeTests(unittest.TestCase):
                 digest, relative = line.split("  ", 1)
                 self.assertEqual(digest, FINISH.sha256(output / relative))
 
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_release_copies_only_completed_reports_and_rejects_stale_inputs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            marker = (output / "SHA256SUMS").read_bytes()
+            (output / "unrelated").write_text("ignore")
+            destination = Path(temporary) / "release"
+            FINISH.stage_notices(source, output, destination)
+            self.assertEqual((destination / "SHA256SUMS").read_bytes(), marker)
+            self.assertFalse((destination / "unrelated").exists())
+            for line in marker.decode().splitlines():
+                digest, relative = line.split("  ", 1)
+                self.assertEqual(FINISH.sha256(destination / relative), digest)
+            (source / "helper/Cargo.lock").write_text("updated")
+            with self.assertRaisesRegex(ValueError, "inputs"):
+                FINISH.stage_notices(source, output, Path(temporary) / "stale")
+            self.assertEqual((output / "SHA256SUMS").read_bytes(), marker)
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_release_rejects_local_notices_changed_or_added_after_generation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            original = source / "helper/COPYING"
+            original.write_text("original")
+            FINISH.finish(source, output)
+            original.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "inputs"):
+                FINISH.stage_notices(source, output, Path(temporary) / "changed")
+            original.write_text("original")
+            (source / "helper/NOTICE").write_text("new attribution")
+            with self.assertRaisesRegex(ValueError, "inputs"):
+                FINISH.stage_notices(source, output, Path(temporary) / "added")
+
+    @patch.dict(os.environ, {"NOTICE_TOOL_ARCHIVE": "test", "NOTICE_TOOL_SHA256": "test", "NOTICE_BUILD_IMAGE": "test"})
+    def test_release_refuses_incomplete_changed_or_linked_notices(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, output = self.fixture(Path(temporary))
+            FINISH.finish(source, output)
+            marker = output / "SHA256SUMS"
+            lines = marker.read_text().splitlines(keepends=True)
+            for index, invalid in enumerate([
+                [line for line in lines if "supplemental/reviewed/" not in line],
+                [line for line in lines if "helper/supplemental/" not in line],
+                [line for line in lines if "native/licenses.json" not in line],
+                lines + [lines[0]], lines + ["0" * 64 + "  ../escape\n"],
+            ]):
+                marker.write_text("".join(invalid))
+                with self.subTest(index=index), self.assertRaises(ValueError):
+                    FINISH.stage_notices(source, output, Path(temporary) / str(index))
+            marker.write_text("".join(lines))
+            report = output / "native/licenses.json"
+            other = output / "other"
+            report.rename(other)
+            report.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, "regular"):
+                FINISH.stage_notices(source, output, Path(temporary) / "linked")
+            report.unlink()
+            report.write_text("truncated")
+            with self.assertRaisesRegex(ValueError, "changed"):
+                FINISH.stage_notices(source, output, Path(temporary) / "truncated")
+            marker.unlink()
+            with self.assertRaisesRegex(ValueError, "regular"):
+                FINISH.stage_notices(source, output, Path(temporary) / "unfinished")
+
     def test_missing_fallback_mapping_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             source, output = self.fixture(Path(temporary))

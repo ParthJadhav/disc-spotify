@@ -80,6 +80,14 @@ def copy_reviewed_notices(source, output, component, fallback, metadata, mapping
     return files, coverage
 
 
+def package_notices(root: Path):
+    for original in sorted(root.iterdir()):
+        if original.is_file() and original.name.upper().startswith(
+            ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS")
+        ):
+            yield original
+
+
 def original_notice_sources(source: Path, component: str, report: dict) -> dict[str, Path]:
     """The exact original-notice inventory, shared by verification and copying."""
     packages = {
@@ -93,12 +101,9 @@ def original_notice_sources(source: Path, component: str, report: dict) -> dict[
         if (package["name"], package["version"]) not in packages:
             continue
         root = Path(package["manifest_path"]).parent
-        for original in sorted(root.iterdir()):
-            if original.is_file() and original.name.upper().startswith(
-                ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "AUTHORS")
-            ):
-                relative = f"{prefix}/{package['name']}-{package['version']}/{original.name}"
-                notices[relative] = original
+        for original in package_notices(root):
+            relative = f"{prefix}/{package['name']}-{package['version']}/{original.name}"
+            notices[relative] = original
     notices[f"{prefix}/project-LICENSE"] = source / "LICENSE"
     if component == "native":
         notices[f"{prefix}/librespot-LICENSE"] = source / "native/third_party/librespot/LICENSE"
@@ -169,6 +174,89 @@ def reuse_report_environment(source: Path, output: Path) -> dict[str, str]:
     return original_hashes
 
 
+REPORT_FILES = ("licenses.json", "THIRD_PARTY_NOTICES.txt", "generate-json.log", "generate-text.log", "metadata.json")
+
+
+def report_inputs(source: Path, mapping: dict) -> dict[str, str]:
+    inputs = [
+        source / "native/Cargo.lock", source / "helper/Cargo.lock",
+        source / "scripts/generate-dependency-notices.sh",
+        source / "scripts/notices/about.toml", source / "scripts/notices/notices.hbs",
+        source / "scripts/notices/finish.py",
+        *sorted((source / "native").rglob("Cargo.toml")), source / "helper/Cargo.toml",
+        source / "scripts/notices/fallback-notices.json",
+    ]
+    # Local packages can change attribution without a lockfile change.
+    # Record the whole inventory so a new notice also invalidates packaging.
+    for manifest in tuple(inputs):
+        if manifest.name == "Cargo.toml":
+            inputs.extend(package_notices(manifest.parent))
+    inputs.extend(source / path for path in sorted({
+        evidence["path"]
+        for entries in mapping["components"].values() for entry in entries
+        for evidence in entry["evidence"] if evidence["origin"] == "source"
+    }))
+    return {str(path.relative_to(source)): sha256(path) for path in inputs}
+
+
+def stage_notices(source: Path, output: Path, destination: Path) -> None:
+    """Copy an already completed local generation, excluding tools and unrelated cache files."""
+    output = output.resolve()
+
+    def read_regular(name):
+        path = output / name
+        if (not path.is_relative_to(output) or path.resolve() != path
+                or not path.is_file() or path.is_symlink() or "\\" in name or ":" in name):
+            raise ValueError(f"expected a regular notice file: {name}")
+        return path.read_bytes()
+
+    marker = read_regular("SHA256SUMS")
+    hashes = {}
+    for line in marker.decode().splitlines():
+        digest, name = line.split("  ", 1)
+        if name in hashes:
+            raise ValueError(f"duplicate notice file: {name}")
+        hashes[name] = digest
+
+    def verified(name):
+        data = read_regular(name)
+        if hashlib.sha256(data).hexdigest() != hashes.get(name):
+            raise ValueError(f"notice file changed or missing from SHA256SUMS: {name}")
+        return data
+
+    provenance = json.loads(verified("provenance.json"))
+    mapping = json.loads((source / "scripts/notices/fallback-notices.json").read_text())
+    if provenance["inputs"] != report_inputs(source, mapping):
+        raise ValueError("notice inputs changed; rerun scripts/generate-dependency-notices.sh")
+    expected = {"provenance.json"}
+    supplemental = {name: info["sha256"] for name, info in provenance["original_supplemental_sources"].items()}
+    for component in ("native", "helper"):
+        expected.update(f"{component}/{name}" for name in REPORT_FILES)
+        if f"{component}/supplemental/project-LICENSE" not in supplemental:
+            raise ValueError(f"missing {component} supplemental notices")
+        reviewed = provenance["reviewed_fallback_notice_coverage"][component]
+        if {row["package"] for row in reviewed} != {row["package"] for row in mapping["components"][component]}:
+            raise ValueError(f"incomplete {component} fallback coverage")
+        for row in reviewed:
+            for evidence in row["evidence"]:
+                supplemental[evidence["output"]] = evidence["output_sha256"]
+    for name, digest in supplemental.items():
+        if not name.startswith(("native/supplemental/", "helper/supplemental/")) or hashes.get(name) != digest:
+            raise ValueError(f"incomplete supplemental notice: {name}")
+    if hashes.keys() != expected | supplemental.keys():
+        raise ValueError("notice manifest has missing or unexpected files")
+    destination.mkdir()
+    for name in hashes:
+        data = verified(name)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(data)
+    if read_regular("SHA256SUMS") != marker:
+        raise ValueError("notice generation changed during packaging")
+    (destination / "SHA256SUMS").write_bytes(marker)
+
+
 def finish(source: Path, output: Path, reused_original_hashes: dict[str, str] | None = None) -> None:
     # Direct supplemental-only assembly has the same failure semantics as the wrapper.
     (output / "SHA256SUMS").unlink(missing_ok=True)
@@ -236,30 +324,13 @@ def finish(source: Path, output: Path, reused_original_hashes: dict[str, str] | 
             source, output, component, fallback[component], metadata, mapping
         )
         files.extend(additional)
-        files.extend([
-            directory / "licenses.json", directory / "THIRD_PARTY_NOTICES.txt",
-            directory / "generate-json.log", directory / "generate-text.log",
-            directory / "metadata.json",
-        ])
-    inputs = [
-        source / "native/Cargo.lock", source / "helper/Cargo.lock",
-        source / "scripts/generate-dependency-notices.sh",
-        source / "scripts/notices/about.toml", source / "scripts/notices/notices.hbs",
-        source / "scripts/notices/finish.py",
-        *sorted((source / "native").rglob("Cargo.toml")), source / "helper/Cargo.toml",
-        mapping_path,
-    ]
-    inputs.extend(source / path for path in sorted({
-        evidence["path"]
-        for entries in mapping["components"].values() for entry in entries
-        for evidence in entry["evidence"] if evidence["origin"] == "source"
-    }))
+        files.extend(directory / name for name in REPORT_FILES)
     provenance = {
         "cargo_about": "0.9.2",
         "tool_archive": os.environ["NOTICE_TOOL_ARCHIVE"],
         "tool_archive_sha256": os.environ["NOTICE_TOOL_SHA256"],
         "builder_image": os.environ["NOTICE_BUILD_IMAGE"],
-        "inputs": {str(path.relative_to(source)): sha256(path) for path in inputs},
+        "inputs": report_inputs(source, mapping),
         "reported_package_counts": counts,
         "generic_spdx_fallbacks_requiring_review": fallback,
         "reviewed_fallback_notice_coverage": reviewed,

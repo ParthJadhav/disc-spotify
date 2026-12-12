@@ -15,7 +15,9 @@ import urllib.request
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'firmware/image'))
+from scripts.notices.finish import stage_notices
 import recipe
 from update_trust import check_development_ssh
 from product import DISCLAIMER, PRODUCT_NAME
@@ -140,6 +142,11 @@ def stage_components(stage, manifest, source):
             (destination.parent / 'FLOAT').write_text(mode + '\n')
     check_development_ssh(stage, manifest)
     for relative in source_files():
+        if relative in (Path('ui/COPYING'), Path('helper/COPYING')) or relative.parts[:2] == ('ui', 'licenses'):
+            destination = stage / 'notices' / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / relative, destination)
+            continue
         if relative.parts[0] not in {'firmware', 'installer', 'docs'}:
             continue
         if relative.parts[0] == 'firmware' and relative.parts[1] not in {'image', 'update'}:
@@ -173,6 +180,7 @@ def stage_components(stage, manifest, source):
     shutil.copy2(source, stage / source.name)
     (stage / 'SOURCE_COMMIT').write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']))
     (stage / 'README.txt').write_text(f'{PRODUCT_NAME} pre-release installer.\n{DISCLAIMER}\n'
+        'See notices/ for UI and helper licenses and native/helper Cargo dependency reports.\n'
         'See docs/INSTALL.md. Python 3.10+ required; Docker is not required.\n'
         'Create a venv, then pip install --require-hashes -r installer/requirements.txt.\n'
         'Build only: python installer/disc_installer.py build --firmware <your-FiiO-zip>\n'
@@ -182,6 +190,7 @@ def stage_components(stage, manifest, source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cache', type=Path, default=ROOT / 'build/upstream/releases')
+    parser.add_argument('--notices', type=Path, help='completed local Cargo notice directory')
     parser.add_argument('--platform', action='append', choices=['linux-x86_64', 'macos-arm64', 'windows-x86_64'])
     parser.add_argument('--app', action='store_true', help='also freeze a double-click macOS app (native arm64 macOS only)')
     args = parser.parse_args()
@@ -221,6 +230,14 @@ def assemble(args, manifest, out):
         stage = Path(temp) / 'disc-spotify'
         stage.mkdir()
         stage_components(stage, manifest, source)
+        reports = args.notices or ROOT / 'build/dependency-notices'
+        if args.notices is None and not reports.exists():
+            # Reserve the normal cache for one generator. Docker may write
+            # root-owned directories that a host temporary cleanup cannot remove.
+            reports.mkdir(parents=True)
+            subprocess.run([str(ROOT / 'scripts/generate-dependency-notices.sh'), str(reports)], check=True)
+        (stage / 'notices').mkdir(exist_ok=True)
+        stage_notices(ROOT, reports, stage / 'notices/cargo')
         component = out / f'disc-spotify-{version}{suffix}-components.tar.gz'
         with tarfile.open(component, 'w:gz') as archive:
             archive.add(stage, arcname='disc-spotify')

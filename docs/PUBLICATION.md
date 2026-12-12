@@ -1,6 +1,6 @@
 # Public-source and release readiness
 
-Updated 20 October 2026. The product plan is **free open source with optional
+Updated 12 December 2026. The product plan is **free open source with optional
 donations**, under the existing component licenses. The chosen name is
 Riffnook. Historical proprietary-sale alternatives in [LICENSING.md](LICENSING.md)
 are research, not implementation tasks. This page tracks delivery evidence;
@@ -35,13 +35,14 @@ it does not resolve the service-policy or trademark questions in that memo.
   The [Cargo report generator](../scripts/notices/README.md) now collects the
   native/helper graph and supplemental notices. All 21 observed native fallback cases
   have pinned, reviewed supplements; verified report reuse rejects notice inventory changes.
-  Remaining component coverage, source delivery and packager integration are still pending.
+  The release packager now includes the verified Cargo reports, the tracked UI
+  licenses and the UI and helper COPYING files. Source delivery and the
+  remaining compiler, SDK, C and installer dependency inventory are still open.
 
 ## Before an installable firmware release
 
-- [ ] Complete required CI checks. PR #66's jobs were prevented from starting
-  by GitHub's account payment/spending restriction; local results are recorded
-  separately.
+- [ ] Complete required CI checks. Earlier checks passed on merged
+  PRs #72 through #84. Check the exact release revision again before publishing.
 - [ ] Use the production signing configuration, with the private key outside
   the repository. Never distribute the test device's `DISC_DEV_SSH=1` image.
 - [ ] Package corresponding source and notices alongside each release, bound

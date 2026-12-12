@@ -31,6 +31,8 @@ class ReleaseOutputs(unittest.TestCase):
             patch.object(package, 'check_app_host'),
             patch.object(package, 'make_source', side_effect=lambda path: path.write_bytes(b'new')),
             patch.object(package, 'stage_components'),
+            patch.object(package, 'stage_notices'),
+            patch.object(package.subprocess, 'run'),
             patch.object(package, 'download_tools'),
             patch.object(package, 'unpack_tools', side_effect=self.tools),
             patch.object(package, 'build_app', side_effect=lambda stage, out, name: (out/name).write_bytes(b'app')),
@@ -52,6 +54,17 @@ class ReleaseOutputs(unittest.TestCase):
     def snapshot(self):
         return {p.name: p.read_bytes() for p in self.dist.iterdir()}
 
+    def test_explicit_notices_must_verify_before_publish(self):
+        before = self.snapshot()
+        package.stage_notices.side_effect = ValueError('stale notices')
+        with patch.object(sys, 'argv', ['package_release', '--notices', 'reports']):
+            with self.assertRaisesRegex(ValueError, 'stale notices'):
+                package.main()
+        self.assertEqual(package.stage_notices.call_args.args[1], Path('reports'))
+        package.subprocess.run.assert_not_called()
+        package.download_tools.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
     def test_sums_only_include_outputs_from_this_invocation(self):
         old = self.dist / 'disc-spotify-1-installer-linux-x86_64-devssh.zip'
         old.write_bytes(b'earlier development build')
@@ -65,6 +78,12 @@ class ReleaseOutputs(unittest.TestCase):
     def test_complete_release_freezes_only_mac_and_lists_all_six_outputs(self):
         with patch.object(sys, 'argv', ['package_release', '--app']):
             package.main()
+        package.subprocess.run.assert_called_once()
+        command = package.subprocess.run.call_args.args[0]
+        self.assertEqual(command[0], str(self.root / 'scripts/generate-dependency-notices.sh'))
+        self.assertEqual(Path(command[1]), self.root / 'build/dependency-notices')
+        self.assertTrue(Path(command[1]).is_dir())
+        self.assertEqual(package.stage_notices.call_args.args[1], Path(command[1]))
         package.build_app.assert_called_once()
         self.assertEqual(package.build_app.call_args.args[0].name, 'macos-arm64')
         expected = sorted([self.source, self.component, self.installer, self.app,

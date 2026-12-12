@@ -25,6 +25,7 @@ scripts/test-native.sh
 scripts/build-image.sh /absolute/path/SNOWSKY_DISC_update_20260909_v257.zip
 # or, in one step from a clean tree (rebuilds every component, records SOURCE_COMMIT):
 # scripts/build-all.sh /absolute/path/SNOWSKY_DISC_update_20260909_v257.zip
+scripts/generate-dependency-notices.sh
 scripts/package-release.sh
 ```
 
@@ -64,6 +65,21 @@ The boot script must retain its stock metadata. Inspect this list before release
 A full independent squashfs export reads every regular file; diskOS also
 independently extracts and validates its boot hook, guard, manifest and UI.
 Oversized images are refused, never truncated to fit.
+
+## Notices in the downloads
+
+The packager puts the tracked UI licenses and UI and helper COPYING files
+under `notices/`. It includes the [Cargo notice reports](../scripts/notices/README.md)
+under `notices/cargo/` in the component archive, each portable installer and
+the macOS app. These files stay on the host.
+
+By default the packager uses `build/dependency-notices/`. When that directory
+is absent it creates the cache and runs the generator there using the Docker
+builder. To assemble on a separate host, pass `--notices DIR` pointing to a
+completed, trusted generation from the same sources. A missing checksum file,
+stale inputs or changed reports stop packaging. Regenerate with
+`scripts/generate-dependency-notices.sh` and retry. Checksums catch accidental
+changes. They do not authenticate an external supplier.
 
 ## Portable host tools
 

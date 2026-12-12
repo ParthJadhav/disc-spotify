@@ -1,9 +1,9 @@
 name: Firmware updater host tests
 on:
   push:
-    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/build-image.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/notices/**', 'scripts/generate-dependency-notices.sh', 'scripts/tests/test_dependency_notices.py', 'scripts/build-image.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
   pull_request:
-    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/build-image.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/notices/**', 'scripts/generate-dependency-notices.sh', 'scripts/tests/test_dependency_notices.py', 'scripts/build-image.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
 jobs:
   host:
     runs-on: ubuntu-24.04
@@ -11,3 +11,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s firmware/tests -v
       - run: python3 -m unittest discover -s installer/tests -v
+      - run: python3 -m unittest discover -s scripts/tests -p test_dependency_notices.py -v

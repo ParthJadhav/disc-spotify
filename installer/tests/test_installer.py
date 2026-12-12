@@ -415,7 +415,9 @@ class Installer(unittest.TestCase):
                 for directory in ['firmware/image', 'installer', 'docs']:
                     (root / directory).mkdir(parents=True, exist_ok=True)
                 (root / 'firmware/VERSION').write_text(recipe.VERSION)
-                for name in ['LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
+                (root / 'ui/licenses').mkdir(parents=True)
+                (root / 'helper').mkdir()
+                for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
                     (root / name).write_text('notice')
                 hook = root / 'firmware/init/S98disc_dev_ssh'
                 hook.write_text('dev hook')
@@ -426,18 +428,26 @@ class Installer(unittest.TestCase):
                 components = dict(recipe.COMPONENTS)
                 if dev:
                     components['etc/init.d/S98disc_dev_ssh'] = 'firmware/init/S98disc_dev_ssh'
+                def notices(source, reports, destination):
+                    destination.mkdir()
+                    (destination / 'SHA256SUMS').write_text('synthetic marker')
+
                 def tools(archive, target):
                     vendor = target / 'vendor/linux-x86_64'
                     vendor.mkdir(parents=True)
                     for name in ['usbboot', 'mksquashfs', 'unsquashfs', 'my_write6_dram.bin', 'disc_spl_lpddr3.bin']:
                         (vendor / name).write_bytes(b'tool')
                 with patch.dict(os.environ, {'DISC_DEV_SSH': '1' if dev else '0'}), patch.object(recipe, 'DEV_SSH', dev), patch.object(recipe, 'COMPONENTS', components), patch.object(package, 'ROOT', root), patch.object(package, 'download_tools', return_value=Path('unused')), patch.object(package, 'unpack_tools', side_effect=tools), patch.object(sys, 'argv', ['package_release', '--platform', 'linux-x86_64']):
-                    package.main()
+                    (root / 'build/dependency-notices').mkdir()
+                    with patch.object(package, 'stage_notices', side_effect=notices):
+                        package.main()
                 archives = list((root / 'dist').glob('*.zip'))
                 self.assertEqual(len(archives), 1)
                 self.assertEqual(archives[0].name.endswith('-devssh.zip'), dev)
                 with zipfile.ZipFile(archives[0]) as archive:
                     names = archive.namelist()
+                    for license_path in ('ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'cargo/SHA256SUMS'):
+                        self.assertIn('disc-spotify/notices/' + license_path, names)
                     self.assertEqual('disc-spotify/firmware/init/S98disc_dev_ssh' in names, dev)
                     self.assertFalse(any('DEVICE-LOG' in n or 'untracked.txt' in n for n in names))
                     manifest = json.loads(archive.read('disc-spotify/component-manifest.json'))
