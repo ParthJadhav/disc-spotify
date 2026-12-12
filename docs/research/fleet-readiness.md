@@ -219,3 +219,19 @@ power-loss test was performed.
    and the complete component set. Keep development images private.
 4. Resolve the project's [Spotify integration concerns](../PRODUCTION-SPOTIFY.md)
    and [publication checklist](../PUBLICATION.md) before broad distribution.
+
+## Local readiness after a shared outage
+
+A fleet that starts together can align its once-per-second checks even before a
+provider request. Saved sign-in and sleeping backoff now check immediately,
+wait a random 1–1000 ms before the first automatic recheck and then check
+once per second. This can add one local check in the first second. A usable
+route and clock at startup still permit immediate authentication.
+
+`shared_route_or_clock_recovery_spreads_local_wakes` replays 5,000 devices on
+identical paused timelines for each wait. Half see the route return and half
+see a clock step at 5.25 seconds. The busiest 100 ms window previously held
+all 5,000 wakes. With seeded offsets it held 532 for saved sign-in readiness
+and 534 for backoff. All wakes followed the change within one simulated
+second. These counts measure local wakeups. They exclude DNS, network and
+provider traffic, physical timer resolution and real authentication latency.
