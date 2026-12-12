@@ -44,7 +44,10 @@ exit 0
 
     def test_actual_supervisor_never_marks_a_respawned_trial_healthy(self):
         # app=False: a baseline image (no trial app selected, APP_DIR empty) never schedules a health verdict.
-        for crash, ui, app in ((False, False, True), (True, False, True), (False, True, True), (False, False, False)):
+        for crash, ui, app, sleep_failed in (
+            (False, False, True, False), (True, False, True, False), (False, True, True, False),
+            (False, False, False, False), (False, False, True, True),
+        ):
             with tempfile.TemporaryDirectory(prefix='disc-trial-health-') as temporary:
                 root = Path(temporary)
                 (root/'uptime').write_text('100.00 0.00\n')
@@ -70,6 +73,7 @@ touch "$root/stop"
 root=${0%/*}
 if [ "$2" = 30 ]; then
     touch "$root/health-scheduled"
+    if [ -f "$root/sleep-failed" ]; then touch "$root/health-checked"; exit 1; fi
     if [ -f "$root/crash" ]; then
         while [ ! -f "$root/second-launched" ]; do sleep .01; done
     fi
@@ -79,6 +83,8 @@ else
 fi
 ''')
                 bb.chmod(0o700)
+                if sleep_failed:
+                    (root/'sleep-failed').touch()
                 if crash:
                     (root/'crash').touch()
                 if ui or not app:
@@ -90,13 +96,14 @@ RUN=$1; PROC=$RUN; STOP=$RUN/stop; LOCK=$RUN/lock
 OWNER=$RUN/owner; PIDFILE=$RUN/pid; SSD=$RUN/daemon; BB=$RUN/bb
 ROOT_UID=0; DAEMON=synthetic; HELPER=synthetic; APP_DIR=''' + ('/trial' if app else '') + r'''
 say() { :; }
+confirm() { [ "$#" = 1 ] && printf '%s\n' "$1" > "$RUN/healthy"; }
 read_pid() { [ -f "$RUN/count" ] || return 1; n=$(cat "$RUN/count"); [ -n "$n" ] || return 1; SNAPSHOT="$n $n 200"; }
 snapshot() { return 0; }
 owned() { read_pid && snapshot && [ "$(cat "$OWNER")" = "$SNAPSHOT" ]; result=$?; touch "$RUN/health-checked"; return "$result"; }
 retired() { return 0; }
 remove_records() { rm -f "$OWNER" "$PIDFILE"; }
 ''' + ('DISC_SPOTIFY_START=ui\n' if ui else '') + function('trial_healthy', 'retired') + SUPERVISE.replace(
-                    '/opt/diskos/bin/disc-update confirm-trial', 'touch "$RUN/healthy"') + '\nsupervise\n'
+                    '/opt/diskos/bin/disc-update confirm-trial', 'confirm') + '\nsupervise\n'
                 process = subprocess.Popen(['/bin/sh', '-c', script, 'fixture', str(root)],
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
                 try:
@@ -109,7 +116,10 @@ remove_records() { rm -f "$OWNER" "$PIDFILE"; }
                         pass
                     process.wait()
                 self.assertEqual((root/'count').read_text(), '2' if crash else '1')
-                self.assertEqual((root/'healthy').exists(), not crash and not ui and app)
+                should_confirm = not crash and not ui and app and not sleep_failed
+                self.assertEqual((root/'healthy').exists(), should_confirm)
+                if should_confirm:
+                    self.assertEqual((root/'healthy').read_text(), '1 1 200\n')
                 self.assertEqual((root/'health-scheduled').exists(), not ui and app)
 
     def test_reused_pid_is_retired_but_uncertain_owner_is_refused(self):

@@ -633,14 +633,65 @@ static int process_exists(const char *file) {
         if(!stat(p,&got)&&got.st_dev==want.st_dev&&got.st_ino==want.st_ino){ok=1;break;}}
     closedir(d);return ok;
 }
-static void healthy(struct state *s, int trial_only) {
+/* Hashing can outlast a supervisor restart. Match the original S99 snapshot
+ * (PID, start time, inode) and that PID's executable after all slow checks.
+ * During backoff the old record can still exist without its process. */
+static int trial_owner_alive(const char *expected, const char *dir) {
+    char record[96], file[512], proc[512], line[1024];
+    struct stat want, got;
+    if(!read_text(DISC_ROOT "/run/disc-spotify/native.owner",record,sizeof record))return 0;
+    record[strlen(record)-1]=0;
+    if(strcmp(record,expected))return 0;
+    char *start=strchr(record,' ');
+    if(!start)return 0;
+    *start++=0;
+    char *inode=strchr(start,' ');
+    if(!inode)return 0;
+    *inode++=0;
+    unsigned pid;
+    if(!number(record,&pid) || pid<=1)return 0;
+    path(file,sizeof file,dir,names[1]);
+    if(stat(file,&want))return 0;
+    char id[32];
+    snprintf(id,sizeof id,"%llu",(unsigned long long)want.st_ino);
+    if(strcmp(inode,id))return 0;
+
+    /* Pin the proc directory across both lookups. The kernel can recycle
+     * a PID while the supervisor still holds the preceding owner's record. */
+    path(proc,sizeof proc,DISC_ROOT "/proc",record);
+    int task=open(proc,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(task<0)return 0;
+    int fd=openat(task,"stat",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0){close(task);return 0;}
+    ssize_t n;
+    do {n=read(fd,line,sizeof line-1);}while(n<0 && errno==EINTR);
+    close(fd);
+    int live=!fstatat(task,"exe",&got,0) && want.st_dev==got.st_dev && want.st_ino==got.st_ino;
+    close(task);
+    if(!live || n<=0)return 0;
+    line[n]=0;
+    /* Field 22 is the start tick. comm may itself contain spaces and ')'. */
+    char *field=strrchr(line,')');
+    if(!field)return 0;
+    for(int i=3;i<=22;i++){
+        field=strchr(field,' ');
+        if(!field)return 0;
+        field++;
+    }
+    char *end=strchr(field,' ');
+    if(!end || end==field)return 0;
+    *end=0;
+    if(strcmp(field,start))return 0;
+    return lstat(DISC_ROOT "/run/disc-spotify/native.stop",&got)<0 && errno==ENOENT;
+}
+static void healthy(struct state *s, const char *trial_owner) {
     char selected[64], dir[512], file[512];struct manifest m;
     if(!read_text(SELECTION,selected,sizeof selected))die("NO_SELECTION");
     selected[strlen(selected)-1]=0;
     if(strcmp(selected,s->version))die("SELECTION_CHANGED");
     /* S99 only needs to confirm a trial. An explicit health check must
      * still verify the running set even after permanent confirmation. */
-    if(trial_only && s->healthy)return;
+    if(trial_owner && s->healthy)return;
     path(dir,sizeof dir,APP,s->version);if(bundle_ok(dir,&m)!=RUN_OK)die("HEALTH_VERIFY_FAILED");
     /* Startup liveness only: exact inodes, independent of comm/argv0 (often 'exe'). */
     for(int i=0;i<3;i++){
@@ -651,8 +702,10 @@ static void healthy(struct state *s, int trial_only) {
             snprintf(file,sizeof file,DISC_ROOT "/usr/data/mq_ui");
             if(hash_ok(file,m.size[0],m.hash[0])!=RUN_OK)die("UI_HEALTH_VERIFY_FAILED");
         } else path(file,sizeof file,dir,names[i]);
+        if(i==1 && trial_owner)continue; /* Check the specific native PID last. */
         if(!process_exists(file))die("STARTUP_NOT_HEALTHY");
     }
+    if(trial_owner && !trial_owner_alive(trial_owner,dir))die("TRIAL_OWNER_CHANGED");
     if(!s->healthy) {
         s->healthy=1;s->attempts=0;save_state(s);log_event("STARTUP_HEALTHY");
     }
@@ -692,8 +745,9 @@ static void card_update(struct state *s) {
 }
 int main(int argc,char **argv) {
     umask(077);alarm(140);
-    if(argc!=2)return 2;
+    if(argc<2)return 2;
     int trial_only=!strcmp(argv[1],"confirm-trial");
+    if(argc!=(trial_only ? 3 : 2))return 2;
     if(!trial_only && strcmp(argv[1],"boot") && strcmp(argv[1],"healthy"))return 2;
     /* Refuse symlinked userdata and private state ancestors. */
     struct stat st;if(lstat(DISC_ROOT "/usr/data",&st)||!S_ISDIR(st.st_mode))die("USERDATA_REFUSED");
@@ -707,7 +761,7 @@ int main(int argc,char **argv) {
     floor[strlen(floor)-1]=0;
     if(!number(floor,&base_epoch))die("BASE_EPOCH_REFUSED");
     struct state s;load_state(&s);
-    if(trial_only || !strcmp(argv[1],"healthy")){healthy(&s,trial_only);return 0;}
+    if(trial_only || !strcmp(argv[1],"healthy")){healthy(&s,trial_only ? argv[2] : NULL);return 0;}
     unlink(SELECTION);unlink(LINK);clean_dir(STAGE);
     install(PENDING,&s,"attempted-pending");
     if(!publication_uncertain)card_update(&s);

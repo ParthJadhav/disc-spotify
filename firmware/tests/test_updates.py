@@ -268,8 +268,11 @@ class Updates(SigningInputs):
             path.write_bytes(original)
             label.unlink(missing_ok=True)
 
-    def run_update(self, command='boot', success=True):
-        result = subprocess.run([str(self.exe), command], capture_output=True, text=True, timeout=20)
+    def run_update(self, command='boot', success=True, owner=None):
+        args = [str(self.exe), command]
+        if owner is not None:
+            args.append(owner)
+        result = subprocess.run(args, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode == 0, success, result.stderr)
         return result.stdout
 
@@ -279,7 +282,7 @@ class Updates(SigningInputs):
     def attempt(self):
         return dict(line.split('=', 1) for line in (self.data / 'attempted-external').read_text().splitlines())
 
-    def fake_healthy(self, command='healthy'):
+    def stage_processes(self):
         version = self.state()['version']
         # S97 can retain the existing equal-hash UI inode on its fast path.
         installed_ui = self.root / 'usr/data/mq_ui'
@@ -289,7 +292,19 @@ class Updates(SigningInputs):
             folder.mkdir(exist_ok=True)
             (folder / 'exe').unlink(missing_ok=True)
             (folder / 'exe').symlink_to(installed_ui if index == 0 else self.data / 'app' / version / name)
-        self.run_update(command)
+        run = self.root / 'run/disc-spotify'
+        run.mkdir(parents=True, exist_ok=True)
+        inode = (self.root / 'proc/101/exe').stat().st_ino
+        # Linux field 22 follows a parenthesized name that can contain spaces and ')'.
+        suffix = ' '.join(['S'] + ['0'] * 18 + ['125', '0', '0'])
+        (self.root / 'proc/101/stat').write_text(f'101 (disc ) service) {suffix}\n')
+        owner = f'101 125 {inode}'
+        (run / 'native.owner').write_text(owner + '\n')
+        return owner
+
+    def fake_healthy(self, command='healthy'):
+        owner = self.stage_processes()
+        self.run_update(command, owner=owner if command == 'confirm-trial' else None)
 
     def test_accept_boot_pin_hashes_and_health(self):
         self.bundle()
@@ -433,12 +448,67 @@ class Updates(SigningInputs):
         self.assertEqual(self.state()['version'], 'baseline')
         self.assertEqual(self.state()['highest'], '1')
 
+    def test_replacement_during_confirmation_cannot_save_a_crashing_trial(self):
+        self.bundle()
+        self.run_update()
+        self.source.unlink()
+        owner = self.stage_processes()
+        # Simulate the supervisor replacing the service during the last hash.
+        # All three binaries still run, including the exact same native inode.
+        hasher = self.root / 'replace-native'
+        sha = os.environ.get('DISC_TEST_SHA256SUM', shutil.which('sha256sum'))
+        hasher.write_text('#!/bin/sh\nset -eu\ncd ' + shlex.quote(str(self.root)) + """
+if [ "$1" = "$PWD/usr/data/mq_ui" ]; then
+    mv proc/101 proc/109
+    sed 's/^101 125 /109 130 /' run/disc-spotify/native.owner > replacement
+    mv replacement run/disc-spotify/native.owner
+fi
+exec """ + shlex.quote(sha) + ' "$@"\n')
+        hasher.chmod(0o700)
+        self.compile(hasher=hasher)
+        self.run_update('confirm-trial', success=False, owner=owner)
+        self.assertTrue((self.root / 'proc/109/exe').exists())
+        self.assertEqual(self.state()['healthy'], '0')
+        self.assertEqual(self.state()['attempts'], '1')
+        self.compile()
+        self.assertTrue(self.run_update())
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], 'baseline')
+
+    def test_confirmation_requires_the_original_live_owner_and_no_stop_request(self):
+        self.bundle()
+        self.run_update()
+        owner = self.stage_processes()
+        run = self.root / 'run/disc-spotify'
+        record = run / 'native.owner'
+        self.run_update('confirm-trial', success=False)
+        # A changed start time with the same executable and PID is a replacement.
+        record.write_text(owner.replace(' 125 ', ' 126 ') + '\n')
+        self.run_update('confirm-trial', success=False, owner=owner)
+        record.write_text(owner + '\n')
+        # PID reuse before the supervisor has cleared its old record.
+        stat = self.root / 'proc/101/stat'
+        original = stat.read_text()
+        stat.write_text(original.replace(' 125 ', ' 126 '))
+        self.run_update('confirm-trial', success=False, owner=owner)
+        stat.write_text(original)
+        (run / 'native.stop').touch()
+        self.run_update('confirm-trial', success=False, owner=owner)
+        (run / 'native.stop').unlink()
+        # The old owner record may still be present during backoff.
+        (self.root / 'proc/101').rename(self.root / 'proc/109')
+        self.run_update('confirm-trial', success=False, owner=owner)
+        self.assertEqual(self.state()['healthy'], '0')
+        (self.root / 'proc/109').rename(self.root / 'proc/101')
+        self.run_update('confirm-trial', owner=owner)
+        self.assertEqual(self.state()['healthy'], '1')
+
     def test_startup_confirmation_does_not_recheck_or_rewrite_a_confirmed_set(self):
         command = 'confirm-trial'
         self.bundle()
         self.run_update()
         self.source.unlink()
-        self.run_update(command, success=False)  # No running trial processes.
+        self.run_update(command, success=False, owner='101 125 200')  # No running trial processes.
         self.assertEqual(self.state()['healthy'], '0')
         calls = self.count_hashes()
         self.fake_healthy(command)
@@ -447,8 +517,9 @@ class Updates(SigningInputs):
         self.run_update()
         calls.write_text('')
         record = self.data / 'active'
+        owner = (self.root / 'run/disc-spotify/native.owner').read_text().strip()
         with record.open() as prior:
-            self.run_update(command)
+            self.run_update(command, owner=owner)
             self.assertEqual(calls.read_text(), '')
             self.assertEqual(record.stat().st_ino, os.fstat(prior.fileno()).st_ino)
             self.assertEqual((self.data / 'update.log').read_text().count('STARTUP_HEALTHY'), 1)
@@ -458,7 +529,7 @@ class Updates(SigningInputs):
         (self.root / 'proc/101/exe').unlink()
         self.run_update('healthy', success=False)
         (self.root / 'tmp/.disc_spotify_selection').write_text('other\n')
-        self.run_update(command, success=False)
+        self.run_update(command, success=False, owner=owner)
 
     def test_new_card_update_never_preserves_a_damaged_confirmed_set_as_previous(self):
         self.bundle()
