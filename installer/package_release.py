@@ -221,7 +221,7 @@ def main():
 
 
 def assemble(args, manifest, out):
-    version = recipe.VERSION
+    version = manifest['version']
     suffix = '-devssh' if manifest.get('development_ssh_at_boot') else '-devkey' if manifest.get('development_update_key') else ''
     source = out / f'disc-spotify-{version}{suffix}-source.tar.gz'
     make_source(source)

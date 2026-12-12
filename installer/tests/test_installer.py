@@ -49,6 +49,7 @@ class Installer(unittest.TestCase):
             else:
                 path.write_bytes(component_elf(path.name))
 
+        (root / 'firmware/VERSION').write_text('0.1.0-dev\n')
         keys = root / 'firmware/update/keys'
         keys.mkdir(parents=True, exist_ok=True)
         (keys / 'development.pem').write_bytes((ROOT / 'firmware/update/keys/development.pem').read_bytes())
@@ -127,6 +128,32 @@ class Installer(unittest.TestCase):
             self.assertEqual(result, json.loads(report.read_bytes()))
             self.assertEqual(result['image']['sha256'], recipe.sha256(output))
             self.assertEqual(set(folder.iterdir()), {output, report})
+
+    def test_packaged_components_require_a_regular_manifest_even_with_external_trust(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            expected = recipe.component_manifest(root)
+            pin = root / 'component-manifest.json'
+            with patch.object(sys, 'frozen', True, create=True), self.assertRaisesRegex(ValueError, 'manifest'):
+                recipe.component_manifest(root)
+            for marker in ('SOURCE_COMMIT', 'PACKAGE-SHA256.json'):
+                (root / marker).write_text('fixture')
+                with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, 'manifest'):
+                    recipe.component_manifest(root)
+                (root / marker).unlink()
+            other = root / 'other.json'
+            other.write_bytes(recipe.encoded(expected))
+            pin.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                recipe.component_manifest(root)
+            pin.unlink()
+            for data in ('[]', 'null', '{', '[' * 2000 + ']' * 2000):
+                pin.write_text(data)
+                with self.assertRaisesRegex(ValueError, 'manifest'):
+                    recipe.component_manifest(root)
+            pin.write_bytes(recipe.encoded(expected))
+            self.assertEqual(recipe.component_manifest(root), expected)
 
     def test_component_bundle_rejects_tampering_and_missing_binary(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -227,7 +254,6 @@ class Installer(unittest.TestCase):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             (root / 'firmware/image/mips_elf.py').write_bytes((ROOT / 'firmware/image/mips_elf.py').read_bytes())
             (root / 'firmware/update/updater.c').write_text('updater source\n')
-            (root / 'firmware/VERSION').write_text(recipe.VERSION + '\n')
             for name in ['LICENSE', 'THIRD_PARTY.md']:
                 (root / name).write_text('notice\n')
             source = Path(temporary) / 'source.tar.gz'
@@ -261,7 +287,7 @@ class Installer(unittest.TestCase):
             with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
                 with self.assertRaisesRegex(ValueError, 'version changed'):
                     package.stage_components(mismatch, manifest, source)
-            (root / 'firmware/VERSION').write_text(recipe.VERSION)
+            (root / 'firmware/VERSION').write_text(manifest['version'])
             (root / 'build/native/disc-resident-service').write_bytes(b'new build')
             changed = stage.parent / 'changed'
             changed.mkdir()
@@ -479,7 +505,6 @@ class Installer(unittest.TestCase):
                 self.make_components(root)
                 for directory in ['firmware/image', 'installer', 'docs']:
                     (root / directory).mkdir(parents=True, exist_ok=True)
-                (root / 'firmware/VERSION').write_text(recipe.VERSION)
                 (root / 'ui/licenses').mkdir(parents=True)
                 (root / 'helper').mkdir()
                 for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:

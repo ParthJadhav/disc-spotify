@@ -27,6 +27,11 @@ def require_flash_host():
                          'On Windows x86-64, use the installer CLI build command with your own firmware zip.')
 
 
+def check_install_components():
+    """Check before obtaining firmware and again when entering the install flow."""
+    check_development_ssh(ROOT, recipe.component_manifest(ROOT))
+
+
 def check_portable_tools():
     """Detect incomplete or mixed portable zips before using the host tools."""
     # The frozen app has a separate bundle layout. A plain source checkout
@@ -129,8 +134,7 @@ def run_diskos(command, firmware=None):
         argv += ['--firmware', str(firmware)]
     if command == 'install':
         argv += ['--no-ota']
-    if command == 'install':
-        check_development_ssh(ROOT, recipe.component_manifest(ROOT))
+        check_install_components()
         with recipe.shipping_components(ROOT):
             return upstream.main(argv)
     return upstream.main(argv)
@@ -150,7 +154,7 @@ def main(argv=None):
     check_portable_tools()
     # Check the complete released set before firmware extraction or any USB flow.
     if args.command in ('build', 'install'):
-        check_development_ssh(ROOT, recipe.component_manifest(ROOT))
+        check_install_components()
     if args.command == 'build':
         recipe.check_image_destination(args.output)
     if args.command == 'setup-driver':

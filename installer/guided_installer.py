@@ -27,8 +27,13 @@ def _bundle_development_env():
     import json
     root = Path(sys._MEIPASS) / 'release' if getattr(sys, 'frozen', False) else Path(__file__).resolve().parents[1]
     try:
-        manifest = json.loads((root / 'component-manifest.json').read_text())
-    except (OSError, ValueError):
+        pin = root / 'component-manifest.json'
+        if pin.is_symlink() or not pin.is_file():
+            return
+        manifest = json.loads(pin.read_text())
+    except (OSError, ValueError, RecursionError):
+        return
+    if not isinstance(manifest, dict):
         return
     if manifest.get('development_ssh_at_boot'):
         os.environ['DISC_DEV_SSH'] = '1'
@@ -60,11 +65,13 @@ class Transcript(io.StringIO):
 
 
 class DiskOSBackend:
-    def obtain(self, path, download, cancelled, publish_lock):
+    def obtain(self, command, path, download, cancelled, publish_lock):
         cli.require_flash_host()
         if path is None and not download:
             raise ValueError('Choose a FiiO V2.57 zip or Download from FiiO.')
         cli.check_portable_tools()
+        if command == 'install':
+            cli.check_install_components()
         return cli.obtain_firmware(path, download, Path.home() / '.disc-spotify/firmware',
                                    cancelled, publish_lock)
 
@@ -152,7 +159,7 @@ class Controller:
 
     def _run(self, path, download):
         try:
-            firmware = self.backend.obtain(path, download, self.cancelled, self.lock)
+            firmware = self.backend.obtain(self.command, path, download, self.cancelled, self.lock)
             with self.lock:
                 if self.cancelled.is_set():
                     self._state('cancelled', 'Cancelled before starting the device operation.')

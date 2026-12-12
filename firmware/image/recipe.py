@@ -38,7 +38,6 @@ COMPONENTS = {
 DEV_SSH = os.environ.get('DISC_DEV_SSH') == '1'
 if DEV_SSH:
     COMPONENTS['etc/init.d/S98disc_dev_ssh'] = 'firmware/init/S98disc_dev_ssh'
-VERSION = (ROOT / 'firmware/VERSION').read_text().strip()
 
 
 def sha256(path):
@@ -59,6 +58,14 @@ def verify_firmware(path):
 
 
 def component_manifest(root):
+    # Source builds generate the pin. Packaged builds must retain it even
+    # when an external update key is supplied by the caller.
+    pin = root / 'component-manifest.json'
+    pinned = (getattr(sys, 'frozen', False) or os.path.lexists(root / 'SOURCE_COMMIT')
+              or os.path.lexists(root / 'PACKAGE-SHA256.json') or os.path.lexists(pin))
+    if pinned and (pin.is_symlink() or not pin.is_file()):
+        raise ValueError('Missing or invalid component manifest. Extract a fresh copy of the installer.')
+    version = (root / 'firmware/VERSION').read_text(encoding='utf-8').strip()
     files = {}
     for destination, source in COMPONENTS.items():
         path = root / source
@@ -78,7 +85,7 @@ def component_manifest(root):
             or str(int(epoch)) != epoch or int(epoch) > 999999999
             or (not update_trust.development() and int(epoch) == 0)):
         raise ValueError('invalid base update epoch')
-    result = {'version': VERSION, 'components': files, 'update_public_keys': keys,
+    result = {'version': version, 'components': files, 'update_public_keys': keys,
               'update_base_epoch': int(epoch),
               'diskos_commit': '4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9',
               'firmware_zip_sha256': FIRMWARE_SHA256}
@@ -86,8 +93,7 @@ def component_manifest(root):
         result['development_update_key'] = True
     if DEV_SSH:
         result['development_ssh_at_boot'] = True
-    pin = root / 'component-manifest.json'
-    if pin.exists() and json.loads(pin.read_text()) != result:
+    if pinned and update_trust.read_manifest(root) != result:
         raise ValueError('component bundle manifest mismatch')
     return result
 
