@@ -211,6 +211,20 @@ input's resolved path under `$HOME`, outside the checkout, like its other inputs
 Public keys must be canonical uncompressed P-256 SubjectPublicKeyInfo PEM; other encodings are refused.
 The build never generates or silently replaces private keys.
 
+For a release, commit the target version in `firmware/VERSION` before building
+(for example, `0.2.0` below). Use a clean Git checkout of that exact commit on
+the signing host. The signing command checks the local build records against
+the four payload hashes before opening the signing key and again before
+publishing. An offline signing host can use `--build /path/to/build` with
+the original `ui/`, `native/` and `helper/` output directories, including
+their `build-*.json` files and float labels. Transfer these over a trusted
+channel. The records catch stale builds but cannot authenticate their origin.
+The updater itself stays on the base image.
+
+Only the repository's known development key with explicit development mode
+can sign local test versions without those records. Development flags alone
+do not relax release checks for any other key. Never distribute a test update.
+
 ```sh
 scripts/build-ui.sh
 scripts/build-native.sh

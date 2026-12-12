@@ -40,7 +40,8 @@ so rerun any interrupted build. Keep one writer per component directory.
 `scripts/package-release.sh` checks all five binaries before downloading tools
 and checks the revision again before replacing the previous archives. These
 local checks catch accidental mix-ups. They do not authenticate a builder or
-replace signing. Standalone image builds and update signing have separate checks.
+replace signing. Signed app updates use the same build records for the four
+application binaries. Standalone image builds have separate checks.
 
 All builds are host-only. The image script uses Docker context
 `colima-disc-browser` by default (`DOCKER_CONTEXT=default` on Linux); input and
@@ -316,7 +317,10 @@ manifest includes the static updater and profile hook and binds every public key
 The component/installer archives retain `firmware/update` (including public keys
 and corresponding updater/packager source). Use `scripts/package-update.sh
 --version <version> --epoch <increasing-sequence>` for the four-component signed
-app bundle; use `--key`/`--public-key` for production authority. App bundles cannot
+app bundle. Both `--key` and `--public-key` are required. Sign from a clean
+checkout of the build commit with a version matching `firmware/VERSION`.
+See [offline signing inputs](UPDATING.md#development-signing-and-packaging)
+when transferring the build to a separate signing host. App bundles cannot
 change init scripts, base compatibility, trust roots or kernel/firmware.
 
 The F-5 host build has 10,485,760 bytes (10 MiB) compressed-image headroom in

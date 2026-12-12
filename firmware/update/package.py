@@ -10,6 +10,7 @@ import tempfile
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'firmware/image'))
 from mips_elf import check_artifact as check_mips_artifact
 import update_trust
@@ -19,24 +20,37 @@ COMPONENTS = {'mq_ui': 'ui/mq_ui', 'disc-resident-service': 'native/disc-residen
               'disc-audio': 'helper/disc-audio', 'diskos-artdec': 'ui/diskos-artdec'}
 
 
+def release_commit(build, hashes, version, fingerprint):
+    # validate_public already requires explicit opt-in for the development key.
+    # Setting a development flag alone never relaxes checks for other keys.
+    if fingerprint == update_trust.DEVELOPMENT_FINGERPRINT:
+        return None
+    if not (ROOT / '.git').exists():
+        raise ValueError('sign releases from the clean Git checkout used for the build')
+    from scripts import build_receipt
+    commit = build_receipt.clean_commit(ROOT)
+    if not commit:
+        raise ValueError('release signing requires a clean checkout with no untracked build sources')
+    expected = subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{commit}:firmware/VERSION'])
+    if expected.strip() != version.encode('ascii'):
+        raise ValueError('--version must match the committed firmware/VERSION')
+    build_receipt.verify_hashes(build, commit, hashes, ('ui', 'native', 'helper'))
+    return commit
+
+
 def package(build, output, key, public, version, epoch, min_base=1, required_free=None):
     if (not 1 <= epoch <= 999999999 or not 0 <= min_base <= 1 or not version or len(version) > 32
             or not version[0].isascii() or not version[0].isalnum() or version == 'baseline'
             or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-' for c in version)):
         raise ValueError('invalid version, epoch or base ABI')
-    update_trust.validate_public(public)
-    if not update_trust.development() and public.resolve().is_relative_to(ROOT):
+    fingerprint = update_trust.validate_public(public)
+    if fingerprint != update_trust.DEVELOPMENT_FINGERPRINT and public.resolve().is_relative_to(ROOT):
         raise ValueError("production public key input must stay outside the repository")
     if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
         raise ValueError('signing key must be a private regular file (0600)')
     # Prevent accidental inclusion in source/release tarballs, even with an explicit override.
     if key.resolve().is_relative_to(ROOT):
         raise ValueError('private key must stay outside the repository')
-    subprocess.run(['openssl', 'pkey', '-in', str(key), '-check', '-noout'],
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    text = subprocess.check_output(['openssl', 'pkey', '-in', str(key), '-text', '-noout'])
-    if b'prime256v1' not in text and b'P-256' not in text:
-        raise ValueError('use a P-256 key, matching stock diskOS OpenSSL')
     payload = []
     for relative in COMPONENTS.values():
         path = build / relative
@@ -53,8 +67,17 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
         raise ValueError('required_free must cover payload + metadata and be at least 8 MiB')
     fields = [f'format=dspu-1', f'version={version}', f'epoch={epoch}', f'compat={COMPAT}',
               f'min_base={min_base}', f'required_free={required_free}']
-    for name, data in zip(COMPONENTS, payload):
-        fields += [f'{name}.size={len(data)}', f'{name}.sha256={hashlib.sha256(data).hexdigest()}']
+    hashes = {}
+    for (name, relative), data in zip(COMPONENTS.items(), payload):
+        hashes[relative] = hashlib.sha256(data).hexdigest()
+        fields += [f'{name}.size={len(data)}', f'{name}.sha256={hashes[relative]}']
+    commit = release_commit(build, hashes, version, fingerprint)
+    subprocess.run(['openssl', 'pkey', '-in', str(key), '-check', '-noout'],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # Compare only public material to the validated P-256 key before signing.
+    derived = subprocess.check_output(['openssl', 'pkey', '-in', str(key), '-pubout', '-outform', 'DER'])
+    if hashlib.sha256(derived).hexdigest() != fingerprint:
+        raise ValueError('signing key does not match the P-256 public key')
     manifest = ('\n'.join(fields) + '\n').encode('ascii')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as temporary:
@@ -78,6 +101,8 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
                     stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
+            if commit is not None and release_commit(build, hashes, version, fingerprint) != commit:
+                raise ValueError('checkout changed during signing; rebuild and retry')
             # Atomically publish without replacing an existing output. Keep
             # our partial name reserved until the final unlink below.
             try:
