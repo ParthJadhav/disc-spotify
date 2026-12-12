@@ -1,25 +1,54 @@
 """Run both shipping MIPS processes in an isolated container with synthetic stock services."""
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import runpy
+import select
 import signal
 import socket
 import subprocess
 import tempfile
+import time
 
 
-def answer_options(receiver):
-    connection, _ = receiver.accept()
-    with connection:
-        connection.settimeout(2)
-        request = b""
-        while not request.endswith(b"\r\n\r\n"):
-            chunk = connection.recv(4096)
-            assert chunk and len(request) + len(chunk) <= 4096
-            request += chunk
-        assert request.startswith(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n")
-        connection.sendall(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n")
+def read_options(connection):
+    connection.settimeout(2)
+    request = b""
+    while not request.endswith(b"\r\n\r\n"):
+        chunk = connection.recv(4096)
+        assert chunk and len(request) + len(chunk) <= 4096
+        request += chunk
+    assert request.startswith(b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n")
+
+
+@contextmanager
+def helper_fd(process, pid):
+    fd = os.pidfd_open(pid)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        assert stat.rsplit(") ", 1)[1].split()[1] == str(process.pid)
+        assert not select.select([fd], [], [], 0)[0], "helper already exited"
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def crash_service(process, pid, *, activation_deadline=None):
+    # After LISTENING use S99's first one-second respawn delay.
+    deadline = activation_deadline or time.monotonic() + 1
+    with helper_fd(process, pid) as fd:
+        process.kill()
+        assert process.wait(timeout=5) == -signal.SIGKILL
+        remaining = deadline - time.monotonic()
+        assert remaining > 0 and select.select([fd], [], [], remaining)[0], (
+            "helper waited for OPTIONS timeout" if activation_deadline else "helper outlived first respawn delay"
+        )
+    # The container's init reaps the orphan asynchronously.
+    deadline = time.monotonic() + 2
+    while Path(f"/proc/{pid}").exists():
+        assert time.monotonic() < deadline, "orphan not reaped"
+        time.sleep(0.01)
 
 
 def event(process, name):
@@ -30,6 +59,40 @@ def event(process, name):
         if report["event"] == name:
             return report
     raise AssertionError(f"service exited before {name}")
+
+
+def run_case(case, process, receiver, child, catalog, audio, modes, launched):
+    connection, _ = receiver.accept()
+    with connection:
+        read_options(connection)
+        pid = int(child.read_text())
+        if case == "activating":
+            assert not audio.exists()
+            # Even a queued OPTIONS must not be able to reach its 750 ms
+            # timeout. Bound total time from before exec as well as cancellation.
+            deadline = min(launched + 0.65, time.monotonic() + 0.35)
+            crash_service(process, pid, activation_deadline=deadline)
+            return pid
+        connection.sendall(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n")
+
+    ready = event(process, "disc_managed_helper_report_v1")
+    assert ready["state"] == 1 and ready["kind"] == 0 and audio.is_socket()
+    if case == "listening":
+        crash_service(process, pid)
+        return pid
+    if case == "helper":
+        with helper_fd(process, pid) as fd:
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        retired = event(process, "disc_audio_retirement_v1")
+        assert retired["child_joined"] and retired["both_eof"] and retired["socket_absent"]
+        assert not audio.exists()
+    assert modes["request"](catalog, "status")["state"]["phase"] == "signed_out"
+    process.terminate()
+    if case == "clean":
+        final = event(process, "disc_managed_helper_report_v1")
+        assert final["state"] == 6 and final["cleanup_confirmed"]
+    assert process.wait(timeout=10) == int(case == "helper")
+    return pid
 
 
 def exercise(root):
@@ -48,44 +111,38 @@ def exercise(root):
         receiver.bind(("127.0.0.1", 5000))
         receiver.listen()
         receiver.settimeout(8)
-        for crash in (False, True, False):
+        seen = set()
+        for case in ("activating", "clean", "listening", "helper", "clean"):
             child.unlink(missing_ok=True)
+            launched = time.monotonic()
             with subprocess.Popen(command, env=dict(os.environ, DISC_PLAYBACK_DIAGNOSTIC="1"),
                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
                 try:
-                    modes["wait_ready"](process, catalog)
-                    answer_options(receiver)
-                    ready = event(process, "disc_managed_helper_report_v1")
-                    assert ready["state"] == 1 and ready["kind"] == 0 and audio.is_socket()
-                    pid = int(child.read_text())
-                    if crash:
-                        fd = os.pidfd_open(pid)
-                        try:
-                            assert Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()[1] == str(process.pid)
-                            signal.pidfd_send_signal(fd, signal.SIGKILL)
-                        finally:
-                            os.close(fd)
-                        retired = event(process, "disc_audio_retirement_v1")
-                        assert retired["child_joined"] and retired["both_eof"] and retired["socket_absent"]
-                        assert not audio.exists()
-                    assert modes["request"](catalog, "status")["state"]["phase"] == "signed_out"
-                    process.terminate()
-                    if not crash:
-                        final = event(process, "disc_managed_helper_report_v1")
-                        assert final["state"] == 6 and final["cleanup_confirmed"]
-                    assert process.wait(timeout=10) == int(crash)
+                    instance = modes["wait_ready"](process, catalog)
+                    assert instance and instance not in seen
+                    seen.add(instance)
+                    pid = run_case(case, process, receiver, child, catalog, audio, modes, launched)
                     subprocess.run(["/tmp/launch", "check"], check=True)
-                    assert not audio.exists() and not catalog.exists() and not any(scratch.iterdir())
+                    if case in ("activating", "listening"):
+                        assert catalog.is_socket()  # The next service must reclaim it.
+                    else:
+                        assert not catalog.exists()
+                    assert not audio.exists() and not any(scratch.iterdir())
                     assert not Path(f"/proc/{pid}").exists()
                 finally:
                     if process.poll() is None:
                         process.kill()
                         process.wait(timeout=10)
-    print("MIPS service and helper startup, clean shutdown, crash containment and relaunch passed")
+    print("MIPS service and helper startup, clean shutdown, parent and child crash recovery passed")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable assertions")
+    # Hold half of the 128 MiB container for the duration of all five
+    # launches. The remainder includes QEMU and this driver.
+    reserve = bytearray(64 * 1024 * 1024)
+    for offset in range(0, len(reserve), 4096):
+        reserve[offset] = 1
     with tempfile.TemporaryDirectory(dir="/emu") as directory:
         exercise(Path(directory))
