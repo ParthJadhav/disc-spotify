@@ -23,6 +23,11 @@ impl Owner {
         if self.exit.is_some() && self.eof==[true;2] {
             if let Some(identity)=self.socket {
                 if socket_identity(&self.path).is_ok_and(|current|current==identity) {let _=fs::remove_file(&self.path);}
+            } else if let Some(startup) = self.startup_socket.take() {
+                // Death before LISTENING left no published identity. Try the
+                // boot orphan check once. A refusal must not turn into an
+                // unlink on a later audit after a replacement has closed.
+                let _ = startup.recover(&self.path);
             }
         }
         // Child::try_wait positively reaped this exact child. A failed helper

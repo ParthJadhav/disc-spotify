@@ -236,15 +236,7 @@ impl Settings {
                 return Err(bad(3));
             }
             no_symlinks(p, true)?;
-            if let Ok(m) = fs::symlink_metadata(p) {
-                use std::os::unix::fs::FileTypeExt;
-                if !m.file_type().is_socket()
-                    || m.uid() != unsafe { libc::geteuid() }
-                    || m.mode() & 0o7777 != 0o600
-                {
-                    return Err(bad(7));
-                }
-            }
+            runtime_ownership::candidate(p)?;
         }
         // Default: the external runtime owns the helper. Explicit opt-in lets
         // the persistent lifetime own one validated direct child; no fallback.
@@ -380,6 +372,23 @@ pub(crate) fn own_runtime() -> Result<std::fs::File> {
     Ok(owner)
 }
 
+// The supervisor holds the state-directory lock for its entire lifetime.
+// Remember which private directory had an empty slot before starting a child.
+pub(crate) struct StartupSocket((u64, u64));
+
+impl StartupSocket {
+    pub(crate) fn vacant(path: &Path) -> Result<Self> {
+        let parent = directory(path.parent().ok_or_else(|| bad(3))?)?;
+        if runtime_ownership::candidate(path)?.is_some() { return Err(bad(7)); }
+        Ok(Self(parent))
+    }
+
+    pub(crate) fn recover(self, path: &Path) -> Result<()> {
+        let dir = path.parent().ok_or_else(|| bad(3))?;
+        runtime_ownership::remove_orphans(dir, self.0, &[path])
+    }
+}
+
 mod runtime_ownership {
     use super::*;
     use std::{
@@ -395,10 +404,13 @@ mod runtime_ownership {
                 b.mtime(), b.mtime_nsec(), b.ctime(), b.ctime_nsec())
     }
 
-    fn candidate(path: &Path) -> Result<Option<Metadata>> {
+    // With umask 077 a crash between bind and chmod leaves 0700.
+    // Only orphan recovery admits this intermediate mode. A ready helper
+    // must still have a 0600 socket.
+    pub(super) fn candidate(path: &Path) -> Result<Option<Metadata>> {
         match fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_socket() && m.uid() == unsafe { libc::geteuid() }
-                && m.mode() & 0o7777 == 0o600 && m.nlink() == 1 => Ok(Some(m)),
+                && matches!(m.mode() & 0o7777, 0o600 | 0o700) && m.nlink() == 1 => Ok(Some(m)),
             Ok(_) => Err(bad(7)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(_) => Err(bad(13)),
@@ -456,11 +468,15 @@ mod runtime_ownership {
             || (meta.dev(), meta.ino()) != expected
             || unsafe { libc::flock(owner.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0
         { return Err(bad(7)); }
-        if directory(&settings.state_dir)? != expected { return Err(bad(7)); }
-        let paths = [&settings.catalog_socket, &settings.audio_socket];
+        remove_orphans(&settings.state_dir, expected, &[&settings.catalog_socket, &settings.audio_socket])?;
+        Ok(owner)
+    }
+
+    pub(super) fn remove_orphans(dir: &Path, expected: (u64, u64), paths: &[&Path]) -> Result<()> {
+        if directory(dir)? != expected { return Err(bad(7)); }
         let mut stale = Vec::new();
-        for path in paths {
-            if let Some(meta) = candidate(path)? { stale.push((path.as_path(), meta)); }
+        for &path in paths {
+            if let Some(meta) = candidate(path)? { stale.push((path, meta)); }
         }
         if !stale.is_empty() {
             let mut table = Vec::new();
@@ -470,13 +486,13 @@ mod runtime_ownership {
             kernel_absent(&table, &stale.iter().map(|(path, _)| *path).collect::<Vec<_>>())?;
             // Check every candidate before changing any; retain the state-dir lock
             // through both actors' retirement. Vault's separate lock is untouched.
-            if directory(&settings.state_dir)? != expected { return Err(bad(7)); }
+            if directory(dir)? != expected { return Err(bad(7)); }
             for (path, meta) in &stale {
                 if !candidate(path)?.is_some_and(|now| same(meta, &now)) { return Err(bad(7)); }
             }
             for (path, meta) in stale { remove_unchanged(path, &meta)?; }
         }
-        Ok(owner)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -535,6 +551,20 @@ mod runtime_ownership {
             fs::set_permissions(&ram, fs::Permissions::from_mode(0o755)).unwrap();
             assert!(f.0.validate().is_err());
             fs::remove_dir(&ram).unwrap();
+        }
+
+        #[test]
+        fn interrupted_bind_recovers_only_private_orphans() {
+            let f = Fixture::new();
+            for path in [&f.0.catalog_socket, &f.0.audio_socket] {
+                let listener = listen(path);
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+                assert!(acquire(&f.0).is_err());
+                assert!(path.exists());
+                drop(listener);
+                let _owner = acquire(&f.0).unwrap_or_else(|_| panic!("private socket left between bind and chmod"));
+                assert!(!path.exists());
+            }
         }
 
         #[test]

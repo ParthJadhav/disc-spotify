@@ -134,6 +134,7 @@ struct Owner {
     drain_again: bool,
     exit: Option<ExitStatus>,
     socket: Option<(u64, u64)>,
+    startup_socket: Option<crate::service_config::StartupSocket>,
     ready: bool,
     shutdown_seen: bool,
     stopping: bool,
@@ -168,10 +169,7 @@ impl Owner {
     fn spawn(mut command: Command, path: PathBuf, file: Option<File>) -> io::Result<Self> {
         AVAILABLE.store(false, Ordering::Release);
         // An existing node is never adopted or removed by this owner.
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            _ => return Err(fault()),
-        }
+        let startup_socket = crate::service_config::StartupSocket::vacant(&path).map_err(|_| fault())?;
         let frame = config(&path)?;
         let parent = unsafe { libc::getpid() };
         command
@@ -235,6 +233,7 @@ impl Owner {
             drain_again: false,
             exit: None,
             socket: None,
+            startup_socket: Some(startup_socket),
             ready: false,
             shutdown_seen: false,
             stopping: false,
@@ -450,7 +449,10 @@ assert struct.unpack('>II',h[8:16])==(os.getppid(),os.geteuid())
 pem=read(struct.unpack('>I',h[32:36])[0])
 assert pem.startswith(b'-----BEGIN PUBLIC KEY-----\n')
 path=os.fsdecode(read(struct.unpack('>H',h[36:38])[0]))
-os.umask(0o077); server=socket.socket(socket.AF_UNIX);server.bind(path);os.chmod(path,0o600)
+os.umask(0o077); server=socket.socket(socket.AF_UNIX);server.bind(path)
+if sys.argv[1]=='before-chmod': os._exit(1)
+os.chmod(path,0o600)
+if sys.argv[1]=='before-listening': os._exit(1)
 def report(state,clean):
  print('{"state":%d,"kind":0,"entropy_ready":true,"cleanup_confirmed":%s}'%(state,str(clean).lower()),flush=True)
 # TERM can arrive while print is still flushing the readiness report.
@@ -480,10 +482,13 @@ server.close();os.unlink(path);report(6,True)
         fs::create_dir(&directory).unwrap();
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700)).unwrap();
+        let owner = spawn_fixture(&directory, mode).unwrap();
+        (directory, owner)
+    }
+    fn spawn_fixture(directory: &Path, mode: &str) -> io::Result<Owner> {
         let mut command = Command::new("/usr/bin/python3");
         command.args(["-I", "-S", "-B", "-c", FAKE, mode]);
-        let owner = Owner::spawn(command, directory.join("audio.sock"), None).unwrap();
-        (directory, owner)
+        Owner::spawn(command, directory.join("audio.sock"), None)
     }
     #[tokio::test(flavor="current_thread")]
     async fn one_drain_consumes_more_than_eight_kib_from_both_streams() {
