@@ -152,8 +152,8 @@ The S99 queue wait can take 20 seconds while the stop command allows 10
 seconds to get the control lock. In the simulated shutdown case, the original
 wait consumed all 20 seconds or continued toward launch when the queues
 appeared. The queue wait now yields when it sees Stop. Stop uses a nonempty
-marker while waiting for the lock and restores a missing marker during
-retries. A concurrent start can then release the lock instead of waiting for
+marker while waiting for the lock and restores it during retries. A slow
+restart also checks for a waiting stop before relaunching. A concurrent start can then release the lock instead of waiting for
 a child that Stop has yet to signal. Once Stop holds the lock it validates
 and clears the marker contents, keeping the file present through shutdown
 so the watcher cannot relaunch the child.

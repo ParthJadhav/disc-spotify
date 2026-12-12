@@ -142,7 +142,7 @@ control_lock() {
     while ! mkdir -m 700 "$LOCK" 2>/dev/null; do
         [ "$count" -lt 10 ] || return 1
         # A competing start might have just retired the previous marker.
-        if [ "$ACTION" = stop ] && [ ! -e "$STOP" ]; then publish_stop waiting; fi
+        if [ "$ACTION" = stop ] && [ ! -s "$STOP" ]; then publish_stop waiting; fi
         "$BB" sleep 1 || return 1
         count=$((count + 1))
     done
@@ -306,6 +306,9 @@ if [ -e "$STOP" ] || [ -L "$STOP" ]; then
 elif watch_alive; then
     say ALREADY_RUNNING; exit 0
 fi
+# Restart published an empty marker under this lock. A waiting stop may
+# have outlasted its lock budget while we waited for TERM or KILL.
+if [ "$ACTION" = restart ] && [ -s "$STOP" ]; then fail STOP_PENDING; fi
 for record in "$WATCH" "$STOP"; do
     if [ -e "$record" ] || [ -L "$record" ]; then
         private_file "$record" || fail RECORD_REFUSED

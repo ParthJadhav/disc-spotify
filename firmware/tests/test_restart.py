@@ -77,6 +77,21 @@ wait "$other" || exit 29
                 self.assertIn(b'start STOP_PENDING', result.stdout)
                 self.assertIn(b'stop acquired', result.stdout)
 
+    def test_restart_does_not_clear_stop_after_slow_child_retirement(self):
+        script = r"""
+RUN=$1; STOP=$RUN/stop; WATCH=$RUN/watch; OWNER=$RUN/owner
+ACTION=restart; BB=bb
+# A waiting stop can time out before the 25-second retirement deadline.
+printf 'waiting\n' > "$STOP"
+private_file() { [ -f "$1" ]; }
+watch_alive() { return 1; }
+fail() { printf '%s' "$1"; exit 17; }
+bb() { rm "$2"; }
+""" + WAIT_PARENT + 'exit 0'
+        result = self.run_shell(script)
+        self.assertEqual(result.returncode, 17)
+        self.assertEqual(result.stdout, b'STOP_PENDING')
+
     def test_stop_rechecks_marker_after_competing_start_clears_it(self):
         preamble = SOURCE[SOURCE.index('# Publish stop before waiting'):SOURCE.index('stop_owner() {')]
         for link in (0, 1):
