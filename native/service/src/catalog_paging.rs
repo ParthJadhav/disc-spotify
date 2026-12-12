@@ -807,6 +807,9 @@ mod offline_native_http_tests {
             && request.uri().path() == "/fixture/continuation" && request.uri().query().is_none()
     }
     fn check_metadata(request: &Request<Bytes>) -> bool {
+        check_metadata_range::<0, ROWS>(request)
+    }
+    fn check_metadata_range<const OFFSET: usize, const COUNT: usize>(request: &Request<Bytes>) -> bool {
         if !catalog_headers(request, true) || request.uri().path() != "/extended-metadata/v0/extended-metadata" {
             return false;
         }
@@ -817,9 +820,9 @@ mod offline_native_http_tests {
             || pairs[2].1.is_empty() || !pairs[2].1.bytes().all(|b| b.is_ascii_digit())
             || pairs[2].1.parse::<u32>().is_err() { return false; }
         let Ok(message) = BatchedEntityRequest::parse_from_bytes(request.body()) else { return false; };
-        message.header.is_none() && message.entity_request.len() == ROWS
+        message.header.is_none() && message.entity_request.len() == COUNT
             && message.entity_request.iter().enumerate().all(|(index, entity)|
-                entity.entity_uri == uri(index as u128 + 1) && entity.query.len() == 1
+                entity.entity_uri == uri((OFFSET + index + 1) as u128) && entity.query.len() == 1
                 && entity.query[0].extension_kind.enum_value() == Ok(ExtensionKind::TRACK_V4)
                 && entity.query[0].etag.is_empty())
     }
@@ -856,11 +859,14 @@ mod offline_native_http_tests {
         Bytes::from(serde_json::to_vec(&json!({"tracks":tracks})).unwrap())
     }
     fn metadata_body() -> Bytes {
+        metadata_range(0, ROWS)
+    }
+    fn metadata_range(offset: usize, count: usize) -> Bytes {
         let mut response = BatchedExtensionResponse::new();
         let mut array = EntityExtensionDataArray::new();
         array.extension_kind = EnumOrUnknown::new(ExtensionKind::TRACK_V4);
         array.header = protobuf::MessageField::some(EntityExtensionDataArrayHeader { provider_error_status: 200, ..Default::default() });
-        for index in 1..=ROWS {
+        for index in offset + 1..=offset + count {
             let mut track = Track::new();
             track.set_gid(SpotifyId { id: index as u128 }.to_raw().to_vec());
             track.set_name(format!("Offline track {index}"));

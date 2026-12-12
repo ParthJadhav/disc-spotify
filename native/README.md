@@ -95,6 +95,21 @@ Commands:
   of browsing.
 - `art_get`, `art_cancel` transfer bounded cover chunks.
 
+When a playlist window contains only episodes or local files, the queue
+continues from the next raw position. One transition can read up to four
+windows (eight 20-item playlist pages) and repeat the playlist at most once.
+The 30-second deadline includes any repeat or radio fallback. If the scan
+budget runs out while there are still pages, the queue reports `queue_limit`.
+An empty window alone never starts radio. Browsing still scans two pages
+at a time, and changing the playlist revision interrupts the scan.
+
+The playback worker and recovery snapshots share cached track metadata
+until the cache changes. The private playlist or album cursor retains the
+forward position without copying the displayed rows or back history.
+Run the host-only `queue_metadata_snapshot_cost` benchmark with
+`--ignored --nocapture` to time 10,000 clones of a synthetic 53-row
+metadata cache. It excludes provider, player and device latency.
+
 See [CONTRACT-v8](CONTRACT-v8.md) for every field, limit, error and integration
 rule. INFO advertises `page:20`, `position:1`, `seek:1`, `lyrics:1` and conditional queue controls.
 Position subtracts nominal helper/receiver buffering (328 ms); its acoustic

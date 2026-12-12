@@ -400,7 +400,7 @@ async fn outage_after_a_supplied_page_restores_the_resolved_track() {
     // run(): the block is supplied from memory (the session is never used) ...
     let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
     let mut cancel:Cancellation=Box::pin(std::future::pending());
-    supply(&shared,&mut next,&mut context,ticket,&session,&mut cancel).await.ok().unwrap();
+    supply(&shared,&mut next,&mut context,ticket,&session,&mut FetchBudget::new(),&mut cancel).await.ok().unwrap();
     assert_eq!(next.target(ticket).unwrap(),Some(uri(21).as_str()));
     // ... and preparing track 21 fails on the network; then the AP loss is seen
     finish(&shared,&Err(Failure::new("audio_key",14)));

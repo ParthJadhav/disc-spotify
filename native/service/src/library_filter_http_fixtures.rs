@@ -180,17 +180,17 @@ async fn exercise_filter(
                 assert_eq!(items[chosen], uri(3));
                 assert_eq!(items[chosen + 1], uri(4));
                 assert_eq!(items[chosen - 1], uri(2));
-                context.retain(&items[items.len() - 1..]);
+                context.retain(|uri| uri == items.last().unwrap());
                 let mut next = context.next(&session, &[], &mut cancel).await?;
                 assert_eq!(next.rows[0].uri, uri(21));
                 assert!(!next.radio);
                 while next.rows.last().is_some_and(|r| r.uri != uri(2000)) {
-                    context.retain(&[]);
+                    context.retain(|_| false);
                     next = context.next(&session, &[], &mut cancel).await?;
                     assert!(!next.rows.is_empty());
                 }
                 assert_eq!(shared.strong_count(), scan_owners - 1);
-                context.retain(&[]);
+                context.retain(|_| false);
                 let beyond = context.next(&session, &[], &mut cancel).await?;
                 assert_eq!(beyond.rows[0].uri, uri(2001));
                 assert!(!beyond.radio);
