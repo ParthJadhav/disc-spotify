@@ -98,19 +98,17 @@ async fn receive_data(
         let code = response.status();
         if code != StatusCode::PARTIAL_CONTENT {
             if code == StatusCode::TOO_MANY_REQUESTS {
-                if let Some(duration) = HttpClient::get_retry_after(response.headers()) {
-                    warn!(
-                        "Rate limiting, retrying in {} seconds...",
-                        duration.as_secs()
-                    );
-                    // sleeping here means we hold onto this streamer "slot"
-                    // (we don't decrease the number of open requests)
-                    tokio::select! {
-                        biased;
-                        _ = shared.cancellation.cancelled() => break Err(AudioFileError::Cancelled.into()),
-                        _ = file_data_tx.closed() => break Err(AudioFileError::Channel.into()),
-                        _ = tokio::time::sleep(duration) => (),
-                    }
+                let duration = HttpClient::get_retry_after(response.headers())
+                    .unwrap_or(ONE_SECOND)
+                    .max(ONE_SECOND);
+                drop(response);
+                warn!("Rate limited for {} seconds", duration.as_secs());
+                // Keep the slot occupied, but release the HTTP body immediately.
+                tokio::select! {
+                    biased;
+                    _ = shared.cancellation.cancelled() => break Err(AudioFileError::Cancelled.into()),
+                    _ = file_data_tx.closed() => break Err(AudioFileError::Channel.into()),
+                    _ = tokio::time::sleep(duration) => (),
                 }
             }
 

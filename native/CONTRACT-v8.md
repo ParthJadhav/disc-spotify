@@ -938,9 +938,14 @@ Transient DNS/connection/EOF/incomplete-response failures, timeouts, HTTP 429
 and 5xx retry without abandoning the grant. Backoff uses full jitter from zero
 to an exponential ceiling (1 s doubling to 30 s). Only a session healthy for
 at least 60 s resets that ceiling; network/clock/user early wakes retain the
-v8.6 reset policy. Retry-After is honored up to 10 s per HTTP retry, at most two
-HTTP retries per request; the final 429 carries the capped minimum into saved
-authentication backoff. Helper failures fence playback while auth/catalog and
+v8.6 reset policy. The HTTP client retries a 429 at most twice inline, waiting
+1–10 s per retry. Longer provider delays go straight to saved authentication
+backoff. The final 429 carries the provider minimum capped at 30 s. Retrying
+calls record up to eight host deadlines per client across cancellation,
+keeping the longest waits. Single-shot calls respect these deadlines and
+handle their own responses without adding deadlines. Audio range requests
+retain their separate 10 s maximum and support cancellation during that wait.
+Helper failures fence playback while auth/catalog and
 Logout remain available. A timed-out Player join is owned by a reaper thread;
 STATUS must not claim a completed join before it is observed. At most three
 Player owners (including joins still outstanding) may exist; additional playback
