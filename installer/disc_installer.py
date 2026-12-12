@@ -151,6 +151,8 @@ def main(argv=None):
     # Check the complete released set before firmware extraction or any USB flow.
     if args.command in ('build', 'install'):
         check_development_ssh(ROOT, recipe.component_manifest(ROOT))
+    if args.command == 'build':
+        recipe.check_image_destination(args.output)
     if args.command == 'setup-driver':
         return run_diskos(args.command)
     if args.command in ('build', 'install'):

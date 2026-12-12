@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import sys
@@ -281,15 +282,40 @@ def audit(stock, output, work, manifest, before=None):
     return result
 
 
+def output_conflict(output, report):
+    return ValueError(f'image or manifest output exists ({output} or {report}). Choose a new name with --output')
+
+
+def check_image_destination(output):
+    """Catch unusable destinations before a download and again before extraction."""
+    output = Path(output).absolute()
+    report = output.with_suffix('.manifest.json')
+    if os.path.lexists(output) or os.path.lexists(report):
+        raise output_conflict(output, report)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Lower bound for the final image alone. Cache, manifest and temporary
+    # files can take more room, possibly on this same volume.
+    if shutil.disk_usage(output.parent).free < imagebuild.IMG_SIZE:
+        raise ValueError(f'Not enough free space in {output.parent} for the image. '
+                         'Free up space or choose another disk with --output.')
+    # Test the same filesystem used for no-overwrite publication. Keep both
+    # names private so a failed probe cannot leave a completion marker.
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.disc-check-') as tmp:
+        source = Path(tmp) / 'source'
+        source.touch()
+        try:
+            os.link(source, Path(tmp) / 'link')
+        except OSError as error:
+            raise ValueError(f'Cannot create hard links in {output.parent}. '
+                             'Choose a local filesystem with hard link support using --output.') from error
+    return report
+
+
 def build(firmware, output, root=ROOT):
     verify_firmware(firmware)
     root, output = Path(root).resolve(), Path(output).absolute()
     component_manifest(root)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    report = output.with_suffix('.manifest.json')
-    conflict = f'image or manifest output exists ({output} or {report}). Choose a new name with --output'
-    if os.path.lexists(output) or os.path.lexists(report):
-        raise ValueError(conflict)
+    report = check_image_destination(output)
     with (tempfile.TemporaryDirectory(prefix='disc-image-') as temporary,
           tempfile.TemporaryDirectory(prefix='.disc-build-', dir=output.parent) as stage):
         work = Path(temporary)
@@ -312,7 +338,7 @@ def build(firmware, output, root=ROOT):
                     report.unlink()
                 raise
         except FileExistsError as error:
-            raise ValueError(conflict) from error
+            raise output_conflict(output, report) from error
     print(f"Image: {output}\nHeadroom: {result['image']['headroom_bytes']} bytes\nManifest SHA256: {sha256(report)}")
     return result
 

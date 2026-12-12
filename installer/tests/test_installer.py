@@ -283,7 +283,7 @@ class Installer(unittest.TestCase):
     def test_build_command_cannot_enter_upstream_usb_flow(self):
         with patch.object(recipe, 'component_manifest', return_value={}), patch.object(cli, 'obtain_firmware', return_value=Path('/official.zip')), patch.object(recipe, 'build') as build, patch.object(cli, 'run_diskos', side_effect=AssertionError('USB flow')):
             with patch('sys.stdout', new_callable=io.StringIO) as out:
-                self.assertEqual(cli.main(['build', '--download']), 0)
+                self.assertEqual(cli.main(['build', '--download', '--output', str(self.public.parent / 'image.bin')]), 0)
             build.assert_called_once()
             self.assertIn(product.DISCLAIMER, out.getvalue())
 
