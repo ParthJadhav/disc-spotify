@@ -18,7 +18,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'firmware/tests'))
-from mips_fixture import hard_elf
+from mips_fixture import component_elf, hard_elf
 spec = importlib.util.spec_from_file_location('package_update', ROOT / 'firmware/update/package.py')
 packager = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(packager)
@@ -39,7 +39,7 @@ class Updates(unittest.TestCase):
         for index, relative in enumerate(packager.COMPONENTS.values()):
             path = cls.build / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            elf = hard_elf(4096 + index)
+            elf = component_elf(path.name, 4096 + index)
             path.write_bytes(elf)
 
     @classmethod
@@ -98,6 +98,50 @@ class Updates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'development update key fingerprint'):
             packager.package(self.build, self.source, self.key,
                              ROOT / 'firmware/update/keys/development.pem', '1.1', 1)
+
+    def test_packaging_checks_ui_and_decoder(self):
+        build = self.root / 'wrong-abi'
+        shutil.copytree(self.build, build)
+        for name in ('mq_ui', 'diskos-artdec'):
+            with self.subTest(component=name):
+                path = build / 'ui' / name
+                original = path.read_bytes()
+                path.with_name('FLOAT').write_text('hard')
+                path.write_bytes(hard_elf())
+                output = self.root / (name + '.dspu')
+                with self.assertRaisesRegex(ValueError, 'fp_abi'):
+                    packager.package(build, output, self.key, self.public, 'test', 1)
+                self.assertFalse(output.exists())
+                path.write_bytes(original)
+
+    def test_packaging_preserves_another_writers_files(self):
+        partial = self.source.with_suffix('.dspu.partial')
+        partial.write_bytes(b'other build')
+        with self.assertRaises(FileExistsError):
+            packager.package(self.build, self.source, self.key, self.public, 'test', 1)
+        self.assertTrue(partial.exists())
+        self.assertEqual(partial.read_bytes(), b'other build')
+        partial.unlink()
+        self.source.symlink_to(self.root / 'missing')
+        with self.assertRaisesRegex(ValueError, 'output exists'):
+            packager.package(self.build, self.source, self.key, self.public, 'test', 1)
+        self.assertTrue(self.source.is_symlink())
+        self.assertFalse(partial.exists())
+
+    def test_another_build_wins_the_output_name_during_publication(self):
+        partial = self.source.with_suffix('.dspu.partial')
+        real_link = os.link
+
+        def competing_build(staged, destination):
+            self.assertTrue(partial.exists())
+            destination.write_bytes(b'winner')
+            real_link(staged, destination)
+
+        with patch.object(packager.os, 'link', side_effect=competing_build):
+            with self.assertRaisesRegex(ValueError, 'output exists'):
+                packager.package(self.build, self.source, self.key, self.public, 'test', 1)
+        self.assertEqual(self.source.read_bytes(), b'winner')
+        self.assertFalse(partial.exists())
 
     def test_packaging_rejects_wrong_float_abi(self):
         path = self.build / 'helper/disc-audio'
@@ -397,7 +441,7 @@ class Updates(unittest.TestCase):
         for relative in packager.COMPONENTS.values():
             path = build / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(hard_elf(4_750_000))
+            path.write_bytes(component_elf(path.name, 4_750_000))
         self.compile(space=50_000_000)
         packager.package(build, self.source, self.key, self.public, 'large1', 1)
         self.assertTrue(self.run_update())

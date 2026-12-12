@@ -63,14 +63,13 @@ def component_manifest(root):
         path = root / source
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'missing regular component: {path}')
+        data = path.read_bytes()
+        files[destination] = {'source': source, 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
         if not destination.startswith('etc/'):
             imagebuild._validate_ui_elf(str(path))
-        mode = None
-        if path.name in ('disc-resident-service', 'disc-audio'):
-            mode = check_mips_artifact(path)['float']
-        files[destination] = {'source': source, 'bytes': path.stat().st_size, 'sha256': sha256(path)}
-        if path.name in ('disc-resident-service', 'disc-audio'):
-            files[destination]['float'] = mode
+            mode = check_mips_artifact(path, payload=data)['float']
+            if path.name in ('disc-resident-service', 'disc-audio'):
+                files[destination]['float'] = mode
     keys = {name: sha256(p) for name, p in update_trust.public_keys(root).items()}
     epoch_file = root / 'firmware/update/base-epoch'
     epoch = os.environ.get('DISC_BASE_EPOCH', epoch_file.read_text().strip())

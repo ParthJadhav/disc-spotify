@@ -17,7 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'installer'))
 sys.path.insert(0, str(ROOT / 'firmware/tests'))
-from mips_fixture import hard_elf
+from mips_fixture import component_elf, hard_elf
 import disc_installer as cli
 import product
 import package_release as package
@@ -47,7 +47,7 @@ class Installer(unittest.TestCase):
             if destination.startswith('etc/'):
                 path.write_text('#!/bin/sh\nexit 0\n')
             else:
-                path.write_bytes(hard_elf())
+                path.write_bytes(component_elf(path.name))
 
         keys = root / 'firmware/update/keys'
         keys.mkdir(parents=True, exist_ok=True)
@@ -81,6 +81,20 @@ class Installer(unittest.TestCase):
             path.unlink()
             with self.assertRaisesRegex(ValueError, 'missing regular component'):
                 recipe.component_manifest(root)
+
+    def test_image_checks_fixed_soft_float_components(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            for name in ['ui/mq_ui', 'ui/diskos-artdec', 'updater/disc-update']:
+                with self.subTest(component=name):
+                    path = root / 'build' / name
+                    path.with_name('FLOAT').write_text('hard')
+                    path.write_bytes(hard_elf())
+                    with self.assertRaisesRegex(ValueError, 'fp_abi'):
+                        recipe.component_manifest(root)
+                    path.write_bytes(component_elf(path.name))
+                    recipe.component_manifest(root)
 
     def test_component_float_labels_override_packaging_environment(self):
         with tempfile.TemporaryDirectory() as temporary:

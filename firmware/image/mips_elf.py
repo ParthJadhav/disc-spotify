@@ -3,13 +3,17 @@ import struct
 from pathlib import Path
 
 
-def check_artifact(path):
-    """Use the build's FLOAT label, never the packaging shell's DISC_FLOAT.
+def check_artifact(path, *, payload=None):
+    """The UI, art decoder and updater always use the stock soft-float ABI.
+    For Rust binaries use the build's FLOAT label, never the packaging
+    shell's DISC_FLOAT. Supply payload to validate the exact bytes to sign.
 
     Old hard-float installers omitted labels. Keep those usable, but still
     require the ELF to pass the hard-float gate when the label is absent.
     """
     path = Path(path)
+    if path.name in ('mq_ui', 'diskos-artdec', 'disc-update'):
+        return check(path, 'soft', payload=payload)
     label = path.with_name('FLOAT')
     mode = 'hard'
     if label.is_symlink() or (label.exists() and not label.is_file()):
@@ -22,14 +26,14 @@ def check_artifact(path):
         if data not in modes:
             raise ValueError(f'{label}: FLOAT must contain soft or hard')
         mode = modes[data]
-    return check(path, mode)
+    return check(path, mode, payload=payload)
 
 
-def check(path, mode):
+def check(path, mode, *, payload=None):
     path = Path(path)
     if mode not in ("soft", "hard"):
         raise ValueError("float mode must be soft or hard")
-    data = path.read_bytes()
+    data = path.read_bytes() if payload is None else payload
     def require(ok, message):
         if not ok:
             raise ValueError(f'{path}: {message}')
@@ -48,6 +52,10 @@ def check(path, mode):
     programs = [struct.unpack_from('<8I', data, phoff + phsize * i) for i in range(phnum)]
     types = [row[0] for row in programs]
     require(1 in types, 'missing PT_LOAD')
+    for kind, offset, _, _, file_size, memory_size, _, _ in programs:
+        if kind == 1:
+            require(file_size <= memory_size, 'PT_LOAD exceeds memory extent')
+            require(offset + file_size <= len(data), 'truncated PT_LOAD')
     require(0x70000003 in types, 'missing PT_MIPS_ABIFLAGS for kernel FP mode selection')
     require(3 not in types and 2 not in types, 'PT_INTERP/PT_DYNAMIC: not a static executable')
     require(shoff + shsize * shnum <= len(data) and names < shnum, 'invalid section table')

@@ -42,11 +42,8 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
         path = build / relative
         if path.is_symlink() or not path.is_file():
             raise ValueError(f'missing regular build output: {relative}')
-        if path.name in ('disc-resident-service', 'disc-audio'):
-            check_mips_artifact(path)
         data = path.read_bytes()
-        if len(data) < 20 or data[:6] != b'\x7fELF\x01\x01' or data[18:20] != b'\x08\x00':
-            raise ValueError(f'not ELF32 little-endian MIPS: {relative}')
+        check_mips_artifact(path, payload=data)
         payload.append(data)
     size = sum(map(len, payload))
     if size > 96 * 1024 * 1024:
@@ -70,8 +67,10 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
         signature = (folder / 'signature').read_bytes()
         # An interrupted package is never handed out under its final name.
         temporary_output = output.with_suffix(output.suffix + '.partial')
+        # A failed exclusive open leaves another build's partial untouched.
+        stream = temporary_output.open('xb')
         try:
-            with temporary_output.open('xb') as stream:
+            with stream:
                 stream.write(b'DSPU0001' + struct.pack('>II', len(manifest), len(signature)))
                 stream.write(manifest)
                 stream.write(signature)
@@ -79,9 +78,12 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
                     stream.write(data)
                 stream.flush()
                 os.fsync(stream.fileno())
-            if output.exists():
-                raise ValueError('output exists; choose a fresh path')
-            temporary_output.rename(output)
+            # Atomically publish without replacing an existing output. Keep
+            # our partial name reserved until the final unlink below.
+            try:
+                os.link(temporary_output, output)
+            except FileExistsError as error:
+                raise ValueError('output exists; choose a fresh path') from error
         finally:
             temporary_output.unlink(missing_ok=True)
     return manifest
