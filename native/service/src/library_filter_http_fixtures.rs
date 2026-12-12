@@ -763,3 +763,66 @@ async fn v85_playlist_filter_back_then_next_hides_owner_names_across_folder_gap(
     assert_eq!(next.entries[0].title, "List 22");
     assert!(back.entries.iter().chain(&next.entries).all(|row| row.artist.is_empty()));
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn album_navigation_reuses_pending_rows_and_recovers_after_a_cursor_cycle() {
+    use super::super::library_browser::{Action, native};
+    use librespot_protocol::collection2v2::{CollectionItem, PageResponse};
+    let collection = |start: usize, end: usize, next: &str| {
+        let page = PageResponse {
+            items: (start..end)
+                .map(|n| CollectionItem {
+                    uri: uri(n as u128).replace(":track:", ":album:"),
+                    ..Default::default()
+                })
+                .collect(),
+            next_page_token: next.into(),
+            sync_token: "stable".into(),
+            ..Default::default()
+        };
+        step(AP, check_filter_collection, Reply::ok(Bytes::from(page.write_to_bytes().unwrap())))
+    };
+    let metadata = |start| step(AP, check_filter_metadata, Reply::ok(filter_album_metadata(start, ROWS)));
+    let mut steps = bootstrap();
+    steps.extend([
+        collection(1, 51, "page-51"),
+        metadata(1),
+        metadata(21),
+        collection(51, 61, "page-61"),
+        metadata(41),
+        collection(61, 81, "page-51"), // Older checkpoint, not the immediately preceding token.
+        metadata(21), // Previous uses 20 of the original 30 pending rows.
+        collection(51, 61, "page-61"),
+        metadata(41),
+        collection(61, 81, ""),
+        metadata(61),
+    ]);
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let result = {
+        let mut operation = Box::pin(async {
+            let mut cancel: Cancellation = Box::pin(std::future::pending());
+            let first = native(&session, Action::Albums, None, &mut cancel).await?;
+            let second = native(&session, Action::Next, Some(&first), &mut cancel).await?;
+            let third = native(&session, Action::Next, Some(&second), &mut cancel).await?;
+            let cycle = native(&session, Action::Next, Some(&third), &mut cancel).await;
+            assert!(matches!(cycle, Err(e) if e.phase == "library_browser" && e.kind == 3));
+            let back = native(&session, Action::Previous, Some(&third), &mut cancel).await?;
+            let again = native(&session, Action::Next, Some(&back), &mut cancel).await?;
+            let last = native(&session, Action::Next, Some(&again), &mut cancel).await?;
+            for (page, offset) in [(&first, 0), (&second, 20), (&third, 40), (&back, 20), (&again, 40), (&last, 60)] {
+                assert_eq!(page.offset(), offset);
+                assert_eq!(page.view().entries.len(), ROWS);
+                assert_eq!(page.has_more(), offset < 60);
+            }
+            Ok::<_, Failure>(())
+        });
+        drive(operation.as_mut(), &mut control, &mut accounting).await
+    };
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+    assert_eq!(accounting.requests, expected);
+    assert!(result.is_ok());
+}

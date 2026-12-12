@@ -62,7 +62,7 @@ fn v82_search_categories_open_track_artist_album_playlist_and_back() {
         assert_eq!(category.current.kind, kind);
         assert!(category.view().can_back);
         // Static category windows are paged locally; native load additionally hydrates track identities.
-        category.current.rows = category.current.inline.clone().unwrap();
+        category.current.rows = category.current.inline.as_ref().unwrap().to_vec();
         category.current.next.terminal = true;
         if i > 0 {
             let entity = open(&category, 0);
@@ -113,7 +113,7 @@ fn v82_artist_market_tracks_and_albums_nested_back_and_limits() {
     };
     let category = open(&search(), 1);
     let mut category = category;
-    category.current.rows = category.current.inline.clone().unwrap();
+    category.current.rows = category.current.inline.as_ref().unwrap().to_vec();
     let mut page = open(&category, 0);
     page.current.sections = fixture(artist_sections(&artist, "IN"));
     page.current.rows = section_rows(&page.current.sections);
@@ -123,7 +123,7 @@ fn v82_artist_market_tracks_and_albums_nested_back_and_limits() {
     assert_eq!(page.current.sections[0].1[0].uri, uri("track", 5));
     assert!(fixture(artist_sections(&artist, "US"))[0].1.is_empty());
     let mut albums = open(&page, 1);
-    albums.current.rows = albums.current.inline.clone().unwrap();
+    albums.current.rows = albums.current.inline.as_ref().unwrap().to_vec();
     let context = open(&albums, 0);
     assert_eq!(context.current.kind, Kind::Album);
     assert_eq!(context.parents.len(), 4);
@@ -335,4 +335,20 @@ fn search_categories_reject_the_twenty_first_item_during_deserialization() {
         let error=serde_json::from_slice::<SearchReply>(&body).err().unwrap().to_string();
         assert!(error.contains("search item limit"));
     }
+}
+
+#[test]
+fn navigation_shares_section_storage_and_isolates_visible_edits() {
+    let root = search();
+    let original = &root.current.sections[1].1[0];
+    let mut category = open(&root, 1);
+    let inline = category.current.inline.as_ref().unwrap();
+    assert!(std::ptr::eq(original, &inline[0]));
+    category.current.rows = inline.to_vec();
+    category.current.rows[0].title.clear();
+    let (restored, load) = fixture(prepare("synthetic", Action::Back, Some(&category)));
+    assert!(!load);
+    assert!(std::ptr::eq(original, &restored.current.sections[1].1[0]));
+    assert!(!original.title.is_empty());
+    assert_eq!(root.current.rows[1].title, restored.current.rows[1].title);
 }

@@ -431,7 +431,7 @@ fn paging_uses_checkpoints_has_finite_history_and_no_partial_parent_mutation() {
     assert!(load);
     assert_eq!(previous.current.page, 0);
     original.current.page = HISTORY - 1;
-    original.current.history = vec![Cursor::default(); HISTORY];
+    original.current.history = vec![Arc::default(); HISTORY];
     assert_eq!(
         prepare("synthetic", Action::Next, Some(&original))
             .err()
@@ -497,7 +497,7 @@ fn body_and_utf8_title_limits() {
 #[test]
 fn v8_repeat_context_restarts_current_container_at_root_without_browser_parent() {
     let mut current=browser(Kind::Album);current.current.uri=uri("album",1);
-    current.current.page=7;current.current.history=vec![Cursor::default();8];current.current.next.terminal=true;
+    current.current.page=7;current.current.history=vec![Arc::default();8];current.current.next.terminal=true;
     let (restart,load)=prepare("synthetic",Action::Restart,Some(&current)).unwrap_or_else(fixture_failure);
     assert!(load);assert_eq!(restart.current.page,0);assert_eq!(restart.current.history.len(),1);
     assert_eq!(restart.current.uri,current.current.uri);assert_eq!(current.current.page,7);
@@ -532,7 +532,7 @@ fn queue_cursor_omits_display_rows_and_back_history() {
         let mut source = browser(kind);
         source.current.uri = uri(if kind == Kind::Album { "album" } else { "playlist" }, 1);
         source.current.page = HISTORY - 1;
-        source.current.history = vec![Cursor::default(); HISTORY];
+        source.current.history = vec![Arc::default(); HISTORY];
         source.current.rows = (1..=20).map(|n| Entry::bare(uri("track", n))).collect();
         source.current.next.offset = 120;
         source.current.next.revision = Some(vec![2]);
@@ -547,4 +547,31 @@ fn queue_cursor_omits_display_rows_and_back_history() {
         assert_eq!(source.current.rows.len(), ROWS);
         assert_eq!(source.current.history.len(), HISTORY);
     }
+}
+
+#[test]
+fn navigation_shares_checkpoints_but_keeps_retries_independent() {
+    let mut first = browser(Kind::Albums);
+    first.current.next.token = "second".into();
+    first.current.next.pending.push(Entry::bare(uri("album", 2)));
+    let (mut second, _) = prepare("synthetic", Action::Next, Some(&first)).unwrap_or_else(fixture_failure);
+    second.current.next = Cursor {
+        token: "third".into(),
+        pending: vec![Entry::bare(uri("album", 3))],
+        ..Default::default()
+    };
+    let (third, _) = prepare("synthetic", Action::Next, Some(&second)).unwrap_or_else(fixture_failure);
+    let (mut previous, _) = prepare("synthetic", Action::Previous, Some(&third)).unwrap_or_else(fixture_failure);
+    let pending = &second.current.history[1].pending;
+    assert_eq!(pending[0].uri, uri("album", 2));
+    assert!(std::ptr::eq(&pending[0], &previous.current.history[1].pending[0]));
+    // Dropping an unsuccessful operation must leave the original cursor intact.
+    previous.current.next.token = "retry".into();
+    let (retried, _) = prepare("synthetic", Action::Next, Some(&previous)).unwrap_or_else(fixture_failure);
+    assert_eq!(retried.current.history.len(), 3);
+    assert_eq!(retried.current.history[2].token, "retry");
+    assert_eq!(third.current.history[2].token, "third");
+    assert_eq!(third.current.history[2].pending[0].uri, uri("album", 3));
+    assert_eq!(second.current.page, 1);
+    assert_eq!(first.current.next.pending[0].uri, uri("album", 2));
 }
