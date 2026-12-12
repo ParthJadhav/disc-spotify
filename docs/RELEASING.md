@@ -83,7 +83,17 @@ copying host tools plus their corresponding source and license directories.
 Downloads live in `build/upstream/releases/`. `--cache DIR` selects an existing
 cache; `--platform TAG` limits packaging for a development check. Default
 packaging creates all three installer zips plus source and component tarballs in
-`dist/`, then writes `SHA256SUMS`. No release upload or publication is automatic. `docs/DEVICE-LOG.md` is excluded
+`dist/`. The packager assembles the whole set in a temporary directory before
+replacing the requested archives, then publishes `SHA256SUMS` last. Each run
+lists only its own outputs. A platform-specific run leaves other archives in
+place and excludes them from its checksum list. Verify the list and use only
+the files it names. Never upload the directory wholesale.
+
+If publication stops partway through, the directory can contain a mix of
+versions. A missing checksum list means the set is incomplete. If a crash
+leaves `dist/.publishing`, confirm that no packaging process is active, remove
+that empty directory and rerun the complete packaging command. No release
+upload or publication is automatic. `docs/DEVICE-LOG.md` is excluded
 from installer payloads and their embedded source archives. Development SSH
 requires explicit `DISC_DEV_SSH=1` and installer names ending `-devssh.zip`;
 installer build/install rejects a dev-SSH manifest or hook without that flag.
@@ -115,7 +125,9 @@ and production update public key/base epoch prepared as above, on an arm64 Mac:
 
 ```sh
 # Build machine only: use native arm64 Python 3.10+ with working Tcl/Tk and pip.
-python3 installer/package_release.py --platform macos-arm64 --app
+# Package all three portable installers plus the app in one checksum list.
+python3 installer/package_release.py --app
+# For a macOS-only development run, use --platform macos-arm64 --app.
 ```
 
 This additionally produces `dist/disc-spotify-<version>-app-macos-arm64.zip`

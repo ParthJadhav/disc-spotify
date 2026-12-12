@@ -164,7 +164,7 @@ class Installer(unittest.TestCase):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             (root / 'firmware/image/mips_elf.py').write_bytes((ROOT / 'firmware/image/mips_elf.py').read_bytes())
             (root / 'firmware/update/updater.c').write_text('updater source\n')
-            (root / 'firmware/VERSION').write_text('0.1.0-dev\n')
+            (root / 'firmware/VERSION').write_text(recipe.VERSION + '\n')
             for name in ['LICENSE', 'THIRD_PARTY.md']:
                 (root / name).write_text('notice\n')
             source = Path(temporary) / 'source.tar.gz'
@@ -190,6 +190,21 @@ class Installer(unittest.TestCase):
                 os.environ.pop('DISC_UPDATE_PUBLIC_KEY', None)
                 os.environ.pop('DISC_BASE_EPOCH', None)
                 self.assertEqual(recipe.component_manifest(stage), manifest)
+            # An overlapping rebuild after manifest creation must not make it
+            # into an archive that claims to carry the validated bytes.
+            (root / 'firmware/VERSION').write_text('different')
+            mismatch = stage.parent / 'wrong-version'
+            mismatch.mkdir()
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
+                with self.assertRaisesRegex(ValueError, 'version changed'):
+                    package.stage_components(mismatch, manifest, source)
+            (root / 'firmware/VERSION').write_text(recipe.VERSION)
+            (root / 'build/native/disc-resident-service').write_bytes(b'new build')
+            changed = stage.parent / 'changed'
+            changed.mkdir()
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
+                with self.assertRaisesRegex(ValueError, 'component changed'):
+                    package.stage_components(changed, manifest, source)
 
     def test_upstream_install_and_restore_keep_prompts_and_no_overrides(self):
         from diskos_installer import __main__ as upstream
@@ -399,7 +414,7 @@ class Installer(unittest.TestCase):
                 self.make_components(root)
                 for directory in ['firmware/image', 'installer', 'docs']:
                     (root / directory).mkdir(parents=True, exist_ok=True)
-                (root / 'firmware/VERSION').write_text('fixture')
+                (root / 'firmware/VERSION').write_text(recipe.VERSION)
                 for name in ['LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
                     (root / name).write_text('notice')
                 hook = root / 'firmware/init/S98disc_dev_ssh'

@@ -22,8 +22,8 @@ from product import DISCLAIMER, PRODUCT_NAME
 
 
 def check_app_host(tags):
-    if tags != ['macos-arm64'] or sys.platform != 'darwin' or platform.machine() != 'arm64':
-        raise ValueError('--app requires --platform macos-arm64 and native arm64 macOS Python')
+    if tags not in (None, ['macos-arm64']) or sys.platform != 'darwin' or platform.machine() != 'arm64':
+        raise ValueError('--app requires native arm64 macOS Python and either all targets or --platform macos-arm64')
     import tkinter  # Fail before downloading/staging if the build Python has no Tk.
     if sys.version_info < (3, 10):
         raise ValueError('app packaging needs Python 3.10+ with Tcl/Tk (not system Python)')
@@ -157,6 +157,15 @@ def stage_components(stage, manifest, source):
         shutil.copy2(path, keys / name)
     (stage / 'firmware/update/base-epoch').write_text(str(manifest['update_base_epoch']) + '\n')
     shutil.copy2(ROOT / 'firmware/VERSION', stage / 'firmware/VERSION')
+    if (stage / 'firmware/VERSION').read_text().strip() != manifest['version']:
+        raise ValueError('version changed during packaging')
+    # A concurrent rebuild or key rotation may have changed the inputs
+    # between preflight and the final staged copy.
+    for info in manifest['components'].values():
+        if recipe.sha256(stage / info['source']) != info['sha256']:
+            raise ValueError('component changed during packaging: ' + info['source'])
+    if {p.name: recipe.sha256(p) for p in keys.iterdir()} != manifest['update_public_keys']:
+        raise ValueError('update key set changed during packaging')
     (stage / 'component-manifest.json').write_bytes(recipe.encoded(manifest))
     check_development_ssh(stage, manifest)
     for name in ['LICENSE', 'THIRD_PARTY.md']:
@@ -183,10 +192,31 @@ def main():
     manifest = recipe.component_manifest(ROOT)
     out = ROOT / 'dist'
     out.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out, prefix='release-') as temporary:
+        work = Path(temporary)
+        outputs = assemble(args, manifest, work)
+        sums = work / 'SHA256SUMS'
+        sums.write_text(''.join(f'{recipe.sha256(p)}  {p.name}\n' for p in sorted(outputs)))
+        # Only one writer can replace the archives and publish the completion
+        # marker. A failed assembly above leaves the previous release intact.
+        lock = out / '.publishing'
+        lock.mkdir()
+        try:
+            (out / sums.name).unlink(missing_ok=True)
+            for path in outputs:
+                path.replace(out / path.name)
+            sums.replace(out / sums.name)
+        finally:
+            lock.rmdir()
+    print(out)
+
+
+def assemble(args, manifest, out):
     version = recipe.VERSION
     suffix = '-devssh' if manifest.get('development_ssh_at_boot') else '-devkey' if manifest.get('development_update_key') else ''
     source = out / f'disc-spotify-{version}{suffix}-source.tar.gz'
     make_source(source)
+    outputs = [source]
     with tempfile.TemporaryDirectory(dir=out, prefix='package-') as temp:
         stage = Path(temp) / 'disc-spotify'
         stage.mkdir()
@@ -194,6 +224,7 @@ def main():
         component = out / f'disc-spotify-{version}{suffix}-components.tar.gz'
         with tarfile.open(component, 'w:gz') as archive:
             archive.add(stage, arcname='disc-spotify')
+        outputs.append(component)
         for tag in args.platform or ['linux-x86_64', 'macos-arm64', 'windows-x86_64']:
             hoststage = Path(temp) / tag
             shutil.copytree(stage, hoststage)
@@ -207,15 +238,17 @@ def main():
             # Full per-file transport manifest, including native DLLs/dylibs.
             hashes = {str(p.relative_to(hoststage)): recipe.sha256(p) for p in sorted(hoststage.rglob('*')) if p.is_file()}
             (hoststage / 'PACKAGE-SHA256.json').write_bytes(recipe.encoded(hashes))
-            with zipfile.ZipFile(out / f'disc-spotify-{version}-installer-{tag}{suffix}.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+            installer = out / f'disc-spotify-{version}-installer-{tag}{suffix}.zip'
+            with zipfile.ZipFile(installer, 'w', zipfile.ZIP_DEFLATED) as archive:
                 for path in sorted(hoststage.rglob('*')):
                     if path.is_file():
                         archive.write(path, str(Path('disc-spotify') / path.relative_to(hoststage)))
-            if args.app:
-                build_app(hoststage, out, f'disc-spotify-{version}-app-{tag}{suffix}.zip')
-    sums = {p.name: recipe.sha256(p) for p in sorted(out.iterdir()) if p.is_file() and p.name != 'SHA256SUMS'}
-    (out / 'SHA256SUMS').write_text(''.join(f'{digest}  {name}\n' for name, digest in sums.items()))
-    print(out)
+            outputs.append(installer)
+            if args.app and tag == 'macos-arm64':
+                app = out / f'disc-spotify-{version}-app-{tag}{suffix}.zip'
+                build_app(hoststage, out, app.name)
+                outputs.append(app)
+    return outputs
 
 
 if __name__ == '__main__':

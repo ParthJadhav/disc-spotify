@@ -233,11 +233,16 @@ class Guided(unittest.TestCase):
 
     def test_app_host_gate_rejects_other_platforms(self):
         for tags, system, machine in [(['macos-arm64'], 'linux', 'arm64'),
-                                       (None, 'darwin', 'arm64'),
+                                       (['windows-x86_64'], 'darwin', 'arm64'),
                                        (['macos-arm64'], 'darwin', 'x86_64')]:
             with patch.object(package.sys, 'platform', system), patch.object(package.platform, 'machine', return_value=machine):
                 with self.assertRaises(ValueError):
                     package.check_app_host(tags)
+
+    def test_native_app_host_accepts_all_targets_or_mac_only(self):
+        with patch.object(package.sys, 'platform', 'darwin'), patch.object(package.platform, 'machine', return_value='arm64'), patch.dict(sys.modules, tkinter=Mock()):
+            package.check_app_host(None)
+            package.check_app_host(['macos-arm64'])
 
     def test_app_packaging_installs_hash_checked_wheels_then_freezes_signs_and_zips(self):
         with tempfile.TemporaryDirectory() as temporary:
