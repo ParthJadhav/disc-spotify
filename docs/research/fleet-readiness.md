@@ -65,6 +65,26 @@ QEMU checks covered signed-out startup, exclusive ownership, shutdown,
 relaunch, invalid arguments, 2,495 helper checks, updater usage and 53
 decoder checks. The UI, helper, decoder and updater were reused unchanged.
 
+## Short retries within one request
+
+When many players get the same response, even one retry per player can
+cause a second burst. The seeded core test
+`short_retry_peaks_across_five_thousand_devices` schedules 5,000 retries
+from the same instant. A fixed delay puts all 5,000 in one 100 ms interval.
+These are the highest counts in successive 100 ms intervals after the minimum.
+
+| Response | Minimum | Extra delay | Peak retries per 100 ms |
+| --- | ---: | ---: | ---: |
+| HTTP 429 without a useful hint | 1 s | 1–1,000 ms | 538 |
+| Temporary Login5 error | 3 s | 1–500 ms | 1,011 |
+| HTTP 429 near the cap | 9.6 s | 1–400 ms | 1,294 |
+
+At exactly 10 seconds the HTTP minimum fills the entire wait, so retries
+can still coincide. A longer minimum goes to the existing recovery policy.
+Two Login5 retries plus the final cooldown now take at most 10 seconds
+of scheduled waits, up from 9 seconds. The simulation excludes network
+time, real device timer resolution and provider traffic.
+
 ## Concurrent token refresh
 
 When browsing and playback need the same expired token, one caller refreshes

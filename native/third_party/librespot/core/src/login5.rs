@@ -1,4 +1,5 @@
 use crate::config::OS;
+use crate::http_client::retry_delay;
 use crate::spclient::CLIENT_TOKEN;
 use crate::token::{Token, TokenCache};
 use crate::{Error, SessionConfig, util};
@@ -109,7 +110,14 @@ impl Login5Manager {
                 crate::disc_eprintln!("{{\"event\":\"receiver_auth_diagnostic\",\"phase\":\"login5_response\",\"kind\":{}}}", message.error() as i32);
                 match message.error() {
                     LoginError::TIMEOUT | LoginError::TOO_MANY_ATTEMPTS | LoginError::TRY_AGAIN_LATER => {
-                        sleep(LOGIN_TIMEOUT).await
+                        // Keep the terminal cooldown. Only spread actual retries.
+                        let delay = if count < MAX_LOGIN_TRIES {
+                            let ceiling = LOGIN_TIMEOUT + Duration::from_millis(500);
+                            retry_delay(LOGIN_TIMEOUT, ceiling, &mut rand::rng())
+                        } else {
+                            LOGIN_TIMEOUT
+                        };
+                        sleep(delay).await
                     }
                     others => return Err(Login5Error::FaultyRequest(others).into()),
                 }

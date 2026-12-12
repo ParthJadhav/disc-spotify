@@ -3,7 +3,7 @@ use super::*;
 use librespot_core::http_client::offline_http::{Control, Event, HoldPoint, Reply, Script, Step};
 use librespot_protocol::{
     clienttoken_http::{ClientTokenResponse, ClientTokenResponseType},
-    login5::{LoginOk, LoginResponse, login_response::Response},
+    login5::{LoginError, LoginOk, LoginResponse, login_response::Response},
 };
 use protobuf::Message;
 
@@ -45,6 +45,41 @@ fn fixture(steps: Vec<Step>) -> (Session, Control) {
     session.set_username("SYNTHETIC");
     session.set_auth_data(b"SYNTHETIC");
     (session, control)
+}
+
+#[tokio::test(start_paused = true)]
+async fn login_retry_waits_after_a_transient_reply_and_stops_on_shutdown() {
+    for shutdown in [false, true] {
+        let mut response = LoginResponse::new();
+        response.response = Some(Response::Error(LoginError::TRY_AGAIN_LATER.into()));
+        let transient = Step {
+            reply: Reply::ok(response.write_to_bytes().unwrap()),
+            ..login()
+        };
+        let mut steps = vec![client(), transient];
+        if !shutdown {
+            steps.push(login());
+        }
+        let (session, mut control) = fixture(steps);
+        let start = tokio::time::Instant::now();
+        let refresh = session.login5().auth_token();
+        tokio::pin!(refresh);
+        if shutdown {
+            tokio::select! {
+                _ = &mut refresh => panic!("unexpected early completion"),
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+            }
+            session.shutdown();
+            assert!(refresh.await.is_err());
+            assert_eq!(start.elapsed(), Duration::from_secs(2));
+        } else {
+            assert!(refresh.await.is_ok());
+            assert!(start.elapsed() > Duration::from_secs(3));
+            assert!(start.elapsed() <= Duration::from_millis(3500));
+            session.shutdown();
+        }
+        control.finish().await.unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -43,6 +43,16 @@ const MAX_PROVIDER_WAIT: Duration = Duration::from_secs(30);
 const MAX_COOLDOWNS: usize = 8;
 pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
 
+// Spread callers after the minimum. Sample only the available space so
+// that rounding down to a ceiling cannot bunch retries at that ceiling.
+pub(crate) fn retry_delay(minimum: Duration, ceiling: Duration, rng: &mut impl rand::Rng) -> Duration {
+    let room = ceiling.saturating_sub(minimum).as_millis().min(1000) as u32;
+    if room == 0 {
+        return minimum;
+    }
+    minimum + Duration::from_millis(rng.random_range(1..=room).into())
+}
+
 #[derive(Clone, Debug, Error)]
 pub enum HttpClientError {
     #[error("Response body exceeds the client limit")]
@@ -341,7 +351,8 @@ impl HttpClient {
                 return Err(HttpClientError::RateLimited { retry_after: wait }.into());
             }
             retries += 1;
-            tokio::time::sleep(wait).await;
+            let delay = retry_delay(wait, RATE_LIMIT_MAX_WAIT, &mut rand::rng());
+            tokio::time::sleep(delay).await;
         }
     }
 
@@ -1292,4 +1303,31 @@ mod response_limit_tests {
         let error = reply(short, true).await.unwrap_err();
         assert!(error.error.is::<hyper::Error>());
     }
+}
+
+#[test]
+fn short_retry_peaks_across_five_thousand_devices() {
+    use rand::{SeedableRng, rngs::StdRng};
+
+    let mut rng = StdRng::seed_from_u64(20261212);
+    for (floor_ms, ceiling_ms, bins) in [
+        (1000, 10000, 10),
+        (3000, 3500, 5),
+        (9600, 10000, 4),
+    ] {
+        let floor = Duration::from_millis(floor_ms);
+        let ceiling = Duration::from_millis(ceiling_ms);
+        let mut counts = vec![0; bins];
+        for _ in 0..5000 {
+            let delay = retry_delay(floor, ceiling, &mut rng);
+            assert!(delay > floor && delay <= ceiling);
+            let offset = (delay - floor).as_millis() as usize;
+            counts[(offset - 1) / 100] += 1;
+        }
+        let peak = *counts.iter().max().unwrap();
+        println!("minimum {floor_ms} ms, ceiling {ceiling_ms} ms, peak {peak} per 100 ms");
+        assert!(peak <= 6000 / bins);
+    }
+    let cap = RATE_LIMIT_MAX_WAIT;
+    assert_eq!(retry_delay(cap, cap, &mut rng), cap);
 }
