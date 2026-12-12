@@ -1,9 +1,9 @@
 name: Firmware updater host tests
 on:
   push:
-    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/build-image.sh', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/build-image.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
   pull_request:
-    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/build-image.sh', '.github/workflows/firmware.yml']
+    paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/build-image.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
 jobs:
   host:
     runs-on: ubuntu-24.04
