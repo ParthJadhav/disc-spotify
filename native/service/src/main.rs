@@ -38,6 +38,7 @@ mod persistence;
 mod playback;
 mod protocol;
 mod resident_player;
+mod response_body;
 #[cfg(any(test, feature = "qualification"))]
 mod service;
 mod service_config;

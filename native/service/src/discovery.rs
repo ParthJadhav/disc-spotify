@@ -178,9 +178,8 @@ async fn pathfinder_post(session: &Session, body: Vec<u8>, status: &mut u16) -> 
     if response.status() != hyper::StatusCode::OK {
         return Err(fail(7));
     }
-    use http_body_util::BodyExt;
-    http_body_util::Limited::new(response.into_body(), SEARCH_BODY)
-        .collect().await.map(|b| b.to_bytes()).map_err(|_| fail(8))
+    crate::response_body::read(response.into_body(), SEARCH_BODY)
+        .await.map_err(|_| fail(8))
 }
 // One budgeted search: each known hash in turn, at most 10 s each, stopping at the first real answer.
 async fn pathfinder_search(session: &Session, username: &str, query: &str, budget: &mut Budget) -> Result<SearchReply> {

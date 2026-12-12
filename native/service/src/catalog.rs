@@ -13,7 +13,6 @@ pub mod queue_provider;
 pub mod collection;
 use crate::{Cancellation, Failure, Result, account, bounded};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use librespot_core::{session::Session, spotify_id::SpotifyId};
 use librespot_protocol::{
     extended_metadata::{
@@ -472,10 +471,8 @@ async fn request_media_bounded(
     if response.status() != hyper::StatusCode::OK {
         return Err(fail(phase, 7));
     }
-    Limited::new(response.into_body(), response_limit)
-        .collect()
+    crate::response_body::read(response.into_body(), response_limit)
         .await
-        .map(|body| body.to_bytes())
         .map_err(|_| fail(phase, 8))
 }
 

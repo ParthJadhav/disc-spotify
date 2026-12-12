@@ -149,8 +149,9 @@ request_id}` or `art_cancel{instance_id,generation,art_epoch,request_id}`. Sizes
 64/300; chunk offset multiple 3,072; request_id 0 only for a new transfer at 0.
 Art GET replies in `art`: `{state:"pending",request_id}`,
 `{state:"unavailable"}`, or `{state:"ready",request_id,image_id,size,total_bytes,
-offset,data_b64,eof}`. Caps 32,768 / 98,304 bytes; bounded cache 384 KiB. These
-handles retain instance/catalog/art-epoch fencing and now playback binding.
+offset,data_b64,eof}`. Caps remain 32,768 / 98,304 bytes. The native cache holds at most 384 KiB
+of encoded payloads and 128 entries, evicting the least recently used first.
+These handles retain instance/catalog/art-epoch fencing and now playback binding.
 
 ## STATUS fields
 

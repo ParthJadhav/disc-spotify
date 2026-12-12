@@ -1,7 +1,6 @@
 //! One bounded diagnostic request; never selects a codec, key, or playback path.
 use crate::{Failure, Result, playback::TRACK};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use librespot_core::{session::Session, spotify_uri::SpotifyUri};
 use librespot_protocol::{
     audio_files_extension::AudioFilesExtensionResponse,
@@ -335,11 +334,9 @@ pub async fn probe(session: &Session, stats: &mut Stats) -> Result<()> {
     if response.status() != hyper::StatusCode::OK {
         return Err(fail(7));
     }
-    let body = Limited::new(response.into_body(), MAX_BODY)
-        .collect()
+    let body = crate::response_body::read(response.into_body(), MAX_BODY)
         .await
-        .map_err(|_| fail(8))?
-        .to_bytes();
+        .map_err(|_| fail(8))?;
     parse(&body, stats)
 }
 

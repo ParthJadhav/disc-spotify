@@ -85,6 +85,22 @@ Two Login5 retries plus the final cooldown now take at most 10 seconds
 of scheduled waits, up from 9 seconds. The simulation excludes network
 time, real device timer resolution and provider traffic.
 
+## Memory during fragmented downloads
+
+A response byte limit alone cannot bound the cost of retaining every network
+frame. The native service now copies catalog, search and artwork bytes into
+one growing buffer and releases each frame before polling the next. Pairing
+and profile data go directly into a buffer that gets wiped on drop. The
+artwork cache keeps up to 128 entries within its 384 KiB payload budget.
+
+The offline test `fragmented_search_releases_each_frame_before_reading_the_next`
+supplies a 512 KiB reply as 8,192 frames. Each carries a 64-byte slice of
+a 1 KiB allocation. The previous collector retained all 8,192 allocations
+at once (8 MiB). The new reader retained one (1 KiB). The test checks the
+entire returned payload. These numbers count only the synthetic frame
+backing storage. They exclude the output buffer, allocator overhead,
+transport internals, JSON parsing and other device processes.
+
 ## Concurrent token refresh
 
 When browsing and playback need the same expired token, one caller refreshes

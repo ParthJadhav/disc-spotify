@@ -382,3 +382,32 @@ fn v8_manifest_holds_twenty_distinct_rows_plus_context_and_now() {
     assert_eq!(manifest["rows"].as_array().unwrap().len(),20);assert!(!manifest["context"].is_null());assert!(!manifest["now"].is_null());
     assert_eq!(e.refs.len(),22);
 }
+
+#[tokio::test]
+async fn tiny_covers_cannot_grow_cache_metadata_indefinitely() {
+    let mut e = Engine::new(true);
+    for number in 1..=512_u64 {
+        let mut file = [0; 20];
+        file[..8].copy_from_slice(&number.to_be_bytes());
+        let key = Key { file, size: 64 };
+        e.reserve(cap(key.size).unwrap()).unwrap();
+        e.transfer = Some(Transfer {
+            id: number, key, handle: "fixture".into(), body: None,
+            error: None, touched: Instant::now(),
+        });
+        e.download = Some(Download {
+            transfer: number, epoch: e.epoch(), generation: e.generation,
+            task: tokio::spawn(async { Ok(Bytes::from(png(64))) }),
+        });
+        tokio::task::yield_now().await;
+        e.reap();
+        assert!(e.download.is_none());
+        assert!(e.transfer.take().unwrap().body.is_some());
+    }
+    println!("tiny entries {}", e.cache.len());
+    assert_eq!(e.cache.len(), 128);
+    assert_eq!(e.cache.front().unwrap().key.file[..8], 385_u64.to_be_bytes());
+    assert_eq!(e.cache.back().unwrap().key.file[..8], 512_u64.to_be_bytes());
+    e.reset();
+    assert_eq!(e.cached_bytes(), 0);
+}
