@@ -272,6 +272,89 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
             self.assertEqual(controller.state, state)
             self.assertEqual(backend.run.call_args.args[0], 'restore-stock')
 
+    def test_real_dispatch_preserves_build_and_write_errors(self):
+        from diskos_installer import __main__ as upstream, errors, service
+        for command, operation, problem in (
+                ('install', 'do_install', errors.BuildError('full extraction failed', code='E232')),
+                ('install', 'do_install', errors.FlashError('UNKNOWN', code='E301', action=errors.WAIT_THEN_RECOVER)),
+                ('restore-stock', 'do_restore', errors.FlashError('UNKNOWN', code='E302', action=errors.WAIT_THEN_RECOVER))):
+            writing = isinstance(problem, errors.FlashError)
+
+            def fail(params, reporter, confirm):
+                if writing and not confirm({'action': command}):
+                    return {'aborted': True}
+                raise problem
+
+            original = gui.ui.err
+            with (self.subTest(command=command, code=problem.code),
+                  patch.object(upstream, '_Lock'),
+                  patch.object(upstream.flasher, 'flash_eligible', return_value=True),
+                  patch.object(gui.cli.recipe, 'component_manifest', return_value={}),
+                  patch.object(service, operation, side_effect=fail) as run):
+                controller = gui.Controller()
+                controller.backend.obtain = Mock(return_value=Path('/verified.zip'))
+                controller.backend.count = Mock(return_value=1)
+                controller.start(command, download=True)
+                if writing:
+                    self.wait_event(controller, 'confirm')
+                    self.assertTrue(controller.resolve(True))
+                self.finish(controller)
+                self.assertEqual(controller.state, 'failed')
+                run.assert_called_once()
+                events = list(controller.events.queue)
+                message = events[-1][1]['message']
+                self.assertIn(str(problem), message)
+                self.assertIn(str(problem), ''.join(d['line'] for k, d in events if k == 'log'))
+                self.assertEqual('Nothing was written' in message, not writing)
+                self.assertIs(gui.ui.err, original)
+                if not writing:
+                    self.assertIn('Nothing was written', gui.failure_summary(message + ' ' * 180))
+
+    def test_worker_start_failure_does_not_lock_the_window(self):
+        controller = gui.Controller(self.backend())
+        with patch.object(threading.Thread, 'start', side_effect=RuntimeError('no threads')):
+            controller.start('install', download=True)
+        self.assertEqual(controller.state, 'failed')
+        controller.backend.obtain.assert_not_called()
+        controller.start('install', download=True)
+        self.finish(controller)
+        self.assertEqual(controller.state, 'done')
+
+    def test_long_recovery_message_stays_in_scrollable_details(self):
+        from diskos_installer.errors import WAIT_THEN_RECOVER
+        message = '[E301] UNKNOWN ' + 'line of diagnostic output\n' * 35 + WAIT_THEN_RECOVER
+        app = gui.App.__new__(gui.App)
+        app.controller = gui.Controller(self.backend())
+        app.controller._state('failed', message)
+        app.root, app.log = Mock(), Mock()
+        app.started, app.inputs = None, []
+        app.status, app.bar, app.cancel_button = Mock(), Mock(), Mock()
+        tkinter = types.ModuleType('tkinter')
+        tkinter.messagebox = Mock()
+        with patch.dict(sys.modules, {'tkinter': tkinter}):
+            app.poll()
+        summary = app.status.configure.call_args.kwargs['text']
+        self.assertIn('E301', summary)
+        self.assertIn('details', summary)
+        self.assertIn('at least 25 minutes', summary)
+        self.assertLess(len(summary), 150)
+        app.log.assert_called_once_with(message)
+
+    def test_broken_confirmation_dialog_declines_and_keeps_polling(self):
+        app = gui.App.__new__(gui.App)
+        app.controller = Mock(state='confirm', events=queue.Queue())
+        app.controller.events.put(('confirm', {'summary': 'fixture'}))
+        app.root, app.log = Mock(), Mock()
+        app.started, app.inputs, app.cancel_button = None, [], Mock()
+        tkinter = types.ModuleType('tkinter')
+        tkinter.messagebox = Mock()
+        tkinter.messagebox.askokcancel.side_effect = RuntimeError('dialog failed')
+        with patch.dict(sys.modules, {'tkinter': tkinter}):
+            app.poll()
+        app.controller.resolve.assert_called_once_with(False)
+        app.root.after.assert_called_once_with(100, app.poll)
+        app.log.assert_called_once()
+
     def test_adapter_calls_upstream_confirmation_under_original_cli_lock(self):
         from diskos_installer import __main__ as upstream
         from diskos_installer import service
