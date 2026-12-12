@@ -128,12 +128,11 @@ On Linux, copy the included `firmware/image/upstream/udev/70-diskos-maskrom.rule
 to `/etc/udev/rules.d/`, reload udev and reconnect if access is denied. Follow
 diskOS's access message; do not run the whole installer with sudo.
 
-**Windows limitation:** the Python CLI can build images using the bundled native
-squashfs tools, but diskOS 1.2.1's source CLI intentionally refuses ordinary
-Windows flashing/restoration. We retain that gate. Use macOS/Linux for install
-and restore until upstream provides a qualified source-runtime flow. We do not
-enable its development override. `setup-driver` delegates to diskOS's explicit
-Windows WinUSB setup/consent flow; it never starts flashing.
+On **Windows x86-64**, use the CLI `build` command with native 64-bit CPython.
+For `install` or `restore-stock`, use macOS or Linux. The installer checks this
+before prompting for firmware, downloading it or waiting for a player. The
+diskOS development override stays disabled. `setup-driver` only opens the
+separate diskOS WinUSB setup and consent flow.
 
 ## First sign-in
 

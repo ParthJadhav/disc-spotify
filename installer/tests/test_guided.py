@@ -225,6 +225,7 @@ class Guided(unittest.TestCase):
         self.assertIs(gui.ui.confirm, original_confirm)
         self.assertIs(upstream.CLIReporter, original_reporter)
 
+    @patch.object(gui.platform_probe, 'host', lambda: ('macos', 'arm64'))
     def test_no_firmware_source_cannot_fall_back_to_terminal_input(self):
         with patch.object(gui.cli, 'obtain_firmware') as obtain:
             with self.assertRaises(ValueError):
