@@ -1,7 +1,6 @@
 use super::valid_native_username;
 use crate::{Failure, Result};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use librespot_core::{http_client::HttpClient, session::Session};
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -56,13 +55,10 @@ pub async fn bearer_profile(
     if response.status() != hyper::StatusCode::OK {
         return Err(Failure::new(phase, 7));
     }
-    let body = Limited::new(response.into_body(), MAX_PROFILE)
-        .collect()
+    let body = crate::response_body::read_private(response.into_body(), MAX_PROFILE)
         .await
-        .map_err(|_| Failure::new(phase, 8))?
-        .to_bytes();
-    let owned = Zeroizing::new(body.to_vec());
-    parse(&owned, phase)
+        .map_err(|_| Failure::new(phase, 8))?;
+    parse(&body, phase)
 }
 
 pub async fn native_profile(session: &Session) -> Result<Zeroizing<String>> {

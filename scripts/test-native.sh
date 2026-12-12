@@ -9,7 +9,9 @@ if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then
   fetch_crate native "$OUT"
   fetch_crate helper "$OUT"
 fi
+# The pressure tests use the container task limit to reproduce thread refusal.
 docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
+  --pids-limit 64 -e DISC_TEST_THREAD_LIMIT=1 \
   -v "$OUT:/out" \
   -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
   -e CARGO_BUILD_JOBS=2 "$IMAGE" sh -euc '
@@ -24,8 +26,8 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test -- --test-threads=1
     # Include the service to retain its vendored OpenSSL feature unification.
     cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test scratch::tests -- --test-threads=1
-    # Include session limits, AP connection, socket and HTTP reuse tests.
-    cargo test --offline --locked -p disc-resident-service -p librespot-core --features offline-native-catalog-test --lib -- --test-threads=1
+    # Include session limits, HTTP reuse, decoder buffers, structural EOF and seek tests.
+    cargo test --offline --locked -p disc-resident-service -p librespot-core -p librespot-playback --features offline-native-catalog-test --lib -- --test-threads=1
     cargo test --offline --locked -p disc-trust -- --test-threads=1
     # Exercise the real entrypoints without cfg(test) or access to a network.
     # Only synthetic state in the disposable container, never a host vault.
@@ -39,7 +41,8 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     done
     # Leave the normal executable in the build directory after qualification.
     cargo build --offline --locked -p disc-resident-service
-    python3 -I -B /source/scripts/test-native-modes.py "$CARGO_TARGET_DIR/debug/disc-resident-service"
+    cc -O1 -D_GNU_SOURCE -I/source/ui /source/scripts/test-native-logout.c /source/ui/catalog_ipc.c -o /tmp/logout-client
+    python3 -I -B /source/scripts/test-native-modes.py --logout-client /tmp/logout-client "$CARGO_TARGET_DIR/debug/disc-resident-service"
     cd /source/helper
     cargo test --offline --locked -- --test-threads=1
     cargo build --offline --locked

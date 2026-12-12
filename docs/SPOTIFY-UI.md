@@ -78,23 +78,24 @@ Every signed-out screen has an action. The layout is the same throughout:
 - either one green pill centred at y 248, or the recovery screen's two 104 px pills (green on the left, an outline
   Sign out on the right, which asks for confirmation first).
 
-A pill grows to fit its words ("Use another account") and is never narrower than 160 px. A two-line title moves the
-hint down one line. Without Wi-Fi, the Wi-Fi button comes first.
+The single sign-in pill grows to fit its words and is at least 160 px wide. A two-line title moves the hint down one line.
 
 v8.7 native stays up after it refuses the saved sign-in. A UI that knows `auth_recovery` opts in on each STATUS
 (`"auth_reason":1`), and STATUS then says why:
 
 | Reason | Title | Buttons |
 |---|---|---|
-| `premium_required` | Spotify Premium needed | Use another account |
-| `credentials_refused` | Signed out | Sign in again |
-| `authentication_failed` | Couldn't sign in | Sign in again |
+| `premium_required` | Spotify Premium needed | Sign in, Sign out |
+| `credentials_refused` | Saved sign-in refused | Sign in, Sign out |
+| `authentication_failed` | Couldn't sign in | Sign in, Sign out |
 | `client_banned` | Spotify can't be reached / from DISC right now | Try again, Sign out |
 | `logout_failed` | Couldn't sign out | Try again |
 
-- Sign in, Try again and Use another account send Authorize, which erases the refused sign-in and pairs again.
-- Sign out sends Logout, which erases it.
-- Try again after `logout_failed` repeats the Logout.
+A refused sign-in can still be stored on the DISC. Sign in and the Try again button for `client_banned` send
+Authorize, which removes the refused sign-in before pairing again. Without Wi-Fi, the left button opens Wi-Fi
+settings. The right button still offers Sign out, which asks for confirmation and sends Logout locally.
+
+After `logout_failed`, removal is uncertain. Try again repeats the confirmed Logout even without Wi-Fi.
 
 When INFO advertises `auth_recovery:1`, "Couldn't save your sign-in" and "Sign-in may not be saved" offer Sign in and
 Sign out the same way. The UI discovers the flag with a second, v8 INFO, sent only to a native that the v7 INFO showed

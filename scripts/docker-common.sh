@@ -33,3 +33,20 @@ docker_cpu_limit() {
     echo "$limit"
   fi
 }
+
+# Only clean builds can supply release packages. Mount their committed sources
+# so ignored files (including extra LVGL units and Cargo config) cannot sneak in.
+COMPONENT_ROOT=$ROOT
+begin_component_build() {
+  local component=$1
+  shift
+  REVISION=$(python3 "$ROOT/scripts/build_receipt.py" "$component" "$OUT")
+  if [[ -n $REVISION ]]; then
+    mkdir -p "$ROOT/build"
+    COMPONENT_ROOT=$(mktemp -d "$ROOT/build/source-$component.XXXXXXXX")
+    readonly COMPONENT_ROOT
+    trap 'rm -rf -- "$COMPONENT_ROOT"' EXIT
+    # Use fresh mtimes so Cargo rebuilds local code even from an older commit.
+    git -C "$ROOT" archive "$REVISION" -- "$@" | tar -xmf - -C "$COMPONENT_ROOT"
+  fi
+}

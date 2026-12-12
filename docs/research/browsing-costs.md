@@ -39,6 +39,71 @@ optional owner lookups. Exhaustion returns `library_limit` and the unfinished
 scan stays out of the cache. Unusually sparse libraries can hit this limit
 before reaching the item cap.
 
+## Opening and returning to library pages
+
+A navigation request stages a new browser until its provider responses are
+accepted. It shares immutable checkpoints and category rows with the visible
+browser. The new request owns the history order, the cursor it drains and
+the rows it hydrates. Back still restores the previous window without a fetch.
+A failed load cannot consume that window's pending albums.
+
+An allocation probe compared `713fa5d` with this change using the MIPS32r2
+release build under QEMU. Each row gives the mean per action or round trip
+across 40 repetitions. A counting allocator wrapped the system allocator
+only in the probe. It counted calls and requested bytes while preparing
+and dropping the staged browser, excluding fixture setup, provider requests,
+hydration, serialization and rendering.
+
+| Action | Calls before | Calls after | Bytes before | Bytes after |
+|---|---:|---:|---:|---:|
+| Albums page 61, Next | 1,499 | 99 | 186,012 | 8,170 |
+| Albums page 61, Previous | 1,465 | 97 | 175,081 | 7,618 |
+| Albums page 61, Open and Back | 2,938 | 203 | 352,254 | 17,248 |
+| Artist, open Albums and Back | 3,612 | 23 | 237,762 | 2,466 |
+| Artist's albums, Next | 1,868 | 74 | 121,751 | 3,939 |
+
+The synthetic library used 50 albums per provider response and 20 visible
+per page, leaving 30 pending on page 61. The artist had 256 tracks and
+256 albums. The probe measured allocation traffic alone. Device latency
+and peak memory still require hardware measurements.
+
+Run the `navigation_shares` and `album_navigation_reuses` tests in the
+native host suite for storage sharing, divergent retries and a provider
+cursor cycle followed by Previous and two successful Next requests.
+
+## Searching a cached collection
+
+Album and playlist queries used to copy up to 500 rows before matching.
+Now they share an ordered scan, as Liked Songs does. Each query retains
+up to 200 matching positions and builds a page of up to 20 rows. A single
+buffer handles ASCII case folding for titles, artists and playlist owners.
+An empty result drops its reference immediately. The worker checks the
+ten-minute cache lifetime on its existing idle wake and before reuse.
+A nonempty result can keep the full scan alive after expiry so Next, Back
+and active Liked queues still work.
+
+The following measurements come from a separate MIPS32r2 release probe
+under QEMU with one CPU and 128 MiB. It counted allocation requests and
+the sum of requested bytes per cached query against `49f9ff4`. Each case
+ran 40 times. The probe cloned a cached frame and a synthetic 20-row Back
+page with no pending entries, then ran `matched_browser` and dropped its
+result. The inputs had 500 albums or playlists, or 2,000 liked tracks.
+The full-page case matched every title. Albums and playlists produced
+the same counts.
+
+| Collection and query | Calls before | Calls after | Bytes before | Bytes after |
+| --- | ---: | ---: | ---: | ---: |
+| Albums or playlists, no match | 2,569 | 70 | 113,059 | 4,207 |
+| Albums or playlists, full page | 1,830 | 137 | 100,899 | 9,759 |
+| Liked Songs, no match | 4,068 | 70 | 86,059 | 4,207 |
+| Liked Songs, full page | 336 | 137 | 14,431 | 9,759 |
+
+These numbers exclude the initial provider scan, a pending Back cursor,
+IPC and rendering. They measure allocation traffic. They cannot establish
+peak RAM or a device speedup. The offline HTTP tests cover a folder gap
+where the Back cursor has 19 pending playlists. The filter can match owner
+names while the unfiltered pages leave the artist field empty.
+
 ## Artwork
 
 | Worker test | Before | After |
@@ -63,3 +128,30 @@ the measured minima were 8.0 px, 8.5 px and 36 px respectively.
 For device qualification, follow the [cold boot procedure](startup-readiness.md#hardware-procedure-for-the-coordinating-owner).
 Also measure peak UI and decoder memory together with tmpfs use, rapid
 scrolling and repeated track skips on the same device and firmware base.
+
+### Native cost of serving a cached cover
+
+A cover request used to build and discard the entire visible artwork manifest
+for every 3,072-byte chunk. Each request still refreshes the playback binding
+and removes hidden handles. Only a manifest response creates handles. The
+native service now releases the player lock before encoding a shared slice of
+the cached cover, then drops that slice before waiting on the socket.
+
+| Per 96 KiB cover, MIPS32r2 under QEMU | Before (1567cb4) | After |
+|---|---:|---:|
+| Heap allocations | 6,625 | 417 |
+| Total requested heap bytes | 1,406,368 | 320,928 |
+| Median processing time | 8.407 ms | 3.537 ms |
+
+A temporary counting allocator wrapped the Rust system allocator in both
+release probes. Each ran on one virtual CPU with a 128 MiB limit. The probe
+served the twentieth of 20 distinct tracks with a context cover also visible.
+It parsed each of 32 prebuilt v7 requests, ran the real actor reply path and
+serialized the response. One warmup batch preceded five timed batches of
+12 covers. Times include emulator overhead. The allocation figures measure
+traffic across each transfer. Peak memory, network and socket latency, image
+decoding and display time need separate measurements.
+
+The native tests `full_cover_replies_share_bytes` and
+`chunk_reads_only_use_advertised_handles` check both protocol versions,
+shared chunk storage, response limits and revocation during a transfer.

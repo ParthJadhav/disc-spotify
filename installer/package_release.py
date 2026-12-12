@@ -17,10 +17,13 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'firmware/image'))
+from scripts import build_receipt
 from scripts.notices.finish import stage_notices
 import recipe
 from update_trust import check_development_ssh
 from product import DISCLAIMER, PRODUCT_NAME
+
+PRIVACY_NOTICE = 'Privacy and support.txt'
 
 
 def check_app_host(tags):
@@ -47,9 +50,14 @@ def build_app(stage, out, archive_name):
         app = work / 'dist' / f'{PRODUCT_NAME} Installer.app'
         # Refuses incomplete credentials. With no credentials this is ad-hoc only.
         subprocess.run([str(python), str(ROOT / 'installer/sign_macos.py'), str(app)], check=True)
-        # ditto preserves the framework symlinks and executable modes in a .app.
-        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc', '--keepParent',
-                        str(app), str(out / archive_name)], check=True)
+        # Keep the guide outside the signed bundle. dist also contains PyInstaller's
+        # unbundled executable tree, so archive only these two entries.
+        delivery = work / 'delivery'
+        delivery.mkdir()
+        app.rename(delivery / app.name)
+        shutil.copyfile(stage / PRIVACY_NOTICE, delivery / PRIVACY_NOTICE)
+        subprocess.run(['/usr/bin/ditto', '-c', '-k', '--sequesterRsrc',
+                        str(delivery), str(out / archive_name)], check=True)
 
 
 def safe_name(name):
@@ -110,14 +118,14 @@ def download_tools(tag, cache):
     return archive
 
 
-def source_files():
-    output = subprocess.check_output(['git', '-C', str(ROOT), 'ls-files', '-z', '--cached'])
+def source_files(commit):
+    output = subprocess.check_output(['git', '-C', str(ROOT), 'ls-tree', '-rz', '--name-only', commit])
     return sorted({Path(p.decode()) for p in output.split(b'\0') if p})
 
 
-def make_source(destination):
+def make_source(destination, commit):
     # Read committed bytes, including modes/links, rather than the working tree.
-    committed = subprocess.check_output(['git', '-C', str(ROOT), 'archive', 'HEAD'])
+    committed = subprocess.check_output(['git', '-C', str(ROOT), 'archive', commit])
     with tarfile.open(fileobj=io.BytesIO(committed)) as source, tarfile.open(destination, 'w:gz') as archive:
         for member in source:
             if (member.name == 'docs/DEVICE-LOG.md'
@@ -129,7 +137,7 @@ def make_source(destination):
             archive.addfile(member, incoming)
 
 
-def stage_components(stage, manifest, source):
+def stage_components(stage, manifest, source, commit):
     for info in manifest['components'].values():
         relative = info['source']
         destination = stage / relative
@@ -141,7 +149,7 @@ def stage_components(stage, manifest, source):
                 raise ValueError('invalid component float mode')
             (destination.parent / 'FLOAT').write_text(mode + '\n')
     check_development_ssh(stage, manifest)
-    for relative in source_files():
+    for relative in source_files(commit):
         if relative in (Path('ui/COPYING'), Path('helper/COPYING')) or relative.parts[:2] == ('ui', 'licenses'):
             destination = stage / 'notices' / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -158,6 +166,10 @@ def stage_components(stage, manifest, source):
         destination = stage / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / relative, destination)
+    guide = stage / 'docs/PRIVACY.md'
+    if not guide.is_file() or not guide.read_bytes().strip():
+        raise ValueError('missing or empty privacy and support guide')
+    shutil.copyfile(guide, stage / PRIVACY_NOTICE)
     keys = stage / 'firmware/update/keys'
     keys.mkdir(parents=True, exist_ok=True)
     for name, path in recipe.update_trust.public_keys(ROOT).items():
@@ -178,10 +190,11 @@ def stage_components(stage, manifest, source):
     for name in ['LICENSE', 'THIRD_PARTY.md']:
         shutil.copy2(ROOT / name, stage / name)
     shutil.copy2(source, stage / source.name)
-    (stage / 'SOURCE_COMMIT').write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD']))
+    (stage / 'SOURCE_COMMIT').write_text(commit + '\n')
     (stage / 'README.txt').write_text(f'{PRODUCT_NAME} pre-release installer.\n{DISCLAIMER}\n'
+        f'Read {PRIVACY_NOTICE} before installing or signing in.\n'
         'See notices/ for UI and helper licenses and native/helper Cargo dependency reports.\n'
-        'Read docs/PRIVACY.md before pairing. Sign out on the DISC before restoring stock or giving it away.\n'
+        'Sign out on the DISC before restoring stock or giving it away. See docs/PRIVACY.md.\n'
         'See docs/SUPPORT.md for troubleshooting and how to report a problem.\n'
         'See docs/INSTALL.md. Python 3.10+ required; Docker is not required.\n'
         'Create a venv, then pip install --require-hashes -r installer/requirements.txt.\n'
@@ -198,14 +211,16 @@ def main():
     args = parser.parse_args()
     if args.app:
         check_app_host(args.platform)
-    if subprocess.check_output(['git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=no']):
-        raise ValueError('release packaging requires a clean tracked tree at HEAD')
+    commit = build_receipt.clean_commit(ROOT)
+    if not commit:
+        raise ValueError('release packaging requires a clean tracked tree at HEAD and no untracked build sources')
     manifest = recipe.component_manifest(ROOT)
+    build_receipt.verify(ROOT, commit, manifest)
     out = ROOT / 'dist'
     out.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, prefix='release-') as temporary:
         work = Path(temporary)
-        outputs = assemble(args, manifest, work)
+        outputs = assemble(args, manifest, work, commit)
         sums = work / 'SHA256SUMS'
         sums.write_text(''.join(f'{recipe.sha256(p)}  {p.name}\n' for p in sorted(outputs)))
         # Only one writer can replace the archives and publish the completion
@@ -213,6 +228,8 @@ def main():
         lock = out / '.publishing'
         lock.mkdir()
         try:
+            if build_receipt.clean_commit(ROOT) != commit:
+                raise ValueError('checkout changed during packaging; restore a clean tracked tree and retry')
             (out / sums.name).unlink(missing_ok=True)
             for path in outputs:
                 path.replace(out / path.name)
@@ -222,16 +239,16 @@ def main():
     print(out)
 
 
-def assemble(args, manifest, out):
-    version = recipe.VERSION
+def assemble(args, manifest, out, commit):
+    version = manifest['version']
     suffix = '-devssh' if manifest.get('development_ssh_at_boot') else '-devkey' if manifest.get('development_update_key') else ''
     source = out / f'disc-spotify-{version}{suffix}-source.tar.gz'
-    make_source(source)
+    make_source(source, commit)
     outputs = [source]
     with tempfile.TemporaryDirectory(dir=out, prefix='package-') as temp:
         stage = Path(temp) / 'disc-spotify'
         stage.mkdir()
-        stage_components(stage, manifest, source)
+        stage_components(stage, manifest, source, commit)
         reports = args.notices or ROOT / 'build/dependency-notices'
         if args.notices is None and not reports.exists():
             # Reserve the normal cache for one generator. Docker may write
@@ -255,7 +272,7 @@ def assemble(args, manifest, out):
                 if not (vendor / executable).is_file():
                     raise ValueError(f'missing release tool: {tag}/{executable}')
             # Full per-file transport manifest, including native DLLs/dylibs.
-            hashes = {str(p.relative_to(hoststage)): recipe.sha256(p) for p in sorted(hoststage.rglob('*')) if p.is_file()}
+            hashes = {p.relative_to(hoststage).as_posix(): recipe.sha256(p) for p in sorted(hoststage.rglob('*')) if p.is_file()}
             (hoststage / 'PACKAGE-SHA256.json').write_bytes(recipe.encoded(hashes))
             installer = out / f'disc-spotify-{version}-installer-{tag}{suffix}.zip'
             with zipfile.ZipFile(installer, 'w', zipfile.ZIP_DEFLATED) as archive:

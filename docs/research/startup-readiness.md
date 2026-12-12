@@ -77,7 +77,8 @@ and `main.rs::authenticate_named`. UI context was read in
 `Context::authenticate` now checks the existing route/operstate decision and
 clock floor before constructing a Session/TLS connector or cloning reusable
 credentials. While either is unavailable, the actor keeps the current
-socket and saved credentials, reports `no_network` or `clock`, and checks once a second.
+socket and saved credentials and reports `no_network` or `clock`. The first
+automatic recheck waits 1–1000 ms at random, then checks repeat once a second.
 This avoids replacing the socket and losing UI requests while waiting for
 local prerequisites. Retry wakes the check immediately. Logout, local cancellation
 and shutdown interrupt the wait. Blank or truncated route lines are skipped.

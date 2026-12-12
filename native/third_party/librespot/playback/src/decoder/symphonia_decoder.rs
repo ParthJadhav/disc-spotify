@@ -451,7 +451,28 @@ impl AudioDecoder for SymphoniaDecoder {
         Ok(self.ts_to_ms(seeked_to_ts.actual_ts))
     }
 
-    fn next_packet(&mut self) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket)>> {
+    fn next_packet(&mut self) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket<'static>)>> {
+        let mut buffer = self.sample_buffer.take();
+        let result = self.decode_into(&mut buffer).map(|packet| {
+            packet.map(|(pos, samples)| (pos, AudioPacket::Samples(samples.to_vec())))
+        });
+        self.sample_buffer = buffer;
+        result
+    }
+
+    fn next_packet_into<'a>(
+        &mut self,
+        buffer: &'a mut Option<SampleBuffer<f64>>,
+    ) -> DecoderResult<Option<(AudioPacketPosition, AudioPacket<'a>)>> {
+        Ok(self.decode_into(buffer)?.map(|(pos, samples)| (pos, AudioPacket::Borrowed(samples))))
+    }
+}
+
+impl SymphoniaDecoder {
+    fn decode_into<'a>(
+        &mut self,
+        buffer: &'a mut Option<SampleBuffer<f64>>,
+    ) -> DecoderResult<Option<(AudioPacketPosition, &'a mut [f64])>> {
         let skipped = false;
 
         {
@@ -498,19 +519,17 @@ impl AudioDecoder for SymphoniaDecoder {
 
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    let sample_buffer = match self.sample_buffer.as_mut() {
-                        Some(buffer) => buffer,
-                        None => {
-                            let spec = *decoded.spec();
-                            let duration = decoded.capacity() as u64;
-                            self.sample_buffer.insert(SampleBuffer::new(duration, spec))
-                        }
-                    };
-
-                    sample_buffer.copy_interleaved_ref(decoded);
-                    let samples = AudioPacket::Samples(sample_buffer.samples().to_vec());
-
-                    return Ok(Some((packet_position, samples)));
+                    // A new stream can have larger packets than the previous one.
+                    let spec = *decoded.spec();
+                    let required = decoded.frames() * spec.channels.count();
+                    if buffer.as_ref().is_some_and(|b| b.capacity() < required) {
+                        *buffer = None;
+                    }
+                    let storage = buffer.get_or_insert_with(|| {
+                        SampleBuffer::new(decoded.capacity() as u64, spec)
+                    });
+                    storage.copy_interleaved_ref(decoded);
+                    Ok(Some((packet_position, storage.samples_mut())))
                 }
                 Err(Error::DecodeError(_)) => {
                     self.demux.reject_decode(StrictDecoderFailure::Packet);
@@ -567,6 +586,53 @@ mod native_envelope_tests {
         }
     }
 
+    #[test]
+    fn interleaved_samples_reuse_storage_and_preserve_pcm() {
+        use symphonia::core::audio::{Layout, SampleBuffer, SignalSpec};
+        // Start with too little space to exercise growth on a stream change.
+        let spec = SignalSpec::new_with_layout(44_100, Layout::Stereo);
+        let mut buffer = Some(SampleBuffer::new(1, spec));
+        for seed in [include_bytes!("../../../../fixtures/seek-160k.ogg").as_slice(),
+            include_bytes!("../../../../fixtures/seek-320k.ogg").as_slice(), RAW] {
+            let mut decoder = SymphoniaDecoder::new_strict(Cursor::new(seed.to_vec())).unwrap();
+            let mut reference = SymphoniaDecoder::new_strict(Cursor::new(seed.to_vec())).unwrap();
+            decoder.bind_play_request(17, 0).unwrap();
+            reference.bind_play_request(17, 0).unwrap();
+            let mut packets = 0;
+            let mut previous = None;
+            while let Some((position, mut packet)) = decoder.next_packet_into(&mut buffer).unwrap() {
+                let (expected_pos, expected) = reference.next_packet().unwrap().unwrap();
+                assert_eq!(position.position_ms, expected_pos.position_ms);
+                assert_eq!(position.skipped, expected_pos.skipped);
+                assert_eq!(packet.samples().unwrap(), expected.samples().unwrap());
+                assert!(matches!(packet, AudioPacket::Borrowed(_)));
+                assert!(packet.raw().is_err());
+                if packet.is_empty() { continue; }
+                packets += 1;
+                let data = packet.samples_mut().unwrap();
+                let ptr = data.as_ptr();
+                // Simulate the player applying gain. Even short packets must overwrite it.
+                data.fill(f64::NAN);
+                assert_eq!(ptr, buffer.as_ref().unwrap().samples().as_ptr());
+                if let Some(last) = previous.replace(ptr) {
+                    assert_eq!(ptr, last);
+                }
+            }
+            assert!(packets > 80);
+            assert!(reference.next_packet().unwrap().is_none());
+            assert!(decoder.structural_evidence().unwrap().complete_for(17));
+
+            assert_eq!(decoder.seek(500).unwrap(), reference.seek(500).unwrap());
+            assert!(decoder.structural_evidence().is_none());
+            for _ in 0..3 {
+                let (position, packet) = decoder.next_packet_into(&mut buffer).unwrap().unwrap();
+                let (expected_pos, expected) = reference.next_packet().unwrap().unwrap();
+                assert_eq!(position.position_ms, expected_pos.position_ms);
+                assert_eq!(packet.samples().unwrap(), expected.samples().unwrap());
+            }
+        }
+    }
+
     fn aligned_bytes() -> (Vec<u8>, u8) {
         // The decoder receives the full post-prefix span, as in the remote Subfile.
         let tail = ((4 - (167 + RAW.len()) % 4) % 4) as u8;
@@ -581,8 +647,7 @@ mod native_envelope_tests {
         for _ in 0..1_000_001 {
             match decoder.next_packet()? {
                 None => return Ok(samples),
-                Some((_, AudioPacket::Samples(packet))) => samples.extend(packet),
-                Some((_, AudioPacket::Raw(_))) => panic!("Vorbis returned a raw packet"),
+                Some((_, packet)) => samples.extend_from_slice(packet.samples().unwrap()),
             }
         }
         panic!("generated fixture exceeded the strict packet bound");

@@ -29,6 +29,20 @@ scripts/generate-dependency-notices.sh
 scripts/package-release.sh
 ```
 
+Each component build records its Git revision and output hashes locally under
+`build/`. Run all four build scripts **after** the final commit, even for a
+version-only change. Use a clean checkout without untracked files in `ui/`,
+`native/`, `helper/`, `firmware/` or `scripts/`. Release builds compile committed source
+snapshots, excluding ignored files such as local `ui/config.mk` overrides. Edited trees and exported sources can still
+build for development. Starting a rebuild invalidates the previous record,
+so rerun any interrupted build. Keep one writer per component directory.
+
+`scripts/package-release.sh` checks all five binaries before downloading tools
+and checks the revision again before replacing the previous archives. These
+local checks catch accidental mix-ups. They do not authenticate a builder or
+replace signing. Signed app updates use the same build records for the four
+application binaries. Standalone image builds have separate checks.
+
 All builds are host-only. The image script uses Docker context
 `colima-disc-browser` by default (`DOCKER_CONTEXT=default` on Linux); input and
 output paths must be under `$HOME`. It exposes no hardware, host devices,
@@ -166,6 +180,20 @@ manifest, notices and complete corresponding source, never a checkout glob.
 macOS uses its `/etc/ssl/cert.pem` for HTTPS, not a build-machine Python path.
 See [PyInstaller's macOS signing notes](https://pyinstaller.org/en/stable/feature-notes.html#macos-binary-code-signing).
 
+The app includes `Contents/Resources/runtime-licenses/index.json`. Each entry
+gives the version, path relative to Resources and SHA-256 for the notice shipped
+with Python, Tcl, Tk, PyUSB, PyCryptodome or PyInstaller. The build checks those
+six files and the index in the assembled bundle before Developer ID signing.
+
+Some Python distributions omit the `license.terms` files referenced by Tcl and
+Tk. The packager preserves installed notices. When either is absent it reads the
+exact version from the corresponding startup script and uses a checked copy of
+the [Tcl](https://github.com/tcltk/tcl/blob/core-9-0-3/license.terms) or
+[Tk](https://github.com/tcltk/tk/blob/core-9-0-3/license.terms) terms. The
+copies match upstream tags 8.6.8 through 8.6.18, 9.0.0 through 9.0.4 and 9.1.0.
+For another version, supply the original notice beside the script or compare
+the new upstream tag and update `scripts/notices/macos.py` before freezing.
+
 The GUI calls `disc_installer.run_diskos`, including upstream's CLI dispatch,
 machine-wide lock and public/no-OTA component adapter. A scoped presentation
 adapter supplies QueueReporter and replaces the terminal implementation of
@@ -207,6 +235,9 @@ volumes and libusb access. No broad library-validation/JIT entitlements are adde
 Qualify the chosen Python/Tk runtime under hardened runtime before release.
 
 The app zip uses `ditto` to preserve framework symlinks and executable modes.
+Extract it and check that the app and `Privacy and support.txt` appear side
+by side. Check that the guide matches `docs/PRIVACY.md` in each portable
+installer and the component archive.
 `SHA256SUMS` hashes the final transport zip; the portable
 `PACKAGE-SHA256.json` is omitted from app resources because freezing/signing
 changes Mach-O bytes. Component/writer pins remain enforced at runtime.
@@ -303,7 +334,10 @@ manifest includes the static updater and profile hook and binds every public key
 The component/installer archives retain `firmware/update` (including public keys
 and corresponding updater/packager source). Use `scripts/package-update.sh
 --version <version> --epoch <increasing-sequence>` for the four-component signed
-app bundle; use `--key`/`--public-key` for production authority. App bundles cannot
+app bundle. Both `--key` and `--public-key` are required. Sign from a clean
+checkout of the build commit with a version matching `firmware/VERSION`.
+See [offline signing inputs](UPDATING.md#development-signing-and-packaging)
+when transferring the build to a separate signing host. App bundles cannot
 change init scripts, base compatibility, trust roots or kernel/firmware.
 
 The F-5 host build has 10,485,760 bytes (10 MiB) compressed-image headroom in

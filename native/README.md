@@ -70,7 +70,12 @@ The private Unix catalog socket defaults to `/usr/data/disc-spotify/catalog.sock
 Each connection sends one newline-terminated JSON object, e.g.
 `{"v":8,"command":"status"}`, then reads one newline-terminated reply. Requests
 are at most 511 bytes before LF, replies at most 32767, with a 750 ms exchange
-deadline and peer-UID checks. Versions 7 and 8 are accepted. Unknown/duplicate fields and unsupported versions
+deadline and peer-UID checks. When all four ordinary handlers are busy, the
+service admits one extra client so a complete UI request can still get through.
+That client has 100 ms to send the request line, within the same 750 ms overall
+deadline. The service closes further connections while all five handlers are busy.
+
+Versions 7 and 8 are accepted. Unknown/duplicate fields and unsupported versions
 are rejected. State-changing requests are fenced by current instance and catalog
 generation where required; never reuse a stale UI selection.
 
@@ -83,16 +88,35 @@ Commands:
 - `catalog_geometry`, `track_durations` read metadata for the current page;
   `library_probe` is diagnostic.
 - `select`, `pause`, `resume`, `stop`, `next`, `previous` control playback.
+  A refused selection preserves the current queue and resume intent.
+- `seek` and `lyrics` use the current playback generation. Rapid seeks keep
+  only the latest target. Stop and Sign out cancel queued and active seeks.
 - `save`, `shuffle`, `repeat` bind the current playback generation, independently
-  of browsing. Seek is not advertised.
+  of browsing.
 - `art_get`, `art_cancel` transfer bounded cover chunks.
 
+When a playlist window contains only episodes or local files, the queue
+continues from the next raw position. One transition can read up to four
+windows (eight 20-item playlist pages) and repeat the playlist at most once.
+The 30-second deadline includes any repeat or radio fallback. If the scan
+budget runs out while there are still pages, the queue reports `queue_limit`.
+An empty window alone never starts radio. Browsing still scans two pages
+at a time, and changing the playlist revision interrupts the scan.
+
+The playback worker and recovery snapshots share cached track metadata
+until the cache changes. The private playlist or album cursor retains the
+forward position without copying the displayed rows or back history.
+Run the host-only `queue_metadata_snapshot_cost` benchmark with
+`--ignored --nocapture` to time 10,000 clones of a synthetic 53-row
+metadata cache. It excludes provider, player and device latency.
+
 See [CONTRACT-v8](CONTRACT-v8.md) for every field, limit, error and integration
-rule. INFO advertises `page:20`, `position:1`, and conditional queue controls.
+rule. INFO advertises `page:20`, `position:1`, `seek:1`, `lyrics:1` and conditional queue controls.
 Position subtracts nominal helper/receiver buffering (328 ms); its acoustic
 error is unqualified without receiver telemetry. Save uses Login5 collection
-write + contains readback, and is advertised only after a successful real
-write/readback in the current instance. It is **untested live** in this change.
+write and contains readback. A signed-in session with queue enabled advertises
+Save until a provider refusal disables it for that session. Its presence in
+INFO does not confirm a write.
 The updated C client also accepts legacy natives; old strict client binaries
 need rebuilding with the updated parser before using this service.
 

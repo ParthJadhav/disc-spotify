@@ -20,6 +20,7 @@ use protobuf::{EnumOrUnknown, Message, MessageFull};
 use rand::RngCore;
 use serde::Serialize;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     time::Duration,
     sync::Arc,
@@ -153,21 +154,27 @@ struct Cursor {
     revision: Option<Vec<u8>>,
     sync: String,
 }
+
+// A category and its Back entry refer to the same bounded snapshot.
+// Only the visible rows are copied for hydration.
+type Section = (Kind, Arc<Vec<Entry>>);
+
 #[derive(Clone)]
 struct Frame {
     art: super::artwork::ImagePair,
     kind: Kind,
     uri: String,
     title: String,
-    // Checkpoints only: at most64, never all returned metadata/page bodies.
-    history: Vec<Cursor>,
+    // A staged request can truncate its own history without copying pending
+    // rows in up to 64 earlier checkpoints or modifying the published page.
+    history: Vec<Arc<Cursor>>,
     page: usize,
     next: Cursor,
     rows: Vec<Entry>,
-    inline: Option<Vec<Entry>>,
+    inline: Option<Arc<Vec<Entry>>>,
     filter: Option<Filter>,
     liked_root: Option<super::paging::Pager>,
-    sections: Vec<(Kind, Vec<Entry>)>,
+    sections: Vec<Section>,
 }
 impl Frame {
     fn new(kind: Kind, uri: String, title: String) -> Self {
@@ -176,7 +183,7 @@ impl Frame {
             art: Default::default(),
             uri,
             title,
-            history: vec![Cursor::default()],
+            history: vec![Arc::default()],
             page: 0,
             next: Cursor::default(),
             rows: Vec::new(),
@@ -200,13 +207,19 @@ pub struct Browser {
     current: Frame,
 }
 impl Browser {
-    // Queue owns only the current cursor, never the UI root/back history.
-    pub fn queue_snapshot(&self)->Result<(Self,String)> {
-        if self.current.containers(){return Err(fail(9));}
-        let mut copy=Self {username:self.username.clone(),parents:Vec::new(),current:self.current.clone()};
-        let cursor=copy.current.history.get(copy.current.page).cloned().ok_or_else(||fail(9))?;
-        copy.current.history=vec![cursor];copy.current.page=0;
-        let origin=copy.current.uri.clone();Ok((copy,origin))
+    // Queue navigation only advances or restarts. Track metadata already
+    // lives in QueueContext, so retain just the identity and forward cursor.
+    pub fn queue_snapshot(&self) -> Result<(Self, String)> {
+        let frame = &self.current;
+        if !matches!(frame.kind, Kind::Playlist | Kind::Album)
+            || frame.page >= frame.history.len() || frame.inline.is_some()
+        {
+            return Err(fail(9));
+        }
+        let mut current = Frame::new(frame.kind, frame.uri.clone(), frame.title.clone());
+        current.next = frame.next.clone();
+        let snapshot = Self { username: self.username.clone(), parents: Vec::new(), current };
+        Ok((snapshot, frame.uri.clone()))
     }
 
     pub fn view(&self) -> View {
@@ -384,7 +397,7 @@ fn list_page(body: &[u8], cursor: &mut Cursor, root: bool) -> Result<Vec<Entry>>
     cursor.terminal = !contents.truncated();
     Ok(rows)
 }
-fn collection_page(body: &[u8], cursor: &mut Cursor, seen: &HashSet<String>) -> Result<Vec<Entry>> {
+fn collection_page(body: &[u8], cursor: &mut Cursor, seen: &HashSet<Cow<'_, str>>) -> Result<Vec<Entry>> {
     let value: PageResponse = decode(body)?;
     if value.items.len() > 50
         || value.next_page_token.len() > CURSOR_LIMIT
@@ -392,7 +405,7 @@ fn collection_page(body: &[u8], cursor: &mut Cursor, seen: &HashSet<String>) -> 
         || value.next_page_token.chars().any(char::is_control)
         || value.sync_token.chars().any(char::is_control)
         || (!value.next_page_token.is_empty()
-            && (value.next_page_token == cursor.token || seen.contains(&value.next_page_token)))
+            && (value.next_page_token == cursor.token || seen.contains(value.next_page_token.as_str())))
     {
         return Err(fail(3));
     }
@@ -647,11 +660,12 @@ async fn load_frame(
     username: &str,
     frame: &mut Frame,
     budget: &mut Budget,
+    search_slot: &mut usize,
 ) -> Result<()> {
     let mut cursor = frame
         .history
         .get(frame.page)
-        .cloned()
+        .map(|checkpoint| Cursor::clone(checkpoint))
         .ok_or_else(|| fail(9))?;
     // Carry the newest observed revision/sync into a backwards refetch too.
     if cursor.revision.is_none() {
@@ -665,8 +679,7 @@ async fn load_frame(
         filter_page(frame)?;
         return Ok(());
     } else if frame.kind == Kind::Search {
-        let body = pathfinder_search(session, username, &frame.uri, budget).await?;
-        frame.sections = search_reply_sections(body)?;
+        frame.sections = pathfinder_search(session, username, &frame.uri, budget, search_slot).await?;
         frame.rows = section_rows(&frame.sections);
         frame.next.terminal = true;
         return Ok(());
@@ -724,7 +737,7 @@ async fn load_frame(
             .history
             .iter()
             .take(frame.page + 1)
-            .map(|c| c.token.clone())
+            .map(|c| Cow::Borrowed(c.token.as_str()))
             .filter(|t| !t.is_empty())
             .collect::<HashSet<_>>();
         let mut scans = 0;
@@ -749,7 +762,7 @@ async fn load_frame(
                     fetch(session, username, Target::Collection, Some(request), budget).await?;
                 let pending = collection_page(&body, &mut cursor, &seen)?;
                 if !cursor.token.is_empty() {
-                    seen.insert(cursor.token.clone());
+                    seen.insert(Cow::Owned(cursor.token.clone()));
                 }
                 pending
             } else {
@@ -847,7 +860,7 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
                     else if row.uri.starts_with("spotify:track:") { Kind::Track }
                     else { Kind::Playlist };
                 let mut child = Frame::new(kind, row.uri.clone(), row.title.clone());
-                if kind == Kind::Track { child.inline = Some(vec![row.clone()]); }
+                if kind == Kind::Track { child.inline = Some(Arc::new(vec![row.clone()])); }
                 child
             };
             browser.parents.push(std::mem::replace(&mut browser.current, child));
@@ -863,9 +876,11 @@ fn prepare(username: &str, action: Action, prior: Option<&Browser>) -> Result<(B
             if browser.current.page + 1 >= HISTORY {
                 return Err(limit());
             }
-            browser.current.history.truncate(browser.current.page + 1);
-            browser.current.history.push(browser.current.next.clone());
-            browser.current.page += 1;
+            let frame = &mut browser.current;
+            frame.history.truncate(frame.page + 1);
+            // load_frame reads this checkpoint and supplies the new forward cursor.
+            frame.history.push(Arc::new(std::mem::take(&mut frame.next)));
+            frame.page += 1;
         }
         Action::Previous => {
             browser.current.page = browser.current.page.checked_sub(1).ok_or_else(|| fail(9))?;
@@ -885,14 +900,14 @@ pub async fn native(
     prior: Option<&Browser>,
     cancel: &mut Cancellation,
 ) -> Result<Browser> {
-    native_cached(session, action, prior, cancel, &mut FilterCache::default()).await
+    native_cached(session, action, prior, cancel, &mut BrowserCache::default()).await
 }
 pub async fn native_cached(
     session: &Session,
     action: Action,
     prior: Option<&Browser>,
     cancel: &mut Cancellation,
-    cache: &mut FilterCache,
+    cache: &mut BrowserCache,
 ) -> Result<Browser> {
     let username = Zeroizing::new(session.username());
     if !account::valid_native_username(&username) {
@@ -911,6 +926,7 @@ pub async fn native_cached(
                 &username,
                 &mut browser.current,
                 &mut Budget { remaining: REQUESTS },
+                &mut cache.search_slot,
             )
             .await?;
         }

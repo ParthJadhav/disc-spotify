@@ -1,10 +1,9 @@
 //! Bounded, non-audio Spotify artwork. No provider identifiers are serialized.
 use bytes::Bytes;
-use http_body_util::{BodyExt, Limited};
 use librespot_core::Session;
 use librespot_protocol::metadata::{ImageGroup, image::Size};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -15,6 +14,7 @@ use std::{
 use tokio::{task::JoinHandle, time::Instant};
 
 const CACHE_LIMIT: usize = 384 * 1024;
+const CACHE_ENTRIES: usize = 128;
 pub(crate) const CHUNK: usize = 3072;
 const TEMPLATE: &str = "https://i.scdn.co/image/{file_id}";
 type ArtResult<T> = std::result::Result<T, &'static str>;
@@ -183,12 +183,65 @@ pub fn parse(raw: &[u8]) -> Option<ArtResult<Request>> {
             }),
     )
 }
-pub fn envelope(result: ArtResult<Value>) -> Value {
-    match result {
-        Ok(value) => json!({"v":7,"ok":true,"accepted":false,"error":null,"art":value}),
-        Err(error) => json!({"v":7,"ok":false,"accepted":false,"error":error,"art":null}),
+// A reply owns a shared slice of the cached bytes. Base64 and JSON encoding
+// happen after handing the player lock back to the actor.
+#[derive(serde::Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Art {
+    Unavailable,
+    Pending { request_id: u64 },
+    Ready {
+        request_id: u64,
+        image_id: String,
+        size: u16,
+        total_bytes: usize,
+        offset: usize,
+        #[serde(serialize_with = "encode_chunk")]
+        data_b64: Bytes,
+        eof: bool,
+    },
+}
+fn encode_chunk<S: serde::Serializer>(body: &Bytes, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&openssl::base64::encode_block(body))
+}
+
+#[derive(serde::Serialize)]
+pub struct Response {
+    v: u8,
+    ok: bool,
+    accepted: bool,
+    error: Option<&'static str>,
+    art: Option<Art>,
+}
+impl Response {
+    pub fn encode(self) -> serde_json::Result<Vec<u8>> {
+        // Leave room for the fixed fields, the request ID and the final newline.
+        let capacity = match &self.art {
+            Some(Art::Ready { data_b64, .. }) => 256 + 4 * data_b64.len().div_ceil(3),
+            _ => 128,
+        };
+        let mut bytes = Vec::with_capacity(capacity);
+        serde_json::to_writer(&mut bytes, &self)?;
+        Ok(bytes)
     }
 }
+pub fn envelope(v: u8, result: ArtResult<Art>) -> Response {
+    Response {
+        v: if v == 8 { 8 } else { 7 },
+        ok: result.is_ok(),
+        accepted: false,
+        error: result.as_ref().err().copied(),
+        art: result.ok(),
+    }
+}
+
+pub struct Visible {
+    rows: Vec<ImagePair>,
+    context: ImagePair,
+    now: Option<ImagePair>,
+    playback_generation: u64,
+}
+
 #[derive(serde::Serialize)]
 pub struct Manifest {
     epoch:u64, rows:Vec<ManifestImage>, context:Option<ManifestImage>, now:Option<ManifestImage>,
@@ -308,8 +361,9 @@ impl Engine {
         if want > CACHE_LIMIT {
             return Err("art_limit");
         }
-        while self.cached_bytes() + want > CACHE_LIMIT {
-            self.cache.pop_front().ok_or("art_limit")?;
+        let mut used = self.cached_bytes();
+        while used > CACHE_LIMIT - want {
+            used -= self.cache.pop_front().ok_or("art_limit")?.body.len();
         }
         Ok(())
     }
@@ -340,6 +394,10 @@ impl Engine {
                 {
                     transfer.error = Some("art_limit");
                     return;
+                }
+                // Even a very small thumbnail needs a key and allocation metadata.
+                if self.cache.len() == CACHE_ENTRIES {
+                    self.cache.pop_front();
                 }
                 self.cache.push_back(Cached {
                     key: transfer.key,
@@ -372,17 +430,20 @@ impl Engine {
         Some(value)
     }
     pub fn manifest(&mut self,generation:u64,rows:&[ImagePair],context:ImagePair,playback_generation:u64,active:bool,failed:bool)->Value {
-        serde_json::to_value(self.manifest_snapshot(generation,rows,context,playback_generation,active,failed)).expect("manifest serialization")
+        let visible = self.refresh_visible(generation, rows.to_vec(), context, playback_generation, active, failed);
+        serde_json::to_value(self.manifest_snapshot(visible)).expect("manifest serialization")
     }
-    pub fn manifest_snapshot(
+    // Every chunk needs a fresh authorization check. Only a manifest response
+    // may create new handles, clone IDs or allocate the wire representation.
+    pub fn refresh_visible(
         &mut self,
         generation: u64,
-        rows: &[ImagePair],
+        mut rows: Vec<ImagePair>,
         context: ImagePair,
         playback_generation: u64,
         active: bool,
         failed: bool,
-    ) -> Manifest {
+    ) -> Visible {
         self.navigate(generation);
         self.reap();
         if self
@@ -412,12 +473,8 @@ impl Engine {
         {
             self.selected = None;
         }
-        let mut allowed = rows.iter().take(super::ROWS).copied().collect::<Vec<_>>();
-        allowed.push(context);
-        if let Some(p) = now {
-            allowed.push(p);
-        }
-        self.refs.retain(|r| allowed.contains(&r.pair));
+        rows.truncate(super::ROWS);
+        self.refs.retain(|r| r.pair == context || Some(r.pair) == now || rows.contains(&r.pair));
         if self
             .transfer
             .as_ref()
@@ -425,8 +482,12 @@ impl Engine {
         {
             self.cancel();
         }
-        let mut output = Vec::with_capacity(rows.len().min(super::ROWS));
-        for (index, pair) in rows.iter().take(super::ROWS).enumerate() {
+        Visible { rows, context, now, playback_generation }
+    }
+    pub fn manifest_snapshot(&mut self, visible: Visible) -> Manifest {
+        let Visible { rows, context, now, playback_generation } = visible;
+        let mut output = Vec::with_capacity(rows.len());
+        for (index, pair) in rows.iter().enumerate() {
             if let Some(r) = self.reference(*pair) {
                 let mut v = ManifestImage::new(r);
                 v.index = Some(index);
@@ -441,7 +502,7 @@ impl Engine {
         });
         Manifest{epoch:self.epoch,rows:output,context,now}
     }
-    pub fn request(&mut self, request: &Request, session: Option<&Session>) -> ArtResult<Value> {
+    pub fn request(&mut self, request: &Request, session: Option<&Session>) -> ArtResult<Art> {
         request.validate()?;
         self.reap();
         if !self.enabled {
@@ -462,7 +523,7 @@ impl Engine {
                 return Err("stale_art");
             }
             self.cancel();
-            return Ok(json!({"state":"unavailable"}));
+            return Ok(Art::Unavailable);
         }
         let handle = request.image_id.as_deref().unwrap();
         let size = request.size.unwrap();
@@ -540,14 +601,21 @@ impl Engine {
             return Err(error);
         }
         let Some(body) = &transfer.body else {
-            return Ok(json!({"state":"pending","request_id":transfer.id}));
+            return Ok(Art::Pending { request_id: transfer.id });
         };
         if offset >= body.len() {
             return Err("invalid_request");
         }
         let end = (offset + CHUNK).min(body.len());
-        let reply = json!({"state":"ready","request_id":transfer.id,"image_id":transfer.handle,"size":size,
-            "total_bytes":body.len(),"offset":offset,"data_b64":openssl::base64::encode_block(&body[offset..end]),"eof":end==body.len()});
+        let reply = Art::Ready {
+            request_id: transfer.id,
+            image_id: transfer.handle.clone(),
+            size,
+            total_bytes: body.len(),
+            offset,
+            data_b64: body.slice(offset..end),
+            eof: end == body.len(),
+        };
         if end == body.len() {
             self.transfer = None;
         }
@@ -645,8 +713,7 @@ async fn fetch(session: Session, key: Key) -> ArtResult<Bytes> {
         let request = image_request(template.as_deref(), key)?;
         let response = session
             .http_client()
-            .request_fut(request)
-            .map_err(|_| "art_unavailable")?
+            .request_once_with_cooldown(request)
             .await
             .map_err(|_| "art_unavailable")?;
         if response.status() != hyper::StatusCode::OK {
@@ -677,11 +744,9 @@ async fn fetch(session: Session, key: Key) -> ArtResult<Bytes> {
             .filter(|s| s.len() <= 80)
             .ok_or("art_unavailable")?
             .to_owned();
-        let body = Limited::new(response.into_body(), limit)
-            .collect()
+        let body = crate::response_body::read(response.into_body(), limit)
             .await
-            .map_err(|_| "art_limit")?
-            .to_bytes();
+            .map_err(|_| "art_limit")?;
         check_image(&body, key.size, &mime)?;
         if session.is_invalid() {
             return Err("art_unavailable");
@@ -695,3 +760,17 @@ async fn fetch(session: Session, key: Key) -> ArtResult<Bytes> {
 #[cfg(test)]
 #[path = "artwork_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+impl Engine {
+    pub(crate) fn reference_count(&self) -> usize {
+        self.refs.len()
+    }
+
+    pub(crate) fn seed_cover(&mut self, body: Bytes) {
+        self.cache.push_back(Cached {
+            key: Key { file: [1; 20], size: 64 },
+            body,
+        });
+    }
+}

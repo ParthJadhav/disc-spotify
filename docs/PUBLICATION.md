@@ -36,7 +36,9 @@ it does not resolve the service-policy or trademark questions in that memo.
   native/helper graph and supplemental notices. All 21 observed native fallback cases
   have pinned, reviewed supplements; verified report reuse rejects notice inventory changes.
   The release packager now includes the verified Cargo reports, the tracked UI
-  licenses and the UI and helper COPYING files. Source delivery and the
+  licenses and the UI and helper COPYING files. The [Mac app](RELEASING.md#build-the-macos-double-click-app)
+  verifies notices for Python, Tcl, Tk, PyUSB, PyCryptodome and PyInstaller.
+  Audit native libraries linked into those runtimes separately. Source delivery and the
   remaining compiler, SDK, C and installer dependency inventory are still open.
 
 ## Before an installable firmware release

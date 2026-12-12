@@ -7,7 +7,8 @@ mod performance_tests {
     fn idle_stream_is_terminal_with_the_existing_deadline_code() {
         let (control,_peer,_udp)=control::synthetic_idle();
         let (stream,_hold)=UnixStream::pair().unwrap();stream.set_nonblocking(true).unwrap();
-        let result=request(&stream,Instant::now()+Duration::from_millis(20),Some(&control));
+        let mut storage = [0u8; dscp_wire::PCM_BYTES];
+        let result=request(&stream,Instant::now()+Duration::from_millis(20),Some(&control), &mut storage);
         assert!(matches!(result,Err(Fault::StreamIdle)));
         assert_eq!(Fault::StreamIdle.code(),Fault::Deadline.code());
     }
@@ -23,5 +24,148 @@ mod performance_tests {
         udp.send_to(&[0x80,0xd5,0,1,0,1,0,1],endpoints.local_control.address()).unwrap();
         assert!(matches!(control.sender_poll_control(),Err(Fault::ResendRequired)));
         assert!(control.sender_poll_control().is_ok());
+    }
+    #[test]
+    fn audio_blocks_reuse_one_buffer_without_reading_into_the_next_request() {
+        use std::io::{Read, Write};
+        let (control, _peer, _udp) = control::synthetic_idle();
+        let (stream, mut writer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let mut storage = [0xa5u8; dscp_wire::PCM_BYTES];
+        let address = storage.as_ptr();
+        let blocks = [(DATA, dscp_wire::PCM_BYTES), (DATA, 4), (FLUSH, 0), (DATA, 1408), (STOP, 0)];
+        let mut frames = Vec::new();
+        for (i, (op, len)) in blocks.iter().copied().enumerate() {
+            frames.extend(dscp_wire::header(op, len));
+            frames.extend((0..len).map(|j| (j + i) as u8));
+        }
+        writer.write_all(&frames).unwrap();
+        for (i, (expected, len)) in blocks.iter().copied().enumerate() {
+            let (op, body, end, first) = request(&stream, Instant::now() + IDLE_CAP, Some(&control), &mut storage).ok().unwrap();
+            assert_eq!(op, expected);
+            assert_eq!(end - first, IO_CAP);
+            assert_eq!(body.len(), len);
+            assert!(body.iter().enumerate().all(|(j, b)| *b == (j + i) as u8));
+            if op == DATA {
+                assert_eq!(body.as_ptr(), address, "DATA allocated a separate payload");
+            }
+            helper_ack(&stream, op, end, &CANCEL).ok().unwrap();
+            let mut ack = [0; dscp_wire::HEADER];
+            writer.read_exact(&mut ack).unwrap();
+            assert_eq!(ack, dscp_wire::header(op | 0x80, 0));
+        }
+    }
+
+    #[test]
+    fn one_header_byte_starts_the_short_request_budget() {
+        use std::io::Write;
+        let (control, _peer, _udp) = control::synthetic_idle();
+        let (stream, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"D").unwrap();
+        let started = Instant::now();
+        let mut storage = [0u8; dscp_wire::PCM_BYTES];
+        let result = request(&stream, started + Duration::from_secs(3), Some(&control), &mut storage);
+        assert!(matches!(result, Err(Fault::Deadline)));
+        assert!(started.elapsed() >= IO_CAP);
+    }
+
+    #[test]
+    fn split_start_and_pcm_frames_stay_aligned() {
+        use std::io::Write;
+        let (stream, mut writer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let start = [0x44, 0xac, 0, 0, 2, 0, 1, 0];
+        let header = dscp_wire::header(START, start.len());
+        writer.write_all(&header[..3]).unwrap();
+        let send = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            writer.write_all(&header[3..]).unwrap();
+            writer.write_all(&start).unwrap();
+            writer.write_all(&dscp_wire::header(DATA, 8)).unwrap();
+            writer.write_all(&[5, 6]).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            writer.write_all(&[7, 8, 9, 10, 11, 12]).unwrap();
+        });
+        let mut storage = [0; dscp_wire::PCM_BYTES];
+        let idle = Instant::now() + IDLE_CAP;
+        let (op, body, _, _) = request(&stream, idle, None, &mut storage).ok().unwrap();
+        assert_eq!((op, body), (START, &start[..]));
+        let (op, body, _, _) = request(&stream, idle, None, &mut storage).ok().unwrap();
+        assert_eq!((op, body), (DATA, &[5, 6, 7, 8, 9, 10, 11, 12][..]));
+        send.join().unwrap();
+    }
+
+    #[test]
+    fn invalid_headers_and_truncated_data_cannot_publish_old_samples() {
+        use std::io::Write;
+        let mut invalid = dscp_wire::header(DATA, 4);
+        invalid[6] = 1;
+        for h in [dscp_wire::header(DATA, 0), dscp_wire::header(DATA, 4100),
+                  dscp_wire::header(DATA, 7), invalid, dscp_wire::header(DATA, 8)] {
+            let (stream, mut writer) = UnixStream::pair().unwrap();
+            let mut storage = [0xa5; dscp_wire::PCM_BYTES];
+            writer.write_all(&h).unwrap();
+            writer.write_all(&[0; 4]).unwrap();
+            drop(writer);
+            let result = request(&stream, Instant::now() + IO_CAP, None, &mut storage);
+            assert!(matches!(result, Err(Fault::Dscp)));
+        }
+    }
+
+    #[test]
+    fn receiver_refusal_wins_over_ready_pcm() {
+        use std::io::{Read, Write};
+        let (control, _peer, udp) = control::synthetic_idle();
+        let endpoints = control.endpoints().ok().unwrap();
+        let (mut stream, mut writer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let h = dscp_wire::header(DATA, 4);
+        writer.write_all(&h).unwrap();
+        writer.write_all(&[1, 2, 3, 4]).unwrap();
+        udp.send_to(&[0x80, 0xd5, 0, 1, 0, 1, 0, 1], endpoints.local_control.address()).unwrap();
+        let mut storage = [0; dscp_wire::PCM_BYTES];
+        let result = request(&stream, Instant::now() + IO_CAP, Some(&control), &mut storage);
+        assert!(matches!(result, Err(Fault::ResendRequired)));
+        let mut untouched = [0; dscp_wire::HEADER];
+        stream.read_exact(&mut untouched).unwrap();
+        assert_eq!(untouched, h);
+    }
+
+    #[test]
+    fn ack_obeys_cancellation_and_backpressure_without_duplicate_writes() {
+        use std::io::{Read, Write};
+        let (mut stream, mut peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        peer.set_nonblocking(true).unwrap();
+        let cancel = AtomicBool::new(true);
+        let ack = |end| helper_ack(&stream, DATA, end, &cancel);
+        assert!(matches!(ack(Instant::now() + IO_CAP), Err(Fault::Cancelled)));
+        cancel.store(false, Ordering::Release);
+        assert!(matches!(ack(Instant::now()), Err(Fault::Deadline)));
+        assert_eq!(peer.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+
+        let mut queued = 0;
+        loop {
+            match stream.write(&[1; 4096]) {
+                Ok(n) if n > 0 => queued += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                _ => panic!("could not fill the local socket"),
+            }
+        }
+        let end = Instant::now() + Duration::from_millis(30);
+        assert!(matches!(helper_ack(&stream, DATA, end, &cancel), Err(Fault::Deadline)));
+        assert!(Instant::now() >= end);
+        peer.set_nonblocking(false).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let drain = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            let mut bytes = Vec::new();
+            peer.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes.len(), queued + dscp_wire::HEADER);
+            assert_eq!(&bytes[queued..], &dscp_wire::header(DATA | 0x80, 0));
+        });
+        helper_ack(&stream, DATA, Instant::now() + IO_CAP, &cancel).ok().unwrap();
+        drop(stream);
+        drain.join().unwrap();
     }
 }

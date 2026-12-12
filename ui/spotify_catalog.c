@@ -172,9 +172,10 @@ static lv_obj_t *recovery_stop, *recovery_signout, *recovery_retry, *recovery_wi
 static lv_obj_t *wifi_button;
 static lv_obj_t *auth_panel, *auth_title, *auth_hint, *auth_code_box, *auth_code, *auth_time, *sign_in, *sign_in_label, *cancel_auth;
 static lv_obj_t *pair_retry, *restart_button;   /* Try again after a failed pair-code fetch; Restart sign-in on a sign-in error */
-/* v8.7 (auth_recovery): a sign-in native refused or could not save is erased or replaced without a restart. Two pills
- * (Sign in / Try again, which authorize, and a confirm-gated Sign out), or Try again alone after a failed erase. */
-static lv_obj_t *erase_signin, *erase_signin_label, *erase_signout, *logout_retry;
+/* v8.7 (auth_recovery): a sign-in native refused or could not save is erased or replaced without a restart. Two pills:
+ * the way on (Sign in / Try again, which authorize, online; Wi-Fi settings offline) beside a confirm-gated Sign out
+ * (Logout, which erases the saved sign-in with no login or network); or Try again alone after a failed erase. */
+static lv_obj_t *erase_signin, *erase_signin_label, *erase_signout, *erase_wifi, *logout_retry;
 /* the service screen (docs/ERROR-UX.md): a green pill and an outline one whose actions follow the stage, and the
  * reference code line every error screen shares ("Code S-12") */
 typedef enum { TROUBLE_ACT_NONE, TROUBLE_ACT_RETRY, TROUBLE_ACT_RESTART, TROUBLE_ACT_DISC, TROUBLE_ACT_WIFI } trouble_action;

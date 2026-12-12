@@ -246,3 +246,57 @@ only fenced resume after STATUS confirms that same paused playback; replace it
 on the next START and remove it on stop/new generation/service death. That also
 requires proving the receiver retains its DACP association after TEARDOWN. If it
 does not, another stock input route or a retained RTSP session would be needed.
+
+## PCM request handling on the DISC
+
+The helper reuses one 4,096-byte buffer on the serving thread's stack per
+stream. Each DSCP request borrows only the validated payload length. The
+first read stops at the header boundary, even when more data is queued.
+Receiving one byte starts the 750 ms request budget. A partial header and
+body share that deadline. The existing longer START handshake still runs
+only after validation. ACKs use a nonblocking send and wait for socket
+space only on backpressure.
+
+The Linux bridge tests cover split and adjacent requests, stale bytes after
+a short read, the first-byte deadline, receiver refusal, cancellation and
+a full ACK socket. Run them from the helper directory in the Linux builder
+with `cargo test --offline --locked --test bridge performance_tests`.
+
+In a temporary MIPS32r2 release probe under QEMU, a local socket pair
+alternated 4,096-byte and 1,408-byte DATA blocks with an idle synthetic
+receiver. The probe checked every body and ACK and included the control
+poll before each ACK. The following measurements compare the first revision
+(`a623a50`) with the previous helper. For 4,000 exchanges the Rust allocation count fell
+from 4,000 at `65d75ac` to zero, saving 11,008,000 cumulative bytes.
+A separate trace across 60 exchanges counted 301 polls before and 181
+after, including process setup. The probe ran with one CPU and 128 MiB.
+
+Six pairs of processes alternated which build ran first. Each discarded
+one warmup batch and timed five batches of 4,000 exchanges. Median time
+fell from 83.6 ms to 52.3 ms. The slowest batches took 148 ms and 213 ms
+respectively, so this run does not establish lower worst-case latency.
+The probe excludes decoding, packetization, encryption, network delivery
+and the physical receiver. Check audible playback and packet spacing on
+a DISC before drawing conclusions about skips.
+
+Three further runs timed individual exchanges with 88 MiB reserved and
+the probe pinned to one CPU. Each ran 120,000 exchanges per build both
+alone and sharing that CPU with a busy process. Without the competitor
+neither build exceeded 8 ms. With the competitor the 99th percentile
+fell in all three comparisons, from 45–75 µs to 22–39 µs. Counts over
+8 ms were 13, 4 and 18 before, and 5, 3 and 28 after. The largest
+observed delays were 14.9 ms before and 156.1 ms after. These are
+local request timings under emulation, not audio underrun counts.
+
+A separate probe sampled elapsed time and per-thread CPU time around
+each exchange under the same contention. Two runs of 240,000 exchanges
+per build gave median CPU times of 18.8–18.9 µs before and 14.0 µs
+after. The slowest new exchange in this probe used 2.49 ms of CPU
+over 8.13 ms elapsed. The 156 ms outlier did not recur and its cause
+remains unknown.
+
+Sharing the read and write error checks then avoided 64 KiB of MIPS
+segment padding. Both the baseline and the final helper occupy 3,375,616
+bytes. Repeating the 30-batch comparison with the shared checks gave
+median times of 78.6 ms before and 54.5 ms after. The allocation and
+poll counts were unchanged from the first revision.

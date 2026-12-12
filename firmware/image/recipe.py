@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import sys
@@ -37,7 +38,6 @@ COMPONENTS = {
 DEV_SSH = os.environ.get('DISC_DEV_SSH') == '1'
 if DEV_SSH:
     COMPONENTS['etc/init.d/S98disc_dev_ssh'] = 'firmware/init/S98disc_dev_ssh'
-VERSION = (ROOT / 'firmware/VERSION').read_text().strip()
 
 
 def sha256(path):
@@ -58,6 +58,14 @@ def verify_firmware(path):
 
 
 def component_manifest(root):
+    # Source builds generate the pin. Packaged builds must retain it even
+    # when an external update key is supplied by the caller.
+    pin = root / 'component-manifest.json'
+    pinned = (getattr(sys, 'frozen', False) or os.path.lexists(root / 'SOURCE_COMMIT')
+              or os.path.lexists(root / 'PACKAGE-SHA256.json') or os.path.lexists(pin))
+    if pinned and (pin.is_symlink() or not pin.is_file()):
+        raise ValueError('Missing or invalid component manifest. Extract a fresh copy of the installer.')
+    version = (root / 'firmware/VERSION').read_text(encoding='utf-8').strip()
     files = {}
     for destination, source in COMPONENTS.items():
         path = root / source
@@ -77,7 +85,7 @@ def component_manifest(root):
             or str(int(epoch)) != epoch or int(epoch) > 999999999
             or (not update_trust.development() and int(epoch) == 0)):
         raise ValueError('invalid base update epoch')
-    result = {'version': VERSION, 'components': files, 'update_public_keys': keys,
+    result = {'version': version, 'components': files, 'update_public_keys': keys,
               'update_base_epoch': int(epoch),
               'diskos_commit': '4cd4a60003944b0cf4e8e5fb9feac2d07ea87df9',
               'firmware_zip_sha256': FIRMWARE_SHA256}
@@ -85,8 +93,7 @@ def component_manifest(root):
         result['development_update_key'] = True
     if DEV_SSH:
         result['development_ssh_at_boot'] = True
-    pin = root / 'component-manifest.json'
-    if pin.exists() and json.loads(pin.read_text()) != result:
+    if pinned and update_trust.read_manifest(root) != result:
         raise ValueError('component bundle manifest mismatch')
     return result
 
@@ -281,15 +288,40 @@ def audit(stock, output, work, manifest, before=None):
     return result
 
 
+def output_conflict(output, report):
+    return ValueError(f'image or manifest output exists ({output} or {report}). Choose a new name with --output')
+
+
+def check_image_destination(output):
+    """Catch unusable destinations before a download and again before extraction."""
+    output = Path(output).absolute()
+    report = output.with_suffix('.manifest.json')
+    if os.path.lexists(output) or os.path.lexists(report):
+        raise output_conflict(output, report)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Lower bound for the final image alone. Cache, manifest and temporary
+    # files can take more room, possibly on this same volume.
+    if shutil.disk_usage(output.parent).free < imagebuild.IMG_SIZE:
+        raise ValueError(f'Not enough free space in {output.parent} for the image. '
+                         'Free up space or choose another disk with --output.')
+    # Test the same filesystem used for no-overwrite publication. Keep both
+    # names private so a failed probe cannot leave a completion marker.
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.disc-check-') as tmp:
+        source = Path(tmp) / 'source'
+        source.touch()
+        try:
+            os.link(source, Path(tmp) / 'link')
+        except OSError as error:
+            raise ValueError(f'Cannot create hard links in {output.parent}. '
+                             'Choose a local filesystem with hard link support using --output.') from error
+    return report
+
+
 def build(firmware, output, root=ROOT):
     verify_firmware(firmware)
     root, output = Path(root).resolve(), Path(output).absolute()
     component_manifest(root)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    report = output.with_suffix('.manifest.json')
-    conflict = f'image or manifest output exists ({output} or {report}). Choose a new name with --output'
-    if os.path.lexists(output) or os.path.lexists(report):
-        raise ValueError(conflict)
+    report = check_image_destination(output)
     with (tempfile.TemporaryDirectory(prefix='disc-image-') as temporary,
           tempfile.TemporaryDirectory(prefix='.disc-build-', dir=output.parent) as stage):
         work = Path(temporary)
@@ -312,7 +344,7 @@ def build(firmware, output, root=ROOT):
                     report.unlink()
                 raise
         except FileExistsError as error:
-            raise ValueError(conflict) from error
+            raise output_conflict(output, report) from error
     print(f"Image: {output}\nHeadroom: {result['image']['headroom_bytes']} bytes\nManifest SHA256: {sha256(report)}")
     return result
 

@@ -81,6 +81,30 @@ async fn http_retry_after_is_capped_and_retries_are_finite() {
 
 #[cfg(feature = "offline-native-catalog-test")]
 #[tokio::test(start_paused = true)]
+async fn short_http_retries_spread_after_the_provider_minimum() {
+    const URL: &str = "https://fixture.invalid/";
+    for seconds in [None, Some(0), Some(1), Some(3), Some(9)] {
+        let mut limited = Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS, vec![]);
+        if let Some(value) = seconds {
+            limited.headers.insert("Retry-After", value.to_string().parse().unwrap());
+        }
+        let steps = [limited, Reply::ok(bytes::Bytes::new())].into_iter()
+            .map(|reply| Step { origin: URL.parse().unwrap(), check: |_| true, reply })
+            .collect();
+        let (script, mut control) = Script::new(steps).unwrap();
+        let client = HttpClient::new_scripted(script);
+        let request = hyper::Request::builder().uri(URL).body(bytes::Bytes::new()).unwrap();
+        let started = tokio::time::Instant::now();
+        client.request(request).await.unwrap();
+        let minimum = Duration::from_secs(seconds.unwrap_or(1).max(1));
+        assert!(started.elapsed() > minimum);
+        assert!(started.elapsed() <= minimum + Duration::from_secs(1));
+        control.finish().await.unwrap();
+    }
+}
+
+#[cfg(feature = "offline-native-catalog-test")]
+#[tokio::test(start_paused = true)]
 async fn http_long_throttle_is_immediate_and_shared_only_with_the_same_host() {
     const FIRST: &str = "https://fixture.invalid/";
     const OTHER: &str = "https://other.invalid/";
@@ -185,7 +209,14 @@ async fn login5_protocol_transient_failures_retry_at_the_service_boundary() {
         let (script,mut control)=Script::new(steps).unwrap();
         let session=Session::new_offline_http(SessionConfig::default(),script).unwrap();
         session.set_username("SYNTHETIC");session.set_auth_data(b"SYNTHETIC-STORED");
+        let started = tokio::time::Instant::now();
         let failure=Failure::core("login5",session.login5().auth_token().await.err().unwrap());
+        if code == LoginError::INVALID_CREDENTIALS {
+            assert_eq!(started.elapsed(), Duration::ZERO);
+        } else {
+            assert!(started.elapsed() > Duration::from_secs(9));
+            assert!(started.elapsed() <= Duration::from_secs(10));
+        }
         assert_eq!(failure.saved_auth_retry,code!=LoginError::INVALID_CREDENTIALS,"{code:?}: kind {}",failure.kind);
         session.shutdown();control.finish().await.unwrap();
     }

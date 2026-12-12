@@ -74,11 +74,55 @@ fn failed_resume_does_not_request_helper_or_player() {
     let reply=dispatch(req("resume",12),&state,&jobs,&controls,&cancel,&Arc::new(Mutex::new(Stats::default())));
     assert_eq!(reply["error"],"playback_failed");assert!(rx.try_recv().is_err()&&cx.try_recv().is_err());
 }
+#[tokio::test(flavor = "current_thread")]
+async fn only_current_stop_discards_queued_playback_and_keeps_browsing() {
+    for (work, generation, canceled) in [
+        (WorkKind::Select, 11, false),
+        (WorkKind::Select, 12, true),
+        (WorkKind::Seek, 11, false),
+        (WorkKind::Catalog, 12, false),
+    ] {
+        let state = ready();
+        let (jobs, mut rx, _, _, _) = channels();
+        {
+            let mut s = state.lock().unwrap();
+            s.busy = true;
+            s.control_queued = true;
+            s.work = work;
+            let job = match work {
+                WorkKind::Select => {
+                    s.load_queued = true;
+                    Job::Select(s.tracks[0].uri.clone(), 0)
+                }
+                WorkKind::Seek => {
+                    s.seek_target = Some((12, 500));
+                    Job::Seek
+                }
+                WorkKind::Catalog => Job::Search("synthetic".into()),
+                _ => unreachable!(),
+            };
+            assert!(jobs.try_send(job).is_ok());
+        }
+        let (_, stopping) = watch::channel(false);
+        let (_, authorization) = watch::channel(None);
+        let command = Control { kind: ControlKind::Stop, generation };
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        assert!(apply_control(command, Some(&mut rx), None, &state,
+            &counts, &stopping, &authorization, None).await.is_ok());
+        let s = state.lock().unwrap();
+        assert!(!s.control_queued && !s.playback.failed);
+        assert_eq!(s.busy, !canceled);
+        assert_eq!(s.load_queued, work == WorkKind::Select && !canceled);
+        assert_eq!(s.seek_target.is_some(), work == WorkKind::Seek);
+        assert!(s.work == if canceled { WorkKind::None } else { work });
+        assert_eq!(rx.try_recv().is_ok(), !canceled);
+    }
+}
 #[tokio::test(flavor="current_thread")]
 async fn stale_consumed_control_releases_queue_without_changing_auth() {
     let state=ready();state.lock().unwrap().control_queued=true;
     let (_,stopping)=watch::channel(false);let (_,authorization)=watch::channel(None);
-    assert!(apply_control(Control{kind:ControlKind::Pause,generation:11},None,&state,
+    assert!(apply_control(Control{kind:ControlKind::Pause,generation:11},None,None,&state,
         &Arc::new(Mutex::new(Stats::default())),&stopping,&authorization,None).await.is_ok());
     let s=state.lock().unwrap();assert!(!s.control_queued);assert!(s.grant_present);
     assert_eq!(s.playback.generation,12);assert_eq!(s.tracks.len(),1);
@@ -87,7 +131,7 @@ async fn stale_consumed_control_releases_queue_without_changing_auth() {
 async fn failed_control_is_contained_with_catalog_intact() {
     let state=ready();state.lock().unwrap().control_queued=true;
     let (_,stopping)=watch::channel(false);let (_,authorization)=watch::channel(None);
-    assert!(apply_control(Control{kind:ControlKind::Pause,generation:12},None,&state,
+    assert!(apply_control(Control{kind:ControlKind::Pause,generation:12},None,None,&state,
         &Arc::new(Mutex::new(Stats::default())),&stopping,&authorization,None).await.is_ok());
     let s=state.lock().unwrap();assert!(s.playback.failed&&s.grant_present);assert!(!s.control_queued);
     assert_eq!(s.tracks.len(),1);assert_eq!(s.generation,10);

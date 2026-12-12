@@ -22,6 +22,39 @@ fn spotify_queue_capability_is_conditional_and_merges_art(){for enabled in [fals
 #[tokio::test(flavor="current_thread")]
 async fn spotify_queue_priority_stop_drops_held_fetch_and_disarms(){let shared=Arc::new(Mutex::new(state()));{let mut s=shared.lock().unwrap();s.work=WorkKind::Select;s.control_queued=true;}let(tx,mut rx)=mpsc::channel(1);tx.send(Control{kind:ControlKind::Stop,generation:10}).await.ok().unwrap();let(_stop,stop)=watch::channel(false);let(_cancel,cancel)=watch::channel(None);let result=during(std::future::pending::<Result<()>>(),true,None,&shared,&Arc::new(Mutex::new(Stats::default())),&mut rx,&stop,&cancel,None).await;assert!(matches!(result,Ok(Operation::Stopped)));let s=shared.lock().unwrap();assert!(!s.queue.owner.as_ref().unwrap().model.view().auto_enabled);assert!(s.grant_present&&!s.control_queued);}
 #[test]
+fn refused_select_preserves_queue_and_resume_intent() {
+    let mut s = state();
+    s.playback.phase = "playing";
+    s.playback.sink_running = true;
+    s.refresh();
+    assert!(s.last_active.is_some());
+    let shared = Arc::new(Mutex::new(s));
+    let (jobs, mut rx) = mpsc::channel(1);
+    let (controls, _controls) = mpsc::channel(1);
+    let (cancel, _cancel) = watch::channel(None);
+    let counts = Arc::new(Mutex::new(Stats::default()));
+    let select = || {
+        let request = serde_json::from_value(json!({"v":8,"command":"select","generation":20,"index":0})).unwrap();
+        dispatch(request, &shared, &jobs, &controls, &cancel, &counts)
+    };
+    let slot = jobs.try_reserve().unwrap();
+    let refused = select();
+    assert_eq!(refused["error"], "busy");
+    assert_eq!(refused["accepted"], false);
+    {
+        let s = shared.lock().unwrap();
+        assert!(!s.queue.selected());
+        assert!(s.last_active.is_some());
+        assert!(!s.load_queued && !s.busy);
+    }
+    drop(slot);
+    assert_eq!(select()["accepted"], true);
+    assert!(matches!(rx.try_recv(), Ok(Job::Select(_, 0))));
+    let s = shared.lock().unwrap();
+    assert!(s.queue.selected() && s.last_active.is_none());
+    assert!(s.load_queued && s.busy);
+}
+#[test]
 fn spotify_queue_legacy_select_allows_playing_only_when_enabled(){for enabled in [false,true]{let mut s=state();s.queue.enabled=enabled;s.playback.phase="playing";s.playback.sink_running=true;let shared=Arc::new(Mutex::new(s));let(tx,mut rx)=mpsc::channel(1);let(cx,_)=mpsc::channel(1);let(cancel,_)=watch::channel(None);let request=serde_json::from_value(json!({"v":7,"command":"select","generation":20,"index":0})).unwrap();let reply=dispatch(request,&shared,&tx,&cx,&cancel,&Arc::new(Mutex::new(Stats::default())));assert_eq!(reply["accepted"],enabled);assert_eq!(rx.try_recv().is_ok(),enabled);}}
 
 #[test]
@@ -367,7 +400,7 @@ async fn outage_after_a_supplied_page_restores_the_resolved_track() {
     // run(): the block is supplied from memory (the session is never used) ...
     let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
     let mut cancel:Cancellation=Box::pin(std::future::pending());
-    supply(&shared,&mut next,&mut context,ticket,&session,&mut cancel).await.ok().unwrap();
+    supply(&shared,&mut next,&mut context,ticket,&session,&mut FetchBudget::new(),&mut cancel).await.ok().unwrap();
     assert_eq!(next.target(ticket).unwrap(),Some(uri(21).as_str()));
     // ... and preparing track 21 fails on the network; then the AP loss is seen
     finish(&shared,&Err(Failure::new("audio_key",14)));

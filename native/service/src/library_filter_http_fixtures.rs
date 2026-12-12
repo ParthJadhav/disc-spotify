@@ -133,14 +133,14 @@ async fn exercise_filter(
     total: usize,
     open: bool,
 ) {
-    use super::super::library_browser::{Action, FilterCache, native, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native, native_cached};
     let expected = steps.len();
     let (session, mut control) = session(steps);
     let mut accounting = EventAccounting::new(expected, None);
     let result = {
         let mut operation = Box::pin(async {
             let mut cancel: Cancellation = Box::pin(std::future::pending());
-            let mut cache = FilterCache::default();
+            let mut cache = BrowserCache::default();
             let first = native_cached(
                 &session,
                 Action::Filter(root, query.into()),
@@ -180,17 +180,17 @@ async fn exercise_filter(
                 assert_eq!(items[chosen], uri(3));
                 assert_eq!(items[chosen + 1], uri(4));
                 assert_eq!(items[chosen - 1], uri(2));
-                context.retain(&items[items.len() - 1..]);
+                context.retain(|uri| uri == items.last().unwrap());
                 let mut next = context.next(&session, &[], &mut cancel).await?;
                 assert_eq!(next.rows[0].uri, uri(21));
                 assert!(!next.radio);
                 while next.rows.last().is_some_and(|r| r.uri != uri(2000)) {
-                    context.retain(&[]);
+                    context.retain(|_| false);
                     next = context.next(&session, &[], &mut cancel).await?;
                     assert!(!next.rows.is_empty());
                 }
                 assert_eq!(shared.strong_count(), scan_owners - 1);
-                context.retain(&[]);
+                context.retain(|_| false);
                 let beyond = context.next(&session, &[], &mut cancel).await?;
                 assert_eq!(beyond.rows[0].uri, uri(2001));
                 assert!(!beyond.radio);
@@ -478,7 +478,7 @@ fn check_any_filter_owner(request: &Request<Bytes>) -> bool {
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn v85_http_multiple_owners_soft_404_429_lookup_cap_and_session_lru() {
-    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
     let mut steps = bootstrap();
     steps.push(step(
         AP,
@@ -515,7 +515,7 @@ async fn v85_http_multiple_owners_soft_404_429_lookup_cap_and_session_lru() {
     let expected = steps.len();
     let (session, mut control) = session(steps);
     let mut accounting = EventAccounting::new(expected, None);
-    let mut cache = FilterCache::default();
+    let mut cache = BrowserCache::default();
     let result = {
         let mut operation = Box::pin(async {
             let mut cancel: Cancellation = Box::pin(std::future::pending());
@@ -575,7 +575,7 @@ async fn v85_http_multiple_owners_soft_404_429_lookup_cap_and_session_lru() {
 // Hold a real scan in its second metadata batch: the first three requests take
 // eight seconds each, so the 30s operation cap wins over the 10s request cap.
 async fn interrupted_filter(timeout: bool, invalidate: bool) {
-    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
     let mut steps = bootstrap();
     let point = HoldPoint::Headers;
     steps.push(step(
@@ -605,7 +605,7 @@ async fn interrupted_filter(timeout: bool, invalidate: bool) {
     ));
     let expected = steps.len();
     let (session, mut control) = session(steps);
-    let mut cache = FilterCache::default();
+    let mut cache = BrowserCache::default();
     let mut accounting = EventAccounting::new(expected, (!invalidate).then_some((held, point)));
     let (send, recv) = oneshot::channel();
     let mut send = Some(send);
@@ -671,7 +671,7 @@ async fn v85_http_session_invalidation_mid_scan() {
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
-    use super::super::library_browser::{Action, FilterCache, native_cached};
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
     use librespot_protocol::collection2v2::PageResponse;
     for (root, requests) in [(FilterRoot::Liked, 192), (FilterRoot::Albums, 64)] {
         let mut steps = bootstrap();
@@ -691,7 +691,7 @@ async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
         let expected = steps.len();
         let (session, mut control) = session(steps);
         let mut accounting = EventAccounting::new(expected, None);
-        let mut cache = FilterCache::default();
+        let mut cache = BrowserCache::default();
         let mut cancel: Cancellation = Box::pin(std::future::pending());
         let result = {
             let mut operation = Box::pin(native_cached(
@@ -706,4 +706,123 @@ async fn v85_http_empty_continuations_cannot_exhaust_the_service() {
         assert_eq!(accounting.requests, expected);
         assert!(cache.is_empty());
     }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn v85_playlist_filter_back_then_next_hides_owner_names_across_folder_gap() {
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
+    use librespot_protocol::playlist4_external::SelectedListContent;
+    let mut steps = bootstrap();
+    for offset in [0, ROWS] {
+        let mut list = SelectedListContent::parse_from_bytes(&owner_fixture_list()).unwrap();
+        list.length = Some(40);
+        let page = list.contents.as_mut().unwrap();
+        page.pos = Some(offset as i32);
+        page.truncated = Some(offset == 0);
+        for (i, (item, meta)) in page.items.iter_mut().zip(&mut page.meta_items).enumerate() {
+            let n = offset + i + 1;
+            item.uri = Some(if n == 1 {
+                "spotify:start-group:synthetic".into()
+            } else {
+                uri(n as u128).replace(":track:", ":playlist:")
+            });
+            meta.owner_username = Some("synthetic-owner".into());
+            meta.attributes.as_mut().unwrap().name = Some(format!("List {n}"));
+        }
+        steps.push(step(AP, check_filter_rootlist, Reply::ok(Bytes::from(list.write_to_bytes().unwrap()))));
+        if offset == 0 {
+            steps.push(step(AP, check_filter_owner, Reply::ok(Bytes::from_static(br#"{"name":"Owner"}"#))));
+        }
+    }
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let result = {
+        let mut operation = Box::pin(async {
+            let mut cancel: Cancellation = Box::pin(std::future::pending());
+            let mut cache = BrowserCache::default();
+            let first = native_cached(&session, Action::Filter(FilterRoot::Playlists, "owner".into()),
+                None, &mut cancel, &mut cache).await?;
+            let matches = native_cached(&session, Action::Next, Some(&first), &mut cancel, &mut cache).await?;
+            let back = native_cached(&session, Action::Back, Some(&matches), &mut cancel, &mut cache).await?;
+            let next = native_cached(&session, Action::Next, Some(&back), &mut cancel, &mut cache).await?;
+            Ok::<_, Failure>((matches.view(), back.view(), next.view()))
+        });
+        drive(operation.as_mut(), &mut control, &mut accounting).await
+    };
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+    assert_eq!(accounting.requests, expected);
+    let (matches, back, next) = result.ok().unwrap();
+    assert_eq!(matches.entries.len(), 19);
+    assert!(matches.entries.iter().all(|row| row.artist == "Owner"));
+    assert_eq!(back.entries.len(), ROWS);
+    assert_eq!(back.entries[19].title, "List 21");
+    assert_eq!(next.entries.len(), 19);
+    assert_eq!(next.entries[0].title, "List 22");
+    assert!(back.entries.iter().chain(&next.entries).all(|row| row.artist.is_empty()));
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn album_navigation_reuses_pending_rows_and_recovers_after_a_cursor_cycle() {
+    use super::super::library_browser::{Action, native};
+    use librespot_protocol::collection2v2::{CollectionItem, PageResponse};
+    let collection = |start: usize, end: usize, next: &str| {
+        let page = PageResponse {
+            items: (start..end)
+                .map(|n| CollectionItem {
+                    uri: uri(n as u128).replace(":track:", ":album:"),
+                    ..Default::default()
+                })
+                .collect(),
+            next_page_token: next.into(),
+            sync_token: "stable".into(),
+            ..Default::default()
+        };
+        step(AP, check_filter_collection, Reply::ok(Bytes::from(page.write_to_bytes().unwrap())))
+    };
+    let metadata = |start| step(AP, check_filter_metadata, Reply::ok(filter_album_metadata(start, ROWS)));
+    let mut steps = bootstrap();
+    steps.extend([
+        collection(1, 51, "page-51"),
+        metadata(1),
+        metadata(21),
+        collection(51, 61, "page-61"),
+        metadata(41),
+        collection(61, 81, "page-51"), // Older checkpoint, not the immediately preceding token.
+        metadata(21), // Previous uses 20 of the original 30 pending rows.
+        collection(51, 61, "page-61"),
+        metadata(41),
+        collection(61, 81, ""),
+        metadata(61),
+    ]);
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let result = {
+        let mut operation = Box::pin(async {
+            let mut cancel: Cancellation = Box::pin(std::future::pending());
+            let first = native(&session, Action::Albums, None, &mut cancel).await?;
+            let second = native(&session, Action::Next, Some(&first), &mut cancel).await?;
+            let third = native(&session, Action::Next, Some(&second), &mut cancel).await?;
+            let cycle = native(&session, Action::Next, Some(&third), &mut cancel).await;
+            assert!(matches!(cycle, Err(e) if e.phase == "library_browser" && e.kind == 3));
+            let back = native(&session, Action::Previous, Some(&third), &mut cancel).await?;
+            let again = native(&session, Action::Next, Some(&back), &mut cancel).await?;
+            let last = native(&session, Action::Next, Some(&again), &mut cancel).await?;
+            for (page, offset) in [(&first, 0), (&second, 20), (&third, 40), (&back, 20), (&again, 40), (&last, 60)] {
+                assert_eq!(page.offset(), offset);
+                assert_eq!(page.view().entries.len(), ROWS);
+                assert_eq!(page.has_more(), offset < 60);
+            }
+            Ok::<_, Failure>(())
+        });
+        drive(operation.as_mut(), &mut control, &mut accounting).await
+    };
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+    assert_eq!(accounting.requests, expected);
+    assert!(result.is_ok());
 }

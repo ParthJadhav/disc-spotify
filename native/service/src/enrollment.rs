@@ -653,6 +653,10 @@ fn artwork_manifest(state:&mut State)->Option<Value> {
     artwork_snapshot(state).map(|snapshot|serde_json::to_value(snapshot).expect("manifest serialization"))
 }
 fn artwork_snapshot(state: &mut State) -> Option<catalog::artwork::Manifest> {
+    let visible = artwork_visible(state)?;
+    Some(state.artwork.manifest_snapshot(visible))
+}
+fn artwork_visible(state: &mut State) -> Option<catalog::artwork::Visible> {
     if !state.artwork.enabled || !state.grant_present || state.mutations_closed
         || state.active_session.as_ref().is_none_or(|s|s.is_invalid()) {
         state.artwork.cancel();return None;
@@ -663,19 +667,20 @@ fn artwork_snapshot(state: &mut State) -> Option<catalog::artwork::Manifest> {
     } else {state.tracks.iter().map(|r|r.art).collect()};
     let p=&state.playback;
     let active=matches!(p.phase,"loading"|"playing"|"paused")&&!p.join_complete;
-    Some(state.artwork.manifest_snapshot(state.generation,&rows,if ready{state.context_art}else{Default::default()},p.generation,active,p.failed))
+    Some(state.artwork.refresh_visible(state.generation,rows,if ready{state.context_art}else{Default::default()},p.generation,active,p.failed))
 }
-fn artwork_reply(request: std::result::Result<catalog::artwork::Request,&'static str>, shared:&Shared) -> Value {
+fn artwork_reply(request: catalog::artwork::Request, shared:&Shared) -> catalog::artwork::Response {
+    let version = request.v;
     let mut state=shared.lock().unwrap_or_else(|e|e.into_inner());state.refresh();
     let result=(|| {
-        let request=request?;
+        request.validate()?;
         if request.instance_id!=state.instance{return Err("stale_instance");}
         if request.generation!=state.generation{return Err("stale_catalog");}
-        artwork_manifest(&mut state).ok_or("art_unavailable")?;
+        artwork_visible(&mut state).ok_or("art_unavailable")?;
         let session=state.active_session.clone();
         state.artwork.request(&request,session.as_ref())
     })();
-    catalog::artwork::envelope(result)
+    catalog::artwork::envelope(version, result)
 }
 async fn artwork_join(state:&Shared) {
     let task={state.lock().unwrap_or_else(|e|e.into_inner()).artwork.take_shutdown()};
@@ -1237,8 +1242,6 @@ fn dispatch(
                     let index = request.index.unwrap();
                     if state.library.as_ref().is_some_and(|v|v.is_container()) {return Err("stale_selection");}
                     let uri = state.tracks.get(index as usize).ok_or("stale_selection")?.uri.clone();
-                    // The new intent: neither the old queue's boundary nor its last active track may be restored.
-                    state.queue.select_admitted();state.last_active=None;
                     Job::Select(uri, index)
                 }
                 Command::Pause | Command::Resume | Command::Stop => {
@@ -1306,6 +1309,9 @@ fn dispatch(
                     state.phase="library_loading";state.work=WorkKind::Catalog;
                 }
                 Command::Select => {
+                    // Only a successfully queued selection supersedes the resume intent.
+                    state.queue.select_admitted();
+                    state.last_active = None;
                     // Catalog rows/generation remain intact. Only the separate native
                     // playback view may claim loading or playing.
                     let pair=state.tracks[request.index.unwrap() as usize].art;let before=state.playback.generation;
@@ -1332,6 +1338,7 @@ enum Incoming { Request(Request), Art(catalog::artwork::Request), Invalid(Value)
 // Malformed requests retain the existing fallback and refusal envelopes.
 fn parse_incoming(bytes:&[u8])->serde_json::Result<Incoming> {
     if let Ok(request)=serde_json::from_slice::<Request>(bytes) {return Ok(Incoming::Request(request));}
+    if let Ok(request)=serde_json::from_slice::<catalog::artwork::Request>(bytes) {return Ok(Incoming::Art(request));}
     serde_json::from_slice(bytes)
 }
 async fn request_line(stream:&mut UnixStream)->std::io::Result<Zeroizing<Vec<u8>>> {
@@ -1348,6 +1355,41 @@ async fn request_line(stream:&mut UnixStream)->std::io::Result<Zeroizing<Vec<u8>
         bytes.extend_from_slice(&block[..n]);
     }
 }
+const NORMAL_HANDLERS: usize = 4;
+const EXCHANGE_LIMIT: Duration = Duration::from_millis(750);
+const OVERFLOW_READ_LIMIT: Duration = Duration::from_millis(100);
+
+// Four unfinished requests used to make the next UI command disappear.
+// Allow one more exchange with a short read window. Never queue commands
+// in the service or allocate an unbounded task per connection.
+fn admit_client(
+    handlers: &mut tokio::task::JoinSet<()>,
+    stream: UnixStream,
+    state: &Shared,
+    jobs: &mpsc::Sender<Job>,
+    controls: &mpsc::Sender<Control>,
+    cancel: &watch::Sender<Option<u64>>,
+    counts: &Counters,
+) {
+    if handlers.len() > NORMAL_HANDLERS {
+        return;
+    }
+    let overflow = handlers.len() == NORMAL_HANDLERS;
+    handlers.spawn(handle(
+        stream, state.clone(), jobs.clone(), controls.clone(), cancel.clone(), counts.clone(), overflow,
+    ));
+}
+
+async fn write_snapshot(stream: &mut UnixStream, encoded: serde_json::Result<Vec<u8>>) {
+    if let Ok(encoded) = encoded {
+        let mut encoded = Zeroizing::new(encoded);
+        if encoded.len() <= catalog::RESPONSE_MAX {
+            encoded.push(b'\n');
+            let _ = stream.write_all(&encoded).await;
+        }
+    }
+}
+
 async fn handle(
     mut stream: UnixStream,
     state: Shared,
@@ -1355,31 +1397,44 @@ async fn handle(
     playback_controls: mpsc::Sender<Control>,
     cancel: watch::Sender<Option<u64>>,
     counts: Counters,
+    overflow: bool,
 ) {
     if !peer(&stream) {
         return;
     }
     let exchange = async {
-        let Ok(bytes)=request_line(&mut stream).await else {return;};
+        let line = request_line(&mut stream);
+        let bytes = if overflow {
+            let Ok(result) = tokio::time::timeout(OVERFLOW_READ_LIMIT, line).await else { return };
+            result
+        } else {
+            line.await
+        };
+        let Ok(bytes) = bytes else { return };
         let (mut response, version) = match parse_incoming(&bytes) {
             Ok(Incoming::Request(request)) => {
                 let version=request.v;
                 if request.command==Command::Status {
-                    if let Ok(encoded)=serde_json::to_vec(&status_reply(request,&state,&counts)) {
-                        let mut encoded=Zeroizing::new(encoded);
-                        if encoded.len()<=catalog::RESPONSE_MAX {encoded.push(b'\n');let _=stream.write_all(&encoded).await;}
-                    }
+                    write_snapshot(&mut stream, serde_json::to_vec(&status_reply(request, &state, &counts))).await;
                     return;
                 }
                 let response=dispatch(request, &state, &jobs, &playback_controls, &cancel, &counts);
                 (response,version as u64)
             },
-            Ok(Incoming::Art(request)) => { let version=request.v; (artwork_reply(request.validate().map(|_|request),&state),version as u64) },
+            Ok(Incoming::Art(request)) => {
+                write_snapshot(&mut stream, artwork_reply(request, &state).encode()).await;
+                return;
+            }
             parsed => {
                 let value=match parsed {Ok(Incoming::Invalid(value))=>value,_=>Value::Null};
                 let version=value.get("v").and_then(Value::as_u64).unwrap_or(7);
                 let response=match value.get("command").and_then(Value::as_str) {
-                    Some("art_get"|"art_cancel")=>catalog::artwork::envelope(Err("invalid_request")),
+                    Some("art_get"|"art_cancel") => {
+                        let version = if version == 8 { 8 } else { 7 };
+                        let error = catalog::artwork::envelope(version, Err("invalid_request"));
+                        write_snapshot(&mut stream, error.encode()).await;
+                        return;
+                    }
                     Some("completion")=>completion_reply(Err("invalid_request")),
                     Some("catalog_geometry")=>json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","catalog_geometry":null}),
                     Some("track_durations")=>json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","track_durations":null}),
@@ -1403,7 +1458,7 @@ async fn handle(
         encoded.push(b'\n');
         let _ = stream.write_all(&encoded).await;
     };
-    let _ = tokio::time::timeout(Duration::from_millis(750), exchange).await;
+    let _ = tokio::time::timeout(EXCHANGE_LIMIT, exchange).await;
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1824,7 +1879,7 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
                     return Ok(Operation::Logout);
                 }
                 if selecting && matches!(control.kind,ControlKind::Stop) { drop(future.take()); }
-                apply_control(control,player,state,counts,stopping,authorization_cancel,budget).await?;
+                apply_control(control,None,player,state,counts,stopping,authorization_cancel,budget).await?;
                 if selecting && state.lock().unwrap_or_else(|e|e.into_inner()).playback.failed {
                     drop(future.take());
                 }
@@ -1851,8 +1906,26 @@ async fn during<T, F: std::future::Future<Output = Result<T>>>(
         }
     }
 }
+// Only the idle worker can still have a playback job in its single-slot
+// channel. A running job is canceled by dropping its future in during().
+fn discard_queued_playback(state: &mut State, jobs: &mut mpsc::Receiver<Job>) {
+    let expected = match state.work {
+        WorkKind::Select => matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_))),
+        WorkKind::Seek => matches!(jobs.try_recv(), Ok(Job::Seek)),
+        _ => return,
+    };
+    if !expected {
+        invariant_diagnostic("queued_playback");
+    }
+    state.seek_target = None;
+    state.load_queued = false;
+    state.busy = false;
+    state.work = WorkKind::None;
+}
+
 async fn apply_control(
     command: Control,
+    queued: Option<&mut mpsc::Receiver<Job>>,
     player: Option<&ResidentPlayer>,
     state: &Shared,
     counts: &Counters,
@@ -1890,6 +1963,13 @@ async fn apply_control(
         ControlKind::Logout => Err(Failure::new("resident_playback", 9)),
     };
     let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
+    // Resolve the displaced job before admitting another command. A stale
+    // Stop returns above and must never remove a newer generation's work.
+    if matches!(command.kind, ControlKind::Stop) {
+        if let Some(jobs) = queued {
+            discard_queued_playback(&mut status, jobs);
+        }
+    }
     status.control_queued = false;
     status.playback = match player {
         Some(p) => p.handle().snapshot().unwrap_or_else(|_|{let mut failed=view;failed.failed=true;failed}),
@@ -1980,7 +2060,7 @@ async fn worker_cycle(
     let mut fixture_session: Option<OwnedSession> = None;
     let mut pager: Option<catalog::paging::Pager> = None;
     let mut library_browser: Option<catalog::library_browser::Browser> = None;
-    let mut filter_cache = catalog::library_browser::FilterCache::default();
+    let mut browser_cache = catalog::library_browser::BrowserCache::default();
     #[cfg(any(test, feature = "qualification"))]
     let mut generated_catalog = catalog::paging::Generated::default();
     let mut retry_payload: Option<Payload> = None;
@@ -2113,7 +2193,7 @@ async fn worker_cycle(
                         .await?;
                         if let Ok((vault, auth, commit)) = committed.value {
                             if commit == Commit::Durable && !committed.uncertain {
-                                filter_cache.clear();
+                                browser_cache.clear();
                                 owner = Some(Owner { auth, vault });
                                 let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
                                 counts.vault_loaded = true;
@@ -2159,6 +2239,17 @@ async fn worker_cycle(
             let (helper,start)={let mut f=fixture_state.lock().unwrap_or_else(|e|e.into_inner());let start=f.start_pcm;f.start_pcm=false;(f.helper_path.clone(),start)};
             let retained=if let Some(path)=helper {ResidentPlayer::new_helper_fixture(session.0.clone(),path)?}else{ResidentPlayer::new(session.0.clone())};
             {let mut f=fixture_state.lock().unwrap_or_else(|e|e.into_inner());f.auto_players_constructed=f.auto_players_constructed.saturating_add(1);}
+            #[cfg(test)]
+            {
+                let paused = fixture_state.lock().unwrap().paused_track.clone();
+                if let Some(source) = paused {
+                    let loaded = retained.enqueue_strict_ogg_source_fixture(
+                        crate::strict_ogg_fixtures::raw_encoded(), None, false, 0, true, Some(source),
+                    )?;
+                    loaded.await.ok().and_then(|result| result.ok())
+                        .ok_or_else(|| Failure::new("fixture_track", 9))?;
+                }
+            }
             if start {
                 // Publish the observation handle before the helper can inspect DATA.
                 let mut fixture = fixture_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2179,7 +2270,8 @@ async fn worker_cycle(
                     if !c.restore_admitted(&mut state.lock().unwrap_or_else(|e|e.into_inner()),*stopping.borrow()) {return Err(Failure::new("session_recovery",1));}
                     observed
                 } else {
-                crate::managed_audio::ensure_available().await?;
+                c.during_restore(crate::managed_audio::ensure_available()).await?;
+                if !c.restore_admitted(&mut state.lock().unwrap_or_else(|e|e.into_inner()),*stopping.borrow()) {return Err(Failure::new("session_recovery",1));}
                 if !scratch_prepared {crate::service_config::prepare_scratch()?;scratch_prepared=true;}
                 let (uri,view)={let saved=c.resume.lock().unwrap_or_else(|e|e.into_inner());
                     let saved=saved.saved.as_ref().ok_or_else(||Failure::new("session_recovery",1))?;
@@ -2192,29 +2284,26 @@ async fn worker_cycle(
                 }
                 let p=player.as_ref().unwrap();
                 let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
-                tokio::select! {biased;
-                    _=async {while c.resume_pending()&&!c.logout(){tokio::time::sleep(Duration::from_millis(20)).await;}}=>return Err(Failure::new("session_recovery",1)),
-                    result=async {
-                        let (session,instance,generation)={let s=state.lock().unwrap_or_else(|e|e.into_inner());
-                            (s.active_session.clone().ok_or_else(||Failure::new("session_recovery",9))?,s.instance.clone(),s.generation)};
-                        // Host tests replace network preflight/encoded input only;
-                        // admission, resident controls and confirmation waits stay real.
+                c.during_restore(async {
+                    let (session,instance,generation)={let s=state.lock().unwrap_or_else(|e|e.into_inner());
+                        (s.active_session.clone().ok_or_else(||Failure::new("session_recovery",9))?,s.instance.clone(),s.generation)};
+                    // Host tests replace network preflight/encoded input only;
+                    // admission, resident controls and confirmation waits stay real.
+                    #[cfg(test)]
+                    let fixture_load=c.fixture.as_ref().is_some_and(|f|f.lock().unwrap().real_restore);
+                    #[cfg(not(test))]
+                    let fixture_load=false;
+                    let prepared=if fixture_load {None}else{Some(playback::preflight_resident(&session,&uri,false,&mut cancel).await?)};
+                    c.fixture_restore_boundary(false).await;
+                    {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
+                        if !c.restore_admitted(&mut s,*stopping.borrow())||s.instance!=instance||s.generation!=generation||session.is_invalid(){return Err(Failure::new("session_recovery",1));}
+                        let position=epoch_recovery::restore_position(view);
+                        if let Some(prepared)=prepared {p.load_restore(&uri,prepared,position,true)?;}
                         #[cfg(test)]
-                        let fixture_load=c.fixture.as_ref().is_some_and(|f|f.lock().unwrap().real_restore);
-                        #[cfg(not(test))]
-                        let fixture_load=false;
-                        let prepared=if fixture_load {None}else{Some(playback::preflight_resident(&session,&uri,false,&mut cancel).await?)};
-                        c.fixture_restore_boundary(false).await;
-                        {let mut s=state.lock().unwrap_or_else(|e|e.into_inner());
-                            if !c.restore_admitted(&mut s,*stopping.borrow())||s.instance!=instance||s.generation!=generation||session.is_invalid(){return Err(Failure::new("session_recovery",1));}
-                            let position=epoch_recovery::restore_position(view);
-                            if let Some(prepared)=prepared {p.load_restore(&uri,prepared,position,true)?;}
-                            #[cfg(test)]
-                            if fixture_load {let _loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,position,true)?;}
-                        }
-                        p.wait_restore(true,&mut cancel).await
-                    }=>result?,
-                }
+                        if fixture_load {let _loaded=p.enqueue_strict_ogg_fixture_inner(crate::strict_ogg_fixtures::raw_encoded(),None,false,position,true)?;}
+                    }
+                    p.wait_restore(true,&mut cancel).await
+                }).await?;
                 p.handle().snapshot()?
                 };
                 c.fixture_restore_boundary(true).await;
@@ -2247,7 +2336,7 @@ async fn worker_cycle(
                     let p=player.as_ref().unwrap();
                     let mut cancel=cancellation(stopping.clone(),control.clone(),0,budget);
                     tokio::select! {biased;
-                        _=async {while c.resume_pending()&&!c.logout(){tokio::time::sleep(Duration::from_millis(20)).await;}}=>{
+                        _=c.restore_interrupted()=>{
                             let _=p.cancel_restore();
                             return Err(Failure::new("session_recovery",1));
                         },
@@ -2290,6 +2379,9 @@ async fn worker_cycle(
         if *stopping.borrow() {
             break;
         }
+        // The existing playback fallback wakes this loop even when idle.
+        // Release stale scans without adding another timer or a background task.
+        browser_cache.expire();
         // Explicit fixture-only admission gate: keep the IPC listener alive
         // while both a catalog job and priority Logout are queued. Production
         // has no gate and cannot set it through a request or service flag.
@@ -2317,22 +2409,15 @@ async fn worker_cycle(
                 if matches!(command.kind,ControlKind::Logout) {
                     if context.as_ref().is_some_and(|c|c.observe_invalid(&state)) { break; }
                     let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-                    if matches!(status.work, WorkKind::Select | WorkKind::Catalog) {
-                        if !matches!(jobs.try_recv(), Ok(Job::Select(_, _) | Job::QueueStep(_) | Job::Save { .. } | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { invariant_diagnostic("logout_queued_job"); }
+                    if status.work == WorkKind::Catalog {
+                        if !matches!(jobs.try_recv(), Ok(Job::Save { .. } | Job::Search(_) | Job::Collection | Job::LibraryProbe { .. } | Job::Library(_) | Job::Page(_))) { invariant_diagnostic("logout_queued_job"); }
+                    } else {
+                        discard_queued_playback(&mut status, jobs);
                     }
                     status.control_queued=false;status.work=WorkKind::Logout;status.busy=true;status.queue.disarm();
                     status.clear();status.phase="signing_out";Job::Logout
                 } else {
-                    apply_control(command,player.as_ref(),&state,&counts,&stopping,&control,budget).await?;
-                    if matches!(command.kind,ControlKind::Stop) {
-                        // A SELECT accepted but not yet polled can be canceled without
-                        // sending a native load or inventing a Stopped confirmation.
-                        if state.lock().unwrap_or_else(|e|e.into_inner()).work==WorkKind::Select {
-                            if !matches!(jobs.try_recv(),Ok(Job::Select(_, _) | Job::QueueStep(_))) { invariant_diagnostic("stop_queued_job"); }
-                            let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
-                            status.busy=false;status.load_queued=false;status.work=WorkKind::None;
-                        }
-                    }
+                    apply_control(command,Some(jobs),player.as_ref(),&state,&counts,&stopping,&control,budget).await?;
                     continue;
                 }
             },
@@ -2445,7 +2530,7 @@ async fn worker_cycle(
                                 && !committed.uncertain
                                 && scenario != Scenario::SaveUnconfirmed =>
                         {
-                            filter_cache.clear();
+                            browser_cache.clear();
                             owner = Some(Owner { auth, vault });
                             let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
                             status.artwork.reset();status.lyrics.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
@@ -2519,7 +2604,7 @@ async fn worker_cycle(
                 } else {Err(Failure::new("collection_unavailable",9))};
                 queue_actor::save_finished(&state,*generation,uri,*saved,&result);
                 // A like/unlike changes Liked Songs: the next Liked filter must rescan, never serve the cached snapshot.
-                filter_cache.forget(catalog::library_browser::FilterRoot::Liked);
+                browser_cache.forget(catalog::library_browser::FilterRoot::Liked);
                 // A collection failure never tears down playback, auth or the browser.
                 match result {Ok(Operation::Logout)=>Ok(Operation::Logout),_=>Ok(Operation::Complete(None))}
             }
@@ -2539,7 +2624,7 @@ async fn worker_cycle(
                             let history = state.lock().unwrap_or_else(|e|e.into_inner()).recent.clone();
                             catalog::library_browser::Browser::recent(&session.0.username(), &history)
                         } else {
-                            catalog::library_browser::native_cached(&session.0,library.action.clone(),library_browser.as_ref(),&mut cancel,&mut filter_cache).await
+                            catalog::library_browser::native_cached(&session.0,library.action.clone(),library_browser.as_ref(),&mut cancel,&mut browser_cache).await
                         }
                     },
                         false,player.as_ref(),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
@@ -2751,12 +2836,13 @@ async fn worker_cycle(
             Ok(Operation::Complete(rows))=>Ok(rows),
             Ok(Operation::Stopped)=>Ok(None),
             Ok(Operation::Logout)=>{
-                filter_cache.clear();
+                browser_cache.clear();
                 job=Job::Logout;
                 drop(pager.take());
                 drop(library_browser.take());
                 async {
                 {let mut status=state.lock().unwrap_or_else(|e|e.into_inner());
+                    status.seek_target = None;
                     status.active_session=None;status.lyrics.reset();status.artwork.reset();status.queue.session_reset();status.recent.clear();status.native_next_link_body_validated=false;status.catalog_geometry=None;}
                 artwork_join(&state).await;
                 if let Some(retained) = player.as_mut() {
@@ -3351,11 +3437,9 @@ async fn run_epoch(counts: Counters, context: Arc<epoch_recovery::Context>, stop
                 }
             },if accepting && Instant::now()>=accept_after=>{
                 match accepted {
-                    Ok((stream,_)) if handlers.len()<4 => {
-                        let(s,j,p,c,n)=(state.clone(),sender.clone(),control_sender.clone(),cancel.clone(),counts.clone());
-                        handlers.spawn(async move{handle(stream,s,j,p,c,n).await;});
-                    }
-                    Ok(_) => {},
+                    Ok((stream,_)) => admit_client(
+                        &mut handlers, stream, &state, &sender, &control_sender, &cancel, &counts,
+                    ),
                     Err(error) if transient_accept(&error)=>{
                         accept_diagnostic(&error);accept_after=Instant::now()+Duration::from_millis(100);
                     },
@@ -3541,6 +3625,90 @@ pub(crate) fn assert_filter_queue_seed(browser:&catalog::library_browser::Browse
 #[cfg(test)]
 mod performance_tests {
     use super::*;
+    #[tokio::test(start_paused = true)]
+    async fn catalog_admission_bounds_the_fifth_read_and_refuses_a_sixth() {
+        let state = Arc::new(Mutex::new(State::new("a".repeat(32), 7)));
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        let (jobs, _jobs) = mpsc::channel(1);
+        let (controls, _controls) = mpsc::channel(1);
+        let (cancel, _cancel) = watch::channel(None);
+        let mut handlers = tokio::task::JoinSet::new();
+        let mut clients = Vec::new();
+        let start = Instant::now();
+        for _ in 0..6 {
+            let (client, stream) = UnixStream::pair().unwrap();
+            admit_client(&mut handlers, stream, &state, &jobs, &controls, &cancel, &counts);
+            clients.push(client);
+        }
+        assert_eq!(handlers.len(), 5);
+        let mut byte = [0];
+        // Read synchronously on the nonblocking descriptors. Awaiting OS
+        // readiness can advance Tokio's simulated clock before the read.
+        let mut refused = clients.pop().unwrap().into_std().unwrap();
+        assert_eq!(std::io::Read::read(&mut refused, &mut byte).unwrap(), 0);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        handlers.join_next().await.unwrap().unwrap();
+        assert_eq!(start.elapsed(), Duration::from_millis(100));
+        let mut expired = clients.pop().unwrap().into_std().unwrap();
+        assert_eq!(std::io::Read::read(&mut expired, &mut byte).unwrap(), 0);
+        for _ in 0..4 {
+            handlers.join_next().await.unwrap().unwrap();
+            assert_eq!(start.elapsed(), Duration::from_millis(750));
+        }
+        assert!(handlers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn catalog_admission_allows_only_current_stop_while_four_requests_stall() {
+        let mut playing = State::new("a".repeat(32), 7);
+        playing.phase = "ready";
+        playing.busy = false;
+        playing.work = WorkKind::None;
+        playing.playback_enabled = true;
+        playing.grant_present = true;
+        playing.playback.phase = "playing";
+        playing.playback.generation = 7;
+        let state = Arc::new(Mutex::new(playing));
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        let (jobs, _jobs) = mpsc::channel(1);
+        let (controls, mut control_rx) = mpsc::channel(1);
+        let (cancel, _cancel) = watch::channel(None);
+        let mut handlers = tokio::task::JoinSet::new();
+        let mut stalled = Vec::new();
+        for _ in 0..4 {
+            let (mut client, stream) = UnixStream::pair().unwrap();
+            client.write_all(b"{").await.unwrap();
+            admit_client(&mut handlers, stream, &state, &jobs, &controls, &cancel, &counts);
+            stalled.push(client);
+        }
+        for (instance, generation, expected) in [
+            ("b", 7, Some("stale_instance")),
+            ("a", 6, Some("stale_playback")),
+            ("a", 7, None),
+        ] {
+            let (mut client, stream) = UnixStream::pair().unwrap();
+            let mut line = serde_json::to_vec(&json!({
+                "v":8, "command":"stop", "instance_id":instance.repeat(32), "generation":generation
+            })).unwrap();
+            line.push(b'\n');
+            client.write_all(&line).await.unwrap();
+            admit_client(&mut handlers, stream, &state, &jobs, &controls, &cancel, &counts);
+            let mut bytes = Vec::new();
+            client.read_to_end(&mut bytes).await.unwrap();
+            handlers.join_next().await.unwrap().unwrap();
+            let reply: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(reply["error"].as_str(), expected);
+            assert_eq!(reply["accepted"], expected.is_none());
+            if expected.is_some() {
+                assert!(control_rx.try_recv().is_err());
+            }
+        }
+        let control = control_rx.try_recv().unwrap();
+        assert!(matches!(control.kind, ControlKind::Stop));
+        assert_eq!(control.generation, 7);
+        assert!(control_rx.try_recv().is_err());
+    }
+
     #[tokio::test]
     async fn bounded_buffered_request_framing() {
         for (length,valid) in [(0,true),(511,true),(512,false)] {

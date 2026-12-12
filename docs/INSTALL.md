@@ -13,6 +13,15 @@ Riffnook is pre-release software for the **FiiO SNOWSKY DISC**. It needs
 The release has host build/test coverage; physical reboot and saved-login
 acceptance are still pending. Keep a restore path available.
 
+Read [Privacy and support](PRIVACY.md) before installing. The extracted
+installer includes the same guide as **Privacy and support.txt**. Keep it
+for offline help if you need to remove a saved sign-in or report a problem.
+
+The guided installer and CLI check the app components against the packaged
+manifest before requesting firmware or waiting for the player. If this check
+fails, extract a fresh installer. **Restore stock firmware** remains available
+with a damaged app payload as long as the recovery tools are intact.
+
 **Windows users need a Mac or Linux computer to flash or restore.** Windows
 flashing remains disabled by diskOS. Intel Macs are not yet packaged.
 
@@ -49,6 +58,12 @@ preview; signing/notarization and a quarantined-download test are release gates,
 not implied by this workaround. See [RELEASING.md](RELEASING.md#macos-app-signing-and-notarization).
 Apple also documents the [Open Anyway flow](https://support.apple.com/en-us/102445).
 
+If image verification fails with **E232** before confirmation, the installer
+has written nothing to the DISC. Check the installer archive checksum and
+free disk space, then extract the installer into a fresh folder. If the error
+persists, report the code and the failing step. Keep the firmware and image private.
+
+For long errors, scroll through the details under the progress bar.
 If the app reports an uncertain flash outcome, retain the exact recovery
 instructions in its details and leave the player powered/connected for the
 stated interval. The app never retries a write automatically.
@@ -60,6 +75,13 @@ Download the installer zip for **macOS Apple Silicon**, **Linux x86-64**, or
 Extract it into a folder you can write to, with several GB free. Install native
 **Python 3.10 or newer**. No Docker is needed for the released installers.
 Mac Intel, Linux ARM, Windows ARM and MSYS/Cygwin Python are not packaged targets.
+
+Before downloading firmware or starting a device operation, the portable
+installer checks its bundled tools and libraries against `PACKAGE-SHA256.json`.
+If the check fails, verify the original zip against the release checksum and
+extract the correct platform archive into a fresh folder. Avoid merging
+different releases into one folder. The included checksums detect extraction
+errors. They cannot establish who published the download.
 
 From the extracted `disc-spotify` folder (the legacy internal name):
 
@@ -87,9 +109,18 @@ The extracted rootfs is independently pinned by diskOS to 80,596,992 bytes and
 The zip is cached locally under `~/.disc-spotify/firmware`. With `--download`,
 the installer reuses a verified copy. If a cached download is corrupt, it
 downloads another copy and verifies the checksum before replacing it. A zip
-selected with `--firmware` is always left untouched. In the guided installer,
-Cancel stops a download after the current read or checksum finishes. Cancelling
-before replacement leaves the existing cache entry in place.
+selected with `--firmware` is always left untouched.
+
+When FiiO supplies the download size, the installer shows progress. If the
+connection drops after some bytes arrive, the installer requests the missing
+part once. If the server sends a full zip instead, the download starts over.
+The entire zip must pass the pinned checksum. A second interruption discards
+the partial download. This retry applies only to downloading the zip, before
+the installer looks for a player.
+
+In the guided installer, Cancel stops a download after the current read or
+checksum finishes. Cancelling before replacement leaves the existing cache
+entry in place.
 
 The installer builds
 your image locally from your zip and the released matching component set. **Do
@@ -97,8 +128,11 @@ not share the zip or generated image**: both contain FiiO's firmware.
 
 `build` produces `build/image/disc-spotify.bin` and a JSON manifest with component
 hashes, image hash, size/headroom and every rootfs addition/change/removal against
-stock. The installer checks both outputs and publishes the image only after
-the audit passes. If either file already exists, choose a different name
+stock. Before asking for firmware, the CLI checks for existing outputs, tests
+hard links in the destination folder and checks that the 96 MiB image fits.
+Allow several GB for the download and temporary files. The installer repeats
+the checks before extraction and publishes the image only after the audit
+passes. If either file already exists, choose a different name
 with `--output path/to/new.bin`. Use a local filesystem with hard link support
 (such as APFS, ext4 or NTFS). An interrupted build may leave a report without
 an image. Build again under a fresh name in that case.
@@ -121,18 +155,17 @@ On Linux, copy the included `firmware/image/upstream/udev/70-diskos-maskrom.rule
 to `/etc/udev/rules.d/`, reload udev and reconnect if access is denied. Follow
 diskOS's access message; do not run the whole installer with sudo.
 
-**Windows limitation:** the Python CLI can build images using the bundled native
-squashfs tools, but diskOS 1.2.1's source CLI intentionally refuses ordinary
-Windows flashing/restoration. We retain that gate. Use macOS/Linux for install
-and restore until upstream provides a qualified source-runtime flow. We do not
-enable its development override. `setup-driver` delegates to diskOS's explicit
-Windows WinUSB setup/consent flow; it never starts flashing.
+On **Windows x86-64**, use the CLI `build` command with native 64-bit CPython.
+For `install` or `restore-stock`, use macOS or Linux. The installer checks this
+before prompting for firmware, downloading it or waiting for a player. The
+diskOS development override stays disabled. `setup-driver` only opens the
+separate diskOS WinUSB setup and consent flow.
 
 ## First sign-in
 
-Read the [privacy notice](PRIVACY.md) before pairing. The saved login
-survives a stock restore. [Sign out on the DISC](PRIVACY.md#remove-your-saved-sign-in)
-before handing it to someone else.
+Only sign in on a player you control. The saved sign-in and the means to
+decrypt it live together on the DISC. Before lending or restoring the player,
+[sign out locally](PRIVACY.md#how-do-i-remove-my-sign-in-before-lending-selling-or-restoring).
 
 Connect the player to Wi-Fi, open Spotify, choose Sign in, and follow the code on
 screen at **https://spotify.com/pair** on your phone or computer. Login is stored

@@ -149,8 +149,9 @@ request_id}` or `art_cancel{instance_id,generation,art_epoch,request_id}`. Sizes
 64/300; chunk offset multiple 3,072; request_id 0 only for a new transfer at 0.
 Art GET replies in `art`: `{state:"pending",request_id}`,
 `{state:"unavailable"}`, or `{state:"ready",request_id,image_id,size,total_bytes,
-offset,data_b64,eof}`. Caps 32,768 / 98,304 bytes; bounded cache 384 KiB. These
-handles retain instance/catalog/art-epoch fencing and now playback binding.
+offset,data_b64,eof}`. Caps remain 32,768 / 98,304 bytes. The native cache holds at most 384 KiB
+of encoded payloads and 128 entries, evicting the least recently used first.
+These handles retain instance/catalog/art-epoch fencing and now playback binding.
 
 ## STATUS fields
 
@@ -454,9 +455,12 @@ no artificial artwork; missing provider art stays absent.
 
 Endpoints: search is `POST https://api-partner.spotify.com/pathfinder/v2/query`,
 GraphQL `searchDesktop` persisted query (`limit=20`), with the session's Login5
-bearer and client-token. Four known query hashes are tried newest first; HTTP
-400/404/412 or a `PersistedQueryNotFound` error moves to the next, any other
-failure ends the search. Results come from `data.searchV2.{tracksV2,artists,
+bearer and client-token. A fresh session tries the four known query hashes
+newest first. After a valid result, the browser remembers just the successful
+slot and starts the next search there. HTTP 400/404/412 or a
+`PersistedQueryNotFound` error clears that preference and tries the remaining
+hashes newest first, each at most once. Any other failure ends the search.
+Results come from `data.searchV2.{tracksV2,artists,
 albumsV2,playlists}.items` (tracks one level deeper at `item.data`); restricted,
 unavailable or malformed hits and null sections are skipped. The earlier spclient
 `/searchview/km/v4/search` answered HTTP 400 live on 2026-10-17 and was removed.
@@ -792,8 +796,9 @@ and UI must ship together (including the v8.5 capability/window parser changes).
   window reports `scanning:false` once the bound or the collection end is reached.
   Results are capped at 200 matches.
 - Completed scans are cached in RAM for the session, one per root, with a ten-minute
-  TTL checked on the next browser operation. A new query against a fresh scan
-  makes no provider requests. Session replacement/logout clears the cache. Only
+  TTL checked before reuse and on the session worker's existing idle wake.
+  A new query against a fresh scan makes no provider requests. Session
+  replacement/logout clears the cache. Only
   bounded row metadata and the validated playback/back cursors are retained, never
   response bodies or credentials. Incomplete/cancelled scans are not published.
 - Liked metadata uses batches of at most 100 repeated entity requests (the
@@ -813,10 +818,11 @@ and UI must ship together (including the v8.5 capability/window parser changes).
   display names are truncated at a UTF-8 boundary to 96 bytes; normal rootlist
   entries retain an empty public artist field.
 - The entire scan still has a 30-second deadline; errors preserve the last good
-  window. Shared liked rows (roughly 0.5–1 MB) may remain owned by the browser,
-  the session cache or a queue after leaving the filter. The queue releases its
-  reference after consuming the final cached block; other owners release on
-  replacement, lazy TTL eviction or session reset. No swap or disk cache is used.
+  window. Each query records up to 200 positions in a shared, ordered scan.
+  On expiry the cache drops its reference to the scan. A nonempty browser
+  can still page its results, and a Liked queue can still use the original rows
+  (roughly 0.5–1 MB) until it consumes the final cached block. An empty result
+  keeps no reference to the scan. No swap or disk cache is used.
 - Reply is a library window: `view:"filter"`, `title` = the query, plus the root in
   a new field `filter_root` (`"liked"|"albums"|"playlists"`). Liked matches expose
   selectable `tracks` (20 per page); album/playlist matches expose openable entries
@@ -855,8 +861,10 @@ interface's `/sys/class/net/<iface>/operstate` is `up` (or `unknown`). A wpa_sup
 and carrier and only turns operstate `dormant`, so the route alone misses Wi-Fi outages. Or the wall clock moves against the
 monotonic clock by more than 30 s (NTP makes TLS validation succeed); or the UI sends `recovery_retry`. The next
 backoff then restarts at 1 s. Both observations carry across recovery epochs, so a route or a clock step that arrives
-during an attempt wakes the following backoff at its first sample. Sampling is one `/proc/net/route` read, one operstate read and
-two clock reads per second while a backoff sleeps. The existing signed-in
+during an attempt wakes the following backoff at its first sample. Backoff and saved sign-in
+readiness checks sample immediately, recheck after a random 1–1000 ms, then sample
+once per second while waiting. This spreads automatic wakeups after a common outage.
+Manual retry still wakes the wait subject to the provider minimum. The existing signed-in
 epoch monitor also samples route/operstate (normally once per second, 250 ms
 while restoring playback), without a new
 timer, and invalidates the AP session after three continuous seconds down. A
@@ -944,18 +952,34 @@ and 5xx retry without abandoning the grant. Backoff uses full jitter from zero
 to an exponential ceiling (1 s doubling to 30 s). Only a session healthy for
 at least 60 s resets that ceiling; network/clock/user early wakes retain the
 v8.6 reset policy. The HTTP client retries a 429 at most twice inline, waiting
-1–10 s per retry. Longer provider delays go straight to saved authentication
-backoff. The final 429 carries the provider minimum capped at 30 s. Saved
-sign-in recovery adds its jitter after that minimum, so the total wait shown
-in `retry_in_ms` can reach 60 s. A route or clock change during the minimum
-keeps the scheduled spread. Try again skips only the jitter. Logout and
-shutdown interrupt the entire wait. Retrying calls record up to eight host deadlines per client across cancellation,
-keeping the longest waits. Single-shot calls respect these deadlines and
-handle their own responses without adding deadlines. Audio range requests
-retain their separate 10 s maximum and support cancellation during that wait.
+1–10 s per retry. It adds up to 1 s of random delay after the greater of
+1 s and the provider minimum, using only the time left before the 10 s cap.
+Only the minimum is shared across requests. Longer provider delays go
+straight to saved authentication backoff. The final 429 carries the provider
+minimum capped at 30 s. Saved sign-in recovery adds its jitter after that
+minimum, so the total wait shown in `retry_in_ms` can reach 60 s.
+A route or clock change during the minimum keeps the scheduled spread.
+Try again skips only the jitter. Logout and shutdown interrupt the entire
+wait. Retrying calls record up to eight host deadlines per client across cancellation,
+keeping the longest waits. Single-shot calls respect these deadlines.
+Categorized search and artwork also record a host deadline after HTTP 429
+(1–30 s, based on the provider hint). They return the original failure
+without sleeping or retrying. A throttled artwork host does not block
+search, or vice versa. Other single-shot calls do not add deadlines.
+Audio range requests retain their separate 10 s maximum and support
+cancellation during that wait.
+For a Login5 protocol timeout, too many attempts or a request to try again
+later, each of up to two retries waits 3 s plus 1–500 ms of jitter. A third
+transient reply keeps the existing 3 s cooldown before reporting failure.
+Permanent refusals return immediately.
+
 Helper failures fence playback while auth/catalog and
-Logout remain available. A timed-out Player join is owned by a reaper thread;
-STATUS must not claim a completed join before it is observed. At most three
+Logout remain available. A refused decoder or loader thread fails playback
+and permits a later selection to retry. Closing the player observes the
+decoder thread directly. A reaper takes ownership of an abandoned join.
+If the OS refuses the reaper thread, the running service keeps the join
+and its slot in an async task. STATUS must not claim a completed join
+before it is observed. At most three
 Player owners (including joins still outstanding) may exist; additional playback
 is refused as failed playback until cleanup releases an owner slot.
 
@@ -994,12 +1018,15 @@ state drops it, and the next opted-in STATUS is the truth.
 
 | State | Screen | Buttons |
 |---|---|---|
-| `premium_required` | "Spotify Premium needed" | Use another account (Authorize) |
-| `credentials_refused` | "Signed out" | Sign in again (Authorize) |
-| `authentication_failed` | "Couldn't sign in" | Sign in again (Authorize) |
+| `premium_required` | "Spotify Premium needed" | Sign in (Authorize), Sign out (confirm, then Logout) |
+| `credentials_refused` | "Saved sign-in refused" | Sign in (Authorize), Sign out (confirm, then Logout) |
+| `authentication_failed` | "Couldn't sign in" | Sign in (Authorize), Sign out (confirm, then Logout) |
 | `client_banned` | "Spotify can't be reached from DISC right now" | Try again (Authorize), Sign out (confirm, then Logout) |
 | `logout_failed` | "Couldn't sign out" | Try again (Logout, which the user already confirmed) |
 | `vault_failed`, `vault_unconfirmed` or `save_unconfirmed`, with `auth_recovery` | Existing title | Sign in (Authorize), Sign out (confirm, then Logout) |
+
+Without Wi-Fi, the UI replaces the Authorize action with Wi-Fi settings. Sign out and the `logout_failed` retry
+both work offline. A refused sign-in can remain on disk, and `logout_failed` means removal was not confirmed.
 
 `recovery_retry` is never sent from these screens. Logout carries the pinned instance and the current playback
 generation. After an accepted erase, the UI holds its controls until the next STATUS rather than releasing them on the

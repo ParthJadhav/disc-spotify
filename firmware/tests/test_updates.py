@@ -24,7 +24,7 @@ packager = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(packager)
 
 
-class Updates(unittest.TestCase):
+class SigningInputs(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='disc-update-tests-')
@@ -46,7 +46,100 @@ class Updates(unittest.TestCase):
     def tearDownClass(cls):
         cls.temp.cleanup()
 
+
+class ReleaseSigning(SigningInputs):
+    """Run the shipping CLI from a temporary checkout, without a device or real keys."""
+
     def setUp(self):
+        temporary = tempfile.TemporaryDirectory(dir=self.folder)
+        self.addCleanup(temporary.cleanup)
+        self.repo = Path(temporary.name) / 'source'
+        for name in ('scripts/package-update.sh', 'scripts/build_receipt.py',
+                     'firmware/image/mips_elf.py', 'firmware/image/update_trust.py',
+                     'firmware/update/package.py'):
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, path)
+        (self.repo / 'firmware/VERSION').write_text('1.1\n')
+        (self.repo / '.gitignore').write_text('__pycache__/\n')
+        self.git('init', '-q')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'release')
+        self.artifacts = self.repo.parent / 'offline build'
+        shutil.copytree(self.build, self.artifacts)
+        for name in ('ui', 'helper', 'native'):
+            out = self.artifacts / name
+            record = [sys.executable, 'scripts/build_receipt.py', name, str(out)]
+            revision = subprocess.check_output(record, cwd=self.repo, text=True).strip()
+            self.assertTrue(revision)
+            subprocess.run([*record, revision], cwd=self.repo, check=True)
+        self.output = self.repo.parent / 'update.dspu'
+
+    def git(self, *args):
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                        *args], cwd=self.repo, check=True)
+
+    def sign(self, version='1.1', **env):
+        return subprocess.run(['bash', 'scripts/package-update.sh', '--version', version,
+                               '--epoch', '2', '--build', self.artifacts, '--out', self.output,
+                               '--key', self.key, '--public-key', self.public],
+                              cwd=self.repo, capture_output=True, text=True,
+                              env={**os.environ, 'DISC_DEV_KEY': '0', 'DISC_DEV_SSH': '0', **env})
+
+    def rejected(self, result, reason):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(reason, result.stderr)
+        self.assertFalse(self.output.exists())
+        self.assertFalse(self.output.with_suffix('.dspu.partial').exists())
+
+    def test_release_cli_rejects_swaps_before_accessing_private_key(self):
+        path = self.artifacts / 'ui/diskos-artdec'
+        path.write_bytes(path.read_bytes() + b'changed')
+        # A development environment alone must never waive production-key checks.
+        self.rejected(self.sign(DISC_DEV_KEY='1'), 'build-ui.sh')
+        # Make any accidental key access observable, even before signing.
+        fake = self.repo / 'openssl'
+        fake.write_text('#!/bin/sh\nexit 42\n')
+        fake.chmod(0o755)
+        self.rejected(self.sign(PATH=str(self.repo) + os.pathsep + os.environ['PATH']), 'build-ui.sh')
+
+    def test_release_cli_rejects_stale_commit_and_wrong_version(self):
+        self.rejected(self.sign('1.2'), 'firmware/VERSION')
+        self.git('commit', '--allow-empty', '-qm', 'next')
+        self.rejected(self.sign(), 'build-ui.sh')
+
+    def test_release_cli_discards_partial_on_edit_during_signing(self):
+        fake = self.repo / 'openssl'
+        fake.write_text('#!/bin/sh\n'
+                        'if [ "$1" = dgst ] && [ "$3" = -verify ]; then echo edited > firmware/VERSION; fi\n'
+                        'exec ' + shlex.quote(shutil.which('openssl')) + ' "$@"\n')
+        fake.chmod(0o755)
+        self.rejected(self.sign(PATH=str(self.repo) + os.pathsep + os.environ['PATH']), 'clean checkout')
+
+    def test_release_cli_rejects_an_unmatched_signing_key(self):
+        self.key = self.repo.parent / 'alternate'
+        subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256',
+                        '-out', self.key], check=True)
+        self.key.chmod(0o600)
+        self.rejected(self.sign(), 'does not match')
+
+    def test_release_cli_signs_only_the_four_verified_outputs(self):
+        result = self.sign()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = self.output.read_bytes()
+        magic, size, signature = struct.unpack('>8sII', data[:16])
+        self.assertEqual(magic, b'DSPU0001')
+        self.assertEqual(data[16 + size + signature:], b''.join(
+            (self.artifacts / relative).read_bytes() for relative in packager.COMPONENTS.values()))
+
+
+class Updates(SigningInputs):
+    def setUp(self):
+        # These device-side fixtures intentionally sign synthetic ELF sets,
+        # including obsolete versions. ReleaseSigning covers the real CLI gate.
+        provenance = patch.object(packager, 'release_commit', return_value=None)
+        provenance.start()
+        self.addCleanup(provenance.stop)
         self.testdir = tempfile.TemporaryDirectory(dir=self.folder)
         self.root = Path(self.testdir.name)
         for relative in ['usr/data', 'tmp', 'proc', 'etc/disc-spotify-update/keys', 'mnt/external_sd']:
@@ -307,6 +400,57 @@ class Updates(unittest.TestCase):
         self.assertIn('ROLLED_BACK', (self.data / 'update.log').read_text())
         self.bundle('1.2', 2)
         self.assertTrue(self.run_update())
+
+    def test_boot_without_update_verifies_each_installed_component_once(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.source.unlink()
+        sha = os.environ.get('DISC_TEST_SHA256SUM', shutil.which('sha256sum'))
+        calls = self.root / 'hash-calls'
+        hasher = self.root / 'hasher'
+        hasher.write_text('#!/bin/sh\nprintf "%s\\n" "$1" >> ' + shlex.quote(str(calls))
+                          + '\nexec ' + shlex.quote(sha) + ' "$@"\n')
+        hasher.chmod(0o700)
+        self.compile(hasher=hasher)
+        installed = self.data / 'app/1.1'
+        for _ in range(2):
+            calls.write_text('')
+            self.assertTrue(self.run_update().startswith(str(installed)))
+            self.assertCountEqual(calls.read_text().splitlines(),
+                                  [str(installed / name) for name in packager.COMPONENTS])
+        # A later change still invalidates the selection on the next boot.
+        decoder = installed / 'diskos-artdec'
+        payload = bytearray(decoder.read_bytes())
+        payload[-1] ^= 1
+        decoder.write_bytes(payload)
+        self.assertEqual(self.run_update(), '')
+        self.assertEqual(self.state()['version'], 'baseline')
+
+    def test_new_bundle_rolls_back_failed_trial_before_install(self):
+        self.bundle()
+        self.run_update()
+        self.fake_healthy()
+        self.bundle('1.2', 2)
+        self.run_update()
+        self.run_update()
+        self.bundle('1.3', 3)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertFalse((self.data / 'app/1.2').exists())
+
+    def test_pending_trial_cannot_be_superseded_by_a_second_source(self):
+        self.run_update()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        shutil.copy2(self.bundle(), pending)
+        self.bundle('1.2', 2)
+        for attempt in ('1', '2'):
+            self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+            self.assertEqual(self.state()['attempts'], attempt)
+            self.assertFalse(pending.exists())
+            self.assertFalse((self.data / 'app/1.2').exists())
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], 'baseline')
 
     def test_confirmed_version_survives_short_boots_without_health_reconfirmation(self):
         self.bundle()

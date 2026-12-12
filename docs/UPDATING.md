@@ -125,6 +125,13 @@ its trial launcher must not roll the UI back independently of native/helper.
 A failed updater revokes the boot selection and S97 returns to the baseline pin.
 No userdata shell configuration or manifest is sourced/evaluated.
 
+On boots with no update file, the updater verifies the installed signature
+and all four component hashes once before selecting the app. With an update
+file present, it also verifies the current selection before processing the
+first file so a failed trial cannot become the rollback target. It checks the
+final selection again before launch. Verification results never carry over
+to the next boot.
+
 New files are written to a private same-filesystem `.install` directory, fsynced,
 verified again, then renamed to the immutable version directory. Its parent is
 fsynced before the complete state record is fsynced and atomically renamed.
@@ -203,6 +210,20 @@ No private key is included. Colima's `build-image.sh` requires the public-key
 input's resolved path under `$HOME`, outside the checkout, like its other inputs.
 Public keys must be canonical uncompressed P-256 SubjectPublicKeyInfo PEM; other encodings are refused.
 The build never generates or silently replaces private keys.
+
+For a release, commit the target version in `firmware/VERSION` before building
+(for example, `0.2.0` below). Use a clean Git checkout of that exact commit on
+the signing host. The signing command checks the local build records against
+the four payload hashes before opening the signing key and again before
+publishing. An offline signing host can use `--build /path/to/build` with
+the original `ui/`, `native/` and `helper/` output directories, including
+their `build-*.json` files and float labels. Transfer these over a trusted
+channel. The records catch stale builds but cannot authenticate their origin.
+The updater itself stays on the base image.
+
+Only the repository's known development key with explicit development mode
+can sign local test versions without those records. Development flags alone
+do not relax release checks for any other key. Never distribute a test update.
 
 ```sh
 scripts/build-ui.sh

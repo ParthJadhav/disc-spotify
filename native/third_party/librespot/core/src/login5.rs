@@ -1,6 +1,7 @@
 use crate::config::OS;
+use crate::http_client::retry_delay;
 use crate::spclient::CLIENT_TOKEN;
-use crate::token::Token;
+use crate::token::{Token, TokenCache};
 use crate::{Error, SessionConfig, util};
 use bytes::Bytes;
 use http::{HeaderValue, Method, Request, header::ACCEPT};
@@ -16,7 +17,7 @@ use librespot_protocol::{
 };
 use protobuf::well_known_types::duration::Duration as ProtoDuration;
 use protobuf::{Message, MessageField};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use thiserror::Error;
 use tokio::time::sleep;
 
@@ -25,7 +26,7 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 component! {
     Login5Manager : Login5ManagerInner {
-        auth_token: Option<Token> = None,
+        auth_token: TokenCache = TokenCache::default(),
     }
 }
 
@@ -109,7 +110,14 @@ impl Login5Manager {
                 crate::disc_eprintln!("{{\"event\":\"receiver_auth_diagnostic\",\"phase\":\"login5_response\",\"kind\":{}}}", message.error() as i32);
                 match message.error() {
                     LoginError::TIMEOUT | LoginError::TOO_MANY_ATTEMPTS | LoginError::TRY_AGAIN_LATER => {
-                        sleep(LOGIN_TIMEOUT).await
+                        // Keep the terminal cooldown. Only spread actual retries.
+                        let delay = if count < MAX_LOGIN_TRIES {
+                            let ceiling = LOGIN_TIMEOUT + Duration::from_millis(500);
+                            retry_delay(LOGIN_TIMEOUT, ceiling, &mut rand::rng())
+                        } else {
+                            LOGIN_TIMEOUT
+                        };
+                        sleep(delay).await
                     }
                     others => return Err(Login5Error::FaultyRequest(others).into()),
                 }
@@ -166,44 +174,28 @@ impl Login5Manager {
     /// stored credentials generated with the keymaster client-id will not work, for example, with
     /// the android client-id.
     pub async fn auth_token(&self) -> Result<Token, Error> {
-        let auth_data = self.session().auth_data();
-        if auth_data.is_empty() {
+        let session = self
+            .try_session()
+            .ok_or(crate::session::SessionError::NotConnected)?;
+        if !session.has_auth_data() {
             return Err(Login5Error::NoStoredCredentials.into());
         }
-
-        let auth_token = self.lock(|inner| {
-            if let Some(token) = &inner.auth_token {
-                if token.is_expired() {
-                    inner.auth_token = None;
-                }
-            }
-            inner.auth_token.clone()
-        });
-
-        if let Some(auth_token) = auth_token {
-            return Ok(auth_token);
-        }
-
-        let method = Login_method::StoredCredential(StoredCredential {
-            username: self.session().username().to_string(),
-            data: auth_data,
-            ..Default::default()
-        });
-
-        let token_response = self.login5_request(method).await?;
-        let auth_token = Self::token_from_login(
-            token_response.access_token,
-            token_response.access_token_expires_in,
-        );
-
-        let token = self.lock(|inner| {
-            inner.auth_token = Some(auth_token.clone());
-            inner.auth_token.clone()
-        });
-
-        trace!("Got auth token: {auth_token:?}");
-
-        token.ok_or(Login5Error::NoStoredCredentials.into())
+        let cache = self.lock(|inner| inner.auth_token.current());
+        cache
+            .get_or_refresh(&session, || async {
+                let method = Login_method::StoredCredential(StoredCredential {
+                    username: session.username(),
+                    data: session.auth_data(),
+                    ..Default::default()
+                });
+                let response = self.login5_request(method).await?;
+                Ok(Self::token_from_login(
+                    response.access_token,
+                    response.access_token_expires_in,
+                ))
+            })
+            .await
+            .cloned()
     }
 
     fn handle_challenges(
@@ -261,12 +253,11 @@ impl Login5Manager {
     }
 
     fn token_from_login(token: String, expires_in: i32) -> Token {
-        Token {
-            access_token: token,
-            expires_in: Duration::from_secs(expires_in.try_into().unwrap_or(3600)),
-            token_type: "Bearer".to_string(),
-            scopes: vec![],
-            timestamp: SystemTime::now(),
-        }
+        Token::new(
+            token,
+            Duration::from_secs(expires_in.try_into().unwrap_or_default()),
+            "Bearer".to_string(),
+            vec![],
+        )
     }
 }

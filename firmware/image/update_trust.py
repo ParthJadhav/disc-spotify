@@ -42,6 +42,16 @@ def validate_public(path, dev=None):
     return fingerprint
 
 
+def read_manifest(root):
+    try:
+        manifest = json.loads((root / 'component-manifest.json').read_text(encoding='utf-8'))
+    except (ValueError, RecursionError) as error:
+        raise ValueError('invalid component bundle manifest') from error
+    if not isinstance(manifest, dict):
+        raise ValueError('invalid component bundle manifest')
+    return manifest
+
+
 def public_keys(root):
     external = os.environ.get('DISC_UPDATE_PUBLIC_KEY')
     if external:
@@ -54,7 +64,7 @@ def public_keys(root):
         # with the explicit dev opt-in and named -devkey/-devssh) records that in its manifest, so the double-clicked
         # app trusts its bundled dev key without DISC_DEV_SSH in the environment. Release bundles never carry that key.
         keys = {p.name: p for p in (root / 'firmware/update/keys').glob('*.pem')}
-        manifest = json.loads((root / 'component-manifest.json').read_text())
+        manifest = read_manifest(root)
         bundled_dev = bool(manifest.get('development_update_key') or manifest.get('development_ssh_at_boot'))
         if not 1 <= len(keys) <= 8:
             raise ValueError('one to eight read-only update public keys required')

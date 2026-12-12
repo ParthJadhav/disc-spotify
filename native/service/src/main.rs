@@ -38,6 +38,7 @@ mod persistence;
 mod playback;
 mod protocol;
 mod resident_player;
+mod response_body;
 #[cfg(any(test, feature = "qualification"))]
 mod service;
 mod service_config;
@@ -381,3 +382,6 @@ async fn async_dispatch() {
 #[cfg(test)]
 #[path="resilience_tests.rs"]
 mod resilience_tests;
+
+#[cfg(all(test, feature = "offline-native-catalog-test"))]
+mod refresh_fixtures;

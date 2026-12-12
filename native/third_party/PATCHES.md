@@ -26,6 +26,16 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   allowing the service's own vault to persist secrets. `diffie_hellman.rs`
   validates the remote key. `audio_key.rs` checks exact reply lengths, preserves
   refusal codes and provides synthetic packet checks without logging key bytes.
+- **short retries** in `http_client.rs` and `login5.rs` randomize the start
+  of the next attempt after a short HTTP 429 or a temporary Login5 error.
+  The HTTP delay stays within 10 seconds and the host cooldown remains
+  independent of the caller's random delay.
+- **concurrent refresh**: `token.rs`, `session.rs`, `login5.rs` and `spclient.rs`
+  share an in-flight refresh among callers in the same session. Client and
+  Login5 tokens have separate caches. Expired tokens and failed requests
+  start a fresh attempt on the next call. Shutdown interrupts waiters and
+  cancelling the active caller lets a waiter take over. `http_client.rs`
+  keeps typed status and throttling errors available to each caller.
 - **core connections/TLS**: `config.rs`, `session.rs`, `http_client.rs`,
   `dealer/{mod,manager}.rs` propagate the process-owned TLS connector. The HTTP
   client/session also provide the nondefault `__offline-http-fixture` in-memory
@@ -62,6 +72,15 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   natural-EOF `finish` and seek `flush` hooks (final native-eos-finish overlay).
   `convert.rs` adds scalar integer S16 conversion; `config.rs` retains the
   normalization-report hook. PCM is sent through the service sink.
+  `Player::new` now returns an I/O result. The dedicated decoder and loader
+  threads enter the active service runtime while it drives network I/O and
+  timers. A refused thread start fails playback. A sole owner can take the
+  decoder join handle at shutdown without creating another thread.
+  During continuous playback, the player lends the decoder one reusable
+  interleaving buffer. Volume adjustment and synchronous sink writes use its
+  initialized slice. The borrow ends before the next packet. Standalone
+  callers of `next_packet` still receive owned data. The native host suite
+  compares both paths on synthetic tracks and checks gain at the sink.
   N-11 adds an exact prepared Ogg asset/key handoff to the same cancellable loader,
   preserving actual source identity for provider-declared relinks, and splits
   normal terminal diagnostics into `disc_playback_end_v1`. The service owns the

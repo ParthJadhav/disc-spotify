@@ -430,6 +430,8 @@ static void build_auth(lv_obj_t *root) {
     erase_signin=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Sign in",authorize,NULL,"spotify.signin.erase_signin");hidden(erase_signin,true);
     erase_signin_label=lv_obj_get_child(erase_signin,0);
     erase_signout=outline(auth_panel,RECOVERY_RIGHT_X,RECOVERY_Y,104,48,"Sign out",ask_logout,NULL,"spotify.signin.erase_signout");hidden(erase_signout,true);
+    /* without Wi-Fi the left pill opens Wi-Fi settings instead of authorizing (which needs the network); Sign out stays */
+    erase_wifi=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Wi-Fi",open_wifi,NULL,"spotify.signin.erase_wifi");hidden(erase_wifi,true);
     logout_retry=primary(auth_panel,100,248,160,52,"Try again",retry_logout,NULL,"spotify.signin.logout_retry");hidden(logout_retry,true);
     /* a failed pair-code fetch: Try again where the code goes, Cancel stays under it (212..260 and 284..324) */
     pair_retry=primary(auth_panel,100,212,160,48,"Try again",retry_code,NULL,"spotify.signin.code_retry");hidden(pair_retry,true);

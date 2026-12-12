@@ -735,9 +735,11 @@ static void render(void) {
         else if(why) {
             /* v8.7: native refused the saved sign-in and says why; each screen has its way on */
             if(!strcmp(why,"premium_required")) { title="Spotify Premium needed";hint="Playing music on DISC needs\na Premium account"; }
-            else if(!strcmp(why,"credentials_refused")) { title="Signed out";hint="Your saved sign-in was\nremoved or has expired"; }
-            else if(!strcmp(why,"client_banned")) { title="Spotify can't be reached\nfrom DISC right now";hint="Your account is fine. Try later."; }
-            else if(!strcmp(why,"logout_failed")) { title="Couldn't sign out";hint="Your sign-in is still on\nthis DISC. Try again."; }
+            /* the saved sign-in is still on the DISC; Spotify refused it. Don't say "removed": nothing was erased yet. */
+            else if(!strcmp(why,"credentials_refused")) { title="Saved sign-in refused";hint="Spotify refused it, or it\nhas expired"; }
+            else if(!strcmp(why,"client_banned")) { title="Spotify can't be reached\nfrom DISC right now";hint="This may be temporary.\nTry again later."; }
+            /* a failed unlink or directory sync may have left no files, or some: don't claim the sign-in is definitely there */
+            else if(!strcmp(why,"logout_failed")) { title="Couldn't sign out";hint="Your sign-in may still be\non this DISC. Try again."; }
             else { title="Couldn't sign in";hint="Spotify didn't accept the\nsaved sign-in on this DISC"; }
             /* a plain outcome (Premium, signed out) carries no code; a failure does */
             if(strcmp(why,"premium_required")&&strcmp(why,"credentials_refused")) code=trouble_account_ref(why,s->phase,s->authorization.phase);
@@ -768,11 +770,14 @@ static void render(void) {
             /* native refused to restart its sign-in: a fresh service clears that state (Restart SpotiDisc), else the DISC */
             hint=!restart_refused?"Restart sign-in to check\nthe sign-in saved on DISC"
                 :service_restart_available()?"Couldn't restart sign-in.\nRestart " PRODUCT_NAME " to fix it.":"Couldn't restart sign-in.\nRestart DISC to fix it.";
-            if(erase) hint="Sign in again, or sign out\nof Spotify on this DISC";   /* v8.7: no restart needed */
+            /* v8.7: no restart needed. Offline the left pill is Wi-Fi, so the hint points there; Sign out works either way */
+            if(erase) hint=no_link?"Turn on Wi-Fi to sign in,\nor sign out on this DISC":"Sign in again, or sign out\nof Spotify on this DISC";
             code=trouble_account_ref(s->error,s->phase,s->authorization.phase);
         }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
-        if(auth&&no_link&&(!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen.";code=NULL; }
+        /* an erase screen keeps its own words without Wi-Fi: Sign out (and the logout_failed retry) need no network, and
+         * its left pill already offers Wi-Fi settings. Only the plain signed-out/error screens become the Wi-Fi screen. */
+        if(auth&&no_link&&!erase&&(!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen.";code=NULL; }
         else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
         label_text(auth_title,title);label_text(auth_hint,hint);
         /* a two-line title (client_banned) pushes the hint down a line; the buttons stay where they are */
@@ -798,15 +803,20 @@ static void render(void) {
         label_text(auth_hint,url);
     }
     bool no_wifi=auth&&!recovery&&no_link&&!awaiting_code();   /* recovery has its own Wi-Fi pill */
-    hidden(wifi_button,!no_wifi);
-    /* v8.7 erase screens: two pills (client_banned, an unsaved sign-in) or Try again alone after a failed erase */
-    bool erase_pair=erase&&!no_wifi&&(!why||!strcmp(why,"client_banned")), erase_retry=erase&&!no_wifi&&why&&!strcmp(why,"logout_failed");
+    /* v8.7 erase screens. A failed erase (logout_failed) offers Try again alone: Logout needs no network, so it stays
+     * reachable without Wi-Fi. Every other refusal and the vault-trouble states show two pills: a confirm-gated Sign out
+     * (Logout, which erases the saved sign-in with no login or network) on the right, and on the left the way to pair or
+     * change account online (authorize) or, without Wi-Fi, a Wi-Fi settings pill. Sign out is offered on every one. */
+    bool erase_retry=erase&&why&&!strcmp(why,"logout_failed");
+    bool erase_pair=erase&&!erase_retry, erase_online=erase_pair&&!no_wifi, erase_offline=erase_pair&&no_wifi;
+    hidden(wifi_button,!no_wifi||erase);   /* an erase screen has its own left Wi-Fi pill (or none: logout needs no net) */
     hidden(sign_in,!auth||!can_enroll()||no_wifi||erase_pair||erase_retry);enabled(sign_in,can_enroll());
-    label_text(sign_in_label,why&&!strcmp(why,"premium_required")?"Use another account":why?"Sign in again"
-        :!strcmp(s->phase,"expired")?"Get a new code":!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
+    label_text(sign_in_label,!strcmp(s->phase,"expired")?"Get a new code"
+        :!strcmp(s->error,"authorization_failed")&&strcmp(s->phase,"signed_out")?"Try again":"Sign in");
     fit_pill(sign_in,160);
-    hidden(erase_signin,!erase_pair);hidden(erase_signout,!erase_pair);hidden(logout_retry,!erase_retry);
-    label_text(erase_signin_label,why?"Try again":"Sign in");
+    hidden(erase_signin,!erase_online);hidden(erase_wifi,!erase_offline);
+    hidden(erase_signout,!erase_pair);hidden(logout_retry,!erase_retry);
+    label_text(erase_signin_label,why&&!strcmp(why,"client_banned")?"Try again":"Sign in");
     enabled(erase_signin,can_enroll());enabled(erase_signout,can_logout());enabled(logout_retry,can_erase_logout());
     /* a held (brief miss) error screen keeps its button, disabled, rather than flashing it away */
     bool restart=auth&&!no_wifi&&!erase&&(signin_error()||(held&&restart_seen))&&!can_enroll();

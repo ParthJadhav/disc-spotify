@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use librespot_protocol::metadata::Image;
 use protobuf::EnumOrUnknown;
 fn pair() -> ImagePair {
@@ -205,10 +206,13 @@ fn cached_byte_chunks_fit_legacy_socket_and_bind_request() {
         body: bytes,
     });
     let first = e.request(&req(&id, 64, 0, 0, e.epoch()), None).unwrap();
+    let encoded = envelope(7, Ok(first)).encode().unwrap();
+    let response: Value = serde_json::from_slice(&encoded).unwrap();
+    let first = &response["art"];
     let request_id = first["request_id"].as_u64().unwrap();
     assert_eq!(first["eof"], false);
     assert_eq!(first["data_b64"].as_str().unwrap().len(), 4096);
-    assert!(serde_json::to_vec(&envelope(Ok(first))).unwrap().len() < 8191);
+    assert!(encoded.len() < 8191);
     assert_eq!(
         e.request(&req(&id, 64, 3072, request_id + 1, e.epoch()), None)
             .err(),
@@ -217,6 +221,7 @@ fn cached_byte_chunks_fit_legacy_socket_and_bind_request() {
     let last = e
         .request(&req(&id, 64, 3072, request_id, e.epoch()), None)
         .unwrap();
+    let last = serde_json::to_value(last).unwrap();
     assert_eq!(last["total_bytes"], 4000);
     assert_eq!(last["eof"], true);
     assert!(e.transfer.is_none());
@@ -381,4 +386,99 @@ fn v8_manifest_holds_twenty_distinct_rows_plus_context_and_now() {
     e.selected(now,10);let manifest=e.manifest(7,&rows,context,11,true,false);
     assert_eq!(manifest["rows"].as_array().unwrap().len(),20);assert!(!manifest["context"].is_null());assert!(!manifest["now"].is_null());
     assert_eq!(e.refs.len(),22);
+}
+
+#[tokio::test]
+async fn tiny_covers_cannot_grow_cache_metadata_indefinitely() {
+    let mut e = Engine::new(true);
+    for number in 1..=512_u64 {
+        let mut file = [0; 20];
+        file[..8].copy_from_slice(&number.to_be_bytes());
+        let key = Key { file, size: 64 };
+        e.reserve(cap(key.size).unwrap()).unwrap();
+        e.transfer = Some(Transfer {
+            id: number, key, handle: "fixture".into(), body: None,
+            error: None, touched: Instant::now(),
+        });
+        e.download = Some(Download {
+            transfer: number, epoch: e.epoch(), generation: e.generation,
+            task: tokio::spawn(async { Ok(Bytes::from(png(64))) }),
+        });
+        tokio::task::yield_now().await;
+        e.reap();
+        assert!(e.download.is_none());
+        assert!(e.transfer.take().unwrap().body.is_some());
+    }
+    println!("tiny entries {}", e.cache.len());
+    assert_eq!(e.cache.len(), 128);
+    assert_eq!(e.cache.front().unwrap().key.file[..8], 385_u64.to_be_bytes());
+    assert_eq!(e.cache.back().unwrap().key.file[..8], 512_u64.to_be_bytes());
+    e.reset();
+    assert_eq!(e.cached_bytes(), 0);
+}
+
+#[cfg(feature = "offline-native-catalog-test")]
+#[tokio::test(start_paused = true)]
+async fn artwork_throttle_covers_other_images_and_expires() {
+    use librespot_core::{config::SessionConfig, http_client::offline_http::{Reply, Script, Step}};
+    let mut image = Reply::ok(Bytes::from(png(64)));
+    image.headers.insert("content-type", "image/png".parse().unwrap());
+    let steps = [Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS, vec![]), image]
+        .into_iter()
+        .map(|reply| Step {
+            origin: "https://i.scdn.co".parse().unwrap(),
+            check: |request| request.method() == "GET" && request.uri().path().starts_with("/image/"),
+            reply,
+        })
+        .collect();
+    let (script, mut control) = Script::new(steps).unwrap();
+    let session = Session::new_offline_http(SessionConfig::default(), script).unwrap();
+    let image = |n| Key { file: [n; 20], size: 64 };
+    assert_eq!(fetch(session.clone(), image(1)).await.unwrap_err(), "art_unavailable");
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert_eq!(fetch(session.clone(), image(2)).await.unwrap_err(), "art_unavailable");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(fetch(session.clone(), image(2)).await.unwrap(), png(64));
+    session.shutdown();
+    control.finish().await.unwrap();
+}
+
+#[test]
+fn full_cover_replies_share_bytes_and_keep_the_v7_and_v8_envelopes() {
+    for version in [7, 8] {
+        let (mut e, id) = engine();
+        let body = Bytes::from((0..98304).map(|i| i as u8).collect::<Vec<_>>());
+        e.cache.push_back(Cached {
+            key: Key { file: [2; 20], size: 300 },
+            body: body.clone(),
+        });
+        e.next = u64::MAX - 1;
+        for offset in (0..body.len()).step_by(CHUNK) {
+            let token = if offset == 0 { 0 } else { u64::MAX };
+            let mut request = req(&id, 300, offset as u32, token, e.epoch());
+            request.v = version;
+            let reply = e.request(&request, None).unwrap();
+            let Art::Ready { data_b64, .. } = &reply else { panic!("expected cached data") };
+            let chunk = &body[offset..offset + CHUNK];
+            assert_eq!(data_b64.as_ptr(), chunk.as_ptr());
+            let encoded = envelope(version, Ok(reply)).encode().unwrap();
+            assert!(encoded.len() < 8191);
+            assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap(), json!({
+                "v":version,"ok":true,"accepted":false,"error":null,
+                "art":{"state":"ready","request_id":u64::MAX,"image_id":id,"size":300,
+                    "total_bytes":body.len(),"offset":offset,"data_b64":openssl::base64::encode_block(chunk),
+                    "eof":offset + CHUNK == body.len()}
+            }));
+        }
+        assert!(e.transfer.is_none());
+        for (art, expected) in [
+            (Art::Pending { request_id: 4 }, json!({"state":"pending","request_id":4})),
+            (Art::Unavailable, json!({"state":"unavailable"})),
+        ] {
+            let encoded = envelope(version, Ok(art)).encode().unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&encoded).unwrap(), json!({
+                "v":version,"ok":true,"accepted":false,"error":null,"art":expected
+            }));
+        }
+    }
 }

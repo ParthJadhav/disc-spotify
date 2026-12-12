@@ -420,7 +420,7 @@ mod tests {
     use super::*;
     include!("audio_helper_containment_tests.rs");
     const FAKE: &str = r#"
-import os,signal,socket,struct,sys,time
+import os,signal,socket,struct,sys
 def read(n):
  data=b''
  while len(data)<n:
@@ -437,15 +437,17 @@ path=os.fsdecode(read(struct.unpack('>H',h[36:38])[0]))
 os.umask(0o077); server=socket.socket(socket.AF_UNIX);server.bind(path);os.chmod(path,0o600)
 def report(state,clean):
  print('{"state":%d,"kind":0,"entropy_ready":true,"cleanup_confirmed":%s}'%(state,str(clean).lower()),flush=True)
-def stop(*_):
- if sys.argv[1]=='queued': report(1,False)
- server.close();os.unlink(path);report(6,True);sys.exit(0)
-signal.signal(signal.SIGTERM,stop)
-if sys.argv[1]=='uncooperative': signal.signal(signal.SIGTERM,signal.SIG_IGN)
+# TERM can arrive while print is still flushing the readiness report.
+# Consume it synchronously so the final report cannot re-enter stdout.
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
 if sys.argv[1]=='bad': print('{}',flush=True)
 elif sys.argv[1]!='silent': report(1,False)
 if sys.argv[1]=='early': sys.exit(0)
-while True: time.sleep(.01)
+if sys.argv[1]=='uncooperative':
+ while True: signal.pause()
+signal.sigwait({signal.SIGTERM})
+if sys.argv[1]=='queued': report(1,False)
+server.close();os.unlink(path);report(6,True)
 "#;
     pub(super) fn fixture(mode: &str) -> (PathBuf, Owner) {
         let directory = std::env::temp_dir().join(format!(

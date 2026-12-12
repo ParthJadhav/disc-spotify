@@ -21,7 +21,7 @@ Spotify service changes can also interrupt compatibility.
 
 Riffnook is being prepared for a **free, open-source release supported by optional donations**.
 All features remain available without donating. See [status and troubleshooting](docs/SUPPORT.md)
-and [how to remove your saved sign-in](docs/PRIVACY.md#remove-your-saved-sign-in)
+and [how to remove your saved sign-in](docs/PRIVACY.md#how-do-i-remove-my-sign-in-before-lending-selling-or-restoring)
 before lending or restoring a DISC.
 
 ## How it fits together

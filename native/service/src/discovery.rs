@@ -4,7 +4,7 @@
 const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 // searchDesktop persisted-query hashes from the open.spotify.com bundle, newest first. Spotify rotates them every
 // few months; an unknown one answers 400/404/412 or PersistedQueryNotFound and the next is tried.
-const SEARCH_HASHES: [&str; 4] = [
+pub(super) const SEARCH_HASHES: [&str; 4] = [
     "eef7cc54888d91bdd6802623477873caa3948ae173a0c34fd86827b267e94c03",
     "fcad5a3e0d5af727fb76966f06971c19cfa2275e6ff7671196753e008611873c",
     "3c9d3f60dac5dea3876b6db3f534192b1c1d90032c4233c1bbaba526db41eb31",
@@ -172,24 +172,31 @@ async fn pathfinder_post(session: &Session, body: Vec<u8>, status: &mut u16) -> 
         .header("spotify-app-version", librespot_core::version::SPOTIFY_SEMANTIC_VERSION)
         .body(Bytes::from(body))
         .map_err(|_| fail(3))?;
-    let response = session.http_client().request_fut(request).map_err(|e| Failure::core(PHASE, e))?
-        .await.map_err(|_| fail(14))?;
+    let response = session.http_client().request_once_with_cooldown(request)
+        .await.map_err(|e| Failure::core(PHASE, e))?;
     *status = response.status().as_u16();
     if response.status() != hyper::StatusCode::OK {
         return Err(fail(7));
     }
-    use http_body_util::BodyExt;
-    http_body_util::Limited::new(response.into_body(), SEARCH_BODY)
-        .collect().await.map(|b| b.to_bytes()).map_err(|_| fail(8))
+    crate::response_body::read(response.into_body(), SEARCH_BODY)
+        .await.map_err(|_| fail(8))
 }
-// One budgeted search: each known hash in turn, at most 10 s each, stopping at the first real answer.
-async fn pathfinder_search(session: &Session, username: &str, query: &str, budget: &mut Budget) -> Result<SearchReply> {
+// Try the last successful hash first, then the remaining ones newest first.
+// Each slot gets at most one attempt within the original search deadline.
+async fn pathfinder_search(
+    session: &Session,
+    username: &str,
+    query: &str,
+    budget: &mut Budget,
+    preferred: &mut usize,
+) -> Result<Vec<Section>> {
     session_matches(session, username)?;
     budget.charge()?;
     let mut last = fail(7);
-    for (slot, hash) in SEARCH_HASHES.iter().enumerate() {
+    let first = *preferred;
+    for slot in std::iter::once(first).chain((0..SEARCH_HASHES.len()).filter(|&n| n != first)) {
         let mut status = 0;
-        let body = search_body(query, hash)?;
+        let body = search_body(query, SEARCH_HASHES[slot])?;
         let result = tokio::time::timeout(Duration::from_secs(10), pathfinder_post(session, body, &mut status))
             .await
             .map_err(|_| fail(4))?;
@@ -201,8 +208,10 @@ async fn pathfinder_search(session: &Session, username: &str, query: &str, budge
                     search_diagnostic(slot,status,bytes.len(),"unknown_hash");
                     last=fail(7);
                 } else {
+                    let sections = search_reply_sections(reply)?;
+                    *preferred = slot;
                     search_diagnostic(slot,status,bytes.len(),"ok");
-                    return Ok(reply);
+                    return Ok(sections);
                 }
             }
             Err(error) if matches!(status, 400 | 404 | 412) => {
@@ -214,17 +223,20 @@ async fn pathfinder_search(session: &Session, username: &str, query: &str, budge
                 return Err(error);
             }
         }
+        // An explicit hash refusal invalidates the preference even if a
+        // subsequent fallback times out or the user cancels the search.
+        *preferred = 0;
     }
     Err(last)
 }
 // data.searchV2.{tracksV2,artists,albumsV2,playlists}.items[]: a track sits one level deeper (items[].item.data).
 // Restricted, unavailable or malformed hits are skipped, never the whole search.
 #[cfg(test)]
-fn search_sections(body: &[u8]) -> Result<Vec<(Kind, Vec<Entry>)>> {
+fn search_sections(body: &[u8]) -> Result<Vec<Section>> {
     if body.len()>SEARCH_BODY {return Err(limit());}
     search_reply_sections(serde_json::from_slice(body).map_err(|_|fail(3))?)
 }
-fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
+fn search_reply_sections(reply: SearchReply) -> Result<Vec<Section>> {
     let results=reply.data.0.and_then(|d|d.results).ok_or_else(||fail(3))?;
     let mut sections=Vec::with_capacity(4);
     for (category,kind,entity) in [
@@ -254,11 +266,11 @@ fn search_reply_sections(reply: SearchReply) -> Result<Vec<(Kind,Vec<Entry>)>> {
                 rows.push(Entry{owner:String::new(),uri,title:title(&name,entity),artist:text(&artist,96),art:Default::default(),duration_ms:None});
             }
         }
-        sections.push((kind,rows));
+        sections.push((kind, Arc::new(rows)));
     }
     Ok(sections)
 }
-fn section_rows(sections: &[(Kind, Vec<Entry>)]) -> Vec<Entry> {
+fn section_rows(sections: &[Section]) -> Vec<Entry> {
     sections
         .iter()
         .map(|(kind, _)| Entry {
@@ -330,7 +342,7 @@ fn metadata_uri(gid: Option<&[u8]>, kind: &str) -> Result<String> {
         id.to_base62().map_err(|_| fail(9))?
     ))
 }
-fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<(Kind, Vec<Entry>)>> {
+fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<Section>> {
     // Only the current market (or an explicitly worldwide group) is eligible.
     let top = artist
         .top_track
@@ -374,7 +386,7 @@ fn artist_sections(artist: &Artist, country: &str) -> Result<Vec<(Kind, Vec<Entr
             });
         }
     }
-    Ok(vec![(Kind::Tracks, tracks), (Kind::Albums, albums)])
+    Ok(vec![(Kind::Tracks, Arc::new(tracks)), (Kind::Albums, Arc::new(albums))])
 }
 impl Browser {
     pub fn recent(username: &str, history: &[CatalogRow]) -> Result<Self> {
@@ -401,7 +413,7 @@ impl Browser {
         frame.rows = rows.iter().take(ROWS).cloned().collect();
         frame.next.offset = frame.rows.len() as u32;
         frame.next.terminal = frame.rows.len() == rows.len();
-        frame.inline = Some(rows);
+        frame.inline = Some(Arc::new(rows));
         Ok(Self {
             username: Zeroizing::new(username.to_owned()),
             parents: Vec::new(),

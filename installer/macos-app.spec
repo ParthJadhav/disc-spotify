@@ -5,6 +5,9 @@ import sysconfig
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 
+sys.path.insert(0, str(Path(SPECPATH).parent))
+from scripts.notices.macos import add_notices, verify_notices
+
 stage = Path(os.environ['SPOTIDISC_STAGE']).resolve()
 installer = stage / 'installer'
 image = stage / 'firmware/image'
@@ -30,6 +33,7 @@ a = Analysis([str(installer / 'guided_installer.py')],
              pathex=[str(installer), str(image), str(upstream)],
              datas=datas, hiddenimports=hidden,
              excludes=['diskos_installer.gui', 'diskos_installer.gui_theme', 'Crypto.SelfTest'])
+expected = add_notices(a.datas, Path(workpath))
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name,
           console=False, target_arch='arm64', strip=False, upx=False)
@@ -37,3 +41,4 @@ coll = COLLECT(exe, a.binaries, a.datas, name=name, strip=False, upx=False)
 app = BUNDLE(coll, name=name + '.app', bundle_identifier='org.spotidisc.installer',
              info_plist={'NSHighResolutionCapable': True,
                          'CFBundleShortVersionString': (stage / 'firmware/VERSION').read_text().strip().split('-')[0]})
+verify_notices(Path(DISTPATH) / (name + '.app') / 'Contents/Resources', expected)

@@ -49,6 +49,7 @@ class Installer(unittest.TestCase):
             else:
                 path.write_bytes(component_elf(path.name))
 
+        (root / 'firmware/VERSION').write_text('0.1.0-dev\n')
         keys = root / 'firmware/update/keys'
         keys.mkdir(parents=True, exist_ok=True)
         (keys / 'development.pem').write_bytes((ROOT / 'firmware/update/keys/development.pem').read_bytes())
@@ -127,6 +128,32 @@ class Installer(unittest.TestCase):
             self.assertEqual(result, json.loads(report.read_bytes()))
             self.assertEqual(result['image']['sha256'], recipe.sha256(output))
             self.assertEqual(set(folder.iterdir()), {output, report})
+
+    def test_packaged_components_require_a_regular_manifest_even_with_external_trust(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            expected = recipe.component_manifest(root)
+            pin = root / 'component-manifest.json'
+            with patch.object(sys, 'frozen', True, create=True), self.assertRaisesRegex(ValueError, 'manifest'):
+                recipe.component_manifest(root)
+            for marker in ('SOURCE_COMMIT', 'PACKAGE-SHA256.json'):
+                (root / marker).write_text('fixture')
+                with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, 'manifest'):
+                    recipe.component_manifest(root)
+                (root / marker).unlink()
+            other = root / 'other.json'
+            other.write_bytes(recipe.encoded(expected))
+            pin.symlink_to(other)
+            with self.assertRaisesRegex(ValueError, 'manifest'):
+                recipe.component_manifest(root)
+            pin.unlink()
+            for data in ('[]', 'null', '{', '[' * 2000 + ']' * 2000):
+                pin.write_text(data)
+                with self.assertRaisesRegex(ValueError, 'manifest'):
+                    recipe.component_manifest(root)
+            pin.write_bytes(recipe.encoded(expected))
+            self.assertEqual(recipe.component_manifest(root), expected)
 
     def test_component_bundle_rejects_tampering_and_missing_binary(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -227,7 +254,6 @@ class Installer(unittest.TestCase):
                 (root / directory).mkdir(parents=True, exist_ok=True)
             (root / 'firmware/image/mips_elf.py').write_bytes((ROOT / 'firmware/image/mips_elf.py').read_bytes())
             (root / 'firmware/update/updater.c').write_text('updater source\n')
-            (root / 'firmware/VERSION').write_text(recipe.VERSION + '\n')
             for name in ['LICENSE', 'THIRD_PARTY.md']:
                 (root / name).write_text('notice\n')
             source = Path(temporary) / 'source.tar.gz'
@@ -236,9 +262,14 @@ class Installer(unittest.TestCase):
             stage.mkdir()
             manifest = recipe.component_manifest(root)
             (root / 'docs/DEVICE-LOG.md').write_text('private device history')
+            (root / 'docs/PRIVACY.md').write_text('Offline guide')
             tracked = [p.relative_to(root) for p in root.rglob('*') if p.is_file()]
-            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
-                package.stage_components(stage, manifest, source)
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked):
+                package.stage_components(stage, manifest, source, 'fixture-commit')
+                (root / 'docs/PRIVACY.md').write_text('  ')
+                with self.assertRaisesRegex(ValueError, 'privacy and support guide'):
+                    package.stage_components(Path(temporary) / 'empty-guide', manifest, source, 'fixture-commit')
+                (root / 'docs/PRIVACY.md').write_text('Offline guide')
             self.assertTrue((stage / 'build/updater/disc-update').is_file())
             self.assertEqual((stage / 'firmware/image/mips_elf.py').read_bytes(),
                              (ROOT / 'firmware/image/mips_elf.py').read_bytes())
@@ -258,16 +289,16 @@ class Installer(unittest.TestCase):
             (root / 'firmware/VERSION').write_text('different')
             mismatch = stage.parent / 'wrong-version'
             mismatch.mkdir()
-            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked):
                 with self.assertRaisesRegex(ValueError, 'version changed'):
-                    package.stage_components(mismatch, manifest, source)
-            (root / 'firmware/VERSION').write_text(recipe.VERSION)
+                    package.stage_components(mismatch, manifest, source, 'fixture-commit')
+            (root / 'firmware/VERSION').write_text(manifest['version'])
             (root / 'build/native/disc-resident-service').write_bytes(b'new build')
             changed = stage.parent / 'changed'
             changed.mkdir()
-            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked), patch.object(package.subprocess, 'check_output', return_value=b'fixture-commit\n'):
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=tracked):
                 with self.assertRaisesRegex(ValueError, 'component changed'):
-                    package.stage_components(changed, manifest, source)
+                    package.stage_components(changed, manifest, source, 'fixture-commit')
 
     def test_upstream_install_and_restore_keep_prompts_and_no_overrides(self):
         from diskos_installer import __main__ as upstream
@@ -283,10 +314,11 @@ class Installer(unittest.TestCase):
     def test_build_command_cannot_enter_upstream_usb_flow(self):
         with patch.object(recipe, 'component_manifest', return_value={}), patch.object(cli, 'obtain_firmware', return_value=Path('/official.zip')), patch.object(recipe, 'build') as build, patch.object(cli, 'run_diskos', side_effect=AssertionError('USB flow')):
             with patch('sys.stdout', new_callable=io.StringIO) as out:
-                self.assertEqual(cli.main(['build', '--download']), 0)
+                self.assertEqual(cli.main(['build', '--download', '--output', str(self.public.parent / 'image.bin')]), 0)
             build.assert_called_once()
             self.assertIn(product.DISCLAIMER, out.getvalue())
 
+    @patch.object(recipe.bundle.platform_probe, 'host', lambda: ('macos', 'arm64'))
     def test_install_names_the_product_and_prints_the_disclaimer(self):
         self.assertEqual(product.PRODUCT_NAME, 'Riffnook')
         self.assertIn('Not affiliated with or endorsed by Spotify or FiiO.', product.DISCLAIMER)
@@ -355,8 +387,8 @@ class Installer(unittest.TestCase):
             (root / 'untracked').write_text('scratch')
             archive = root / 'source.tar.gz'
             with patch.object(package, 'ROOT', root):
-                self.assertNotIn(Path('untracked'), package.source_files())
-                package.make_source(archive)
+                self.assertNotIn(Path('untracked'), package.source_files('HEAD'))
+                package.make_source(archive, 'HEAD')
             with tarfile.open(archive) as source:
                 self.assertEqual(source.extractfile('disc-spotify-source/tracked').read(), b'committed')
                 self.assertFalse(any('DEVICE-LOG.md' in n or 'untracked' in n for n in source.getnames()))
@@ -478,14 +510,15 @@ class Installer(unittest.TestCase):
                 self.make_components(root)
                 for directory in ['firmware/image', 'installer', 'docs']:
                     (root / directory).mkdir(parents=True, exist_ok=True)
-                (root / 'firmware/VERSION').write_text(recipe.VERSION)
                 (root / 'ui/licenses').mkdir(parents=True)
                 (root / 'helper').mkdir()
                 for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md',
-                             'docs/INSTALL.md', 'docs/PRIVACY.md', 'docs/SUPPORT.md']:
+                             'docs/INSTALL.md', 'docs/SUPPORT.md']:
                     (root / name).write_text('notice')
+                (root / 'docs/PRIVACY.md').write_text('Offline guide')
                 hook = root / 'firmware/init/S98disc_dev_ssh'
                 hook.write_text('dev hook')
+                (root / '.gitignore').write_text('/build/\n/dist/\n')
                 subprocess.run(['git', 'init', '-q', str(root)], check=True)
                 subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
                 subprocess.run(['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture'], check=True)
@@ -505,12 +538,32 @@ class Installer(unittest.TestCase):
                 with patch.dict(os.environ, {'DISC_DEV_SSH': '1' if dev else '0'}), patch.object(recipe, 'DEV_SSH', dev), patch.object(recipe, 'COMPONENTS', components), patch.object(package, 'ROOT', root), patch.object(package, 'download_tools', return_value=Path('unused')), patch.object(package, 'unpack_tools', side_effect=tools), patch.object(sys, 'argv', ['package_release', '--platform', 'linux-x86_64']):
                     (root / 'build/dependency-notices').mkdir()
                     with patch.object(package, 'stage_notices', side_effect=notices):
+                        with self.assertRaisesRegex(ValueError, 'build-ui.sh'):
+                            package.main()
+                        package.download_tools.assert_not_called()
+                        self.assertFalse((root / 'dist').exists())
+                        records = package.build_receipt
+                        for component in records.OUTPUTS:
+                            out = root / 'build' / component
+                            revision = records.begin(root, out, component)
+                            records.finish(root, out, component, revision)
+                        # A valid replacement ELF passes component_manifest and
+                        # gets a new transport hash, but the build didn't make it.
+                        decoder = root / 'build/ui/diskos-artdec'
+                        original = decoder.read_bytes()
+                        decoder.write_bytes(original + b'changed')
+                        with self.assertRaisesRegex(ValueError, 'build-ui.sh'):
+                            package.main()
+                        decoder.write_bytes(original)
+                        package.download_tools.assert_not_called()
                         package.main()
                 archives = list((root / 'dist').glob('*.zip'))
                 self.assertEqual(len(archives), 1)
                 self.assertEqual(archives[0].name.endswith('-devssh.zip'), dev)
                 with zipfile.ZipFile(archives[0]) as archive:
                     names = archive.namelist()
+                    self.assertEqual(archive.read('disc-spotify/SOURCE_COMMIT').decode().strip(), revision)
+                    self.assertFalse(any(n.startswith('disc-spotify/build/') and n.endswith('.json') for n in names))
                     for license_path in ('ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'cargo/SHA256SUMS'):
                         self.assertIn('disc-spotify/notices/' + license_path, names)
                     self.assertEqual('disc-spotify/firmware/init/S98disc_dev_ssh' in names, dev)
@@ -521,6 +574,9 @@ class Installer(unittest.TestCase):
                     for guide in ('docs/INSTALL.md', 'docs/PRIVACY.md', 'docs/SUPPORT.md'):
                         self.assertIn(guide, readme)
                         self.assertEqual(archive.read('disc-spotify/' + guide), (root / guide).read_bytes())
+                    self.assertIn('Privacy and support.txt', readme)
+                    self.assertEqual(archive.read('disc-spotify/Privacy and support.txt'),
+                                     archive.read('disc-spotify/docs/PRIVACY.md'))
                     self.assertEqual(manifest.get('development_ssh_at_boot', False), dev)
                     source_name = next(n for n in names if n.endswith('-source.tar.gz'))
                     import io
@@ -533,6 +589,9 @@ class Installer(unittest.TestCase):
                 # image edits, with USB/upstream build isolated. The shipped
                 # public production key must work without the packaging input.
                 released = extracted / 'disc-spotify'
+                with patch.object(cli, 'ROOT', released), patch.object(
+                        recipe.bundle.platform_probe, 'host_tag', return_value='linux-x86_64'):
+                    cli.check_portable_tools()
                 from diskos_installer.buildfs import TreeFS
                 output = root / 'installed-rootfs'
                 output.mkdir()

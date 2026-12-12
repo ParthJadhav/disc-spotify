@@ -2,46 +2,116 @@
 use super::*;
 use librespot_protocol::{autoplay_context_request::AutoplayContextRequest,
     context::Context as ProtoContext,context_page::ContextPage as ProtoPage};
-use std::{collections::VecDeque,time::Duration};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 #[derive(Clone)]
-enum Source {FilteredLiked {rows:std::sync::Arc<Vec<CatalogRow>>,next:usize,tail:paging::Pager},Library(library_browser::Browser),Liked(paging::Pager),Radio(Radio),End}
+enum Source {FilteredLiked {rows:Arc<Vec<CatalogRow>>,next:usize,tail:paging::Pager},Library(Arc<library_browser::Browser>),Liked(paging::Pager),Radio(Radio),End}
 #[derive(Clone)]
-pub struct QueueContext {source:Source,origin:Option<String>,cache:Vec<CatalogRow>}
+pub struct QueueContext {
+    source: Source,
+    origin: Option<String>,
+    // Worker and recovery snapshots share metadata until a window changes.
+    cache: Arc<Vec<CatalogRow>>,
+}
 pub struct Batch {pub rows:Vec<CatalogRow>,pub more:bool,pub radio:bool}
+// Each browser window reads at most two raw playlist pages. Continue only
+// across empty windows, sharing the same bound with a single repeat wrap.
+const LIBRARY_WINDOWS: u8 = 4;
+
+// Owned by one manual or natural transition, including any further fetches
+// after an unavailable occurrence. Never persisted in a recovery snapshot.
+pub struct FetchBudget {
+    windows: u8,
+    restarted: bool,
+    deadline: Option<tokio::time::Instant>,
+}
+
+impl FetchBudget {
+    pub fn new() -> Self {
+        Self { windows: LIBRARY_WINDOWS, restarted: false, deadline: None }
+    }
+}
+
+async fn next_library(
+    session: &Session,
+    start: &library_browser::Browser,
+    repeat: bool,
+    budget: &mut FetchBudget,
+    cancel: &mut Cancellation,
+) -> Result<Option<(library_browser::Browser, Vec<CatalogRow>)>> {
+    use library_browser::Action;
+    // A prior fetch after the wrap supplied at least one track. Reaching
+    // the end again means preflight rejected it, even with a non-track tail.
+    let wrapped_batch_supplied = budget.restarted;
+    let mut page = None;
+    loop {
+        let current = page.as_ref().unwrap_or(start);
+        let action = if current.has_more() {
+            Action::Next
+        } else if !repeat {
+            return Ok(None);
+        } else if budget.restarted {
+            return Err(if wrapped_batch_supplied {
+                fail("track_unavailable", 14)
+            } else {
+                fail("queue_empty_page", 9)
+            });
+        } else {
+            budget.restarted = true;
+            Action::Restart
+        };
+        budget.windows = budget.windows.checked_sub(1).ok_or_else(|| fail("queue_limit", 8))?;
+        let next = library_browser::native(session, action, Some(current), cancel).await?;
+        let rows = next.tracks();
+        let (snapshot, _) = next.queue_snapshot()?;
+        if !rows.is_empty() {
+            return Ok(Some((snapshot, rows)));
+        }
+        page = Some(snapshot);
+    }
+}
+
 impl QueueContext {
     pub fn library(browser:&library_browser::Browser,rows:Vec<CatalogRow>)->Result<Self> {
         let (snapshot,origin)=browser.queue_snapshot()?;
-        Ok(Self{source:Source::Library(snapshot),origin:Some(origin),cache:rows})
+        Ok(Self{source:Source::Library(Arc::new(snapshot)),origin:Some(origin),cache:Arc::new(rows)})
     }
-    pub fn filtered_liked(rows:std::sync::Arc<Vec<CatalogRow>>,tail:paging::Pager,position:usize)->Result<(Self,Vec<String>,usize)> {
+    pub fn filtered_liked(rows:Arc<Vec<CatalogRow>>,tail:paging::Pager,position:usize)->Result<(Self,Vec<String>,usize)> {
         if position>=rows.len() {return Err(fail("queue_context",9));}
         let start=position/ROWS*ROWS;
         let cache=rows.iter().skip(start).take(ROWS).cloned().collect::<Vec<_>>();
         let items=cache.iter().map(|r|r.uri.clone()).collect();
         let next=start+cache.len();
         let source=if next==rows.len() {Source::Liked(tail)} else {Source::FilteredLiked{rows,next,tail}};
-        Ok((Self{source,origin:None,cache},items,position-start))
+        Ok((Self{source,origin:None,cache:Arc::new(cache)},items,position-start))
     }
     pub fn liked(pager:Option<&paging::Pager>,rows:Vec<CatalogRow>)->Self {
-        Self{source:pager.map(|p|Source::Liked(p.queue_snapshot())).unwrap_or(Source::End),origin:None,cache:rows}
+        Self{source:pager.map(|p|Source::Liked(p.queue_snapshot())).unwrap_or(Source::End),origin:None,cache:Arc::new(rows)}
     }
     pub fn radio(seed:String,row:CatalogRow)->Result<Self> {
         if !valid_track(&seed){return Err(radio_fail());}
-        Ok(Self{source:Source::Radio(Radio::new(seed)),origin:None,cache:vec![row]})
+        Ok(Self{source:Source::Radio(Radio::new(seed)),origin:None,cache:Arc::new(vec![row])})
     }
     pub fn row(&self,uri:&str)->Option<CatalogRow> {self.cache.iter().find(|r|r.uri==uri).cloned()}
-    pub fn retain(&mut self,uris:&[String]) {self.cache.retain(|r|uris.iter().any(|u|*u==r.uri));}
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        if !self.cache.iter().all(|row| keep(&row.uri)) {
+            Arc::make_mut(&mut self.cache).retain(|row| keep(&row.uri));
+        }
+    }
     pub fn more(&self)->bool {match &self.source {
         Source::FilteredLiked{rows,next,tail}=>*next<rows.len()||tail.queue_has_more(),Source::Library(_)|Source::Radio(_)=>true,Source::Liked(p)=>p.queue_has_more(),Source::End=>false,
     }}
     pub async fn next(&mut self,session:&Session,recent:&[String],cancel:&mut Cancellation)->Result<Batch> {
-        self.next_mode(session,recent,false,cancel).await
+        self.next_mode(session,recent,false,&mut FetchBudget::new(),cancel).await
     }
-    pub async fn next_mode(&mut self,session:&Session,recent:&[String],repeat_context:bool,cancel:&mut Cancellation)->Result<Batch> {
-        // At most one finite page operation (library3 / Liked4 requests), then
-        // one radio operation (4 requests). One in flight, total deadline30s.
+    pub async fn next_mode(&mut self,session:&Session,recent:&[String],repeat_context:bool,budget:&mut FetchBudget,cancel:&mut Cancellation)->Result<Batch> {
+        // Sparse playlists may need several windows. All page reads, a repeat
+        // wrap or radio fallback share one cancellation and 30-second deadline.
+        let deadline = *budget.deadline.get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_secs(30));
         let future=async {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(fail("queue_provider", 4));
+            }
             let mut rows=Vec::new();let mut radio=false;
             let mut restart_cancel:Cancellation=Box::pin(std::future::pending());
             match &self.source {
@@ -62,10 +132,11 @@ impl QueueContext {
                         }
                     }
                 },
-                Source::Library(browser) if browser.has_more()=>{
-                    let mut never:Cancellation=Box::pin(std::future::pending());
-                    let next=library_browser::native(session,library_browser::Action::Next,Some(browser),&mut never).await?;
-                    rows=next.tracks();let (next,_)=next.queue_snapshot()?;self.source=Source::Library(next);
+                Source::Library(browser) => {
+                    if let Some((next, tracks)) = next_library(session, browser, repeat_context, budget, &mut restart_cancel).await? {
+                        rows = tracks;
+                        self.source = Source::Library(Arc::new(next));
+                    }
                 },
                 Source::Liked(pager) if pager.queue_has_more()=>{
                     let mut never:Cancellation=Box::pin(std::future::pending());
@@ -75,18 +146,10 @@ impl QueueContext {
                 _=>{},
             }
             if rows.is_empty() {
-                if let Source::Library(browser)=&self.source {
-                    if browser.has_more() {return Err(fail("queue_empty_page",9));}
-                    if repeat_context {
-                        let next=library_browser::native(session,library_browser::Action::Restart,Some(browser),&mut restart_cancel).await?;
-                        rows=next.tracks();let (next,_)=next.queue_snapshot()?;self.source=Source::Library(next);
-                        if rows.is_empty(){return Err(fail("queue_empty_page",9));}
-                    }
-                }
-                if rows.is_empty() {if let Source::Library(_)=&self.source {
+                if matches!(self.source, Source::Library(_)) {
                     let origin=self.origin.take().ok_or_else(||fail("queue_context",9))?;
                     self.source=Source::Radio(Radio::new(origin));
-                }}
+                }
                 if repeat_context && rows.is_empty() {
                     if let Source::FilteredLiked{tail,..}=&self.source {
                         let next=tail.queue_restart(session,&mut restart_cancel).await?;
@@ -108,12 +171,16 @@ impl QueueContext {
                 Source::Library(_)=>true,Source::Liked(p)=>p.queue_has_more(),
                 Source::Radio(cursor)=>!cursor.pages.is_empty(),Source::End=>false,
             };
-            for row in &rows {if !self.cache.iter().any(|r|r.uri==row.uri){self.cache.push(row.clone());}}
+            for row in &rows {if !self.cache.iter().any(|r|r.uri==row.uri){Arc::make_mut(&mut self.cache).push(row.clone());}}
             // 32 history + current + one window; at most one additional staged window.
             if self.cache.len()>33+2*ROWS {return Err(fail("queue_limit",8));}
             Ok(Batch{rows,more,radio})
         };
-        let result=bounded("queue_provider",30,future,cancel).await;
+        let result = tokio::select! { biased;
+            _ = cancel.as_mut() => Err(fail("queue_provider", 1)),
+            outcome = tokio::time::timeout_at(deadline, future) =>
+                outcome.unwrap_or_else(|_| Err(fail("queue_provider", 4))),
+        };
         match result {Err(error) if matches!(self.source,Source::Radio(_))=>Err(fail("queue_radio",error.kind)),other=>other}
     }
 }

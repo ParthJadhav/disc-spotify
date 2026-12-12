@@ -9,13 +9,15 @@ set -euo pipefail
 source "$(dirname "$0")/docker-common.sh"
 OUT=${1:-$ROOT/build/ui}
 mkdir -p "$OUT"
-VERSION=$(tr -d ' \n' < "$ROOT/firmware/VERSION")+$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo local)
+OUT=$(cd "$OUT" && pwd)
+begin_component_build ui ui firmware/VERSION
+VERSION=$(tr -d ' \n' < "$COMPONENT_ROOT/firmware/VERSION")+$(git -C "$ROOT" rev-parse --short "${REVISION:-HEAD}" 2>/dev/null || echo local)
 [[ $VERSION =~ ^[A-Za-z0-9.+-]+$ ]] || { echo "bad version $VERSION" >&2; exit 2; }
 FLAGS=$SOFT_FLAGS
 SQLITE="-Os -pipe -static -ffunction-sections -fdata-sections -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED \$(REPRO_FLAGS) \$(FP_FLAGS) $FLAGS"
 CPUS=$(docker_cpu_limit)
 docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus "$CPUS" --memory 2g \
-  -v "$ROOT/ui:/ui-source:ro" -v "$SOFT_SDK_VOLUME:/stage:ro" -v "$OUT:/out" \
+  -v "$COMPONENT_ROOT/ui:/ui-source:ro" -v "$SOFT_SDK_VOLUME:/stage:ro" -v "$OUT:/out" \
   -e FLAGS="$FLAGS" -e SQLITE="$SQLITE" -e VERSION="$VERSION" -e CROSS="$SOFT_CROSS" "$IMAGE" sh -euc '
     rm -rf /tmp/ui && cp -R /ui-source /tmp/ui
     printf "#define DISC_SPOTIFY_VERSION \"%s\"\n" "$VERSION" > /tmp/ui/disc_version.h
@@ -24,3 +26,4 @@ docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus "$CPUS" --memo
     cp /tmp/ui/mq_ui /tmp/ui/diskos-artdec /out/
     chown -R '"$(id -u):$(id -g)"' /out'
 cd "$OUT" && shasum -a 256 mq_ui diskos-artdec | tee SHA256SUMS
+python3 "$ROOT/scripts/build_receipt.py" ui "$OUT" "$REVISION"

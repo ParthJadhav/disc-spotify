@@ -292,10 +292,10 @@ impl PacedSink {
         converter: &mut Converter,
         mut helper: Option<&mut Transport>,
     ) -> SinkResult<()> {
-        let AudioPacket::Samples(samples) = packet else {
+        let Ok(samples) = packet.samples() else {
             return Err(self.fail_packet());
         };
-        let frames = pacing::packet_frames(&samples).map_err(|_| self.fail_packet())?;
+        let frames = pacing::packet_frames(samples).map_err(|_| self.fail_packet())?;
         if frames == 0 {
             return Ok(());
         }
@@ -640,12 +640,13 @@ impl NativeOwner {
         Ok(Self::new_inner(session,output,Some(path)))
     }
     fn new_inner(session: Session, output: PcmState, helper: Option<std::path::PathBuf>) -> Self {
-        let Some(permit)=PlayerPermit::acquire() else {
-            let _=output.latch_failure();
-            return Self {permit:None,player:None,session:None,output,recovery_stop:false};
+        let refused = |output: PcmState| {
+            let _ = output.latch_failure();
+            Self { permit: None, player: None, session: None, output, recovery_stop: false }
         };
+        let Some(permit) = PlayerPermit::acquire() else { return refused(output); };
         let sink = output.clone();
-        let player = Player::new(
+        let Ok(player) = Player::new(
             PlayerConfig {
                 bitrate: Bitrate::Bitrate160,
                 gapless: false,
@@ -661,7 +662,7 @@ impl NativeOwner {
                 Some(path) => Box::new(HelperSink::new(sink,path)) as Box<dyn Sink>,
                 _ => Box::new(PacedSink::new(sink)) as Box<dyn Sink>,
             },
-        );
+        ) else { return refused(output); };
         Self {
             permit:Some(permit),
             player: Some(player),
@@ -698,11 +699,7 @@ impl NativeOwner {
             || self.output.recovery_status()?.0 || self.output.recovery_status()?.1 {
             return Err(());
         }
-        self.output.closing()?;
-        let player = self.player.take().ok_or(())?;
-        player.stop();
-        let cleanup = std::thread::spawn(move || drop(player));
-        Ok(ClosingOwner { permit:self.permit.take(), cleanup: Some(cleanup), session: self.session.take(), joined: false })
+        self.start_join()
     }
     // Playback-only retirement: the catalog owns the shared Session lifecycle.
     // A failed/ended Player can still be the sole owner and must be joined.
@@ -711,22 +708,26 @@ impl NativeOwner {
         // Retire that failed placeholder so the next Select can try again.
         if self.player.is_none() && self.permit.is_none() {return Ok(ClosingOwner::empty());}
         if !self.player.as_ref().is_some_and(|p|Arc::strong_count(p)==1) {return Err(());}
-        self.output.closing()?;
-        let player=self.player.take().ok_or(())?;
-        drop(self.session.take()); // Drop our reference without Session::shutdown.
-        player.stop();
-        let cleanup=std::thread::spawn(move||drop(player));
-        Ok(ClosingOwner {permit:self.permit.take(),cleanup:Some(cleanup),session:None,joined:false})
+        drop(self.session.take()); // Keep the shared catalog session active.
+        self.start_join()
     }
     pub fn begin_close(mut self) -> Result<ClosingOwner, ()> {
         if self.player.is_none() && self.permit.is_none() {return Ok(ClosingOwner::empty());}
         if !self.alive_and_sole_owner() {
             return Err(());
         }
+        self.start_join()
+    }
+
+    fn start_join(&mut self) -> Result<ClosingOwner, ()> {
         self.output.closing()?;
-        let player = self.player.take().ok_or(())?;
+        self.disconnect()
+    }
+
+    fn disconnect(&mut self) -> Result<ClosingOwner, ()> {
+        let player = Arc::try_unwrap(self.player.take().ok_or(())?).map_err(|_| ())?;
         player.stop();
-        let cleanup = std::thread::spawn(move || drop(player));
+        let cleanup = player.into_shutdown_handle().ok_or(())?;
         Ok(ClosingOwner {
             permit:self.permit.take(),
             cleanup: Some(cleanup),
@@ -738,17 +739,11 @@ impl NativeOwner {
 impl Drop for NativeOwner {
     fn drop(&mut self) {
         let _ = self.output.closing();
-        // Fallback keeps Session ownership until final Player destruction completes.
-        let session=self.session.take();
-        if let Some(player) = self.player.take() {
-            player.stop();
-            let permit=self.permit.take();
-            let _=std::thread::Builder::new().name("disc-native-reaper".into()).spawn(move||{
-                drop(player);
-                if let Some(session)=session {session.shutdown();}
-                drop(permit);
-            });
-        } else if let Some(session)=session {session.shutdown();}
+        if self.player.is_some() {
+            // The same unfinished-join policy applies to an abandoned owner.
+            drop(self.disconnect());
+        }
+        if let Some(session) = self.session.take() { session.shutdown(); }
     }
 }
 pub struct ClosingOwner {
@@ -792,18 +787,48 @@ impl ClosingOwner {
         }
     }
 }
+struct PendingJoin {
+    worker: JoinHandle<()>,
+    session: Option<Session>,
+    permit: Option<PlayerPermit>,
+}
+
+impl PendingJoin {
+    fn finish(self) {
+        let _ = self.worker.join();
+        if let Some(session) = self.session { session.shutdown(); }
+        drop(self.permit);
+    }
+
+    fn retire(self) {
+        // Transfer ownership only after spawn succeeds. Capturing the permit
+        // inside a refused spawn would release it while the decoder still runs.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Self>(1);
+        let _ = std::thread::Builder::new().name("disc-player-reaper".into()).spawn(move || {
+            if let Ok(join) = rx.recv() { join.finish(); }
+        });
+        if let Err(std::sync::mpsc::SendError(join)) = tx.send(self) {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    while !join.worker.is_finished() {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    join.finish();
+                });
+            } else {
+                join.finish();
+            }
+        }
+    }
+}
+
 impl Drop for ClosingOwner {
     fn drop(&mut self) {
-        // Keep Session ownership with the join, off the current-thread runtime.
-        let session=self.session.take();
-        if let Some(cleanup)=self.cleanup.take() {
-            let permit=self.permit.take();
-            let _=std::thread::Builder::new().name("disc-player-reaper".into()).spawn(move||{
-                let _=cleanup.join();
-                if let Some(session)=session {session.shutdown();}
-                drop(permit);
-            });
-        } else if let Some(session)=session {session.shutdown();}
+        if let Some(worker) = self.cleanup.take() {
+            PendingJoin { worker, session: self.session.take(), permit: self.permit.take() }.retire();
+        } else if let Some(session) = self.session.take() {
+            session.shutdown();
+        }
     }
 }
 
@@ -1516,5 +1541,80 @@ mod reaper_limit_tests {
         assert!(!fresh.handle().snapshot().ok().unwrap().failed);
         fresh.close().await.ok().unwrap();
         assert_eq!(*PLAYER_OWNERS.lock().unwrap(),0);session.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod thread_limit_tests {
+    use super::*;
+    use crate::resident_player::ResidentPlayer;
+
+    mod pressure { include!("../../third_party/fixtures/thread_limit.rs"); }
+    use pressure::Occupied;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn player_start_load_retire_and_retry_under_thread_pressure() {
+        if std::env::var_os("DISC_TEST_THREAD_LIMIT").is_none() { return; }
+        let session = Session::new(Default::default(), None);
+        let mut occupied = Occupied::fill();
+        let mut refused = ResidentPlayer::new_after(session.clone(), 7).ok().unwrap();
+        assert!(refused.handle().snapshot().ok().unwrap().failed);
+        assert!(refused.retire_playback().await.is_ok());
+        assert!(!session.is_invalid());
+
+        // The kernel may release a PID just after join returns. A new
+        // selection must succeed once that single decoder slot is available.
+        occupied.free_one();
+        let mut player = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let mut player = ResidentPlayer::new_after(session.clone(), 7).ok().unwrap();
+                if !player.handle().snapshot().ok().unwrap().failed { break player; }
+                assert!(player.retire_playback().await.is_ok());
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        let mut cancel: crate::Cancellation = Box::pin(std::future::pending());
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            player.select_fixture_no_preflight("spotify:track:0000000000000000000001", &mut cancel),
+        ).await.unwrap();
+        assert!(result.is_err());
+        let view = player.handle().snapshot().ok().unwrap();
+        assert!(view.failed && !view.sink_running && view.pcm_samples == 0);
+        assert_eq!(view.failure, Some("unknown"));
+        assert!(player.retire_playback().await.is_ok());
+        assert!(player.handle().snapshot().ok().unwrap().join_complete);
+        assert!(!session.is_invalid());
+
+        drop(occupied);
+        let mut retry = ResidentPlayer::new_after(session.clone(), view.generation).ok().unwrap();
+        let (_, written) = retry.fixture_start_pcm().ok().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), written).await.unwrap().unwrap();
+        assert!(retry.handle().snapshot().ok().unwrap().pcm_samples > 0);
+        assert!(retry.close().await.is_ok());
+        assert!(session.is_invalid());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn full_thread_table_keeps_dropped_join_and_session_until_exit() {
+        if std::env::var_os("DISC_TEST_THREAD_LIMIT").is_none() { return; }
+        let session = Session::new(Default::default(), None);
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let mut held = ClosingOwner::held_fixture(release.clone());
+        held.session = Some(session.clone());
+        let _occupied = Occupied::fill();
+        drop(held);
+        let retained = *PLAYER_OWNERS.lock().unwrap();
+        let early_shutdown = session.is_invalid();
+        *release.0.lock().unwrap() = true;
+        release.1.notify_all();
+        assert_eq!(retained, 1);
+        assert!(!early_shutdown);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while *PLAYER_OWNERS.lock().unwrap() != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }).await.unwrap();
+        assert!(session.is_invalid());
     }
 }

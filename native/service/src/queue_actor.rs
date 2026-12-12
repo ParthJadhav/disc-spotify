@@ -2,7 +2,7 @@
 use super::*;
 #[path="queue.rs"]
 pub mod model;
-use catalog::queue_provider::QueueContext;
+use catalog::queue_provider::{FetchBudget, QueueContext};
 
 #[derive(Clone)]
 pub struct QueueState {
@@ -242,8 +242,8 @@ fn retarget(state:&Shared,next:&model::Queue,context:&QueueContext,pending:model
 }
 // A FetchNext step's page (provider, or the filtered Liked memory block) committed to the private model copy,
 // before the target track is prepared: an outage during that preparation restores the resolved track.
-async fn supply(state:&Shared,next:&mut model::Queue,context:&mut QueueContext,pending:model::Ticket,session:&librespot_core::Session,cancel:&mut Cancellation)->Result<()> {
-    let batch=context.next_mode(session,&next.recent(),next.view().repeat==model::Repeat::Context,cancel).await?;
+async fn supply(state:&Shared,next:&mut model::Queue,context:&mut QueueContext,pending:model::Ticket,session:&librespot_core::Session,budget:&mut FetchBudget,cancel:&mut Cancellation)->Result<()> {
+    let batch=context.next_mode(session,&next.recent(),next.view().repeat==model::Repeat::Context,budget,cancel).await?;
     next.provide(pending,batch.rows.iter().map(|r|r.uri.clone()).collect(),batch.more).map_err(|_|Failure::new("queue_context",9))?;
     if batch.radio && !batch.rows.is_empty() {next.radio();}
     retarget(state,next,context,pending);
@@ -266,8 +266,9 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
     }
     let mut pending=ticket;
     let mut consecutive=0;
+    let mut budget = FetchBudget::new();
     loop {
-        if pending.target==model::Target::FetchNext {supply(state,&mut next,&mut context,pending,&session,cancel).await?;}
+        if pending.target==model::Target::FetchNext {supply(state,&mut next,&mut context,pending,&session,&mut budget,cancel).await?;}
         let Some(uri)=next.target(pending).map_err(|_|Failure::new("queue_stale",9))?.map(str::to_owned) else {
             if consecutive>0 {return Err(Failure::new("track_unavailable",14));}
             next.terminal(pending).map_err(|_|Failure::new("queue_context",9))?;
@@ -291,7 +292,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
                 // select returns this only before enqueue_load: no Player state to recover,
                 // no failure latch to clear, and no synthetic terminal evidence.
                 pending=skip_unavailable(state,ticket,&mut next,pending,&mut consecutive,&context)?;
-                context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
+                context.retain(|uri| next.retained().any(|item| item == uri));
                 continue;
             },
             Err(failure)=>return Err(failure),
@@ -302,7 +303,7 @@ pub async fn run(ticket:model::Ticket,player:Option<&ResidentPlayer>,state:&Shar
             return Err(Failure::new("resident_playback",9));
         }
         next.started(pending,observed.generation).map_err(|_|Failure::new("queue_stale",9))?;
-        context.retain(&next.retained().map(str::to_owned).collect::<Vec<_>>());
+        context.retain(|uri| next.retained().any(|item| item == uri));
         return committed(&mut state.lock().unwrap_or_else(|e|e.into_inner()),ticket,next,context,row,saved,observed,stopped.generation);
     }
 }

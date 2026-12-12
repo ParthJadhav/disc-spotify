@@ -223,7 +223,7 @@ impl Sink for CountSink {
     }
     fn write(&mut self, packet: AudioPacket, converter: &mut Converter) -> SinkResult<()> {
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-        let AudioPacket::Samples(samples) = packet else {
+        let Ok(samples) = packet.samples() else {
             state.failure = Some(3);
             return Err(SinkError::InvalidParams(
                 "qualification_pcm_required".into(),
@@ -686,7 +686,7 @@ async fn probe_track(
         session.clone(),
         Box::new(NoOpVolume),
         move || Box::new(CountSink { state: sink_state }),
-    );
+    ).map_err(|_| Failure::new("resident_playback", 9))?;
     let event_state = state.clone();
     let event_expected = expected.clone();
     player.set_event_callback(Some(Box::new(move |event| {
@@ -1102,6 +1102,70 @@ mod unplayable_tests {
             unique_fields:UniqueFields::Track{artists:ArtistsWithRole(vec![]),album:"synthetic".into(),
                 album_artists:vec![],popularity:0,number:1,disc_number:1}}
     }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn strict_player_lends_interleaved_samples_to_sink_after_gain() {
+        use librespot_playback::{decoder::{AudioDecoder, SymphoniaDecoder}, mixer::VolumeGetter};
+        use std::io::Cursor;
+        use tokio::sync::oneshot;
+
+        struct HalfVolume;
+        impl VolumeGetter for HalfVolume {
+            fn attenuation_factor(&self) -> f64 { 0.5 }
+        }
+
+        struct Compare {
+            reference: SymphoniaDecoder,
+            finished: Option<oneshot::Sender<usize>>,
+            packets: usize,
+        }
+        impl Sink for Compare {
+            fn write(&mut self, packet: AudioPacket, _: &mut Converter) -> SinkResult<()> {
+                assert!(matches!(packet, AudioPacket::Borrowed(_)));
+                let data = packet.samples().unwrap();
+                assert!(!data.is_empty());
+                // The player skips zero-length overlap packets.
+                loop {
+                    let (_, expected) = self.reference.next_packet().unwrap().unwrap();
+                    let original = expected.samples().unwrap();
+                    if original.is_empty() { continue; }
+                    assert_eq!(data.len(), original.len());
+                    assert!(data.iter().zip(original).all(|(&out, &input)| out == input * 0.5));
+                    break;
+                }
+                self.packets += 1;
+                Ok(())
+            }
+
+            fn finish(&mut self) -> SinkResult<()> {
+                assert!(self.reference.next_packet().unwrap().is_none());
+                self.finished.take().unwrap().send(self.packets).unwrap();
+                Ok(())
+            }
+        }
+
+        let (tx, rx) = oneshot::channel();
+        let bytes = include_bytes!("../fixtures/highpacket.ogg");
+        let session = Session::new(Default::default(), None);
+        let player = Player::new(
+            PlayerConfig { normalisation: false, ditherer: None, ..Default::default() },
+            session.clone(),
+            Box::new(HalfVolume),
+            move || {
+                let mut reference = SymphoniaDecoder::new_strict(Cursor::new(bytes.to_vec())).unwrap();
+                reference.bind_play_request(1, 0).unwrap();
+                Box::new(Compare { reference, finished: Some(tx), packets: 0 })
+            },
+        ).unwrap();
+        let track = item(1, &[(AudioFileFormat::OGG_VORBIS_160, 1)]);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            player.fixture_strict_ogg(track, bytes.to_vec(), bytes.len() as u64).await.unwrap().unwrap();
+            assert_eq!(rx.await.unwrap(), 130);
+        }).await.unwrap();
+        drop(player);
+        session.shutdown();
+    }
+
     #[tokio::test(start_paused=true)]
     async fn select_key_timeout_retries_once_and_stays_cancellable() {
         for (retry, failures, expected_calls, success) in [(true,1,2,true),(true,2,2,false),(false,1,1,false)] {
