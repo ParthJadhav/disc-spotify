@@ -982,6 +982,35 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.assertEqual(self.state()['version'], 'baseline')
         self.assertTrue(pending.is_file())
 
+    def test_pending_replacement_during_install_survives_for_next_boot(self):
+        self.run_update()
+        pending = self.data / 'updates/pending/disc-spotify-update.dspu'
+        self.bundle().rename(pending)
+        replacement = pending.with_suffix('.next')
+        self.bundle('1.2', 2).rename(replacement)
+        expected = replacement.read_bytes()
+        # Publish the next download during the last staging hash, when the
+        # updater already holds the first bundle open and has copied its bytes.
+        hasher = self.root / 'replace-pending'
+        sha = os.environ.get('DISC_TEST_SHA256SUM', shutil.which('sha256sum'))
+        hasher.write_text('#!/bin/sh\nset -eu\ncd ' + shlex.quote(str(pending.parent)) + """
+case "$1" in
+    */.install/diskos-artdec) mv disc-spotify-update.next disc-spotify-update.dspu ;;
+esac
+exec """ + shlex.quote(sha) + ' "$@"\n')
+        hasher.chmod(0o700)
+        self.compile(hasher=hasher)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertFalse(replacement.exists())
+        self.assertTrue(pending.is_file())
+        self.assertEqual(pending.read_bytes(), expected)
+        self.assertIn('PENDING_CHANGED', (self.data / 'update.log').read_text())
+        self.compile()
+        self.fake_healthy()
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.2')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertFalse(pending.exists())
+
     def test_pending_cleanup_recovers_interruption_after_state_commit(self):
         self.run_update()
         pending = self.data / 'updates/pending/disc-spotify-update.dspu'

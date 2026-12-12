@@ -385,7 +385,24 @@ static int same_bytes(int source, const char *file, unsigned n) {
     ssize_t na=read(source,a,n),nb=read(fd,b,n);close(fd);
     return na==(ssize_t)n && nb==(ssize_t)n && !memcmp(a,b,n);
 }
-static int pending_matches(const char *version) {
+static int same_pending(const struct stat *a, const struct stat *b) {
+    return S_ISREG(b->st_mode) && a->st_dev==b->st_dev && a->st_ino==b->st_ino &&
+           a->st_size==b->st_size && a->st_mtim.tv_sec==b->st_mtim.tv_sec &&
+           a->st_mtim.tv_nsec==b->st_mtim.tv_nsec && a->st_ctim.tv_sec==b->st_ctim.tv_sec &&
+           a->st_ctim.tv_nsec==b->st_ctim.tv_nsec;
+}
+static void remove_pending(const struct stat *consumed) {
+    /* A new download may have replaced the path during verification.
+     * Writers must share update.lock to serialize the final check and unlink. */
+    struct stat current;
+    if(lstat(PENDING,&current)) {
+        if(errno!=ENOENT)log_event("PENDING_CLEANUP_FAILED");
+        return;
+    }
+    if(!same_pending(consumed,&current)){log_event("PENDING_CHANGED");return;}
+    if(unlink(PENDING) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
+}
+static int pending_matches(const char *version, const struct stat *expected) {
     /* A metadata match only indicates possible interrupted cleanup. It
      * cannot authenticate either file or authorize deletion by itself. */
     const char *source=PENDING;
@@ -394,6 +411,8 @@ static int pending_matches(const char *version) {
     path(dir,sizeof dir,APP,version);
     if(bundle_directory(dir)!=RUN_OK)return 0;
     int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return 0;
+    struct stat opened;
+    if(fstat(fd,&opened) || !same_pending(expected,&opened)){close(fd);return 0;}
     unsigned char head[16];int consumed=0;
     if(read(fd,head,16)==16 && !memcmp(head,"DSPU0001",8)) {
         unsigned ml=be32(head+8),sl=be32(head+12);
@@ -487,14 +506,14 @@ static void install(const char *source, struct state *s, const char *slot) {
     /* A damaged release could roll back to the pending download's version.
      * Check even an exhausted download for that case before skipping it. */
     if(!prepared && (!s->healthy || (pending &&
-        (pending_matches(s->version) || pending_matches(s->previous))))) {
+        (pending_matches(s->version,&st) || pending_matches(s->previous,&st))))) {
         select_boot(s,0);
         prepared=1;
     }
     /* select_boot verified the entire selected set and may have changed
      * it during rollback. Recheck both signed metadata files before unlink. */
-    if(pending && prepared && !publication_uncertain && pending_matches(s->version)) {
-        if(unlink(source) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
+    if(pending && prepared && !publication_uncertain && pending_matches(s->version,&st)) {
+        remove_pending(&st);
         return;
     }
     if(publication_uncertain || (strcmp(s->version,"baseline") && !s->healthy)) return;
@@ -580,9 +599,7 @@ static void install(const char *source, struct state *s, const char *slot) {
     }
     *s=candidate;log_event("INSTALLED_TRIAL");
     /* State is durable before reclaiming the downloaded bundle. SD stays RO. */
-    if(pending) {
-        if(unlink(source) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
-    }
+    if(pending)remove_pending(&opened);
     goto done;
 io_failed:
     log_event("STAGING_IO_FAILED");
