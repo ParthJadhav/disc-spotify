@@ -98,9 +98,14 @@ reserve to force installation.
   while stopped; older parsers cannot read that inline marker.
 - Download hook: atomically rename a completed bundle to
   `/usr/data/disc-spotify/updates/pending/disc-spotify-update.dspu`, then reboot.
-  Future Wi-Fi code should download to a temporary sibling, fsync it, rename it,
-  fsync its parent, and expose verification failures from the update log. It must
-  not modify the active record. No networking or download UI is added here.
+  Future Wi-Fi code should download to a temporary sibling and fsync it.
+  Hold an exclusive flock on the updater's private
+  `/usr/data/disc-spotify/update.lock` across the rename and parent directory
+  fsync. This serializes publication with the updater's final identity check
+  and unlink. If the pending path has already changed during installation,
+  cleanup leaves the replacement for a later boot and logs `PENDING_CHANGED`.
+  Never rewrite a pending bundle in place or modify the active record. Expose
+  verification failures from the update log. No networking or download UI is added here.
 - `/tmp/.disc_spotify_selection` and `/tmp/disc-spotify-app` bind the selection to
   this boot. The profile exports the UI's existing helper/artdec overrides using
   this fixed boot alias. S99 uses concrete version paths, including for stop and
