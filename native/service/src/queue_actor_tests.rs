@@ -414,3 +414,22 @@ async fn outage_after_a_supplied_page_restores_the_resolved_track() {
     session.shutdown();
 }
 
+
+#[test]
+fn queue_radio_only_seeds_selected_search_result() {
+    let mut s = state();
+    for n in 2..=20 {
+        let mut row = s.tracks[0].clone();
+        row.uri = format!("spotify:track:{n:022}");
+        row.title = format!("Synthetic {n}");
+        s.tracks.push(row);
+    }
+    seed(&mut s, 12, None, None).ok().unwrap();
+    let owner = s.queue.owner.as_ref().unwrap();
+    assert_eq!(owner.model.view().kind, model::Kind::Radio);
+    assert_eq!(owner.model.view().retained, 1);
+    assert_eq!(owner.model.current(), s.tracks[12].uri);
+    assert_eq!(owner.context.row(owner.model.current()).unwrap().title, "Synthetic 13");
+    assert!(owner.context.row(&s.tracks[11].uri).is_none());
+    assert!(owner.context.row(&s.tracks[13].uri).is_none());
+}

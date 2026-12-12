@@ -200,16 +200,20 @@ pub fn rearm_selection_art(state:&mut State,index:u8,generation:u64)->Result<()>
 pub fn seed(state:&mut State,index:u8,browser:Option<&catalog::library_browser::Browser>,pager:Option<&catalog::paging::Pager>)->Result<()> {
     if !state.queue.enabled{return Ok(());}
     let selected=state.tracks.get(index as usize).cloned().ok_or_else(||Failure::new("queue_context",9))?;
-    let rows=state.tracks.iter().map(|r|catalog::CatalogRow{art:r.art,uri:r.uri.clone(),title:r.title.clone(),artist:r.artist.clone(),duration_ms:r.duration_ms}).collect::<Vec<_>>();
+    // Search needs just its seed. Filtered Liked Songs already owns its rows.
+    let page_rows = || state.tracks.iter().map(|r| catalog::CatalogRow {
+        art: r.art, uri: r.uri.clone(), title: r.title.clone(), artist: r.artist.clone(),
+        duration_ms: r.duration_ms,
+    }).collect();
     let filtered=browser.map(|b|b.filtered_liked(index)).transpose()?.flatten();
     let (kind,context,items,chosen)=if let Some((rows,tail,position))=filtered {
         let (context,items,chosen)=QueueContext::filtered_liked(rows,tail,position)?;
         (model::Kind::Liked,context,items,chosen)
     } else if let Some(browser)=browser.filter(|b| matches!(b.view().view,"playlist"|"album")) {
         let kind=match browser.view().view {"playlist"=>model::Kind::Playlist,"album"=>model::Kind::Album,_=>return Err(Failure::new("queue_context",9))};
-        (kind,QueueContext::library(browser,rows)?,state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
+        (kind,QueueContext::library(browser,page_rows())?,state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
     } else if browser.is_none() && (state.paging_root==Some(catalog::paging::Root::Collection)||state.query.is_empty()) {
-        (model::Kind::Liked,QueueContext::liked(pager,rows),state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
+        (model::Kind::Liked,QueueContext::liked(pager,page_rows()),state.tracks.iter().map(|r|r.uri.clone()).collect(),index as usize)
     } else {
         let row=catalog::CatalogRow{art:selected.art,uri:selected.uri.clone(),title:selected.title.clone(),artist:selected.artist.clone(),duration_ms:selected.duration_ms};
         (model::Kind::Radio,QueueContext::radio(selected.uri.clone(),row)?,vec![selected.uri.clone()],0)

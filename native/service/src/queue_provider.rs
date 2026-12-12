@@ -5,13 +5,14 @@ use librespot_protocol::{autoplay_context_request::AutoplayContextRequest,
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 #[derive(Clone)]
-enum Source {FilteredLiked {rows:Arc<Vec<CatalogRow>>,next:usize,tail:paging::Pager},Library(Arc<library_browser::Browser>),Liked(paging::Pager),Radio(Radio),End}
+enum Source {FilteredLiked {rows:Arc<Vec<CatalogRow>>,next:usize,tail:paging::Pager},Library(Arc<library_browser::Browser>),Liked(paging::Pager),Radio(Arc<Radio>),End}
 #[derive(Clone)]
 pub struct QueueContext {
     source: Source,
     origin: Option<String>,
-    // Worker and recovery snapshots share metadata until a window changes.
-    cache: Arc<Vec<CatalogRow>>,
+    // A window usually loses just one history row. Copy its references
+    // on eviction, keeping the remaining titles, artists and URIs shared.
+    cache: Arc<Vec<Arc<CatalogRow>>>,
 }
 pub struct Batch {pub rows:Vec<CatalogRow>,pub more:bool,pub radio:bool}
 // Each browser window reads at most two raw playlist pages. Continue only
@@ -71,10 +72,14 @@ async fn next_library(
     }
 }
 
+fn row_cache(rows: Vec<CatalogRow>) -> Arc<Vec<Arc<CatalogRow>>> {
+    Arc::new(rows.into_iter().map(Arc::new).collect())
+}
+
 impl QueueContext {
     pub fn library(browser:&library_browser::Browser,rows:Vec<CatalogRow>)->Result<Self> {
         let (snapshot,origin)=browser.queue_snapshot()?;
-        Ok(Self{source:Source::Library(Arc::new(snapshot)),origin:Some(origin),cache:Arc::new(rows)})
+        Ok(Self{source:Source::Library(Arc::new(snapshot)),origin:Some(origin),cache:row_cache(rows)})
     }
     pub fn filtered_liked(rows:Arc<Vec<CatalogRow>>,tail:paging::Pager,position:usize)->Result<(Self,Vec<String>,usize)> {
         if position>=rows.len() {return Err(fail("queue_context",9));}
@@ -83,16 +88,16 @@ impl QueueContext {
         let items=cache.iter().map(|r|r.uri.clone()).collect();
         let next=start+cache.len();
         let source=if next==rows.len() {Source::Liked(tail)} else {Source::FilteredLiked{rows,next,tail}};
-        Ok((Self{source,origin:None,cache:Arc::new(cache)},items,position-start))
+        Ok((Self{source,origin:None,cache:row_cache(cache)},items,position-start))
     }
     pub fn liked(pager:Option<&paging::Pager>,rows:Vec<CatalogRow>)->Self {
-        Self{source:pager.map(|p|Source::Liked(p.queue_snapshot())).unwrap_or(Source::End),origin:None,cache:Arc::new(rows)}
+        Self{source:pager.map(|p|Source::Liked(p.queue_snapshot())).unwrap_or(Source::End),origin:None,cache:row_cache(rows)}
     }
     pub fn radio(seed:String,row:CatalogRow)->Result<Self> {
         if !valid_track(&seed){return Err(radio_fail());}
-        Ok(Self{source:Source::Radio(Radio::new(seed)),origin:None,cache:Arc::new(vec![row])})
+        Ok(Self{source:Source::Radio(Arc::new(Radio::new(seed))),origin:None,cache:row_cache(vec![row])})
     }
-    pub fn row(&self,uri:&str)->Option<CatalogRow> {self.cache.iter().find(|r|r.uri==uri).cloned()}
+    pub fn row(&self,uri:&str)->Option<CatalogRow> {self.cache.iter().find(|r|r.uri==uri).map(|row| row.as_ref().clone())}
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
         if !self.cache.iter().all(|row| keep(&row.uri)) {
             Arc::make_mut(&mut self.cache).retain(|row| keep(&row.uri));
@@ -148,7 +153,7 @@ impl QueueContext {
             if rows.is_empty() {
                 if matches!(self.source, Source::Library(_)) {
                     let origin=self.origin.take().ok_or_else(||fail("queue_context",9))?;
-                    self.source=Source::Radio(Radio::new(origin));
+                    self.source=Source::Radio(Arc::new(Radio::new(origin)));
                 }
                 if repeat_context && rows.is_empty() {
                     if let Source::FilteredLiked{tail,..}=&self.source {
@@ -161,7 +166,7 @@ impl QueueContext {
                     }}
                 }
                 if rows.is_empty() {match &mut self.source {
-                    Source::Radio(cursor)=>{rows=cursor.next(session,recent).await?;radio=true;},
+                    Source::Radio(cursor)=>{rows=Arc::make_mut(cursor).next(session,recent).await?;radio=true;},
                     Source::Liked(p) if p.queue_has_more()=>return Err(fail("queue_empty_page",9)),
                     _=>{},
                 }}
@@ -171,7 +176,7 @@ impl QueueContext {
                 Source::Library(_)=>true,Source::Liked(p)=>p.queue_has_more(),
                 Source::Radio(cursor)=>!cursor.pages.is_empty(),Source::End=>false,
             };
-            for row in &rows {if !self.cache.iter().any(|r|r.uri==row.uri){Arc::make_mut(&mut self.cache).push(row.clone());}}
+            for row in &rows {if !self.cache.iter().any(|r|r.uri==row.uri){Arc::make_mut(&mut self.cache).push(Arc::new(row.clone()));}}
             // 32 history + current + one window; at most one additional staged window.
             if self.cache.len()>33+2*ROWS {return Err(fail("queue_limit",8));}
             Ok(Batch{rows,more,radio})

@@ -155,3 +155,39 @@ decoding and display time need separate measurements.
 The native tests `full_cover_replies_share_bytes` and
 `chunk_reads_only_use_advertised_handles` check both protocol versions,
 shared chunk storage, response limits and revocation during a transfer.
+
+## Cached radio transitions
+
+While a new track loads, the actor keeps the current queue and a recovery
+snapshot. These copies now share track IDs, unchanged metadata and pending
+radio pages. Advancing the radio cursor still gives the worker a private
+copy before it consumes a page. Each track occurrence travels with its
+original position so switching shuffle off can restore the remaining order,
+including repeated tracks. Selecting a song from Search copies just the seed.
+
+A counting allocator in a temporary MIPS32r2 release build compared
+`85ea64e` with the change under QEMU, one CPU and 128 MiB. The table gives
+the mean calls and requested bytes per operation over 200 repetitions after
+one warm-up. Each operation starts with 32 history entries, the current
+track and 19 upcoming tracks. The radio cursor has another 236 tracks.
+Each cached row has a 96-byte title and a 64-byte artist.
+
+| Operation | Allocations before | After | Bytes before | After |
+|---|---:|---:|---:|---:|
+| Take a radio provider snapshot | 239 | 0 | 11,404 | 0 |
+| Copy the queue model | 54 | 1 | 2,912 | 832 |
+| Evict one history entry from shared metadata | 158 | 2 | 14,788 | 228 |
+| Turn shuffle on and off | 106 | 0 | 4,656 | 0 |
+| Stage a cached Next with a recovery copy | 748 | 8 | 43,652 | 2,124 |
+
+The last row includes two queue model and provider snapshots, reservation,
+recovery positioning, copying the target ID and row, committing the new
+position and pruning metadata. It excludes initial storage, filling a new
+page, provider requests, audio, rendering and the rest of the actor. Shared
+rows and track IDs add reference counts and allocations when first stored.
+These measurements do not predict peak RAM or time to audible playback.
+
+The native suite checks the exact shuffle order, duplicate removal, divergent
+radio cursors, eviction with an older snapshot still alive, and recovery at
+track boundaries. Run the tests matching `queue_` in the host build described
+above, or run `scripts/test-native.sh` for the full suite.

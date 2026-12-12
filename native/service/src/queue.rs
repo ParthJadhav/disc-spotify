@@ -1,6 +1,6 @@
 //! Pure bounded queue ownership. Does not fetch, play, stop, or log private URIs.
 //! The actor remains the sole owner of native Player and provider cursors.
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 const HISTORY:usize=32;
 const PAGE:usize=crate::catalog::ROWS;
 const MAX_WINDOW:usize=HISTORY+1+PAGE;
@@ -39,10 +39,13 @@ pub struct View {
 // No Debug/Serialize: URIs stay in private actor memory, never diagnostic text.
 #[derive(Clone)]
 pub struct Queue {
-    epoch:u64,kind:Kind,items:VecDeque<String>,index:usize,more:bool,
+    epoch:u64,kind:Kind,index:usize,more:bool,
+    // Share immutable track IDs across staged and recovery copies. Always move
+    // an occurrence's provider position with it, even for repeated tracks.
+    items: VecDeque<(Arc<str>, u64)>,
     generation:u64,serial:u64,pending:Option<Ticket>,armed:bool,failed:bool,
     consumed_completion:Option<u64>,page_provided:bool,
-    shuffle:bool,repeat:Repeat,order:VecDeque<u64>,next_order:u64,
+    shuffle:bool,repeat:Repeat,next_order:u64,
 }
 fn valid_uri(uri:&str)->bool {
     uri.len()==36 && uri.starts_with("spotify:track:")
@@ -55,8 +58,8 @@ impl Queue {
         if epoch==0 || generation==0 || items.is_empty() || items.len()>PAGE
             || selected>=items.len() || items.iter().any(|s|!valid_uri(s)) {return Err(Error::Invalid);}
         let next_order=items.len() as u64;
-        Ok(Self{epoch,kind,order:(0..next_order).collect(),next_order,shuffle:false,repeat:Repeat::Off,
-            items:items.into(),index:selected,more,generation,serial:0,
+        Ok(Self{epoch,kind,next_order,shuffle:false,repeat:Repeat::Off,
+            items:items.into_iter().map(Arc::from).zip(0..next_order).collect(),index:selected,more,generation,serial:0,
             pending:None,armed:true,failed:false,consumed_completion:None,page_provided:false})
     }
     // Rebind only the private retained queue after a positively joined old owner.
@@ -65,9 +68,9 @@ impl Queue {
         self.generation=generation;self.consumed_completion=None;Ok(())
     }
     pub fn serial(&self)->u64 {self.serial}
-    pub fn current(&self)->&str {&self.items[self.index]}
-    pub fn retained(&self)->impl Iterator<Item=&str> {self.items.iter().map(String::as_str)}
-    pub fn recent(&self)->Vec<String> {self.items.iter().take(self.index+1).rev().take(HISTORY).rev().cloned().collect()}
+    pub fn current(&self)->&str {&self.items[self.index].0}
+    pub fn retained(&self)->impl Iterator<Item=&str> {self.items.iter().map(|(uri, _)| uri.as_ref())}
+    pub fn recent(&self)->Vec<String> {self.items.iter().take(self.index+1).rev().take(HISTORY).rev().map(|(uri, _)| uri.to_string()).collect()}
     pub fn radio(&mut self) {self.kind=Kind::Radio;}
     pub fn failed(&mut self) {self.pending=None;self.armed=false;self.failed=true;}
     pub fn view(&self)->View {
@@ -89,11 +92,16 @@ impl Queue {
     fn reorder(&mut self) {
         // Bounded window shuffle: current and played history never move. Stable occurrence IDs
         // restore provider order on Off, including duplicate URIs. No whole-library allocation.
-        let mut tail=self.items.iter().cloned().zip(self.order.iter().copied()).skip(self.index+1).collect::<Vec<_>>();
-        let rank=|n:u64| {let mut x=n.wrapping_add(self.epoch.wrapping_mul(0x9e3779b97f4a7c15));
-            x=(x^(x>>30)).wrapping_mul(0xbf58476d1ce4e5b9);x=(x^(x>>27)).wrapping_mul(0x94d049bb133111eb);x^(x>>31)};
-        tail.sort_by_key(|(_,id)|if self.shuffle {(rank(*id),*id)}else{(*id,*id)});
-        for (i,(uri,id)) in tail.into_iter().enumerate() {self.items[self.index+1+i]=uri;self.order[self.index+1+i]=id;}
+        let epoch = self.epoch;
+        let rank = |id: u64| {
+            let mut x = id.wrapping_add(epoch.wrapping_mul(0x9e3779b97f4a7c15));
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+            x ^ (x >> 31)
+        };
+        let tail = &mut self.items.make_contiguous()[self.index+1..];
+        // The occurrence ID breaks ties, so an in-place sort gives the same order.
+        tail.sort_unstable_by_key(|(_, id)| if self.shuffle { (rank(*id), *id) } else { (*id, *id) });
     }
     pub fn healthy(&self,playback:Playback)->Result<(),Error> {
         if playback.generation!=self.generation {return Err(Error::Stale);}
@@ -145,17 +153,21 @@ impl Queue {
         if !self.matches(ticket)||self.page_provided||ticket.target!=Target::FetchNext {return Err(Error::Stale);}
         if items.len()>PAGE || items.iter().any(|s|!valid_uri(s)) || (items.is_empty()&&more) {return Err(Error::Invalid);}
         if self.index+1!=self.items.len() {return Err(Error::Invalid);}
-        while self.index>HISTORY {self.items.pop_front();self.order.pop_front();self.index-=1;}
+        while self.index>HISTORY {self.items.pop_front();self.index-=1;}
         if self.items.len()+items.len()>MAX_WINDOW {return Err(Error::Invalid);}
         let end=self.next_order.checked_add(items.len() as u64).ok_or(Error::Overflow)?;
-        self.order.extend(self.next_order..end);self.next_order=end;
-        self.items.extend(items);self.more=more;self.page_provided=true;self.reorder();Ok(())
+        self.items.extend(items.into_iter().map(Arc::from).zip(self.next_order..end));
+        self.next_order = end;
+        self.more = more;
+        self.page_provided = true;
+        if self.shuffle { self.reorder(); }
+        Ok(())
     }
     pub fn target(&self,ticket:Ticket)->Result<Option<&str>,Error> {
         if !self.matches(ticket) {return Err(Error::Stale);}
         if ticket.target==Target::Replay {return Ok(Some(self.current()));}
         let index=match ticket.direction {Direction::Next=>self.index+1,Direction::Previous=>self.index.checked_sub(1).ok_or(Error::Invalid)?};
-        Ok(self.items.get(index).map(String::as_str))
+        Ok(self.items.get(index).map(|(uri, _)| uri.as_ref()))
     }
     /// Call only after current native generation has actually started. Accepted
     /// commands alone do not advance queue position or certify output/audibility.
@@ -163,7 +175,7 @@ impl Queue {
         if !self.matches(ticket)||generation<=self.generation {return Err(Error::Stale);}
         if self.target(ticket)?.is_none() {return Err(Error::Exhausted);}
         if ticket.target!=Target::Replay {self.index=match ticket.direction {Direction::Next=>self.index+1,Direction::Previous=>self.index-1};}
-        while self.index>HISTORY {self.items.pop_front();self.order.pop_front();self.index-=1;}
+        while self.index>HISTORY {self.items.pop_front();self.index-=1;}
         self.generation=generation;self.pending=None;self.armed=true;Ok(())
     }
     /// Advance only a reserved, preflight-rejected occurrence. No load generation,
@@ -174,7 +186,7 @@ impl Queue {
             // Remove the unavailable occurrence rather than making it played history.
             // Current remains the last actually started item until started() commits.
             let rejected=match ticket.direction {Direction::Next=>self.index+1,Direction::Previous=>self.index-1};
-            self.items.remove(rejected);self.order.remove(rejected);
+            self.items.remove(rejected);
             if ticket.direction==Direction::Previous {self.index-=1;}
         }
         self.pending=None;
@@ -190,7 +202,7 @@ impl Queue {
             (Target::Cached,Direction::Next) | (Target::FetchNext,Direction::Next)
                 if self.index+1<self.items.len() && (ticket.target==Target::Cached||self.page_provided)=>{
                 next.index+=1;
-                while next.index>HISTORY {next.items.pop_front();next.order.pop_front();next.index-=1;}
+                while next.index>HISTORY {next.items.pop_front();next.index-=1;}
             },
             (Target::Cached,Direction::Previous) if self.index>0=>next.index-=1,
             _=>return Err(Error::Unavailable),
