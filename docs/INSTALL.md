@@ -135,6 +135,7 @@ screen at **https://spotify.com/pair** on your phone or computer. Login is store
 on the player for subsequent boots. Never share the player vault or logs that
 might include personal information. The service's bounded runtime log is
 `/run/disc-spotify/native.log` (at most 64 KiB; cleared on reboot).
+See [how to report a problem without sharing raw logs](SUPPORT.md#report-a-problem-without-sending-raw-logs).
 
 ## Restore the stock UI
 
