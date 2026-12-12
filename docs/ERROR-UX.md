@@ -191,15 +191,18 @@ Signals: v8.7 `auth_reason` refusals in `signed_out`; vault states (`vault_faile
 
 | Code | Signal | Screen | Actions |
 |---|---|---|---|
-| A-01 | `credentials_refused` | "Signed out / Your saved sign-in was removed or has expired" (an outcome: no code shown) | Sign in again |
-| A-02 | `premium_required` | "Spotify Premium needed" (an outcome: no code shown) | Use another account |
-| A-03 | `client_banned` | "Spotify can't be reached from DISC right now / Your account is fine. Try later." | Try again, Sign out |
-| A-04 | `authentication_failed` | "Couldn't sign in" | Sign in again |
-| A-05 | `logout_failed` | "Couldn't sign out" | Try again |
+| A-01 | `credentials_refused` | "Saved sign-in refused / Spotify refused it, or it has expired" (no code shown) | Sign in, Sign out |
+| A-02 | `premium_required` | "Spotify Premium needed" (no code shown) | Sign in, Sign out |
+| A-03 | `client_banned` | "Spotify can't be reached from DISC right now / This may be temporary. Try again later." | Try again, Sign out |
+| A-04 | `authentication_failed` | "Couldn't sign in" | Sign in, Sign out |
+| A-05 | `logout_failed` | "Couldn't sign out / Your sign-in may still be on this DISC. Try again." | Try again |
 | A-06 | `vault_failed` | "Couldn't save your sign-in" | v8.7: Sign in, Sign out. Older native: Restart sign-in |
 | A-07 | `vault_unconfirmed` / `save_unconfirmed` | "Sign-in may not be saved" | same as A-06 |
 | A-08 | `authorization_failed` | "Sign-in didn't work / Get a new code and try again" | Try again |
 | A-09 | Any other signed-out error | "Sign-in needs a restart" | Restart sign-in |
+
+With `auth_recovery`, Sign out asks for confirmation and works offline. Without Wi-Fi, the left button opens
+Wi-Fi settings on A-01 through A-04, A-06 and A-07. A-05 always retries the confirmed sign-out locally.
 
 **Restart sign-in refused.** This replaces the old "Turn DISC off and on again". The toast says "Couldn't restart
 sign-in". The hint becomes "Couldn't restart sign-in. Restart Riffnook to fix it.", and the same button becomes

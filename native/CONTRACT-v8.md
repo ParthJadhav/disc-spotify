@@ -994,12 +994,15 @@ state drops it, and the next opted-in STATUS is the truth.
 
 | State | Screen | Buttons |
 |---|---|---|
-| `premium_required` | "Spotify Premium needed" | Use another account (Authorize) |
-| `credentials_refused` | "Signed out" | Sign in again (Authorize) |
-| `authentication_failed` | "Couldn't sign in" | Sign in again (Authorize) |
+| `premium_required` | "Spotify Premium needed" | Sign in (Authorize), Sign out (confirm, then Logout) |
+| `credentials_refused` | "Saved sign-in refused" | Sign in (Authorize), Sign out (confirm, then Logout) |
+| `authentication_failed` | "Couldn't sign in" | Sign in (Authorize), Sign out (confirm, then Logout) |
 | `client_banned` | "Spotify can't be reached from DISC right now" | Try again (Authorize), Sign out (confirm, then Logout) |
 | `logout_failed` | "Couldn't sign out" | Try again (Logout, which the user already confirmed) |
 | `vault_failed`, `vault_unconfirmed` or `save_unconfirmed`, with `auth_recovery` | Existing title | Sign in (Authorize), Sign out (confirm, then Logout) |
+
+Without Wi-Fi, the UI replaces the Authorize action with Wi-Fi settings. Sign out and the `logout_failed` retry
+both work offline. A refused sign-in can remain on disk, and `logout_failed` means removal was not confirmed.
 
 `recovery_retry` is never sent from these screens. Logout carries the pinned instance and the current playback
 generation. After an accepted erase, the UI holds its controls until the next STATUS rather than releasing them on the
