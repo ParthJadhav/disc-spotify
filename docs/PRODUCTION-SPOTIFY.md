@@ -15,6 +15,11 @@ The October claims about fatal recovery errors, missing jitter and manual
 restart after every exit are historical. The new tests do not establish
 provider approval, account compatibility or available request capacity.
 
+The installer includes a [privacy notice](PRIVACY.md) and
+[offline troubleshooting and support report instructions](SUPPORT.md).
+These describe the pre-release build. The project has no live status feed
+or remote switch to disable a broken integration.
+
 ## Verdict
 
 **Not ready for thousands of users, and the main blocker is not technical scale.** The service talks to Spotify as

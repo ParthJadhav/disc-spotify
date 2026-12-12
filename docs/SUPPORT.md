@@ -1,4 +1,46 @@
-# Open source and community support
+# Riffnook support
+
+## Status and common questions
+
+**12 December 2026 · Pre-release.** This is an offline snapshot. Earlier builds
+played through the wired headphone jack on a test DISC. The current build
+still needs physical cold boot, account, playback and update testing.
+A working sign-in does not guarantee that every account can play music.
+
+### What do I need?
+
+A SNOWSKY DISC running the complete FiiO V2.57 base, Wi-Fi and Spotify
+Premium. Riffnook is unofficial. Neither Spotify nor FiiO endorses it.
+Service changes can interrupt access, and we cannot guarantee that using
+an unofficial client is risk-free for your account. Read the
+[privacy notice](PRIVACY.md) before pairing.
+
+### Why is the player stuck connecting?
+
+The DISC can start with the wrong time after power-off. Connect to a
+Wi-Fi network with internet access and let the clock synchronize. If
+**Setting the clock** changes to **Connecting to Spotify**, give the
+current attempt time to finish. Use **Try again** when available.
+Signing out removes your saved login and requires pairing again.
+
+### I signed in but music will not play
+
+Check whether the same track plays in the official Spotify app, then stop
+playback there. Try another track on the DISC. If the player asks for
+Premium, check your subscription and which account you paired. If several
+tracks work in the official app but fail here, record the short error
+label. [Some accounts can sign in but fail to play](https://github.com/librespot-org/librespot/issues/1649).
+Repeatedly reinstalling firmware is unlikely to help with that problem.
+
+### Can I restore stock or give someone else my DISC?
+
+[Remove the saved login](PRIVACY.md#remove-your-saved-sign-in) first.
+A [stock restore](INSTALL.md#restore-the-stock-ui) preserves user data.
+Windows can build an image. Installation and restoration require a
+supported Mac or Linux computer. If a write has an uncertain outcome,
+follow the installer's recovery instructions before disconnecting the DISC.
+
+## Open source and community support
 
 Name chosen by the owner on 20 October 2026: **Riffnook**, replacing SpotiDisc.
 
@@ -56,7 +98,7 @@ to the project. No debug access is needed to report a problem.
 
 ## Contributing
 
-Use a working branch and pull request. Read [AGENTS.md](../AGENTS.md), choose
+Use a working branch and pull request. Read `AGENTS.md` in the source archive, choose
 an existing issue, and record the smallest reproducible case before changing
 code. State which checks ran on the host and which ran on a physical DISC.
 Never attach account tokens, pairing codes, vaults or proprietary firmware.

@@ -130,12 +130,17 @@ Windows WinUSB setup/consent flow; it never starts flashing.
 
 ## First sign-in
 
+Read the [privacy notice](PRIVACY.md) before pairing. The saved login
+survives a stock restore. [Sign out on the DISC](PRIVACY.md#remove-your-saved-sign-in)
+before handing it to someone else.
+
 Connect the player to Wi-Fi, open Spotify, choose Sign in, and follow the code on
 screen at **https://spotify.com/pair** on your phone or computer. Login is stored
 on the player for subsequent boots. Never share the player vault or logs that
 might include personal information. The service's bounded runtime log is
 `/run/disc-spotify/native.log` (at most 64 KiB; cleared on reboot).
-See [how to report a problem without sharing raw logs](SUPPORT.md#report-a-problem-without-sending-raw-logs).
+See [status and troubleshooting](SUPPORT.md) and
+[how to report a problem without sharing raw logs](SUPPORT.md#report-a-problem-without-sending-raw-logs).
 
 ## Restore the stock UI
 

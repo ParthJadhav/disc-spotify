@@ -481,7 +481,8 @@ class Installer(unittest.TestCase):
                 (root / 'firmware/VERSION').write_text(recipe.VERSION)
                 (root / 'ui/licenses').mkdir(parents=True)
                 (root / 'helper').mkdir()
-                for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
+                for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md',
+                             'docs/INSTALL.md', 'docs/PRIVACY.md', 'docs/SUPPORT.md']:
                     (root / name).write_text('notice')
                 hook = root / 'firmware/init/S98disc_dev_ssh'
                 hook.write_text('dev hook')
@@ -515,7 +516,11 @@ class Installer(unittest.TestCase):
                     self.assertEqual('disc-spotify/firmware/init/S98disc_dev_ssh' in names, dev)
                     self.assertFalse(any('DEVICE-LOG' in n or 'untracked.txt' in n for n in names))
                     manifest = json.loads(archive.read('disc-spotify/component-manifest.json'))
-                    self.assertIn(product.DISCLAIMER, archive.read('disc-spotify/README.txt').decode())
+                    readme = archive.read('disc-spotify/README.txt').decode()
+                    self.assertIn(product.DISCLAIMER, readme)
+                    for guide in ('docs/INSTALL.md', 'docs/PRIVACY.md', 'docs/SUPPORT.md'):
+                        self.assertIn(guide, readme)
+                        self.assertEqual(archive.read('disc-spotify/' + guide), (root / guide).read_bytes())
                     self.assertEqual(manifest.get('development_ssh_at_boot', False), dev)
                     source_name = next(n for n in names if n.endswith('-source.tar.gz'))
                     import io
