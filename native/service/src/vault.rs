@@ -539,6 +539,7 @@ impl Vault {
         self.publish(DATA, &ciphertext, true, sync)
     }
     pub fn remove(self) -> Result<()> {
+        let mut synced = false;
         let path=format!("/proc/self/fd/{}",self.dir.as_raw_fd());
         for entry in fs::read_dir(path).map_err(|_|VaultError::Directory)? {
             let entry=entry.map_err(|_|VaultError::Directory)?;
@@ -550,6 +551,12 @@ impl Vault {
             // without opening its target or modifying any external hard link.
             if unsafe {libc::unlinkat(self.dir.as_raw_fd(),name.as_ptr(),0)}!=0 {return Err(VaultError::File);}
             self.dir.sync_all().map_err(|_|VaultError::Sync)?;
+            synced = true;
+        }
+        // A previous erase may have unlinked the final entry but failed to
+        // persist that change. An empty retry still needs a successful sync.
+        if !synced {
+            self.dir.sync_all().map_err(|_| VaultError::Sync)?;
         }
         Ok(())
     }
@@ -836,6 +843,36 @@ fn fixture_faults(path: &Path) -> Result<u32> {
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt,symlink};
+    #[test]
+    fn erase_retry_must_sync_even_after_the_last_entry_disappears() {
+        let path = std::env::temp_dir().join(format!("disc-sync-retry-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let vault = Vault::open(&path).ok().unwrap();
+        assert!(vault.save(&synthetic()).is_ok());
+        drop(vault);
+
+        // O_PATH permits unlinkat but cannot be synced. Simulate a persistent
+        // directory sync failure without touching anything outside this fixture.
+        let fail_sync = || {
+            let dir = OpenOptions::new().read(true)
+                .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(&path).unwrap();
+            Vault { dir, key: Zeroizing::new([0; 32]) }.remove()
+        };
+        assert!(matches!(fail_sync(), Err(VaultError::Sync)));
+        if fs::read_dir(&path).unwrap().next().is_some() {
+            assert!(matches!(fail_sync(), Err(VaultError::Sync)));
+        }
+        assert!(fs::read_dir(&path).unwrap().next().is_none());
+        assert!(matches!(fail_sync(), Err(VaultError::Sync)), "empty retry reported success");
+
+        assert!(Vault::erase(&path).is_ok());
+        let reopened = Vault::open(&path).ok().unwrap();
+        assert!(matches!(reopened.load(CLIENT, None, None), Ok(None)));
+        assert!(reopened.remove().is_ok());
+        fs::remove_dir(path).unwrap();
+    }
+
     #[test]
     fn recovery_erase_ignores_bad_leaves_and_preserves_unrelated_entries() {
         let dir=std::env::temp_dir().join(format!("disc-vault-erase-{}",std::process::id()));
