@@ -301,6 +301,28 @@ scripts/test-updates-stock.sh /absolute/path/to/extracted-stock-rootfs
 scripts/build-image.sh /absolute/path/to/official-v257.zip
 ```
 
+To rehearse an actual app update, first build all four components from
+the same clean commit as described in [Releasing](RELEASING.md). With
+the image builder and MIPS test images available locally, run this from
+the checkout with your own official firmware ZIP.
+
+```sh
+scripts/test-updates-stock.sh --firmware /absolute/path/to/SNOWSKY_DISC_update_20260909_v257.zip
+```
+
+This mode checks the ZIP and extracted root filesystem against the installer
+pins. It extracts the stock tools and libraries into a temporary Docker volume.
+The release CLI signs the four app binaries using a disposable test key outside
+the checkout. Only the public half and the bundle enter the test container.
+The script removes the test files and volume on exit.
+
+Two tests start from a synthetic confirmed release. They check rejection one
+byte below the modeled free-space threshold, installation at the threshold,
+and the bytes of all four selected files. One trial rolls back after two
+unconfirmed starts. The other simulates healthy processes and checks that
+the new files stay selected for three further boots. Without the ZIP option
+these cases use synthetic payloads. Neither mode measures real NAND space.
+
 The updater suite compiles/runs the real parser and state machine in private
 host directories. The stock variant cross-compiles and executes the actual static MIPS updater
 state machine, firmware OpenSSL and BusyBox hashing under QEMU. It also checks
