@@ -7,9 +7,13 @@ import runpy
 import select
 import signal
 import socket
+import struct
 import subprocess
 import tempfile
 import time
+
+
+OPTIONS_OK = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n"
 
 
 def read_options(connection):
@@ -73,7 +77,7 @@ def run_case(case, process, receiver, child, catalog, audio, modes, launched):
             deadline = min(launched + 0.65, time.monotonic() + 0.35)
             crash_service(process, pid, activation_deadline=deadline)
             return pid
-        connection.sendall(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n")
+        connection.sendall(OPTIONS_OK)
 
     ready = event(process, "disc_managed_helper_report_v1")
     assert ready["state"] == 1 and ready["kind"] == 0 and audio.is_socket()
@@ -95,6 +99,49 @@ def run_case(case, process, receiver, child, catalog, audio, modes, launched):
     return pid
 
 
+def cancel_start(audio, receiver, handshake):
+    # A local client takes the native end of DSCP. Match IoCancellation's
+    # shutdown while the real helper is blocked in either OPTIONS exchange.
+    pem = Path("/receiver.pem").read_bytes()
+    config = b"DABR\x01\0\0\0" + struct.pack(
+        ">IIQIIIHxx", os.getpid(), os.geteuid(), 1, 5000, 5000, len(pem), len(bytes(audio))
+    )
+    start = b"DSCP\x02\x01\0\0" + struct.pack("<IIHH", 8, 44100, 2, 1)
+    with subprocess.Popen(["qemu-mipsel", "-cpu", "P5600", "/helper"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
+        try:
+            helper.stdin.write(config + pem + bytes(audio))
+            helper.stdin.close()
+            with receiver.accept()[0] as connection:
+                read_options(connection)
+                connection.sendall(OPTIONS_OK)
+            assert json.loads(helper.stdout.readline())["state"] == 1
+            with socket.socket(socket.AF_UNIX) as client:
+                client.settimeout(2)
+                client.connect(str(audio))
+                client.sendall(start)
+                if handshake:
+                    with receiver.accept()[0] as connection:
+                        read_options(connection)
+                        connection.sendall(OPTIONS_OK)
+                with receiver.accept()[0] as stalled:
+                    read_options(stalled)
+                    client.shutdown(socket.SHUT_RDWR)
+                    assert helper.wait(timeout=0.35) == 1
+                    assert stalled.recv(1) == b""
+            failed = json.loads(helper.stdout.readline())
+            assert failed["state"] == 5 and failed["kind"] == 7
+            assert failed["peer_matched"] and failed["cleanup_confirmed"]
+            assert failed["start_phase"] == (2 if handshake else 7)
+            assert failed["wire_packets"] == 0 and not audio.exists()
+            assert not select.select([receiver], [], [], 0)[0]
+            subprocess.run(["/tmp/launch", "check"], check=True)
+        finally:
+            if helper.poll() is None:
+                helper.kill()
+                helper.wait(timeout=5)
+
+
 def exercise(root):
     modes = runpy.run_path("/modes.py")
     catalog, audio = root / "catalog.sock", root / "audio.sock"
@@ -111,6 +158,8 @@ def exercise(root):
         receiver.bind(("127.0.0.1", 5000))
         receiver.listen()
         receiver.settimeout(8)
+        for handshake in (False, True):
+            cancel_start(audio, receiver, handshake)
         seen = set()
         for case in ("activating", "clean", "listening", "helper", "clean"):
             child.unlink(missing_ok=True)
@@ -133,7 +182,7 @@ def exercise(root):
                     if process.poll() is None:
                         process.kill()
                         process.wait(timeout=10)
-    print("MIPS service and helper startup, clean shutdown, parent and child crash recovery passed")
+    print("MIPS service and helper startup cancellation, clean shutdown, parent and child crash recovery passed")
 
 
 if __name__ == "__main__":

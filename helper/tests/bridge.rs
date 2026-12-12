@@ -4,6 +4,60 @@ include!("../src/bridge.rs");
 mod performance_tests {
     use super::*;
     #[test]
+    fn start_watch_leaves_pipelined_data_intact_and_detects_shutdown() {
+        use std::io::{Read, Write};
+        let (mut stream, mut client) = UnixStream::pair().unwrap();
+        assert!(!start_cancelled(&stream));
+        client.write_all(b"queued").unwrap();
+        assert!(!start_cancelled(&stream));
+        client.shutdown(std::net::Shutdown::Both).unwrap();
+        assert!(start_cancelled(&stream));
+        let mut buf = [0; 6];
+        stream.read_exact(&mut buf).unwrap();
+        assert_eq!(&buf, b"queued");
+    }
+
+    #[test]
+    fn receiver_refusal_retries_once_activated_only_for_a_live_start() {
+        use std::net::{Ipv4Addr, Shutdown, TcpListener};
+        use std::os::fd::FromRawFd;
+        for abandoned in [false, true] {
+            // Reserve a private ephemeral port without listening. The first
+            // connect must be refused, with no race against another binder.
+            let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+            assert!(fd >= 0);
+            let listener = unsafe { TcpListener::from_raw_fd(fd) };
+            let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            addr.sin_family = libc::AF_INET as _;
+            addr.sin_addr.s_addr = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+            assert_eq!(unsafe {
+                libc::bind(fd, std::ptr::addr_of!(addr).cast(), std::mem::size_of_val(&addr) as _)
+            }, 0);
+            let (stream, client) = UnixStream::pair().unwrap();
+            let mut activations = 0;
+            let cancel = AtomicBool::new(false);
+            let result = control::receiver_ready_connect(
+                listener.local_addr().unwrap(), &cancel, Instant::now() + Duration::from_secs(1),
+                Some(&|| start_cancelled(&stream)), || {
+                    activations += 1;
+                    if abandoned { client.shutdown(Shutdown::Both).unwrap(); }
+                    assert_eq!(unsafe { libc::listen(fd, 1) }, 0);
+                    Ok(())
+                },
+            );
+            assert_eq!(activations, 1);
+            listener.set_nonblocking(true).unwrap();
+            if abandoned {
+                assert!(matches!(result, Err(control::Error::Cancelled)));
+                assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            } else {
+                assert!(result.is_ok());
+                assert!(listener.accept().is_ok());
+            }
+        }
+    }
+
+    #[test]
     fn idle_stream_is_terminal_with_the_existing_deadline_code() {
         let (control,_peer,_udp)=control::synthetic_idle();
         let (stream,_hold)=UnixStream::pair().unwrap();stream.set_nonblocking(true).unwrap();

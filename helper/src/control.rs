@@ -130,12 +130,12 @@ pub(crate) fn startup_error_code(error: Error) -> u8 {
     }
 }
 
-struct Budget<'a> { end: Instant, cancel: &'a AtomicBool, stop: Option<&'a AtomicBool>, steps: usize }
+struct Budget<'a> { end: Instant, cancel: &'a AtomicBool, stop: Option<&'a dyn Fn() -> bool>, steps: usize }
 impl<'a> Budget<'a> {
     fn new(cancel: &'a AtomicBool) -> Self { Self::until(Instant::now() + OPERATION, cancel) }
     fn until(end: Instant, cancel: &'a AtomicBool) -> Self { Self { end, cancel, stop: None, steps: STEPS } }
     fn check(&mut self) -> Result<(), Error> {
-        if self.cancel.load(Ordering::Acquire) || self.stop.is_some_and(|stop| stop.load(Ordering::Acquire)) {
+        if self.cancel.load(Ordering::Acquire) || self.stop.is_some_and(|stop| stop()) {
             return Err(Error::Cancelled);
         }
         if Instant::now() >= self.end { return Err(Error::Deadline); }
@@ -305,7 +305,7 @@ impl ControlSession {
     }
     fn open_at_startup(
         destination: SocketAddrV4, material: &Session, epoch: Epoch,
-        cancel: Arc<AtomicBool>, deadline: Instant, first: Instant, stop: &AtomicBool, trace: &mut StartupTrace,
+        cancel: Arc<AtomicBool>, deadline: Instant, first: Instant, stop: &dyn Fn() -> bool, trace: &mut StartupTrace,
     ) -> Result<Self, Error> {
         let deadline = deadline.min(Instant::now() + STARTUP_OPERATION);
         Self::open_at_traced(destination, material, epoch, cancel, usize::MAX, deadline, Some(stop), trace, first)
@@ -313,7 +313,7 @@ impl ControlSession {
     fn open_at_traced(
         destination: SocketAddrV4, material: &Session, epoch: Epoch,
         cancel: Arc<AtomicBool>, _write_chunk: usize, deadline: Instant,
-        stop: Option<&AtomicBool>, trace: &mut StartupTrace, started: Instant,
+        stop: Option<&dyn Fn() -> bool>, trace: &mut StartupTrace, started: Instant,
     ) -> Result<Self, Error> {
         *trace = StartupTrace::default();
         trace.phase = 1;
@@ -495,11 +495,12 @@ impl ControlSession {
         let stream = self.tcp.as_ref().ok_or(Error::State)?;
         let mut byte = [0u8];
         let n = unsafe { libc::recv(stream.as_raw_fd(), byte.as_mut_ptr().cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) };
+        let error = (n < 0).then(io::Error::last_os_error);
         budget.check()?;
         match n {
             0 => Err(Error::Eof),
             1.. => Err(Error::Framing),
-            _ if io::Error::last_os_error().kind() == io::ErrorKind::WouldBlock => Ok(()),
+            _ if error.is_some_and(|e| e.kind() == io::ErrorKind::WouldBlock) => Ok(()),
             _ => Err(Error::Io),
         }
     }
@@ -588,7 +589,8 @@ pub(crate) fn startup_budget_checks() -> Result<usize, Error> {
     if OPERATION != Duration::from_millis(750) || STARTUP_OPERATION != Duration::from_secs(4) { return Err(Error::Bounds); }
     let cancel = AtomicBool::new(false); let stop = AtomicBool::new(false);
     let end = Instant::now() + STARTUP_OPERATION;
-    let mut budget = Budget::until(end, &cancel); budget.stop = Some(&stop);
+    let stopped = || stop.load(Ordering::Acquire);
+    let mut budget = Budget::until(end, &cancel); budget.stop = Some(&stopped);
     budget.check()?;
     stop.store(true, Ordering::Release);
     if budget.check() != Err(Error::Cancelled) || budget.end != end { return Err(Error::State); }
