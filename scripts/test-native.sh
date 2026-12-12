@@ -9,7 +9,9 @@ if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then
   fetch_crate native "$OUT"
   fetch_crate helper "$OUT"
 fi
+# The pressure tests use the container task limit to reproduce thread refusal.
 docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
+  --pids-limit 64 -e DISC_TEST_THREAD_LIMIT=1 \
   -v "$OUT:/out" \
   -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
   -e CARGO_BUILD_JOBS=2 "$IMAGE" sh -euc '

@@ -686,7 +686,7 @@ async fn probe_track(
         session.clone(),
         Box::new(NoOpVolume),
         move || Box::new(CountSink { state: sink_state }),
-    );
+    ).map_err(|_| Failure::new("resident_playback", 9))?;
     let event_state = state.clone();
     let event_expected = expected.clone();
     player.set_event_callback(Some(Box::new(move |event| {
@@ -1156,7 +1156,7 @@ mod unplayable_tests {
                 reference.bind_play_request(1, 0).unwrap();
                 Box::new(Compare { reference, finished: Some(tx), packets: 0 })
             },
-        );
+        ).unwrap();
         let track = item(1, &[(AudioFileFormat::OGG_VORBIS_160, 1)]);
         tokio::time::timeout(Duration::from_secs(8), async {
             player.fixture_strict_ogg(track, bytes.to_vec(), bytes.len() as u64).await.unwrap().unwrap();
