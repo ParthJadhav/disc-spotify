@@ -1110,6 +1110,20 @@ struct PlayerLoadedTrackData {
     is_explicit: bool,
 }
 
+impl PlayerLoadedTrackData {
+    // DISC replay prepares a fresh stream. A finished decoder would otherwise
+    // pin the previous tmpfs reader until a later Stop or Load. Close its own
+    // fetch only, leaving any concurrently prepared successor alone.
+    fn into_reusable(self) -> Option<Self> {
+        if self.stream_loader_controller.load_cancellation().is_some() {
+            self.stream_loader_controller.close();
+            None
+        } else {
+            Some(self)
+        }
+    }
+}
+
 // Opt-in failure-boundary diagnostics: fixed sites and numeric error categories only.
 // Never format provider errors: their text may include URLs, track IDs or account data.
 #[derive(Clone, Copy)]
@@ -1238,7 +1252,8 @@ enum PlayerState {
     EndOfTrack {
         track_id: SpotifyUri,
         play_request_id: u64,
-        loaded_track: PlayerLoadedTrackData,
+        // Preserve the request identity for a late Stop even after release.
+        loaded_track: Option<PlayerLoadedTrackData>,
     },
     Invalid,
 }
@@ -1314,7 +1329,7 @@ impl PlayerState {
                         duration_ms,
                         stream_position_ms,
                         is_explicit,
-                    },
+                    }.into_reusable(),
                 };
             }
             _ => {
@@ -2551,7 +2566,9 @@ impl PlayerInternal {
             },
             Err(error)=>{
                 playback_failure_diagnostic(PlaybackFailureSite::RequestBind, PlaybackFailureDetail::Decoder(&error));
-                self.state=PlayerState::EndOfTrack {track_id:track_id.clone(),play_request_id,loaded_track};
+                self.state = PlayerState::EndOfTrack {
+                    track_id: track_id.clone(), play_request_id, loaded_track: loaded_track.into_reusable(),
+                };
                 let sink_stopped=self.stop_sink_for_terminal().is_ok();
                 self.send_event(PlayerEvent::TrackTerminated {track_id,play_request_id,
                     reason:TerminalReason::ReadFailure,sink_stopped,structural_evidence:None});
@@ -2706,6 +2723,7 @@ impl PlayerInternal {
         // This is the case if we're repeating the same track again.
         if let PlayerState::EndOfTrack {
             track_id: previous_track_id,
+            loaded_track: Some(_),
             ..
         } = &self.state
         {
@@ -2714,7 +2732,7 @@ impl PlayerInternal {
                 // TrackChanged/Playing, including reuse of the exhausted decoder.
                 self.send_event(PlayerEvent::Loading {track_id:track_id.clone(),play_request_id,position_ms});
                 let mut loaded_track = match mem::replace(&mut self.state, PlayerState::Invalid) {
-                    PlayerState::EndOfTrack { loaded_track, .. } => loaded_track,
+                    PlayerState::EndOfTrack { loaded_track: Some(loaded_track), .. } => loaded_track,
                     _ => {
                         return Err(Error::internal(format!(
                             "PlayerInternal::handle_command_load repeating the same track: invalid state: {:?}",
@@ -2917,6 +2935,7 @@ impl PlayerInternal {
         }
         | PlayerState::EndOfTrack {
             track_id: current_track_id,
+            loaded_track: Some(_),
             ..
         } = &self.state
         {
@@ -3118,7 +3137,7 @@ impl PlayerInternal {
 
             PlayerCommand::FixtureReuseStrictOgg(bytes,declared_len,completed)=>{
                 if !fixture_decoder_host_guard() || bytes.is_empty() || bytes.len()>4*1024*1024 || declared_len==0 || declared_len>4*1024*1024 ||
-                    !matches!(self.state,PlayerState::EndOfTrack {..}) || self.sink_status==SinkStatus::Running {
+                    !matches!(self.state,PlayerState::EndOfTrack {loaded_track:Some(_),..}) || self.sink_status==SinkStatus::Running {
                     let _=completed.send(Err(()));return Ok(());
                 }
                 let decoder=match fixture_strict_decoder(bytes,declared_len) {
@@ -3136,7 +3155,7 @@ impl PlayerInternal {
                     }
                 };
                 let track_id=match &mut self.state {
-                    PlayerState::EndOfTrack {track_id,loaded_track,..}=>{
+                    PlayerState::EndOfTrack {track_id,loaded_track:Some(loaded_track),..}=>{
                         loaded_track.decoder=Box::new(decoder);
                         loaded_track.stream_loader_controller=StreamLoaderController::from_local_file(declared_len);
                         loaded_track.stream_position_ms=0;track_id.clone()
@@ -3151,7 +3170,7 @@ impl PlayerInternal {
                     let _=completed.send(Err(()));return Ok(());
                 }
                 let track_id=match &mut self.state {
-                    PlayerState::EndOfTrack {track_id,loaded_track,..}=>{
+                    PlayerState::EndOfTrack {track_id,loaded_track:Some(loaded_track),..}=>{
                         loaded_track.decoder=Box::new(FixtureDecoder {steps:steps.into(),frames:0});
                         // Synthetic decoder is already positioned at zero. The
                         // production same-track branch still owns all load events.
@@ -3733,6 +3752,63 @@ mod tests {
             },
         };
         (requested, source, format, file, item)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn finished_stream_releases_source_before_stop_and_can_replay() {
+        use crate::{audio_backend::{Sink, SinkResult}, convert::Converter, decoder::AudioPacket, mixer::NoOpVolume};
+        use std::{sync::Arc, time::Duration};
+
+        struct Discard;
+        impl Sink for Discard {
+            fn write(&mut self, _: AudioPacket, _: &mut Converter) -> SinkResult<()> { Ok(()) }
+        }
+
+        let session = super::Session::new(Default::default(), None);
+        let player = super::Player::new(Default::default(), session.clone(), Box::new(NoOpVolume),
+            || Box::new(Discard)).unwrap();
+        let mut events = player.get_player_event_channel();
+        let raw = include_bytes!("../../../fixtures/highpacket.ogg");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut previous = None;
+            for damaged in [false, true, false] {
+                let (_, track, _, _, item) = prepared_track();
+                let source = super::FixtureSeekSource::default();
+                let mut bytes = raw.to_vec();
+                if damaged { bytes.pop(); }
+                player.fixture_strict_ogg_controlled(item, bytes, raw.len() as u64, 0, true, source.clone())
+                    .await.unwrap().unwrap();
+                assert!(!source.cancelled());
+                assert!(Arc::strong_count(&source.reads) > 1);
+                // A successor registers its token before the command reaches the player.
+                let successor = super::LoadCancellation::new();
+                player.load_cancellations.register(&successor);
+                player.play();
+                let id = loop {
+                    if let PlayerEvent::TrackTerminated {
+                        track_id, play_request_id, reason, sink_stopped, structural_evidence,
+                    } = events.recv().await.unwrap() {
+                        assert_eq!(track_id, track);
+                        assert_ne!(previous, Some(play_request_id));
+                        assert!(sink_stopped);
+                        assert_eq!(reason == super::TerminalReason::DecoderExhausted, !damaged);
+                        assert_eq!(structural_evidence.is_some_and(|p| p.complete_for(play_request_id)), !damaged);
+                        break play_request_id;
+                    }
+                };
+                // The decoder owns the only other reference to this source.
+                assert_eq!(Arc::strong_count(&source.reads), 1);
+                assert!(source.cancelled());
+                assert!(!successor.is_cancelled());
+                previous = Some(id);
+            }
+            player.stop_with_completion().await.unwrap().unwrap();
+            assert!(matches!(events.recv().await.unwrap(), PlayerEvent::Stopped {
+                track_id, play_request_id,
+            } if track_id == prepared_track().1 && Some(play_request_id) == previous));
+        }).await.unwrap();
+        Arc::try_unwrap(player).ok().unwrap().into_shutdown_handle().unwrap().join().unwrap();
+        session.shutdown();
     }
 
     mod pressure { include!("../../../fixtures/thread_limit.rs"); }
