@@ -940,8 +940,11 @@ to an exponential ceiling (1 s doubling to 30 s). Only a session healthy for
 at least 60 s resets that ceiling; network/clock/user early wakes retain the
 v8.6 reset policy. The HTTP client retries a 429 at most twice inline, waiting
 1–10 s per retry. Longer provider delays go straight to saved authentication
-backoff. The final 429 carries the provider minimum capped at 30 s. Retrying
-calls record up to eight host deadlines per client across cancellation,
+backoff. The final 429 carries the provider minimum capped at 30 s. Saved
+sign-in recovery adds its jitter after that minimum, so the total wait shown
+in `retry_in_ms` can reach 60 s. A route or clock change during the minimum
+keeps the scheduled spread. Try again skips only the jitter. Logout and
+shutdown interrupt the entire wait. Retrying calls record up to eight host deadlines per client across cancellation,
 keeping the longest waits. Single-shot calls respect these deadlines and
 handle their own responses without adding deadlines. Audio range requests
 retain their separate 10 s maximum and support cancellation during that wait.
