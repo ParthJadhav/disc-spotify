@@ -1,7 +1,7 @@
 use super::*;
 use std::{io::Write, thread, time::Instant};
 
-fn stream(
+pub(super) fn stream(
     size: usize,
 ) -> (
     AudioFileStreaming,

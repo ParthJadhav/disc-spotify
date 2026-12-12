@@ -200,6 +200,7 @@ impl RangeSet {
         }
     }
 
+    #[cfg(test)]
     pub fn minus(&self, other: &RangeSet) -> RangeSet {
         let mut result = self.clone();
         result.subtract_range_set(other);

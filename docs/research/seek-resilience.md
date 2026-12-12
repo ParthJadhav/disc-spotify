@@ -255,3 +255,33 @@ Run `scripts/test-native.sh` for the streaming reader, scratch, decoder and
 player regressions. The probe excludes network transfers, decryption, Ogg
 validation and audio output. The strict reader still replays the prefix
 when seeking. Physical seek and Stop latency remain unmeasured.
+
+## Incoming audio chunks on MIPS32r2
+
+The old rate calculation multiplied bytes by 1,000 in a 32-bit integer
+before dividing by elapsed milliseconds. For an 8 MiB response in two
+seconds, a MIPS release probe reported 2,046,820 bytes/s. Widening before
+multiplication gave the expected 4,194,304 bytes/s. The moving average
+and range limit also handle a saturated estimate.
+
+A separate measurement in the same temporary probe wrote an 8 MiB
+synthetic spool in reverse chunk order under QEMU with one CPU and 128 MiB.
+It compared the write and pending-byte calculations from `c875b04` with
+the new helpers. The probe marked the entire file requested and computed
+pending bytes after each chunk, checking the count each time. It then
+read the file in order and verified every byte.
+
+| Chunk size | Writes | Allocations for pending bytes before → after | File positioning calls before → after |
+| --- | ---: | ---: | ---: |
+| 4096 bytes | 2,048 | 2,048 → 0 | 4,096 → 0 |
+| 512 bytes | 16,384 | 16,384 → 0 | 32,768 → 0 |
+
+The allocation counter and syscall trace cover just this loop. In the
+service, pending bytes are checked when streaming with a free download
+slot. A transfer may hold that slot across many chunks. These figures
+exclude HTTP, decoder and audio output costs. Device performance remains
+unmeasured.
+
+The Linux audio tests also check failed ranges, out-of-order completion
+and rejection of an oversized write before it changes any bytes. The
+receiver still publishes each range only after the whole write succeeds.

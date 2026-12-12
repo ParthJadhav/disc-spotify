@@ -1,6 +1,6 @@
 use std::{
     cmp::{max, min},
-    io::{Seek, SeekFrom, Write},
+    io::Seek,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -34,6 +34,21 @@ enum ReceivedData {
 
 const ONE_SECOND: Duration = Duration::from_secs(1);
 const DOWNLOAD_STATUS_POISON_MSG: &str = "audio download status mutex should not be poisoned";
+
+fn bytes_per_second(bytes: usize, elapsed_ms: u128) -> usize {
+    // On MIPS the intermediate overflows usize after just over 4 MiB.
+    let rate = bytes as u128 * ONE_SECOND.as_millis() / elapsed_ms;
+    usize::try_from(rate).unwrap_or(usize::MAX)
+}
+
+impl super::AudioFileDownloadStatus {
+    fn pending_bytes(&self) -> usize {
+        // Requested includes all published data. A failed request removes
+        // only its unreceived suffix, leaving even queued chunks counted.
+        debug_assert!(self.requested.contains_range_set(&self.downloaded));
+        self.requested.len() - self.downloaded.len()
+    }
+}
 
 async fn receive_data(
     shared: Arc<AudioFileShared>,
@@ -160,7 +175,7 @@ async fn receive_data(
     if measure_throughput {
         let duration = Instant::now().duration_since(request_time).as_millis();
         if actual_length > 0 && duration > 0 {
-            let throughput = ONE_SECOND.as_millis() as usize * actual_length / duration as usize;
+            let throughput = bytes_per_second(actual_length, duration);
             file_data_tx
                 .send(ReceivedData::Throughput(throughput))
                 .await?;
@@ -231,9 +246,10 @@ impl AudioFileFetch {
             length = max(length, throughput);
         }
 
-        if offset + length > self.shared.file_size {
-            length = self.shared.file_size - offset;
+        if offset >= self.shared.file_size {
+            return Ok(());
         }
+        length = min(length, self.shared.file_size - offset);
         let mut ranges_to_request = RangeSet::new();
         ranges_to_request.add_range(&Range::new(offset, length));
 
@@ -331,7 +347,7 @@ impl AudioFileFetch {
 
                 let old_throughput = self.shared.throughput();
                 let avg_throughput = if old_throughput > 0 {
-                    (old_throughput + throughput) / 2
+                    old_throughput.midpoint(throughput)
                 } else {
                     throughput
                 };
@@ -400,8 +416,7 @@ impl AudioFileFetch {
             ReceivedData::Data(data) => {
                 match self.output.as_mut() {
                     Some(output) => {
-                        output.seek(SeekFrom::Start(data.offset as u64))?;
-                        output.write_all(data.data.as_ref())?;
+                        output.write_chunk(data.offset as u64, &data.data)?;
                     }
                     None => return Err(AudioFileError::Output.into()),
                 }
@@ -474,10 +489,7 @@ pub(super) async fn audio_file_fetch(
     let (file_data_tx, mut file_data_rx) = mpsc::channel(AUDIO_DATA_QUEUE_CAPACITY);
 
     {
-        let requested_range = Range::new(
-            initial_request.offset,
-            initial_request.offset + initial_request.length,
-        );
+        let requested_range = Range::new(initial_request.offset, initial_request.length);
 
         let mut download_status = shared
             .download_status
@@ -541,10 +553,7 @@ pub(super) async fn audio_file_fetch(
                     .lock()
                     .expect(DOWNLOAD_STATUS_POISON_MSG);
 
-                download_status
-                    .requested
-                    .minus(&download_status.downloaded)
-                    .len()
+                download_status.pending_bytes()
             };
 
             let ping_time_seconds = fetch.shared.ping_time().as_secs_f32();
@@ -564,4 +573,103 @@ pub(super) async fn audio_file_fetch(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_ranges_do_not_wrap_the_rate_on_mips() {
+        let mib = 1024 * 1024;
+        assert_eq!(bytes_per_second(8 * mib, 2000), 4 * mib);
+        assert_eq!(
+            bytes_per_second(32 * mib, 1),
+            usize::try_from(32_000u64 * 1024 * 1024).unwrap_or(usize::MAX)
+        );
+        assert_eq!(bytes_per_second(1023, 300), 3410);
+        assert_eq!(bytes_per_second(4096, usize::MAX as u128 + 1), 0);
+    }
+
+    #[tokio::test]
+    async fn only_successful_writes_publish_and_complete_the_track() {
+        use std::io::Read;
+        let (mut reader, writer, _commands) = super::super::tests::stream(8);
+        let (complete_tx, complete_rx) = oneshot::channel();
+        let (file_data_tx, _rx) = mpsc::channel(AUDIO_DATA_QUEUE_CAPACITY);
+        let mut fetch = AudioFileFetch {
+            session: Session::new(Default::default(), None),
+            shared: reader.shared.clone(),
+            output: Some(writer),
+            file_data_tx,
+            complete_tx: Some(complete_tx),
+            network_response_times: Vec::new(),
+            params: AudioFetchParams::default(),
+        };
+        fetch
+            .shared
+            .download_status
+            .lock()
+            .unwrap()
+            .requested
+            .add_range(&Range::new(0, 8));
+        // Even a saturated estimate must fit in the remaining file. The
+        // entire range is already requested, so this sends no network I/O.
+        fetch.shared.set_download_streaming(true);
+        for _ in 0..2 {
+            fetch
+                .handle_file_data(ReceivedData::Throughput(usize::MAX))
+                .unwrap();
+        }
+        assert_eq!(fetch.shared.throughput(), usize::MAX);
+        fetch.download_range(4, 1).unwrap();
+        let chunk = |offset, data| {
+            ReceivedData::Data(PartialFileData {
+                offset,
+                data: Bytes::from_static(data),
+            })
+        };
+        assert!(fetch.handle_file_data(chunk(7, b"XX")).is_err());
+        assert_eq!(
+            fetch.shared.download_status.lock().unwrap().pending_bytes(),
+            8
+        );
+        assert!(fetch.handle_file_data(chunk(4, b"5678")).unwrap() == ControlFlow::Continue);
+        assert_eq!(
+            fetch.shared.download_status.lock().unwrap().pending_bytes(),
+            4
+        );
+        assert!(fetch.handle_file_data(chunk(0, b"1234")).unwrap() == ControlFlow::Break);
+        let mut bytes = [0; 8];
+        complete_rx.await.unwrap().read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"12345678");
+        bytes.fill(0);
+        reader.read_exact(&mut bytes).unwrap();
+        assert_eq!(&bytes, b"12345678");
+    }
+
+    #[test]
+    fn pending_includes_queued_data_but_excludes_failed_suffixes() {
+        let mut status = super::super::AudioFileDownloadStatus {
+            requested: RangeSet::new(),
+            downloaded: RangeSet::new(),
+        };
+        for i in (0..128).step_by(2).chain((1..128).step_by(2)) {
+            let start = i * 64;
+            status.requested.add_range(&Range::new(start, 64));
+            status.downloaded.add_range(&Range::new(start, 16));
+            status.requested.subtract_range(&Range::new(start + 48, 16));
+            assert_eq!(
+                status.pending_bytes(),
+                status.requested.minus(&status.downloaded).len()
+            );
+        }
+        assert_eq!(status.pending_bytes(), 128 * 32);
+        for i in (0..128).rev() {
+            let start = i * 64;
+            status.requested.add_range(&Range::new(start + 48, 16));
+            status.downloaded.add_range(&Range::new(start + 16, 48));
+            assert_eq!(status.pending_bytes(), i * 32);
+        }
+    }
 }
