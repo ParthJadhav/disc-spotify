@@ -321,3 +321,93 @@ async fn shutdown_drains_a_large_helper_burst_before_the_final_report() {
     drop(owner);
     fs::remove_dir(directory).unwrap();
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn immediate_play_after_rejected_start_waits_for_replacement() {
+    use crate::audio_transport::{IoCancellation, Transport};
+    let _serial = SUPERVISOR_TEST.lock().await;
+    let (stop, stopped) = watch::channel(false);
+    let (directory, first) = fixture("reject-start");
+    let mut first = Some(first);
+    let mut launches = 0;
+    let supervisor = supervise_helper(stopped, || {
+        launches += 1;
+        match first.take() {
+            Some(owner) => Ok(owner),
+            None => spawn_fixture(&directory, "normal"),
+        }
+    });
+    let driver = async {
+        let sender = RETRY.lock().unwrap().as_ref().unwrap().clone();
+        let (reply, wait) = tokio::sync::oneshot::channel();
+        sender.send(reply).await.unwrap();
+        assert!(wait.await.unwrap());
+        let mut transport = Transport::new(directory.join("audio.sock"), IoCancellation::default());
+        // No runtime yield between the failed ACK and the next Play.
+        let previous = ready_helper().unwrap();
+        assert_eq!(transport.start_for(Some(previous.clone())).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert!(!available(), "failed helper still advertised before the supervisor runs");
+        let (reply, wait) = tokio::sync::oneshot::channel();
+        sender.send(reply).await.unwrap();
+        assert!(wait.await.unwrap());
+        previous.revoke();
+        assert!(available(), "late failure revoked the new helper");
+        stop.send_replace(true);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(biased; supervisor, driver)
+    }).await.unwrap();
+    assert!(result.is_err());
+    assert_eq!(launches, 2);
+    fs::remove_dir(directory).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn managed_stream_only_reuses_helper_after_stop_ack() {
+    use crate::audio_transport::{IoCancellation, STOP, Transport};
+    let _serial = SUPERVISOR_TEST.lock().await;
+    for drop_stream in [false, true] {
+        let (directory, mut owner) = fixture("streams");
+        while !owner.ready {
+            owner.poll().unwrap();
+            if !owner.ready { owner.activity(owner.deadline).await; }
+        }
+        let mut transport = Transport::new(owner.path.clone(), IoCancellation::default());
+        transport.start_for(ready_helper()).unwrap();
+        transport.send(STOP, &[]).unwrap();
+        assert!(available());
+        transport.start_for(ready_helper()).unwrap();
+        if drop_stream {
+            drop(transport);
+        } else {
+            assert!(transport.send(STOP, &[]).is_err());
+        }
+        assert!(!available());
+        owner.shutdown().await.unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn managed_start_refuses_a_different_process_before_sending_bytes() {
+    use crate::audio_transport::{IoCancellation, Transport};
+    use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+    let _serial = SUPERVISOR_TEST.lock().await;
+    let (directory, mut owner) = fixture("normal");
+    while !owner.ready {
+        owner.poll().unwrap();
+        if !owner.ready { owner.activity(owner.deadline).await; }
+    }
+    let other = directory.join("other.sock");
+    let listener = UnixListener::bind(&other).unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut transport = Transport::new(other.clone(), IoCancellation::default());
+    let err = transport.start_for(ready_helper()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(listener.accept().unwrap().0.read(&mut [0; 1]).unwrap(), 0);
+    assert!(available(), "wrong peer retired the supervised child");
+    fs::remove_file(other).unwrap();
+    owner.shutdown().await.unwrap();
+    fs::remove_dir(directory).unwrap();
+}
