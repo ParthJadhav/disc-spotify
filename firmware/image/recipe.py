@@ -148,10 +148,10 @@ def shipping_components(root):
             raise ValueError('output component manifest mismatch')
 
     def audited_build(stock, ui, variant, output, work, *args, **kwargs):
-        with stock_repack_modes(stock, work):
+        with stock_repack_modes(stock, work) as before:
             result = original_build(stock, ui, variant, output, work, *args, **kwargs)
         try:
-            audit(stock, output, work, manifest)
+            audit(stock, output, work, manifest, before)
         except Exception:
             Path(output).unlink(missing_ok=True)
             raise
@@ -168,8 +168,8 @@ def shipping_components(root):
 
 @contextmanager
 def stock_repack_modes(stock, work):
-    """Restore inode modes lost by unprivileged macOS extraction, at pack time."""
-    if sys.platform != 'darwin':
+    """Restore modes lost during unprivileged extraction without changing host permissions."""
+    if sys.platform not in ('darwin', 'linux'):
         yield
         return
     rows = inventory(stock, work)
@@ -193,7 +193,7 @@ def stock_repack_modes(stock, work):
 
     imagebuild._run = run
     try:
-        yield
+        yield rows
     finally:
         imagebuild._run = original_run
 
@@ -256,8 +256,10 @@ def validate_stock_deltas(delta, manifest):
             raise ValueError('unexpected stock filesystem delta: ' + name)
 
 
-def audit(stock, output, work, manifest):
-    before, after = inventory(stock, work), inventory(output, work)
+def audit(stock, output, work, manifest, before=None):
+    if before is None:
+        before = inventory(stock, work)
+    after = inventory(output, work)
     delta = []
     for path in sorted(before.keys() | after.keys()):
         if before.get(path) != after.get(path):
@@ -276,25 +278,43 @@ def audit(stock, output, work, manifest):
                   rootfs_delta=delta, hardware_access=False)
     path = Path(output).with_suffix('.manifest.json')
     path.write_bytes(encoded(result))
-    print(f'Image: {output}\nHeadroom: {imagebuild.IMG_SIZE-packed} bytes\nManifest SHA256: {sha256(path)}')
     return result
 
 
 def build(firmware, output, root=ROOT):
     verify_firmware(firmware)
-    root, output = Path(root).resolve(), Path(output).resolve()
+    root, output = Path(root).resolve(), Path(output).absolute()
     component_manifest(root)
     output.parent.mkdir(parents=True, exist_ok=True)
-    if output.exists():
-        raise ValueError('output exists; choose a fresh image path')
-    with tempfile.TemporaryDirectory(prefix='disc-image-') as temporary:
+    report = output.with_suffix('.manifest.json')
+    conflict = f'image or manifest output exists ({output} or {report}). Choose a new name with --output'
+    if os.path.lexists(output) or os.path.lexists(report):
+        raise ValueError(conflict)
+    with (tempfile.TemporaryDirectory(prefix='disc-image-') as temporary,
+          tempfile.TemporaryDirectory(prefix='.disc-build-', dir=output.parent) as stage):
         work = Path(temporary)
         stock = work / 'stock.squashfs'
+        image = Path(stage) / 'image.bin'
+        audit_file = image.with_suffix('.manifest.json')
         imagebuild.extract_stock_rootfs(str(firmware), str(stock), str(work))
-        with shipping_components(root) as manifest:
+        with shipping_components(root):
             imagebuild.build_image(str(stock), str(root / 'build/ui/mq_ui'), 'public',
-                                   str(output), str(work), no_ota=True)
-            return json.loads(output.with_suffix('.manifest.json').read_text())
+                                   str(image), str(work), no_ota=True)
+        result = json.loads(audit_file.read_bytes())
+        # The image is the completion marker. A second builder can finish
+        # during the repack, so neither name may replace an existing file.
+        try:
+            os.link(audit_file, report)
+            try:
+                os.link(image, output)
+            except OSError:
+                if os.path.samestat(report.lstat(), audit_file.stat()):
+                    report.unlink()
+                raise
+        except FileExistsError as error:
+            raise ValueError(conflict) from error
+    print(f"Image: {output}\nHeadroom: {result['image']['headroom_bytes']} bytes\nManifest SHA256: {sha256(report)}")
+    return result
 
 
 def main():

@@ -10,5 +10,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s firmware/tests -v
+      - name: Enable the unprivileged SquashFS repack regression
+        run: |
+          if ! command -v mksquashfs || ! command -v unsquashfs; then
+            sudo apt-get update
+            sudo apt-get install -y squashfs-tools
+          fi
       - run: python3 -m unittest discover -s installer/tests -v
       - run: python3 -m unittest discover -s scripts/tests -p test_dependency_notices.py -v

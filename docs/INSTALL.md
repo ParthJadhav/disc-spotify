@@ -97,7 +97,11 @@ not share the zip or generated image**: both contain FiiO's firmware.
 
 `build` produces `build/image/disc-spotify.bin` and a JSON manifest with component
 hashes, image hash, size/headroom and every rootfs addition/change/removal against
-stock. Existing images are not overwritten; use `--output path/to/new.bin`.
+stock. The installer checks both outputs and publishes the image only after
+the audit passes. If either file already exists, choose a different name
+with `--output path/to/new.bin`. Use a local filesystem with hard link support
+(such as APFS, ext4 or NTFS). An interrupted build may leave a report without
+an image. Build again under a fresh name in that case.
 
 ## Flash using diskOS
 
