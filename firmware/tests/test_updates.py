@@ -174,7 +174,7 @@ class Updates(SigningInputs):
         if reclaim_percent is not None:
             flags.append('-DDISC_TEST_RECLAIM_PERCENT=' + str(reclaim_percent))
         if compressed:
-            flags.append('-DDISC_TEST_UBIFS=1')
+            flags.append('-DDISC_TEST_FS_TYPE=0x24051905UL')  # UBIFS_SUPER_MAGIC
         target = self.exe
         qemu = os.environ.get('DISC_TEST_QEMU')
         if qemu:
@@ -973,7 +973,8 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.assertIn('STATE_RESTORE_FAILED', self.events())
         self.assertEqual(self.state()['previous'], 'baseline')
         for version in ('1.1', '1.2'):
-            self.assertEqual(self.blocks(version), self.blocks('1.2'))
+            for name in list(packager.COMPONENTS) + ['manifest', 'signature']:
+                self.assertTrue((self.data / 'app' / version / name).is_file(), (version, name))
         self.assertFalse((self.data / 'app/1.3').exists())
         self.compile(space=threshold - 1)
         self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
@@ -1016,10 +1017,52 @@ exec """ + shlex.quote(sha) + ' "$@"\n')
         self.assertEqual(self.state()['previous'], '1.1')
         self.assertTrue((self.data / 'app/1.1/mq_ui').exists())
         self.assertNotIn('PREVIOUS_RETIRED', self.events())
+        self.assertNotIn('RETIREMENT_EXPECTS_HALF', self.events())
         # Half is enough here, and half is what the volume returns.
         self.bundle('1.3', 3)
         self.compile(space=threshold - apparent // 2, reclaim_percent=50, compressed=True)
         self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.2')
+        self.assertIn('RETIREMENT_EXPECTS_HALF', self.events())
+
+    def test_other_filesystems_get_full_credit(self):
+        threshold = self.two_confirmed_releases()
+        self.compile(space=threshold - self.blocks('1.1'))
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertNotIn('RETIREMENT_EXPECTS_HALF', self.events())
+
+    def test_space_is_measured_again_after_clearing_a_leftover(self):
+        threshold = self.two_confirmed_releases()
+        leftover = self.data / 'app/leftover'
+        leftover.mkdir(mode=0o700)
+        shutil.copyfile(self.data / 'app/1.1/manifest', leftover / 'manifest')
+        short = self.blocks('1.1') + self.blocks('leftover', ['manifest'])
+        # The leftover alone is not enough, so the rollback set still has to go.
+        self.compile(space=threshold - short)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertFalse(leftover.exists())
+        self.assertIn('PREVIOUS_RETIRED', self.events())
+
+    def test_leftovers_wait_on_a_boot_that_rolled_back_for_verification(self):
+        threshold = self.two_confirmed_releases()
+        (self.data / 'app/1.2/disc-audio').write_bytes(b'broken')
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.1')))
+        self.assertIn('ROLLED_BACK', self.events())
+        self.assertIn('SPACE_REJECTED', self.events())
+        self.assertTrue((self.data / 'app/1.2/mq_ui').exists())
+        # A later boot clears the damaged set and installs.
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertEqual(self.state()['previous'], '1.1')
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
+
+    def test_retirement_that_cannot_remove_the_directory_says_so(self):
+        threshold = self.two_confirmed_releases()
+        (self.data / 'app/1.1/unexpected').write_bytes(b'x')
+        self.compile(space=threshold - 1)
+        self.assertTrue(self.run_update().startswith(str(self.data / 'app/1.3')))
+        self.assertIn('PREVIOUS_RETIRE_INCOMPLETE', self.events())
+        self.assertNotIn('PREVIOUS_RETIRED', self.events())
         self.assertEqual(self.state()['previous'], '1.2')
 
     def test_leftover_set_is_removed_before_the_rollback_set(self):

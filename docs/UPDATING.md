@@ -199,10 +199,12 @@ the active/previous sets. This makes an interrupted install leave a bootable
 selection; it does not establish real UBIFS power-cut or capacity qualification.
 Native scratch uses RAM tmpfs.
 
-Two installed full-size sets leave too little room for a third on the 69 MB
-volume. When an authenticated, newer update fails the space check, the updater
-first removes unselected leftovers, such as a rolled-back trial or the remains
-of an interrupted retirement, and checks again. If the update still does not
+Two installed full-size sets can leave too little room for a third on the
+69 MB volume. When an authenticated, newer update fails the space check, the updater
+first removes unselected leftovers, such as a trial that ran out of attempts
+or the remains of an interrupted retirement, and checks again. A boot that
+rolled back because verification failed skips this, as it skips garbage
+collection. If the update still does not
 fit, it retires the **older rollback set**. It does this only when:
 
 - the current set is confirmed (`healthy=1`) and passed verification on this boot;
@@ -210,13 +212,18 @@ fit, it retires the **older rollback set**. It does this only when:
 - the space expected back, added to the available space, admits the update.
 
 UBIFS reports a file's length but stores it compressed, so on that volume the
-updater expects only half of the set's length back. This keeps it from giving
-up a rollback set for an update that would be refused anyway. The actual ratio
-on a DISC has not been measured.
+updater expects only half of the set's length back, and logs
+`RETIREMENT_EXPECTS_HALF` when it retires on that basis. It does the same when
+it cannot identify the filesystem. This keeps it from giving up a rollback set
+for an update that would be refused anyway. The actual ratio on a DISC has not
+been measured: if the volume returns less than half, a rollback set can still
+be given up for a refused update, and if it compresses very little, the third
+full-size update is refused with both sets kept.
 
 The state record is first published with `previous=baseline`, then the older
 directory is unlinked and the filesystem synced, because UBIFS credits deleted
-files to `statvfs` only after a commit. The log records `PREVIOUS_RETIRED`.
+files to `statvfs` only after a commit. The log records `PREVIOUS_RETIRED`,
+or `PREVIOUS_RETIRE_INCOMPLETE` if the directory could not be removed.
 Files that still have another hard link, such as an unchanged UI that S97 kept
 installed, are not counted as reclaimable. The current set is never removed to
 make space. It becomes the rollback target of the incoming trial, and the

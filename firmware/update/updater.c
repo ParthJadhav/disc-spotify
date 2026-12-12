@@ -471,15 +471,18 @@ static uint64_t set_bytes(const char *dir) {
 }
 /* UBIFS reports a file's length in st_blocks but stores it compressed, so a
  * deletion returns less than that. LZO seldom halves machine code, which
- * makes half a floor. An unidentified filesystem gets the same caution. */
+ * makes half a cautious figure. An unidentified filesystem gets the same. */
+#define UBIFS_MAGIC 0x24051905UL
 static uint64_t expected_credit(uint64_t apparent) {
-#if defined(DISC_TEST_UBIFS)
-    return apparent/2;
+    unsigned long type=0;int known=1;
+#if defined(DISC_TEST_FS_TYPE)
+    type=DISC_TEST_FS_TYPE;
 #elif defined(__linux__) && !defined(DISC_TEST_SPACE)
     struct statfs fs;
-    if(statfs(DATA,&fs) || (unsigned long)fs.f_type==0x24051905UL)return apparent/2;
+    known=!statfs(DATA,&fs);
+    if(known)type=(unsigned long)fs.f_type;
 #endif
-    return apparent;
+    return known && type!=UBIFS_MAGIC ? apparent : apparent/2;
 }
 static void released(uint64_t apparent) {
 #ifdef DISC_TEST_SPACE
@@ -565,9 +568,10 @@ static int retire_previous(struct state *s, uint64_t required) {
     char dir[512];struct stat st;
     path(dir,sizeof dir,APP,s->previous);
     if(bundle_directory(dir)!=RUN_OK)return 0;
-    uint64_t apparent=set_bytes(dir),available=space_available();
+    uint64_t apparent=set_bytes(dir),expected=expected_credit(apparent),available=space_available();
     /* Zero is also a failed statvfs, and no record fits on a full volume. */
-    if(!available || available+expected_credit(apparent)<space_required(required))return 0;
+    if(!available || available+expected<space_required(required))return 0;
+    if(expected!=apparent)log_event("RETIREMENT_EXPECTS_HALF");
     /* Publish the shorter rollback chain BEFORE unlinking, so no durable
      * record ever names a set that is being removed. */
     struct state kept=*s;strcpy(kept.previous,"baseline");
@@ -589,7 +593,11 @@ static int retire_previous(struct state *s, uint64_t required) {
  * they would otherwise hold their blocks until the end of this boot. */
 static int make_room(struct state *s, uint64_t required) {
     if(publication_uncertain || verification_rollback)return 0;
-    if(gc(s) && space_ok(required))return 1;
+    uint64_t swept=gc(s);
+    if(swept) {
+        released(swept);
+        if(space_ok(required))return 1;
+    }
     return retire_previous(s,required);
 }
 static void install(const char *source, struct state *s, const char *slot) {
@@ -838,7 +846,6 @@ static uint64_t gc(struct state *s) {
         char dir[512];struct stat st;path(dir,sizeof dir,APP,e->d_name);
         if(!lstat(dir,&st)&&S_ISDIR(st.st_mode)&&st.st_uid==geteuid()){apparent+=set_bytes(dir);clean_dir(dir);}}
     closedir(d);if(!sync_dir(APP))log_event("GC_SYNC_FAILED");
-    if(apparent)released(apparent);
     return apparent;
 }
 /* The stock player/UI mounts music at /tmp/sdcard AFTER S97. At boot only,
