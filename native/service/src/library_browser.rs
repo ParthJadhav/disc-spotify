@@ -200,13 +200,19 @@ pub struct Browser {
     current: Frame,
 }
 impl Browser {
-    // Queue owns only the current cursor, never the UI root/back history.
-    pub fn queue_snapshot(&self)->Result<(Self,String)> {
-        if self.current.containers(){return Err(fail(9));}
-        let mut copy=Self {username:self.username.clone(),parents:Vec::new(),current:self.current.clone()};
-        let cursor=copy.current.history.get(copy.current.page).cloned().ok_or_else(||fail(9))?;
-        copy.current.history=vec![cursor];copy.current.page=0;
-        let origin=copy.current.uri.clone();Ok((copy,origin))
+    // Queue navigation only advances or restarts. Track metadata already
+    // lives in QueueContext, so retain just the identity and forward cursor.
+    pub fn queue_snapshot(&self) -> Result<(Self, String)> {
+        let frame = &self.current;
+        if !matches!(frame.kind, Kind::Playlist | Kind::Album)
+            || frame.page >= frame.history.len() || frame.inline.is_some()
+        {
+            return Err(fail(9));
+        }
+        let mut current = Frame::new(frame.kind, frame.uri.clone(), frame.title.clone());
+        current.next = frame.next.clone();
+        let snapshot = Self { username: self.username.clone(), parents: Vec::new(), current };
+        Ok((snapshot, frame.uri.clone()))
     }
 
     pub fn view(&self) -> View {

@@ -525,3 +525,26 @@ fn album_metadata_batch_is_bounded_at_fifty() {
     assert_eq!(request.entity_request.len(),50);
     let mut too_many=ids;too_many.push(uri("album",51));assert!(album_request(&too_many).is_err());
 }
+
+#[test]
+fn queue_cursor_omits_display_rows_and_back_history() {
+    for kind in [Kind::Playlist, Kind::Album] {
+        let mut source = browser(kind);
+        source.current.uri = uri(if kind == Kind::Album { "album" } else { "playlist" }, 1);
+        source.current.page = HISTORY - 1;
+        source.current.history = vec![Cursor::default(); HISTORY];
+        source.current.rows = (1..=20).map(|n| Entry::bare(uri("track", n))).collect();
+        source.current.next.offset = 120;
+        source.current.next.revision = Some(vec![2]);
+        source.parents.push(browser(Kind::Playlists).current);
+        let (cursor, origin) = source.queue_snapshot().unwrap_or_else(fixture_failure);
+        assert_eq!(origin, source.current.uri);
+        assert!(cursor.parents.is_empty() && cursor.current.rows.is_empty());
+        assert_eq!(cursor.current.history.len(), 1);
+        let (next, _) = prepare("synthetic", Action::Next, Some(&cursor)).unwrap_or_else(fixture_failure);
+        assert_eq!(next.current.history[next.current.page].offset, 120);
+        assert_eq!(next.current.history[next.current.page].revision, Some(vec![2]));
+        assert_eq!(source.current.rows.len(), ROWS);
+        assert_eq!(source.current.history.len(), HISTORY);
+    }
+}
