@@ -3,3 +3,4 @@
 /firmware/init/* text eol=lf
 /scripts/build-image.sh text eol=lf
 /scripts/package-release.sh text eol=lf
+/installer/support-report.sh text eol=lf
