@@ -266,10 +266,14 @@ static enum result hash_ok(const char *file, unsigned size, const char *hash) {
        strspn(out,"0123456789abcdef")!=64)return RUN_ERROR;
     return !strncmp(out,hash,64) ? RUN_OK : RUN_REJECT;
 }
-static enum result bundle_ok(const char *dir, struct manifest *m) {
+static enum result bundle_directory(const char *dir) {
     struct stat s;
     if(lstat(dir,&s))return errno==ENOENT ? RUN_REJECT : RUN_ERROR;
     if(!S_ISDIR(s.st_mode) || s.st_uid!=geteuid() || (s.st_mode&0077))return RUN_REJECT;
+    return RUN_OK;
+}
+static enum result bundle_ok(const char *dir, struct manifest *m) {
+    enum result check=bundle_directory(dir);if(check!=RUN_OK)return check;
     int parsed=parse_manifest(dir,m);
     if(parsed==-2)return RUN_ERROR;
     if(parsed!=1 || m->epoch<=base_epoch)return RUN_REJECT;
@@ -381,16 +385,15 @@ static int same_bytes(int source, const char *file, unsigned n) {
     ssize_t na=read(source,a,n),nb=read(fd,b,n);close(fd);
     return na==(ssize_t)n && nb==(ssize_t)n && !memcmp(a,b,n);
 }
-static void cleanup_pending(struct state *s) {
-    /* Also recover a crash/transient unlink failure after the state commit.
-     * Delete only a source whose signed metadata exactly matches our verified
-     * selected set. Rejected/new downloads must remain available for retry. */
+static int pending_matches(const char *version) {
+    /* A metadata match only indicates possible interrupted cleanup. It
+     * cannot authenticate either file or authorize deletion by itself. */
     const char *source=PENDING;
-    if(!strcmp(s->version,"baseline") || !regular(source,MAX_PAYLOAD+4096))return;
-    char dir[512],file[512];struct manifest m;
-    path(dir,sizeof dir,APP,s->version);
-    if(bundle_ok(dir,&m)!=RUN_OK)return;
-    int fd=open(source,O_RDONLY|O_NOFOLLOW);if(fd<0)return;
+    if(!strcmp(version,"baseline") || !regular(source,MAX_PAYLOAD+4096))return 0;
+    char dir[512],file[512];
+    path(dir,sizeof dir,APP,version);
+    if(bundle_directory(dir)!=RUN_OK)return 0;
+    int fd=open(source,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);if(fd<0)return 0;
     unsigned char head[16];int consumed=0;
     if(read(fd,head,16)==16 && !memcmp(head,"DSPU0001",8)) {
         unsigned ml=be32(head+8),sl=be32(head+12);
@@ -403,7 +406,7 @@ static void cleanup_pending(struct state *s) {
         }
     }
     close(fd);
-    if(consumed && (unlink(source) || !sync_dir(DATA "/updates/pending")))log_event("PENDING_CLEANUP_FAILED");
+    return consumed;
 }
 static int space_ok(uint64_t required) {
     struct statvfs s;if(statvfs(DATA,&s))return 0;
@@ -476,18 +479,23 @@ static void select_boot(struct state *s, int publish);
 static void install(const char *source, struct state *s, const char *slot) {
     /* All sources share one locked boot. Resolve trials before touching a
      * retry budget, and verify the selection before pending-file cleanup.
-     * A confirmed app can defer its rollback check until a card file is
+     * A confirmed app can defer its rollback check until a source is
      * eligible to stage. The final boot selection is always verified. */
     static int prepared;
     struct stat st;if(lstat(source,&st))return;
     int pending=!strcmp(source,PENDING);
-    if(!prepared && (pending || !s->healthy)) {
+    /* A damaged release could roll back to the pending download's version.
+     * Check even an exhausted download for that case before skipping it. */
+    if(!prepared && (!s->healthy || (pending &&
+        (pending_matches(s->version) || pending_matches(s->previous))))) {
         select_boot(s,0);
         prepared=1;
     }
-    if(pending) {
-        cleanup_pending(s);
-        if(lstat(source,&st))return;
+    /* select_boot verified the entire selected set and may have changed
+     * it during rollback. Recheck both signed metadata files before unlink. */
+    if(pending && prepared && !publication_uncertain && pending_matches(s->version)) {
+        if(unlink(source) || !sync_dir(DATA "/updates/pending"))log_event("PENDING_CLEANUP_FAILED");
+        return;
     }
     if(publication_uncertain || (strcmp(s->version,"baseline") && !s->healthy)) return;
     /* Source is untrusted removable media. No symlinks/FIFOs/devices, bounded bytes. */
