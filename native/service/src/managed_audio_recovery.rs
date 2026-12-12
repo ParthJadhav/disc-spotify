@@ -9,11 +9,16 @@ pub(crate) async fn ensure_available() -> crate::Result<()> {
     }
     let sender = RETRY.lock().map_err(|_|crate::Failure::new("audio_retry",13))?
         .clone().ok_or_else(||crate::Failure::new("audio_retry",9))?;
+    request_helper(&sender).await
+}
+
+async fn request_helper(sender: &tokio::sync::mpsc::Sender<RetryReply>) -> crate::Result<()> {
+    // Stop can close a reply while it still occupies the single queue slot
+    // during retirement. Share one deadline across enqueue and readiness.
     let (reply, wait) = tokio::sync::oneshot::channel();
-    sender.try_send(reply).map_err(|_|crate::Failure::new("audio_retry",9))?;
-    // Dropping this future closes the reply. No caller task is spawned/detached.
-    match tokio::time::timeout(Duration::from_secs(6), wait).await {
-        Ok(Ok(true)) if available() => Ok(()),
+    let request = async { sender.send(reply).await.is_ok() && wait.await.unwrap_or(false) };
+    match tokio::time::timeout(Duration::from_secs(6), request).await {
+        Ok(true) if available() => Ok(()),
         _ => Err(crate::Failure::new("audio_retry",9)),
     }
 }
@@ -59,17 +64,17 @@ pub(crate) async fn run(stopped: watch::Receiver<bool>) -> io::Result<()> {
     supervise_helper(stopped,spawn_configured).await
 }
 async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut()->io::Result<Owner>)->io::Result<()> {
-    AVAILABLE.store(false,Ordering::Release);
     let (sender,mut requests)=tokio::sync::mpsc::channel::<RetryReply>(1);
     {
         let mut slot=RETRY.lock().map_err(|_|fault())?;
         if slot.is_some(){return Err(fault());}
+        readiness().take();
         *slot=Some(sender);
     }
     // Keep the register owned until the exact helper has retired at shutdown.
     struct Registration;
     impl Drop for Registration {
-        fn drop(&mut self){if let Ok(mut slot)=RETRY.lock(){*slot=None;}AVAILABLE.store(false,Ordering::Release);}
+        fn drop(&mut self){if let Ok(mut slot)=RETRY.lock(){readiness().take();*slot=None;}}
     }
     let _registration=Registration;
     let mut child_signal=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
@@ -85,7 +90,9 @@ async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut
     while !*stopped.borrow() {
         let inspect=held_until.is_none_or(|at|retirement_attempts<3 && tokio::time::Instant::now()>=at);
         if let Some(current)=owner.as_mut().filter(|_|inspect) {
-            if current.poll().is_err() {
+            let unhealthy = current.poll().is_err();
+            let revoked = current.ready && !current.stopping && !available();
+            if unhealthy || revoked {
                 current.failed=true;had_failure=true;
                 let _health=current.shutdown().await;
                 retry_allowed=current.retired_for_retry();
@@ -96,11 +103,18 @@ async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut
                     retirement_attempts=retirement_attempts.saturating_add(1);
                     held_until=Some(tokio::time::Instant::now()+retry_delay(retirement_attempts));
                 }
-                if let Some(reply)=pending.take(){let _=reply.send(false);}
+                // A request after revocation belongs to the NEXT child. A
+                // request waiting for its own failed launch still fails.
+                if !revoked || !retry_allowed {
+                    if let Some(reply)=pending.take(){let _=reply.send(false);}
+                } else {
+                    spawn_attempts=0;
+                }
             } else if current.ready {
                 if let Some(reply)=pending.take(){let _=reply.send(true);}
             }
         }
+        if *stopped.borrow() {break;}
         // Stop, logout or a timeout can drop the caller during backoff.
         // Keep retry_at in force, but do not start a helper for a closed reply.
         pending.take_if(|reply| reply.is_closed());

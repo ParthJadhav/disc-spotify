@@ -555,13 +555,15 @@ fn helper_start_failure(stage: HelperStartFailure, error: Option<&std::io::Error
 
 impl Sink for HelperSink {
     fn start(&mut self) -> SinkResult<()> {
-        if crate::service_config::settings().is_some_and(|s| s.manage_audio_helper)
-            && !crate::managed_audio::available()
-        {
-            helper_start_failure(HelperStartFailure::Unavailable, None);
-            return Err(self.paced.helper_failure());
-        }
-        if let Err(error) = self.transport.start() {
+        let helper = if crate::service_config::settings().is_some_and(|s| s.manage_audio_helper) {
+            Some(crate::managed_audio::ready_helper().ok_or_else(|| {
+                helper_start_failure(HelperStartFailure::Unavailable, None);
+                self.paced.helper_failure()
+            })?)
+        } else {
+            None
+        };
+        if let Err(error) = self.transport.start_for(helper) {
             helper_start_failure(HelperStartFailure::Transport, Some(&error));
             return Err(self.paced.helper_failure());
         }

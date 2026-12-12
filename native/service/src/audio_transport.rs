@@ -1,5 +1,6 @@
 //! DSCP v2 transport. DATA is admitted only after the matching helper ACK.
 //! No DAC claim, v1 fallback, PCM files, reconnect retry, or unbounded PCM queue.
+use crate::managed_audio::ReadyHelper;
 use std::{
     ffi::CString,
     fs::File,
@@ -271,12 +272,27 @@ fn socket_stat(directory: &File, name: &CString) -> io::Result<libc::stat> {
 fn identity(a: &libc::stat, b: &libc::stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_uid == b.st_uid && a.st_mode == b.st_mode
 }
+// Once the supervised child accepts a stream, every exit except an
+// acknowledged STOP is fatal to that helper (including cancellation).
+struct Connection {
+    stream: UnixStream,
+    helper: Option<Arc<ReadyHelper>>,
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(helper) = self.helper.take() {
+            helper.revoke();
+        }
+    }
+}
+
 fn connect(
     path: &Path,
     token: &IoCancellation,
     deadline: Instant,
     epoch: u64,
-) -> io::Result<UnixStream> {
+    helper: Option<Arc<ReadyHelper>>,
+) -> io::Result<Connection> {
     let (directory, name, parent) = private_parent(path)?;
     let before = socket_stat(&directory, &name)?;
     // Address through the held parent fd, then recheck original path identity after connect.
@@ -304,8 +320,11 @@ fn connect(
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
-    let stream = unsafe { UnixStream::from_raw_fd(fd) };
-    let active = token.begin(&stream, epoch)?;
+    let mut connection = Connection {
+        stream: unsafe { UnixStream::from_raw_fd(fd) },
+        helper: None,
+    };
+    let active = token.begin(&connection.stream, epoch)?;
     active.check()?;
     let result = unsafe {
         libc::connect(
@@ -322,7 +341,7 @@ fn connect(
         ) {
             return Err(e);
         }
-        wait(&stream, libc::POLLOUT, deadline, &active)?;
+        wait(&connection.stream, libc::POLLOUT, deadline, &active)?;
         let mut status: i32 = 0;
         let mut length = std::mem::size_of_val(&status) as libc::socklen_t;
         if unsafe {
@@ -354,9 +373,11 @@ fn connect(
     } != 0
         || length as usize != std::mem::size_of_val(&peer)
         || peer.uid != unsafe { libc::geteuid() }
+        || helper.as_ref().is_some_and(|h| peer.pid as u32 != h.pid)
     {
         return Err(error(io::ErrorKind::PermissionDenied));
     }
+    connection.helper = helper;
     let (current_directory, current_name, current_parent) = private_parent(path)?;
     if !identity(&parent, &current_parent)
         || !identity(&before, &socket_stat(&directory, &name)?)
@@ -379,42 +400,46 @@ fn connect(
     }
     active.check()?;
     drop(active);
-    Ok(stream)
+    Ok(connection)
 }
 pub struct Transport {
     path: std::path::PathBuf,
-    stream: Option<UnixStream>,
+    connection: Option<Connection>,
     token: IoCancellation,
 }
 impl Transport {
     pub fn new(path: std::path::PathBuf, token: IoCancellation) -> Self {
         Self {
             path,
-            stream: None,
+            connection: None,
             token,
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
     pub fn start(&mut self) -> io::Result<()> {
-        if self.stream.is_some() {
+        self.start_for(None)
+    }
+    pub fn start_for(&mut self, helper: Option<Arc<ReadyHelper>>) -> io::Result<()> {
+        if self.connection.is_some() {
             return Err(error(io::ErrorKind::AlreadyExists));
         }
         let epoch = self.token.epoch();
         let deadline = Instant::now() + START_TIMEOUT;
-        let stream = connect(&self.path, &self.token, deadline, epoch)?;
-        let active = self.token.begin(&stream, epoch)?;
+        let connection = connect(&self.path, &self.token, deadline, epoch, helper)?;
+        let active = self.token.begin(&connection.stream, epoch)?;
         exchange(
-            &stream,
+            &connection.stream,
             START,
             &[0x44, 0xac, 0, 0, 2, 0, 1, 0],
             deadline,
             &active,
         )?;
         drop(active);
-        self.stream = Some(stream);
+        self.connection = Some(connection);
         Ok(())
     }
     pub fn is_started(&self) -> bool {
-        self.stream.is_some()
+        self.connection.is_some()
     }
     pub fn send(&mut self, op: u8, payload: &[u8]) -> io::Result<()> {
         self.send_epoch(op, payload, self.token.epoch())
@@ -427,20 +452,21 @@ impl Transport {
             return Err(error(io::ErrorKind::InvalidInput));
         }
         let result = (|| {
-            let stream = self
-                .stream
-                .as_ref()
-                .ok_or_else(|| error(io::ErrorKind::NotConnected))?;
-            let active = self.token.begin(stream, epoch)?;
-            exchange(stream, op, payload, Instant::now() + TIMEOUT, &active)
+            let connection = self.connection.as_ref().ok_or_else(|| error(io::ErrorKind::NotConnected))?;
+            let active = self.token.begin(&connection.stream, epoch)?;
+            exchange(&connection.stream, op, payload, Instant::now() + TIMEOUT, &active)
         })();
-        if result.is_err() || op == STOP {
-            self.stream.take();
+        if result.is_err() {
+            self.abandon();
+        } else if op == STOP {
+            if let Some(mut connection) = self.connection.take() {
+                connection.helper.take();
+            }
         }
         result
     }
     pub fn abandon(&mut self) {
-        self.stream.take();
+        self.connection.take();
     }
 }
 

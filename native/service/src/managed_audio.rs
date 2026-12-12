@@ -12,7 +12,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -23,10 +23,30 @@ const TICK: Duration = Duration::from_millis(25);
 const STARTUP: Duration = Duration::from_secs(5);
 const TERM_GRACE: Duration = Duration::from_secs(5);
 const PIPE_GRACE: Duration = Duration::from_millis(750);
-static AVAILABLE: AtomicBool = AtomicBool::new(false);
+// A stream fault ends the helper process. Revoke admission before the
+// player publishes the failure, even if EOF/SIGCHLD has not arrived yet.
+// Arc identity also protects a replacement from a late close (even PID reuse).
+pub(crate) struct ReadyHelper {
+    pub(crate) pid: u32,
+}
+static READY: Mutex<Option<Arc<ReadyHelper>>> = Mutex::new(None);
 
-pub(crate) fn available() -> bool {
-    AVAILABLE.load(Ordering::Acquire)
+fn readiness() -> std::sync::MutexGuard<'static, Option<Arc<ReadyHelper>>> {
+    READY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn ready_helper() -> Option<Arc<ReadyHelper>> {
+    readiness().clone()
+}
+
+impl ReadyHelper {
+    pub(crate) fn revoke(self: &Arc<Self>) {
+        readiness().take_if(|current| Arc::ptr_eq(current, self));
+    }
+}
+
+fn available() -> bool {
+    readiness().is_some()
 }
 fn fault() -> io::Error {
     io::Error::other("managed audio helper unavailable")
@@ -167,7 +187,7 @@ impl Owner {
         }
     }
     fn spawn(mut command: Command, path: PathBuf, file: Option<File>) -> io::Result<Self> {
-        AVAILABLE.store(false, Ordering::Release);
+        readiness().take();
         // An existing node is never adopted or removed by this owner.
         let startup_socket = crate::service_config::StartupSocket::vacant(&path).map_err(|_| fault())?;
         let frame = config(&path)?;
@@ -256,8 +276,11 @@ impl Owner {
                     return Err(fault());
                 }
                 self.socket = Some(identity);
-                self.ready = true;
-                AVAILABLE.store(true, Ordering::Release);
+                // Reports queued before a failed exchange cannot re-admit this child.
+                if !self.ready {
+                    self.ready = true;
+                    *readiness() = Some(Arc::new(ReadyHelper { pid: self.child.id() }));
+                }
             }
             // STOP may have queued the next LISTENING before our TERM. The
             // helper may already have unlinked its socket when we drain it.
@@ -361,7 +384,7 @@ impl Owner {
     }
 
     async fn shutdown(&mut self) -> io::Result<()> {
-        AVAILABLE.store(false, Ordering::Release);
+        readiness().take();
         self.stopping = true;
         let mut child_signal=tokio::signal::unix::signal(tokio::signal::unix::SignalKind::child())?;
         self.input.take();
@@ -419,7 +442,7 @@ impl Owner {
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        AVAILABLE.store(false, Ordering::Release);
+        readiness().take();
         // Exceptional unwinding is never reported as a normal join.
         if self.exit.is_none() {
             let _ = self.child.kill();
@@ -458,8 +481,25 @@ def report(state,clean):
 # TERM can arrive while print is still flushing the readiness report.
 # Consume it synchronously so the final report cannot re-enter stdout.
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+if sys.argv[1] in ('reject-start','streams'): server.listen(1)
 if sys.argv[1]=='bad': print('{}',flush=True)
 elif sys.argv[1]!='silent': report(1,False)
+if sys.argv[1]=='reject-start':
+ with server.accept()[0] as conn:
+  assert conn.recv(20,socket.MSG_WAITALL)[:6]==b'DSCP\x02\x01'
+  # Simulate an earlier queued LISTENING report and delayed process exit.
+  report(1,False)
+  conn.sendall(b'?'*12)
+if sys.argv[1]=='streams':
+ for good_stop in (True,False):
+  with server.accept()[0] as conn:
+   start=conn.recv(20,socket.MSG_WAITALL)
+   assert start[:6]==b'DSCP\x02\x01'
+   conn.sendall(b'DSCP\x02\x81'+bytes(6))
+   stop=conn.recv(12,socket.MSG_WAITALL)
+   if not stop: break
+   assert stop[:6]==b'DSCP\x02\x04'
+   if good_stop: conn.sendall(b'DSCP\x02\x84'+bytes(6))
 if sys.argv[1]=='early': sys.exit(0)
 if sys.argv[1]=='uncooperative':
  while True: signal.pause()
