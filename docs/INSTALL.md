@@ -105,9 +105,18 @@ The extracted rootfs is independently pinned by diskOS to 80,596,992 bytes and
 The zip is cached locally under `~/.disc-spotify/firmware`. With `--download`,
 the installer reuses a verified copy. If a cached download is corrupt, it
 downloads another copy and verifies the checksum before replacing it. A zip
-selected with `--firmware` is always left untouched. In the guided installer,
-Cancel stops a download after the current read or checksum finishes. Cancelling
-before replacement leaves the existing cache entry in place.
+selected with `--firmware` is always left untouched.
+
+When FiiO supplies the download size, the installer shows progress. If the
+connection drops after some bytes arrive, the installer requests the missing
+part once. If the server sends a full zip instead, the download starts over.
+The entire zip must pass the pinned checksum. A second interruption discards
+the partial download. This retry applies only to downloading the zip, before
+the installer looks for a player.
+
+In the guided installer, Cancel stops a download after the current read or
+checksum finishes. Cancelling before replacement leaves the existing cache
+entry in place.
 
 The installer builds
 your image locally from your zip and the released matching component set. **Do

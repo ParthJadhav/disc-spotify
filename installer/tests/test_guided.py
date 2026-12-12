@@ -215,6 +215,37 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
                 self.assertEqual(list(cache.iterdir()), [target])
                 self.assertEqual(len(reads), 2 if when == 'verify' else 1)
 
+    def test_download_recovery_messages_and_rejection_before_usb(self):
+        data = b'0123456789'
+        for suffix in (b'789', b'bad'):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as home:
+                controller = gui.Controller()
+                controller.backend.count = Mock(return_value=1)
+                controller.backend.run = Mock(return_value=0)
+                first = io.BytesIO(data[:7])
+                first.length, first.status = 10, 200
+                last = io.BytesIO(suffix)
+                last.length, last.status = 3, 206
+                last.getheader = Mock(return_value='bytes 7-9/10')
+                with patch.object(gui.cli, 'require_flash_host'), patch.object(gui.cli, 'check_install_components'), \
+                     patch.object(Path, 'home', return_value=Path(home)), \
+                     patch('urllib.request.urlopen', side_effect=[first, last]), \
+                     patch.object(gui.cli.recipe, 'FIRMWARE_SHA256', hashlib.sha256(data).hexdigest()):
+                    controller.start('install', download=True)
+                    self.finish(controller)
+                messages = [d['message'] for k, d in controller.events.queue if k == 'status']
+                self.assertIn('70%', messages[0])
+                self.assertIn('Resuming', messages[1])
+                self.assertIn('100%', messages[2])
+                self.assertIn('checksum', messages[3])
+                if suffix == b'bad':
+                    self.assertEqual(controller.state, 'failed')
+                    controller.backend.count.assert_not_called()
+                    controller.backend.run.assert_not_called()
+                else:
+                    self.assertEqual(controller.state, 'done')
+                    controller.backend.run.assert_called_once()
+
     def test_cancellation_while_waiting_and_duplicate_run(self):
         backend = self.backend()
         checked = threading.Event()

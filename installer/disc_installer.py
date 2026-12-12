@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Portable installer CLI; the product's display name is in product.py. 'build' never enumerates or opens USB devices."""
 import argparse
+import http.client
 import json
 from contextlib import nullcontext
 from pathlib import Path
@@ -80,7 +81,71 @@ def check_portable_tools():
         raise ValueError(error) from exc
 
 
-def obtain_firmware(path, download, cache, cancelled=None, publish_lock=nullcontext()):
+def _download_firmware(output, check_cancelled, report):
+    """Keep a partial transfer only for one in-process retry of the pinned ZIP."""
+    limit = 512 * 1024 * 1024
+    interrupted = ('The FiiO download stopped early. Check your connection and try again, '
+                   'or choose the official V2.57 zip.')
+    request = recipe.FIRMWARE_URL
+    expected = None
+    total = 0
+    last_step = 0
+    for attempt in range(2):
+        check_cancelled()
+        with urllib.request.urlopen(request, timeout=60) as response:
+            status = getattr(response, 'status', 200)
+            length = getattr(response, 'length', None)
+            if status == 200:
+                if attempt:
+                    # A server or proxy may ignore Range. Never append a full ZIP.
+                    report('The server restarted the FiiO download from the beginning.')
+                    output.seek(0)
+                    output.truncate()
+                    total = last_step = 0
+                expected = length
+                if expected is not None and expected > limit:
+                    raise ValueError('firmware download exceeds 512 MiB')
+            elif status == 206 and attempt and expected is not None:
+                span = f'bytes {total}-{expected - 1}/{expected}'
+                if response.getheader('Content-Range') != span or length != expected - total:
+                    raise ValueError(interrupted)
+            else:
+                raise ValueError(interrupted)
+
+            while True:
+                check_cancelled()
+                try:
+                    block = response.read1(1024 * 1024)
+                except (TimeoutError, ConnectionError, http.client.IncompleteRead) as exc:
+                    check_cancelled()
+                    if expected is None:
+                        raise
+                    if attempt or not 0 < total < expected:
+                        raise ValueError(interrupted) from exc
+                    break
+                check_cancelled()
+                if not block:
+                    # HTTPResponse.read1 may return EOF before Content-Length.
+                    if expected is None or total == expected:
+                        return
+                    if attempt or not total:
+                        raise ValueError(interrupted)
+                    break
+                total += len(block)
+                if total > limit:
+                    raise ValueError('firmware download exceeds 512 MiB')
+                if expected is not None and total > expected:
+                    raise ValueError(interrupted)
+                output.write(block)
+                if expected and total * 10 // expected > last_step:
+                    last_step = total * 10 // expected
+                    report(f'Downloading FiiO V2.57... {100 * total // expected}%')
+        check_cancelled()
+        report(f'Download interrupted. Resuming once at {100 * total // expected}%.')
+        request = urllib.request.Request(recipe.FIRMWARE_URL, headers={'Range': f'bytes={total}-'})
+
+
+def obtain_firmware(path, download, cache, cancelled=None, publish_lock=nullcontext(), report=print):
     def check_cancelled():
         if cancelled is not None and cancelled.is_set():
             raise InterruptedError('Download cancelled')
@@ -104,18 +169,13 @@ def obtain_firmware(path, download, cache, cancelled=None, publish_lock=nullcont
         check_cancelled()
         with tempfile.TemporaryDirectory(dir=cache) as work:
             temporary = Path(work) / path.name
-            with urllib.request.urlopen(recipe.FIRMWARE_URL, timeout=60) as response, temporary.open('xb') as output:
-                total = 0
-                while True:
-                    check_cancelled()
-                    block = response.read1(1024 * 1024)
-                    if not block:
-                        break
-                    total += len(block)
-                    if total > 512 * 1024 * 1024:
-                        raise ValueError('firmware download exceeds 512 MiB')
-                    output.write(block)
+            with temporary.open('xb') as output:
+                try:
+                    _download_firmware(output, check_cancelled, report)
+                except http.client.HTTPException as exc:
+                    raise ValueError('FiiO download interrupted. Try again or choose the official V2.57 zip.') from exc
             check_cancelled()
+            report('Checking the FiiO V2.57 zip checksum...')
             recipe.verify_firmware(temporary)
             # Serialize the final check and rename with guided cancellation.
             with publish_lock:
