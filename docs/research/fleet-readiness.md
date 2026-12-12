@@ -16,6 +16,11 @@ test or firmware installation was involved.
   256 KiB and 256 parts. Cancelled requests release their slots. These limits
   cover individual queues and replies. Total process memory also includes
   decoding, caches, allocator overhead and temporary files in RAM.
+- The HTTP client limits buffered sign-in and access point discovery
+  replies to 64 KiB and other buffered replies to 1 MiB. It checks every
+  chunk even without a declared length. Oversized sign-in replies trigger
+  server-error recovery. The audio stream follows a separate path.
+  Compatibility with live responses still needs testing.
 - When Spotify reports a non-Premium account, the service retires that
   session and clears pending playback restore. The user can sign out or
   pair another account without restarting the player. The existing
@@ -27,9 +32,11 @@ test or firmware installation was involved.
 
 ## What the measurements cover
 
-The candidate combines `a639b72` and `b86ab27` on the source from PRs #74
-and #75. The static hard-float MIPS32r2 service is 9,286,172 bytes. The
-[earlier seek build](seek-resilience.md) was 10,925,184 bytes. The 15%
+The tested source combines `a639b72`, `b86ab27` and `e8c92e8` on top of
+`89b9b74` (Git tree `9652ce900b7d5bc16d487bc8b02aa87f459da690`).
+The static hard-float MIPS32r2 service is 9,286,172 bytes. Its SHA-256 is
+`de000f7c2fdb8832a3b77f704b2c28c0ac40233a674a33d0db3e87b6486c6b9e`.
+The [earlier seek build](seek-resilience.md) was 10,925,184 bytes. The 15%
 reduction is file size. Resident memory and update headroom need separate
 measurements.
 
@@ -41,7 +48,11 @@ held 541 at a one-second ceiling and 28 at a 30-second ceiling. The test
 samples a seeded random sequence without making requests. It excludes
 inline HTTP retries, simultaneous user actions and actual provider quotas.
 
-Run `scripts/test-native.sh` for the synthetic service and helper suites.
+The offline Linux run of `scripts/test-native.sh` passed 346 service tests
+with two benchmarks ignored, 48 core tests, the standalone recovery fixture
+and helper checks. The firmware and installer suites passed 70 and 40 tests
+respectively before the new device-script tests were added.
+
 Build the components and the additional test image with Pillow as described
 in [BUILDING.md](../BUILDING.md). Then run the component tests.
 
