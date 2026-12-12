@@ -7,6 +7,7 @@ Short record of what was checked on a real DISC, newest first. Screenshots stay 
 
 | What | Build | Result |
 |---|---|---|
+| Combined candidate and S99 shutdown checks | Host native `de000f7c`, UI `bdacd8e6`, helper `1022fe9e`, decoder `9e6920e8` | A read-only SSH uptime request to the configured test DISC timed out before authentication. No installed hashes or uptime were observed. No transfer or flash took place. |
 | Session cleanup and Premium refusal | Host MIPS candidates `94e924a1` and `1f9d074b`, installed hash unavailable | The read-only SSH check timed out before authentication. No candidate was transferred. Device memory, startup, sign-in and audio remain unverified. |
 | Startup and browsing qualification | Installed hashes unavailable | SSH to the configured test DISC timed out before authentication. A second connection after the MIPS builds returned “No route to host”. No transfer, flash, display, boot, playback or account check took place. |
 

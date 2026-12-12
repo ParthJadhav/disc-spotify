@@ -2,8 +2,8 @@
 
 **Hold public rollout.** The last [physical observations](../DEVICE-LOG.md)
 cover older binaries. SSH to the test DISC failed before authentication.
-The following checks used synthetic inputs. No live account, provider load
-test or firmware installation was involved.
+The following checks used synthetic inputs. A local build check used the pinned stock input and temporary test trust.
+No live account, provider load test or firmware installation was involved.
 
 ## What changed
 
@@ -64,6 +64,33 @@ All five binaries passed ABI checks.
 QEMU checks covered signed-out startup, exclusive ownership, shutdown,
 relaunch, invalid arguments, 2,495 helper checks, updater usage and 53
 decoder checks. The UI, helper, decoder and updater were reused unchanged.
+
+## Combined startup and installer checks
+
+At `543b9f6` the Linux firmware suite passed 87 tests and the macOS installer
+suite passed 56. The [S99 results](startup-readiness.md#startup-and-shutdown-under-contention)
+include stopping while waiting for stock queues and a concurrent restart.
+S99 is part of the base system. An ordinary four-component update cannot
+deliver that change.
+
+The signed-out service pressure test passed 40 MIPS launches and 40,000
+status polls with a 128 MiB container limit, no swap and 88 MiB held by the
+driver. It reported no out-of-memory events. This test omits the UI,
+stock processes, Spotify session, audio decoder and real memory contention.
+
+The updater passed 49 tests under MIPS emulation with the V2.57 OpenSSL and
+BusyBox tools. The four candidate files totaled 16,989,548 bytes. The updater
+refused an install one byte below the simulated 26,426,732-byte free-space
+threshold and accepted it at the threshold. Staging the tested download on
+the same volume first would require 43,416,925 bytes free, excluding any
+additional filesystem overhead. Two failed launches restored all four
+previous files byte for byte. These are different space budgets from the
+base image partition. The tests do not measure available space on a DISC.
+
+The build-only installer ran offline, verified the stock input, audited 29
+filesystem changes and matched all eight staged components after extraction.
+The temporary test image was discarded. No production signing or physical
+power-loss test was performed.
 
 ## Before expanding beyond test devices
 
