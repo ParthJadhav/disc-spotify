@@ -411,3 +411,29 @@ async fn tiny_covers_cannot_grow_cache_metadata_indefinitely() {
     e.reset();
     assert_eq!(e.cached_bytes(), 0);
 }
+
+#[cfg(feature = "offline-native-catalog-test")]
+#[tokio::test(start_paused = true)]
+async fn artwork_throttle_covers_other_images_and_expires() {
+    use librespot_core::{config::SessionConfig, http_client::offline_http::{Reply, Script, Step}};
+    let mut image = Reply::ok(Bytes::from(png(64)));
+    image.headers.insert("content-type", "image/png".parse().unwrap());
+    let steps = [Reply::response(hyper::StatusCode::TOO_MANY_REQUESTS, vec![]), image]
+        .into_iter()
+        .map(|reply| Step {
+            origin: "https://i.scdn.co".parse().unwrap(),
+            check: |request| request.method() == "GET" && request.uri().path().starts_with("/image/"),
+            reply,
+        })
+        .collect();
+    let (script, mut control) = Script::new(steps).unwrap();
+    let session = Session::new_offline_http(SessionConfig::default(), script).unwrap();
+    let image = |n| Key { file: [n; 20], size: 64 };
+    assert_eq!(fetch(session.clone(), image(1)).await.unwrap_err(), "art_unavailable");
+    tokio::time::advance(Duration::from_millis(999)).await;
+    assert_eq!(fetch(session.clone(), image(2)).await.unwrap_err(), "art_unavailable");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    assert_eq!(fetch(session.clone(), image(2)).await.unwrap(), png(64));
+    session.shutdown();
+    control.finish().await.unwrap();
+}

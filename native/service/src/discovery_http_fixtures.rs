@@ -1,6 +1,10 @@
 // Included inside the existing offline native HTTP harness: no live Spotify or device.
 const PATHFINDER_ORIGIN: &str = "https://api-partner.spotify.com";
 fn check_discovery_search(request: &Request<Bytes>) -> bool {
+    check_search_query(request, "offline", None)
+}
+fn check_search_query(request: &Request<Bytes>, query: &str, slot: Option<usize>) -> bool {
+    use super::super::library_browser::SEARCH_HASHES;
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
     let Ok(body) = serde_json::from_slice::<serde_json::Value>(request.body()) else { return false; };
     origin_matches(request, PATHFINDER_ORIGIN)
@@ -12,7 +16,8 @@ fn check_discovery_search(request: &Request<Bytes>) -> bool {
         && header("content-type") == Some("application/json;charset=UTF-8")
         && header("content-length").and_then(|v| v.parse::<usize>().ok()) == Some(request.body().len())
         && body["operationName"] == "searchDesktop"
-        && body["variables"]["searchTerm"] == "offline"
+        && body["variables"]["searchTerm"] == query
+        && slot.is_none_or(|n| body["extensions"]["persistedQuery"]["sha256Hash"] == SEARCH_HASHES[n])
         && body["variables"]["limit"] == ROWS
 }
 // pathfinder is a fixed host: the spclient apresolve happens only at the first spclient request after the search
@@ -617,4 +622,98 @@ async fn sparse_playlist_queue_shares_bounds_across_unavailable_tracks() {
     for case in [PlaylistCase::SkipLimit, PlaylistCase::SkipDeadline, PlaylistCase::RepeatOnce, PlaylistCase::RepeatTail] {
         playlist_queue_case(case).await;
     }
+}
+
+fn search_slot<const SLOT: usize>(request: &Request<Bytes>) -> bool {
+    check_search_query(request, "offline", Some(SLOT))
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn search_remembers_a_working_slot_and_recovers_when_it_rotates() {
+    use super::super::library_browser::{Action, BrowserCache, native_cached};
+    let mut steps = bootstrap();
+    steps.remove(0);
+    let ok = || Reply::ok(discovery_search_body());
+    let missing = || Reply::ok(Bytes::from_static(br#"{"errors":[{"message":"PersistedQueryNotFound"}]}"#));
+    steps.extend([
+        step(PATHFINDER_ORIGIN, search_slot::<0>, missing()),
+        step(PATHFINDER_ORIGIN, search_slot::<1>, ok()),
+        step(PATHFINDER_ORIGIN, |r| check_search_query(r, "different", Some(1)), ok()),
+        step(PATHFINDER_ORIGIN, search_slot::<1>, Reply::response(StatusCode::NOT_FOUND, vec![])),
+        step(PATHFINDER_ORIGIN, search_slot::<0>, missing()),
+        step(PATHFINDER_ORIGIN, search_slot::<2>, ok()),
+        step(PATHFINDER_ORIGIN, search_slot::<2>, ok()),
+        // A malformed response to a fallback must not make that slot preferred.
+        step(PATHFINDER_ORIGIN, search_slot::<0>, missing()),
+        step(PATHFINDER_ORIGIN, search_slot::<1>, Reply::ok(Bytes::from_static(b"{}"))),
+        step(PATHFINDER_ORIGIN, search_slot::<0>, ok()),
+    ]);
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let mut cache = BrowserCache::default();
+    let result = {
+        let mut operation = Box::pin(async {
+            let mut cancel: Cancellation = Box::pin(std::future::pending());
+            for query in ["offline", "different", "offline", "offline"] {
+                let page = native_cached(&session, Action::Search(query.into()), None, &mut cancel, &mut cache).await?;
+                assert_eq!(page.view().entries.len(), 4);
+                assert_eq!(page.view().title, query);
+            }
+            session.set_session_id("another-session");
+            let search = || Action::Search("offline".into());
+            let malformed = native_cached(&session, search(), None, &mut cancel, &mut cache).await;
+            assert!(matches!(malformed, Err(e) if e.kind == 3));
+            native_cached(&session, search(), None, &mut cancel, &mut cache).await?;
+            Ok::<_, Failure>(())
+        });
+        drive(operation.as_mut(), &mut control, &mut accounting).await
+    };
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+    assert_eq!(accounting.requests, expected);
+    assert!(result.is_ok());
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn search_throttle_blocks_rapid_repeats_without_sleeping_or_switching_slots() {
+    use super::super::library_browser::{Action, BrowserCache, native, native_cached};
+    let mut steps = bootstrap();
+    steps.remove(0);
+    let mut limited = Reply::response(StatusCode::TOO_MANY_REQUESTS, vec![]);
+    limited.headers.insert("Retry-After", "15".parse().unwrap());
+    steps.extend([
+        step(PATHFINDER_ORIGIN, search_slot::<0>, Reply::response(StatusCode::PRECONDITION_FAILED, vec![])),
+        step(PATHFINDER_ORIGIN, search_slot::<1>, Reply::ok(discovery_search_body())),
+        step(PATHFINDER_ORIGIN, search_slot::<1>, limited),
+        step(PATHFINDER_ORIGIN, search_slot::<1>, Reply::ok(discovery_search_body())),
+    ]);
+    let expected = steps.len();
+    let (session, mut control) = session(steps);
+    let mut accounting = EventAccounting::new(expected, None);
+    let mut cancel: Cancellation = Box::pin(std::future::pending());
+    let result = {
+        let mut operation = Box::pin(async {
+            let search = || Action::Search("offline".into());
+            let mut cache = BrowserCache::default();
+            native_cached(&session, search(), None, &mut cancel, &mut cache).await?;
+            let start = tokio::time::Instant::now();
+            assert!(native_cached(&session, search(), None, &mut cancel, &mut cache).await.is_err());
+            // Even a separate browser shares this session's host cooldown.
+            assert!(native(&session, search(), None, &mut cancel).await.is_err());
+            for _ in 0..19 {
+                assert!(native_cached(&session, search(), None, &mut cancel, &mut cache).await.is_err());
+            }
+            assert_eq!(start.elapsed(), Duration::ZERO);
+            tokio::time::advance(Duration::from_secs(15)).await;
+            native_cached(&session, search(), None, &mut cancel, &mut cache).await
+        });
+        drive(operation.as_mut(), &mut control, &mut accounting).await
+    };
+    drain(&mut control, &mut accounting);
+    assert!(control.finish().await.is_ok());
+    session.shutdown();
+    assert_eq!(accounting.requests, expected);
+    assert!(result.is_ok());
 }

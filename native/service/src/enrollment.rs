@@ -2039,7 +2039,7 @@ async fn worker_cycle(
     let mut fixture_session: Option<OwnedSession> = None;
     let mut pager: Option<catalog::paging::Pager> = None;
     let mut library_browser: Option<catalog::library_browser::Browser> = None;
-    let mut filter_cache = catalog::library_browser::FilterCache::default();
+    let mut browser_cache = catalog::library_browser::BrowserCache::default();
     #[cfg(any(test, feature = "qualification"))]
     let mut generated_catalog = catalog::paging::Generated::default();
     let mut retry_payload: Option<Payload> = None;
@@ -2172,7 +2172,7 @@ async fn worker_cycle(
                         .await?;
                         if let Ok((vault, auth, commit)) = committed.value {
                             if commit == Commit::Durable && !committed.uncertain {
-                                filter_cache.clear();
+                                browser_cache.clear();
                                 owner = Some(Owner { auth, vault });
                                 let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
                                 counts.vault_loaded = true;
@@ -2360,7 +2360,7 @@ async fn worker_cycle(
         }
         // The existing playback fallback wakes this loop even when idle.
         // Release stale scans without adding another timer or a background task.
-        filter_cache.expire();
+        browser_cache.expire();
         // Explicit fixture-only admission gate: keep the IPC listener alive
         // while both a catalog job and priority Logout are queued. Production
         // has no gate and cannot set it through a request or service flag.
@@ -2509,7 +2509,7 @@ async fn worker_cycle(
                                 && !committed.uncertain
                                 && scenario != Scenario::SaveUnconfirmed =>
                         {
-                            filter_cache.clear();
+                            browser_cache.clear();
                             owner = Some(Owner { auth, vault });
                             let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
                             status.artwork.reset();status.lyrics.reset();status.active_session=owner.as_ref().and_then(|o|o.auth.session.as_ref().map(|s|s.0.clone()));
@@ -2583,7 +2583,7 @@ async fn worker_cycle(
                 } else {Err(Failure::new("collection_unavailable",9))};
                 queue_actor::save_finished(&state,*generation,uri,*saved,&result);
                 // A like/unlike changes Liked Songs: the next Liked filter must rescan, never serve the cached snapshot.
-                filter_cache.forget(catalog::library_browser::FilterRoot::Liked);
+                browser_cache.forget(catalog::library_browser::FilterRoot::Liked);
                 // A collection failure never tears down playback, auth or the browser.
                 match result {Ok(Operation::Logout)=>Ok(Operation::Logout),_=>Ok(Operation::Complete(None))}
             }
@@ -2603,7 +2603,7 @@ async fn worker_cycle(
                             let history = state.lock().unwrap_or_else(|e|e.into_inner()).recent.clone();
                             catalog::library_browser::Browser::recent(&session.0.username(), &history)
                         } else {
-                            catalog::library_browser::native_cached(&session.0,library.action.clone(),library_browser.as_ref(),&mut cancel,&mut filter_cache).await
+                            catalog::library_browser::native_cached(&session.0,library.action.clone(),library_browser.as_ref(),&mut cancel,&mut browser_cache).await
                         }
                     },
                         false,player.as_ref(),&state,&counts,&mut playback_controls,&stopping,&control,budget).await
@@ -2815,7 +2815,7 @@ async fn worker_cycle(
             Ok(Operation::Complete(rows))=>Ok(rows),
             Ok(Operation::Stopped)=>Ok(None),
             Ok(Operation::Logout)=>{
-                filter_cache.clear();
+                browser_cache.clear();
                 job=Job::Logout;
                 drop(pager.take());
                 drop(library_browser.take());

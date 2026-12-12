@@ -455,9 +455,12 @@ no artificial artwork; missing provider art stays absent.
 
 Endpoints: search is `POST https://api-partner.spotify.com/pathfinder/v2/query`,
 GraphQL `searchDesktop` persisted query (`limit=20`), with the session's Login5
-bearer and client-token. Four known query hashes are tried newest first; HTTP
-400/404/412 or a `PersistedQueryNotFound` error moves to the next, any other
-failure ends the search. Results come from `data.searchV2.{tracksV2,artists,
+bearer and client-token. A fresh session tries the four known query hashes
+newest first. After a valid result, the browser remembers just the successful
+slot and starts the next search there. HTTP 400/404/412 or a
+`PersistedQueryNotFound` error clears that preference and tries the remaining
+hashes newest first, each at most once. Any other failure ends the search.
+Results come from `data.searchV2.{tracksV2,artists,
 albumsV2,playlists}.items` (tracks one level deeper at `item.data`); restricted,
 unavailable or malformed hits and null sections are skipped. The earlier spclient
 `/searchview/km/v4/search` answered HTTP 400 live on 2026-10-17 and was removed.
@@ -956,9 +959,13 @@ minimum, so the total wait shown in `retry_in_ms` can reach 60 s.
 A route or clock change during the minimum keeps the scheduled spread.
 Try again skips only the jitter. Logout and shutdown interrupt the entire
 wait. Retrying calls record up to eight host deadlines per client across cancellation,
-keeping the longest waits. Single-shot calls respect these deadlines and
-handle their own responses without adding deadlines. Audio range requests
-retain their separate 10 s maximum and support cancellation during that wait.
+keeping the longest waits. Single-shot calls respect these deadlines.
+Categorized search and artwork also record a host deadline after HTTP 429
+(1–30 s, based on the provider hint). They return the original failure
+without sleeping or retrying. A throttled artwork host does not block
+search, or vice versa. Other single-shot calls do not add deadlines.
+Audio range requests retain their separate 10 s maximum and support
+cancellation during that wait.
 For a Login5 protocol timeout, too many attempts or a request to try again
 later, each of up to two retries waits 3 s plus 1–500 ms of jitter. A third
 transient reply keeps the existing 3 s cooldown before reporting failure.

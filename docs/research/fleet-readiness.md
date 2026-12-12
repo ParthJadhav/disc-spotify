@@ -85,6 +85,35 @@ Two Login5 retries plus the final cooldown now take at most 10 seconds
 of scheduled waits, up from 9 seconds. The simulation excludes network
 time, real device timer resolution and provider traffic.
 
+## Search and cover requests during throttling
+
+Categorized search and cover downloads now record HTTP 429 responses on
+their respective hosts. The same session refuses a new request to that
+host until the provider delay expires, with a one-second minimum and a
+30-second cap. The original request returns immediately. Other hosts
+remain available. This covers the two dedicated hosts and leaves the
+shared catalog and playback endpoints unchanged.
+
+In the offline test `search_throttle_blocks_rapid_repeats_without_sleeping_or_switching_slots`,
+a 15-second wait suppressed all 20 immediate repeat searches. A new
+search at the deadline succeeded. The artwork test checks a different
+cover 999 ms after a 429 without a hint, then again at one second.
+
+If Spotify rejects the newest search format, further searches start with
+the last one that produced a usable reply. The offline rotation test
+checks two terms, two format changes, a fresh session and a malformed
+reply. The browser keeps only the format index for this optimization.
+It still requests fresh results for each search.
+
+In a separate offline comparison, 50 searches on one session received
+HTTP 404 for the first three formats and a valid four-category result for
+the fourth. At `b99c99a` the client sent 200 search requests. With the
+preference it sent 53, four for the first search and one for each of the
+next 49. The script checked the requested format on every call. This count
+excludes authentication. If the first format already works there is no
+request saving. If all four fail the client still needs a format update.
+These tests do not establish real quota or deployment behavior.
+
 ## Memory during fragmented downloads
 
 A response byte limit alone cannot bound the cost of retaining every network

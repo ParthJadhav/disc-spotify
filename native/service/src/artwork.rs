@@ -650,8 +650,7 @@ async fn fetch(session: Session, key: Key) -> ArtResult<Bytes> {
         let request = image_request(template.as_deref(), key)?;
         let response = session
             .http_client()
-            .request_fut(request)
-            .map_err(|_| "art_unavailable")?
+            .request_once_with_cooldown(request)
             .await
             .map_err(|_| "art_unavailable")?;
         if response.status() != hyper::StatusCode::OK {

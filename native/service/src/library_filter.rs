@@ -6,15 +6,17 @@ const OWNER_LOOKUPS: usize = 8;
 const FILTER_REQUESTS: u8 = 64;
 const SCAN_TTL: Duration = Duration::from_secs(600);
 #[derive(Default)]
-pub struct FilterCache {
+pub struct BrowserCache {
     session: String,
+    // Index into SEARCH_HASHES only. Never cache search terms or replies.
+    search_slot: usize,
     owners: std::collections::VecDeque<(String, String)>,
     scans: Vec<(FilterRoot, tokio::time::Instant, Frame, Frame)>,
 }
-impl FilterCache {
+impl BrowserCache {
     #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
-        self.scans.is_empty() && self.owners.is_empty()
+        self.scans.is_empty() && self.owners.is_empty() && self.search_slot == 0
     }
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -261,7 +263,7 @@ async fn native_filter(
     query: String,
     prior: Option<&Browser>,
     cancel: &mut Cancellation,
-    cache: &mut FilterCache,
+    cache: &mut BrowserCache,
 ) -> Result<Browser> {
     if !valid_filter_query(&query) {
         return Err(fail(3));
@@ -546,7 +548,7 @@ mod filter_tests {
     #[tokio::test(start_paused = true)]
     async fn idle_expiry_releases_only_unused_scans_and_preserves_active_queues() {
         use tokio::time::{Instant, advance};
-        let mut cache = FilterCache::default();
+        let mut cache = BrowserCache::default();
         let mut add = |root: FilterRoot| {
             let mut browser = container(root, root.bound());
             let rows = Arc::downgrade(&browser.current.filter.as_ref().unwrap().scan);
@@ -597,7 +599,7 @@ mod filter_tests {
     }
     #[test]
     fn v85_owner_lru_evicts_only_oldest_and_refilter_keeps_original_parent() {
-        let mut cache = FilterCache::default();
+        let mut cache = BrowserCache::default();
         for n in 0..64 {
             cache.remember_owner(n.to_string(), n.to_string());
         }
@@ -627,7 +629,7 @@ mod filter_tests {
     }
     #[test]
     fn v85_forget_drops_only_that_roots_scan() {
-        let mut cache = FilterCache::default();
+        let mut cache = BrowserCache::default();
         let albums = container(FilterRoot::Albums, 41);
         let now = tokio::time::Instant::now();
         for root in [FilterRoot::Liked, FilterRoot::Albums] {
