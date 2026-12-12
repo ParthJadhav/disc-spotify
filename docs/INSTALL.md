@@ -17,10 +17,11 @@ Read [Privacy and support](PRIVACY.md) before installing. The extracted
 installer includes the same guide as **Privacy and support.txt**. Keep it
 for offline help if you need to remove a saved sign-in or report a problem.
 
-The guided installer and CLI check the app components against the packaged
-manifest before requesting firmware or waiting for the player. If this check
-fails, extract a fresh installer. **Restore stock firmware** remains available
-with a damaged app payload as long as the recovery tools are intact.
+Before downloading firmware or waiting for the player, the guided installer
+and CLI check the app components and the diskOS files that go into the image.
+If either check fails, verify the installer zip against the release checksum
+and extract it into a fresh folder. **Restore stock firmware** remains
+available with damaged app or diskOS image files if the recovery tools are intact.
 
 **Windows users need a Mac or Linux computer to flash or restore.** Windows
 flashing remains disabled by diskOS. Intel Macs are not yet packaged.

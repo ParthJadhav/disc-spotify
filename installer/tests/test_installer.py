@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import base64
 from contextlib import nullcontext
@@ -41,6 +42,9 @@ class Installer(unittest.TestCase):
         self.addCleanup(env.stop)
 
     def make_components(self, root):
+        upstream = root / 'firmware/image/upstream'
+        shutil.copytree(ROOT / 'firmware/image/upstream/payload', upstream / 'payload')
+        shutil.copyfile(ROOT / 'firmware/image/upstream/UPSTREAM.json', upstream / 'UPSTREAM.json')
         for destination, source in recipe.COMPONENTS.items():
             path = root / source
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -54,6 +58,84 @@ class Installer(unittest.TestCase):
         keys.mkdir(parents=True, exist_ok=True)
         (keys / 'development.pem').write_bytes((ROOT / 'firmware/update/keys/development.pem').read_bytes())
         (keys.parent / 'base-epoch').write_text('0\n')
+
+    def test_damaged_diskos_payload_stops_before_download_but_preserves_restore(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            upstream = root / 'firmware/image/upstream'
+            payload = upstream / 'payload/diskos-launch'
+            payload.write_bytes(b'wrong release')
+            with (patch.object(cli, 'ROOT', root), patch.object(cli, 'require_flash_host'),
+                  patch.object(recipe, 'build', return_value=None),
+                  patch.object(cli, 'obtain_firmware', return_value=Path('fixture')) as obtain,
+                  patch.object(cli, 'run_diskos', return_value=0) as run):
+                for command in ('build', 'install'):
+                    with self.assertRaisesRegex(ValueError, 'diskOS.*diskos-launch'):
+                        cli.main([command, '--download'])
+                obtain.assert_not_called()
+                run.assert_not_called()
+                self.assertEqual(cli.main(['restore-stock', '--download']), 0)
+                run.assert_called_once_with('restore-stock', Path('fixture'))
+            # A different set of payload files and its own matching inventory
+            # cannot silently substitute for the diskOS revision we package.
+            inventory = upstream / 'UPSTREAM.json'
+            data = json.loads(inventory.read_bytes())
+            data['files']['payload/diskos-launch'] = recipe.sha256(payload)
+            inventory.write_bytes(recipe.encoded(data))
+            with self.assertRaisesRegex(ValueError, 'diskOS.*UPSTREAM.json'):
+                recipe.component_manifest(root)
+
+    def test_diskos_payload_preflight_checks_each_shipped_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.make_components(root)
+            for name in ('S96diskos_select', 'diskos-launch', 'diskos-bootprobe', 'diskos-selected',
+                         'diskos-rmguard', 'diskos-debug.sh', 'dropbearmulti'):
+                with self.subTest(name=name):
+                    path = root / 'firmware/image/upstream/payload' / name
+                    original = path.read_bytes()
+                    path.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
+                    with self.assertRaisesRegex(ValueError, 'diskOS.*' + name):
+                        recipe.component_manifest(root)
+                    path.write_bytes(original)
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, 'diskOS.*dropbearmulti'):
+                recipe.component_manifest(root)
+            path.symlink_to(ROOT / 'firmware/image/upstream/payload/dropbearmulti')
+            with self.assertRaisesRegex(ValueError, 'diskOS.*dropbearmulti'):
+                recipe.component_manifest(root)
+
+    def diskos_inventory(self):
+        files = {}
+        for path in ('etc/init.d/S96diskos_select', 'opt/diskos/bin/diskos-launch',
+                     'opt/diskos/bin/diskos-selected', 'opt/diskos/bin/diskos-bootprobe',
+                     'bin/rm', 'opt/diskos/bin/rm', 'usr/project/dropbearmulti',
+                     'usr/project/diskos-debug.sh'):
+            name = 'diskos-rmguard' if path.endswith('/rm') else Path(path).name
+            digest = recipe.sha256(ROOT / 'firmware/image/upstream/payload' / name)
+            files[path] = dict(type='R', mode='0755', uid=0, gid=0, xattrs={}, links=[path], sha256=digest)
+        stock = {'bin/rm': {'type': 'S', 'target': 'busybox'}}
+        return stock, files
+
+    def test_repacked_image_must_contain_the_pinned_diskos_bytes(self):
+        stock, files = self.diskos_inventory()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'image.bin'
+            output.write_bytes(bytes(4096))
+            with (patch.object(recipe, 'inventory', return_value=files),
+                  patch.object(recipe.imagebuild, 'IMG_SIZE', 4096)):
+                def audit():
+                    return recipe.audit(None, output, root, {'update_public_keys': {}}, before=stock)
+                audit()
+                for path, row in files.items():
+                    with self.subTest(path=path), patch.dict(row, sha256='damaged'):
+                        with self.assertRaisesRegex(ValueError, 'diskOS.*' + path):
+                            audit()
+                del files['usr/project/dropbearmulti']
+                with self.assertRaisesRegex(ValueError, 'diskOS.*dropbearmulti'):
+                    audit()
 
     def test_wrong_firmware_is_rejected_before_build_or_usb(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -73,12 +155,17 @@ class Installer(unittest.TestCase):
             if during_build:
                 during_build()
 
+        stock_files, packed_files = self.diskos_inventory()
+
+        def inventory(path, work):
+            return stock_files if Path(path).name == 'stock.squashfs' else packed_files
+
         with (patch.object(recipe, 'verify_firmware'),
               patch.object(recipe, 'component_manifest', return_value={'update_public_keys': {}}),
               patch.object(recipe.imagebuild, 'extract_stock_rootfs'),
               patch.object(recipe.imagebuild, 'IMG_SIZE', 4096),
               patch.object(recipe.imagebuild, 'build_image', side_effect=pack),
-              patch.object(recipe, 'inventory', return_value={})):
+              patch.object(recipe, 'inventory', side_effect=inventory)):
             return recipe.build('fixture.zip', output)
 
     def test_local_image_preserves_existing_report_and_dangling_links(self):
@@ -280,6 +367,10 @@ class Installer(unittest.TestCase):
             self.assertFalse((stage / 'firmware/update/keys/development.pem').exists())
             self.assertFalse((stage / 'docs/DEVICE-LOG.md').exists())
             self.assertEqual((stage / 'firmware/update/base-epoch').read_text(), '1\n')
+            with patch.object(package, 'ROOT', root), patch.object(package, 'source_files', return_value=[
+                    path for path in tracked if path.name != 'diskos-bootprobe']):
+                with self.assertRaisesRegex(ValueError, 'diskOS.*diskos-bootprobe'):
+                    package.stage_components(stage.parent / 'incomplete', manifest, source, 'fixture-commit')
             with patch.dict(os.environ):
                 os.environ.pop('DISC_UPDATE_PUBLIC_KEY', None)
                 os.environ.pop('DISC_BASE_EPOCH', None)

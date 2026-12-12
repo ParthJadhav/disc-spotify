@@ -23,6 +23,19 @@ import update_trust
 
 FIRMWARE_URL = 'https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip'
 FIRMWARE_SHA256 = '2bfad000609440bcbf492468e9e5f8f3d5e0bade797323431a15b5755688bfcf'
+# Pin the inventory separately from the payload it describes. S97 and
+# the artwork decoder are our own replacements, covered by COMPONENTS.
+DISKOS_INVENTORY_SHA256 = '530d909f00e0feb897a93e982e14a0a2f900d4ac8b64c27bd22b89d1010223fa'
+DISKOS_PAYLOAD = {
+    'etc/init.d/S96diskos_select': 'S96diskos_select',
+    'opt/diskos/bin/diskos-bootprobe': 'diskos-bootprobe',
+    'opt/diskos/bin/diskos-selected': 'diskos-selected',
+    'opt/diskos/bin/diskos-launch': 'diskos-launch',
+    'bin/rm': 'diskos-rmguard',
+    'opt/diskos/bin/rm': 'diskos-rmguard',
+    'usr/project/diskos-debug.sh': 'diskos-debug.sh',
+    'usr/project/dropbearmulti': 'dropbearmulti',
+}
 COMPONENTS = {
     'opt/diskos/mq_ui': 'build/ui/mq_ui',
     'opt/diskos/bin/diskos-artdec': 'build/ui/diskos-artdec',
@@ -57,7 +70,28 @@ def verify_firmware(path):
         raise ValueError('FiiO V2.57 zip SHA-256 mismatch; refusing modified firmware')
 
 
+def diskos_hashes(root):
+    inventory = root / 'firmware/image/upstream/UPSTREAM.json'
+    if inventory.is_symlink() or not inventory.is_file() or inventory.stat().st_size > 1024 * 1024:
+        raise ValueError('Missing or invalid diskOS UPSTREAM.json. Extract a fresh installer.')
+    data = inventory.read_bytes()
+    if hashlib.sha256(data).hexdigest() != DISKOS_INVENTORY_SHA256:
+        raise ValueError('Mismatched diskOS UPSTREAM.json. Extract a fresh installer.')
+    return json.loads(data)['files']
+
+
+def check_diskos_payload(root):
+    hashes = diskos_hashes(root)
+    payload = root / 'firmware/image/upstream/payload'
+    for name in sorted(set(DISKOS_PAYLOAD.values())):
+        path = payload / name
+        if (payload.is_symlink() or path.is_symlink() or not path.is_file()
+                or sha256(path) != hashes['payload/' + name]):
+            raise ValueError(f'Missing or damaged diskOS file {name}. Extract a fresh installer.')
+
+
 def component_manifest(root):
+    check_diskos_payload(root)
     # Source builds generate the pin. Packaged builds must retain it even
     # when an external update key is supplied by the caller.
     pin = root / 'component-manifest.json'
@@ -158,7 +192,7 @@ def shipping_components(root):
         with stock_repack_modes(stock, work) as before:
             result = original_build(stock, ui, variant, output, work, *args, **kwargs)
         try:
-            audit(stock, output, work, manifest, before)
+            audit(stock, output, work, manifest, before, root=root)
         except Exception:
             Path(output).unlink(missing_ok=True)
             raise
@@ -228,10 +262,8 @@ def inventory(image, work):
 def validate_stock_deltas(delta, manifest):
     """Fail closed: named payload additions and three precise stock edits only."""
     files = {name: 0o755 for name in COMPONENTS}
-    files.update({name: 0o755 for name in (
-        'etc/init.d/S96diskos_select', 'opt/diskos/bin/diskos-bootprobe',
-        'opt/diskos/bin/diskos-selected', 'opt/diskos/bin/diskos-launch', 'opt/diskos/bin/rm',
-        'usr/project/diskos-debug.sh', 'usr/project/dropbearmulti')})
+    # bin/rm must replace the stock BusyBox link, never appear as an addition.
+    files.update({name: 0o755 for name in DISKOS_PAYLOAD if name != 'bin/rm'})
     files.update({name: 0o644 for name in (
         'etc/diskos_manifest', 'etc/disc-spotify-update/base-epoch',
         'opt/disc-spotify-resident/manifest.json', 'opt/disc-spotify-resident/README.txt')})
@@ -263,10 +295,16 @@ def validate_stock_deltas(delta, manifest):
             raise ValueError('unexpected stock filesystem delta: ' + name)
 
 
-def audit(stock, output, work, manifest, before=None):
+def audit(stock, output, work, manifest, before=None, *, root=ROOT):
     if before is None:
         before = inventory(stock, work)
     after = inventory(output, work)
+    # Check the exported bytes independently of the local files used by
+    # diskOS to build and verify the image, including both copies of rm.
+    hashes = diskos_hashes(root)
+    for path, name in DISKOS_PAYLOAD.items():
+        if after.get(path, {}).get('sha256') != hashes['payload/' + name]:
+            raise ValueError('Missing or damaged diskOS image file: ' + path)
     delta = []
     for path in sorted(before.keys() | after.keys()):
         if before.get(path) != after.get(path):
