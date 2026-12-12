@@ -12,8 +12,9 @@ code shown on your own DISC. Never give anyone the code or your password.
 The DISC connects directly to Spotify and its content services. Depending
 on what you do, requests can include device identifiers, searches, tracks
 you play, lyrics and artwork requests, and changes to your library.
-Riffnook has no account relay. The player also announces a local audio
-service on your network.
+Riffnook has no account relay. During playback, the DISC announces a
+playback control service over Wi-Fi. That service accepts connections
+only from the DISC itself.
 
 ## What stays on the DISC?
 
