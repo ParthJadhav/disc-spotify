@@ -31,7 +31,7 @@ class PortableTools(unittest.TestCase):
             for p in self.tools.rglob('*') if p.is_file()
         }))
         for target in (patch.object(cli, 'ROOT', self.root),
-                       patch.object(cli.recipe.bundle.platform_probe, 'host_tag', return_value=self.tag),
+                       patch.object(cli.recipe.bundle.platform_probe, 'host', return_value=('linux', 'x86_64')),
                        patch.object(cli.recipe, 'component_manifest', return_value={})):
             target.start()
             self.addCleanup(target.stop)

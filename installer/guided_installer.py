@@ -61,6 +61,7 @@ class Transcript(io.StringIO):
 
 class DiskOSBackend:
     def obtain(self, path, download, cancelled, publish_lock):
+        cli.require_flash_host()
         if path is None and not download:
             raise ValueError('Choose a FiiO V2.57 zip or Download from FiiO.')
         cli.check_portable_tools()

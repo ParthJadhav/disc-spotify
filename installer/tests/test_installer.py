@@ -287,6 +287,7 @@ class Installer(unittest.TestCase):
             build.assert_called_once()
             self.assertIn(product.DISCLAIMER, out.getvalue())
 
+    @patch.object(recipe.bundle.platform_probe, 'host', lambda: ('macos', 'arm64'))
     def test_install_names_the_product_and_prints_the_disclaimer(self):
         self.assertEqual(product.PRODUCT_NAME, 'Riffnook')
         self.assertIn('Not affiliated with or endorsed by Spotify or FiiO.', product.DISCLAIMER)

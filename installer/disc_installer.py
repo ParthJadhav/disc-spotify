@@ -19,6 +19,14 @@ from diskos_installer.errors import DiskOSError
 from product import DISCLAIMER, PRODUCT_NAME
 
 
+def require_flash_host():
+    """Use diskOS's host check before asking for firmware or waiting for USB."""
+    from diskos_installer import flasher
+    if not flasher.flash_eligible(dev_requested=False):
+        raise ValueError('Install and restore require macOS or Linux. '
+                         'On Windows x86-64, use the installer CLI build command with your own firmware zip.')
+
+
 def check_portable_tools():
     """Detect incomplete or mixed portable zips before using the host tools."""
     # The frozen app has a separate bundle layout. A plain source checkout
@@ -137,6 +145,8 @@ def main(argv=None):
     parser.add_argument('--cache', type=Path, default=Path.home() / '.disc-spotify/firmware')
     parser.add_argument('--output', type=Path, default=ROOT / 'build/image/disc-spotify.bin')
     args = parser.parse_args(argv)
+    if args.command in ('install', 'restore-stock'):
+        require_flash_host()
     check_portable_tools()
     # Check the complete released set before firmware extraction or any USB flow.
     if args.command in ('build', 'install'):
