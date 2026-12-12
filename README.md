@@ -44,6 +44,8 @@ scripts/build-ui.sh                                   # MIPS mq_ui + diskos-artd
 make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # host tests, renders every Spotify screen to PPM
 ```
 
+Before signing in or handing over a DISC, read [Privacy and support](docs/PRIVACY.md).
+
 Firmware image and portable installer: [installation](docs/INSTALL.md), [release workflow](docs/RELEASING.md).
 
 ## Integrating with another firmware
