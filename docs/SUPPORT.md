@@ -50,8 +50,9 @@ to the project. No debug access is needed to report a problem.
 - `repeated` means at least two matching lines, possibly from the same
   operation. Service readiness is recorded once per process.
 - `none seen` means no matching marker appeared in the sampled log. Lines
-  may be dropped or rotated. `unavailable` means the current log could not
-  be sampled safely. Neither result rules out a fault.
+  may be dropped or rotated, and the shipping service disables optional
+  playback diagnostics. `unavailable` means the current log could not be
+  sampled safely. Neither result rules out a fault.
 
 ## Contributing
 
