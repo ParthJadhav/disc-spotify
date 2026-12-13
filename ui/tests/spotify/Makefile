@@ -174,3 +174,15 @@ $(OUT)/san/geometry_test: $(HERE)/geometry_test.c $(HERE)/overlap_wrap.h $(PARTS
 	@$(CC) $(CFLAGS) $(SAN) -o $@ $(HERE)/geometry_test.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm
 all: sanitize
 .PHONY: sanitize
+
+# The README screenshots (showcase.c): the same screen and seam as geometry_test, with invented names and drawn covers.
+# Built and run with the tests: it fails when a step of its script no longer works on the screen. It does not check
+# that docs/images was redrawn; scripts/readme-shots.py does that by hand.
+showcase: $(OUT)/showcase/showcase
+	cd $(OUT)/showcase && ./showcase
+
+$(OUT)/showcase/showcase: $(HERE)/showcase.c $(HERE)/geometry_test.c $(PARTS) $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/product.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS)
+	@mkdir -p $(OUT)/showcase
+	@$(CC) $(CFLAGS) -o $@ $(HERE)/showcase.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm
+all: showcase
+.PHONY: showcase

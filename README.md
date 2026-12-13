@@ -1,71 +1,90 @@
-# Riffnook
+<h1 align="center">Riffnook</h1>
 
-Previously developed as SpotiDisc. Internal `disc-spotify` identifiers remain unchanged for compatibility.
+<p align="center">
+  <b>An unofficial Spotify client for the SNOWSKY DISC.</b><br>
+  Your library, search and lyrics on the round screen, streaming straight over the DISC's Wi-Fi.
+</p>
 
-Riffnook is an unofficial Spotify client for the **SNOWSKY DISC** (FiiO), a music player with a physically circular
-360×360 touch display. Sign in to Spotify once on your phone, then browse your library, search and stream directly
-over the DISC's Wi-Fi. It uses the stock audio path and works alongside the
-DISC's local music player. The 3.5 mm headphone route has been verified on our
-test device; other output routes require separate qualification.
+<p align="center">
+  <img src="docs/images/hero.png" width="880" alt="Four Riffnook screens on the round display: Home with a song playing, Now Playing with the cover filling the glass, Liked Songs, and synced lyrics">
+</p>
 
 > **Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
 > by Spotify or FiiO.**
 >
-> Status: **pre-release.** Playback, Liked Songs, Albums, Playlists, Search, artwork and Next/Previous work on real
-> hardware. See [docs/ROADMAP.md](docs/ROADMAP.md) for what remains before the first public release.
+> Status: **pre-release.** There is no public download yet. See [what remains](docs/ROADMAP.md).
 
-Sign-in does not guarantee playback for every account. Upstream reports include
-accounts that authenticate but cannot obtain audio keys; see
-[librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
-Spotify service changes can also interrupt compatibility.
+## What it does
 
-Riffnook is being prepared for a **free, open-source release supported by optional donations**.
-All features remain available without donating. Support and contributions:
-[docs/SUPPORT.md](docs/SUPPORT.md).
+- **Plays your Spotify library.** Liked Songs, albums and playlists, with covers.
+- **Searches** songs, artists, albums and playlists on a keyboard made for the round screen.
+- **Shows what's playing** with a seek ring, shuffle, repeat and like, and the cover as a square or across the
+  whole glass.
+- **Scrolls synced lyrics** with the sung line in the middle.
+- **Signs in once.** Type a code on your phone; the DISC remembers the sign-in after that.
+- **Keeps the DISC's own sound.** Audio goes through the stock output path, and the local music player still works.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/keyboard.png" width="200" alt="Typing a search on the round keyboard"><br>Search</td>
+    <td align="center"><img src="docs/images/album.png" width="200" alt="An album with its cover, Play and Shuffle"><br>Albums and playlists</td>
+    <td align="center"><img src="docs/images/now-square.png" width="200" alt="Now Playing with a square cover and the seek ring"><br>Now Playing</td>
+    <td align="center"><img src="docs/images/pair.png" width="200" alt="The sign-in screen showing a code to type on a phone"><br>Sign in from your phone</td>
+  </tr>
+</table>
+
+<sub>The pictures are drawn by the real interface code on a computer and cropped to the circular 360×360 glass. The
+songs, artists and covers are placeholders made up for them. They are not photos of a device or of a Spotify account.
+To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
+
+## Before you rely on it
+
+- **It is pre-release.** Playback, the library, search, covers, lyrics, seek and Next/Previous have worked on our
+  test DISC, with older builds than today's `main`. Recent changes have passed computer tests only.
+- **Only the 3.5 mm headphone output has been tried.** Bluetooth and other outputs are untested, and a recorded
+  listening test is still open.
+- **Not every Premium account plays.** Some accounts sign in but are refused audio
+  ([librespot #1649](https://github.com/librespot-org/librespot/issues/1649)), and Spotify can change its service
+  at any time.
+- **It will be free and open source**, supported by optional donations, with nothing locked behind payment:
+  [support and contributions](docs/SUPPORT.md).
+
+## Install
+
+There is nothing to download yet. When a release is published, its installer will build the firmware image on your
+computer from your own official FiiO V2.57 file and flash it over USB, from an Apple Silicon Mac or a Linux x86-64
+computer. It can also restore the stock firmware. Read [Privacy and support](docs/PRIVACY.md) first, then follow
+[the install guide](docs/INSTALL.md).
+
+## Build from source
+
+Set up the toolchain once with [BUILDING.md](docs/BUILDING.md#fresh-machine-setup), then:
+
+```sh
+scripts/build-ui.sh                                   # the device UI for the DISC (about 30 s)
+make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # computer tests: draws and measures every screen
+```
+
+More: [contributing rules](AGENTS.md), [release workflow](docs/RELEASING.md),
+[reusing Riffnook in other DISC firmware](docs/INTEGRATING.md).
 
 ## How it fits together
 
-| Component | Path | Language | What it does |
-|---|---|---|---|
-| UI (`mq_ui`) | [`ui/`](ui/) | C, LVGL 9.2 | The whole device UI: a fork of the [diskOS](https://github.com/b0hemia/diskos) UI with the Spotify app (`spotify_catalog.c`, `catalog_ipc.c`, `spotify_art.c`). |
-| Player service | [`native/`](native/) | Rust (librespot 0.8) | Spotify sign-in (device-code), saved login vault, catalog/library, artwork, queue, decoding. Serves the UI over `/usr/data/disc-spotify/catalog.sock`. |
-| Audio helper (`disc-audio`) | [`helper/`](helper/) | Rust + C | Streams decoded PCM into the stock player's local AirPlay receiver, so the stock DAC/output path owns audio. |
-| Artwork decoder | [`ui/tools/diskos_artdec.c`](ui/tools/diskos_artdec.c) | C | Out-of-process JPEG/PNG decode for covers. |
-| Firmware | [`firmware/`](firmware/) | sh, Python | Init scripts and the image/installer recipe on top of diskOS. |
-| Device tools | [`tools/device/`](tools/device/) | Python, C | SSH screenshot/tap/swipe, hot UI replace, status probes for development. |
+| Part | Path | What it does |
+|---|---|---|
+| UI (`mq_ui`) | [`ui/`](ui/) | The device UI in C and LVGL 9.2: a fork of the [diskOS](https://github.com/b0hemia/diskos) UI with the Riffnook screens added. |
+| Player service | [`native/`](native/) | Rust on librespot 0.8: sign-in, the saved login, library, search, covers, queue and decoding. |
+| Audio helper (`disc-audio`) | [`helper/`](helper/) | Feeds the decoded sound to the stock player, so the DISC's own output path plays it. |
+| Artwork decoder | [`ui/tools/diskos_artdec.c`](ui/tools/diskos_artdec.c) | Decodes covers in a separate process. |
+| Firmware | [`firmware/`](firmware/) | Init scripts, the signed app updater and the image recipe on top of diskOS. |
+| Installer | [`installer/`](installer/) | Builds and flashes the image from the user's own FiiO file. |
+| Device tools | [`tools/device/`](tools/device/) | Screenshots, taps and status probes over SSH for development. |
 
-## Build
+## Names and licenses
 
-On a new machine, follow [the toolchain setup](docs/BUILDING.md#fresh-machine-setup)
-first. With the builder and soft-float UI SDK provisioned:
+Riffnook was previously developed as SpotiDisc. Code, paths and binaries keep the older `disc-spotify` prefix on
+purpose, because installed devices and updates depend on it. The Spotify logo is not used. Details:
+[LICENSING.md](docs/LICENSING.md).
 
-```sh
-scripts/build-ui.sh                                   # MIPS mq_ui + diskos-artdec into build/ui (≈30 s)
-make -C ui/tests/spotify all OUT=$PWD/build/ui-tests  # host tests, renders every Spotify screen to PPM
-```
-
-Before signing in or handing over a DISC, read [Privacy and support](docs/PRIVACY.md).
-
-Firmware image and portable installer: [installation](docs/INSTALL.md), [release workflow](docs/RELEASING.md).
-
-## Integrating with another firmware
-
-Firmware maintainers can reuse the native player and audio helper, then compile
-the Riffnook screens into their UI through a host adapter. Start with
-[docs/INTEGRATING.md](docs/INTEGRATING.md) and the
-[runtime build package](firmware/app/README.md). The supported audio platform is
-currently FiiO DISC V2.57. This is a source integration, not a universal binary
-plugin: the host still owns navigation, audio handoff and signed updates.
-
-## Naming
-
-The product name is defined once per language: `ui/product.h` (`PRODUCT_NAME`, `PRODUCT_DISCLAIMER`) for the UI and
-`installer/product.py` for the installer and release packaging. Internal identifiers keep the legacy `disc-spotify`
-prefix on purpose: the repo, paths such as `/usr/data/disc-spotify/`, the catalog socket, `S99disc_spotify`, `DISC_*`
-environment variables, binaries, archive names and protocol fields. Installed devices and the update path depend on
-them. The Spotify logo is not used; see [docs/LICENSING.md](docs/LICENSING.md) section 3.6.
-
-## Licenses
-
-The UI in `ui/` is derived from the diskOS UI and is **GPL-3.0-or-later** (see `ui/COPYING`). Everything else in this
-repository is MIT unless a file says otherwise. Third-party notices: [THIRD_PARTY.md](THIRD_PARTY.md).
+The UI in `ui/` derives from the diskOS UI and is **GPL-3.0-or-later** (see `ui/COPYING`). Everything else is MIT
+unless a file says otherwise. Third-party notices: [THIRD_PARTY.md](THIRD_PARTY.md).
