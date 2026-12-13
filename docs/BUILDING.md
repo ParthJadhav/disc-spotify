@@ -34,7 +34,16 @@ Host tests (no device, no Docker; needs a C compiler and Python with Pillow for 
 
 `run` renders every Spotify scene at three font sizes to `$OUT/frames/*.ppm`, and checks each touch target and text
 box against the round glass (≥8 px touch clearance, ≥6 px text clearance, ≥36 px targets).
-`scripts/render-ui.sh` converts the frames to PNG contact sheets.
+`scripts/render-ui.py` converts the frames to PNG contact sheets.
+
+### README pictures
+
+The pictures in the README come from `ui/tests/spotify/showcase.c`: the same screen code and scripted service as the
+host tests, with invented song names and covers drawn in code. Nothing comes from a device or an account. After a
+visible UI change, redraw and commit them (needs Pillow):
+
+    make -C ui/tests/spotify showcase OUT=$PWD/build/ui-tests
+    python3 scripts/readme-shots.py        # writes docs/images/*.png, cropped to the circular glass
 
 ## Native player and audio helper
 

@@ -174,3 +174,15 @@ $(OUT)/san/geometry_test: $(HERE)/geometry_test.c $(HERE)/overlap_wrap.h $(PARTS
 	@$(CC) $(CFLAGS) $(SAN) -o $@ $(HERE)/geometry_test.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm
 all: sanitize
 .PHONY: sanitize
+
+# The README screenshots (showcase.c): the same screen and seam as geometry_test, with invented names and drawn covers.
+# Built and run with the tests so it cannot fall behind the screen; scripts/readme-shots.py turns the frames into
+# docs/images.
+showcase: $(OUT)/showcase/showcase
+	cd $(OUT)/showcase && ./showcase
+
+$(OUT)/showcase/showcase: $(HERE)/showcase.c $(HERE)/geometry_test.c $(PARTS) $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/product.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS)
+	@mkdir -p $(OUT)/showcase
+	@$(CC) $(CFLAGS) -o $@ $(HERE)/showcase.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm
+all: showcase
+.PHONY: showcase
