@@ -176,8 +176,8 @@ all: sanitize
 .PHONY: sanitize
 
 # The README screenshots (showcase.c): the same screen and seam as geometry_test, with invented names and drawn covers.
-# Built and run with the tests so it cannot fall behind the screen; scripts/readme-shots.py turns the frames into
-# docs/images.
+# Built and run with the tests: it fails when a step of its script no longer works on the screen. It does not check
+# that docs/images was redrawn; scripts/readme-shots.py does that by hand.
 showcase: $(OUT)/showcase/showcase
 	cd $(OUT)/showcase && ./showcase
 

@@ -1,7 +1,7 @@
 <h1 align="center">Riffnook</h1>
 
 <p align="center">
-  <b>Spotify on the SNOWSKY DISC.</b><br>
+  <b>An unofficial Spotify client for the SNOWSKY DISC.</b><br>
   Your library, search and lyrics on the round screen, streaming straight over the DISC's Wi-Fi.
 </p>
 
@@ -33,26 +33,28 @@
   </tr>
 </table>
 
-<sub>The pictures are drawn by the real interface code on a computer, with invented songs and covers, and cropped to
-the circular 360×360 glass. They are not photos of a device or of a Spotify account. To redraw them, see
-[BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
+<sub>The pictures are drawn by the real interface code on a computer and cropped to the circular 360×360 glass. The
+songs, artists and covers are placeholders made up for them. They are not photos of a device or of a Spotify account.
+To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
 
 ## Before you rely on it
 
 - **It is pre-release.** Playback, the library, search, covers, lyrics, seek and Next/Previous have worked on our
   test DISC, with older builds than today's `main`. Recent changes have passed computer tests only.
-- **Only the 3.5 mm headphone output has been checked.** Other outputs need their own testing.
+- **Only the 3.5 mm headphone output has been tried.** Bluetooth and other outputs are untested, and a recorded
+  listening test is still open.
 - **Not every Premium account plays.** Some accounts sign in but are refused audio
   ([librespot #1649](https://github.com/librespot-org/librespot/issues/1649)), and Spotify can change its service
   at any time.
-- **It is free and open source**, supported by optional donations. Nothing is locked behind payment:
+- **It will be free and open source**, supported by optional donations, with nothing locked behind payment:
   [support and contributions](docs/SUPPORT.md).
 
 ## Install
 
-The installer builds the firmware image on your computer from your own official FiiO V2.57 file, then flashes it over
-USB from a Mac or Linux computer. Read [Privacy and support](docs/PRIVACY.md) first, then follow
-[the install guide](docs/INSTALL.md). You can restore the stock firmware afterwards.
+There is nothing to download yet. When a release is published, its installer will build the firmware image on your
+computer from your own official FiiO V2.57 file and flash it over USB, from an Apple Silicon Mac or a Linux x86-64
+computer. It can also restore the stock firmware. Read [Privacy and support](docs/PRIVACY.md) first, then follow
+[the install guide](docs/INSTALL.md).
 
 ## Build from source
 

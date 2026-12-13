@@ -1,21 +1,24 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* The README screenshots: the real spotify_catalog.c screens at the default font size, driven through the geometry
  * test's scripted cat_* seam. PHYSICALLY CIRCULAR GLASS, NOT SQUARE: frames are glass-masked like the test's.
- * Every name is invented and every cover is drawn below; nothing here comes from a device, an account or Spotify.
+ * The names are placeholders made up for these pictures (searched for on 13 December 2026: no music act by any of the
+ * artist names) and every cover is drawn below; nothing here comes from a device, an account or Spotify.
  *   make -C ui/tests/spotify showcase OUT=$PWD/build/ui-tests && python3 scripts/readme-shots.py
- * This checks nothing (geometry_test.c does); it only has to reach each screen the way a user would. */
+ * The layout rules are geometry_test.c's job. This only has to reach each screen; it fails when a step of its
+ * script stops working (a control it taps is gone, the service is asked something else), so it cannot silently draw
+ * the wrong picture after the screen changes. */
 #define main geometry_main
 #include "geometry_test.c"
 #undef main
 
 static const struct { const char *title, *artist; } SONGS[] = {
-    { "Paper Lanterns", "Juniper Vale" }, { "Night Bus Home", "The Low Tides" }, { "Slow Orbit", "Mira Okafor" },
-    { "Glasshouse", "Halden" }, { "Saltwater Radio", "North Arcade" }, { "Tangerine Sky", "Odette Marlow" },
-    { "Quiet Machines", "North Arcade" }, { "Half Past Blue", "Wren Castillo" },
+    { "Slow Orbit", "Ottoline Brack" }, { "Night Bus Home", "The Velour Hours" }, { "Lantern Weather", "Mirelle Okonta" },
+    { "Marigold Static", "Haldane Quay" }, { "Saltwater Radio", "Quillfeather" }, { "Porchlight Hours", "Juno Vellacourt" },
+    { "Quiet Machines", "Quillfeather" }, { "Half Past Blue", "Wren Castellane" },
 };
 static const struct { const char *title, *artist; } ALBUMS[] = {
-    { "Small Hours", "Juniper Vale" }, { "Tidewater", "The Low Tides" }, { "Field Notes", "Mira Okafor" },
-    { "Afterglow Club", "North Arcade" }, { "Postcards", "Halden" },
+    { "Lowlight Almanac", "Ottoline Brack" }, { "Tidewater", "The Velour Hours" }, { "Field Notes", "Mirelle Okonta" },
+    { "Afterglow Club", "Quillfeather" }, { "Harbor Arithmetic", "Haldane Quay" },
 };
 #define COUNT(a) (sizeof(a) / sizeof *(a))
 
@@ -45,13 +48,16 @@ static uint8_t *cover(unsigned side, unsigned n) {
 }
 /* answer every artwork request the screen makes with the cover its handle names */
 static void draw_art(void) {
-    for(int guard = 0; guard < 64 && art_job.active && art_sent_count > 0; guard++) {
-        unsigned n = (unsigned)strtoul(art_sent[art_sent_count > 64 ? 63 : art_sent_count - 1].image_id + 24, NULL, 16);
+    for(int guard = 0; guard < 64 && art_job.active; guard++) {
+        unsigned n = (unsigned)strtoul(art_job.image_id + 24, NULL, 16);   /* art_id(): the number in hex */
         art_sent_count = 0;
         answer(SPOTIFY_ART_DONE, art_job.side, cover(art_job.side, n)); render();
     }
 }
-static void shot(const char *name) { render(); lv_obj_update_layout(screen); write_frame(name); }
+static int shots;
+static void shot(const char *name) { render(); lv_obj_update_layout(screen); write_frame(name); shots++; }
+/* a tap on something the screen is not showing would draw a different picture than the one named */
+static void tap(lv_obj_t *o, const char *what) { CHECK(o && shown(o) && !lv_obj_has_state(o, LV_STATE_DISABLED), "%s is not there to tap", what); if(o) click(o); }
 static void songs(cat_state *s, unsigned count, unsigned first) {
     s->count = count;
     for(unsigned i = 0; i < count; i++) {
@@ -78,7 +84,7 @@ int main(void) {
     lv_display_set_buffers(d, buf, NULL, sizeof buf, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush);
     screen = lv_screen_active(); mkdir("frames", 0700);
-    font_size_setting = 1; check_quiet = true;
+    font_size_setting = 1;
     fake_art = fake_queue_cap = fake_v8 = fake_filter = true; fake_page = 20;
     spotify_catalog_create(screen); spotify_catalog_visibility(true);
     respond(1, true, false, NULL, NULL);   /* INFO */
@@ -86,7 +92,7 @@ int main(void) {
     /* sign-in: the code to type on a phone */
     cat_state out = base_state(); out.grant_present = false; snprintf(out.phase, sizeof out.phase, "signed_out");
     snprintf(out.authorization.phase, sizeof out.authorization.phase, "idle");
-    respond(1, true, false, NULL, &out); click(sign_in);
+    respond(1, true, false, NULL, &out); tap(sign_in, "Sign in");
     cat_state pair = out; snprintf(pair.phase, sizeof pair.phase, "awaiting_user"); snprintf(pair.authorization.phase, sizeof pair.authorization.phase, "awaiting_user");
     pair.authorization.id = 5; pair.authorization.cancelable = true; pair.authorization.remaining_ms = 200000;
     snprintf(pair.authorization.phone_url, sizeof pair.authorization.phone_url, "https://www.spotify.com/pair");
@@ -104,7 +110,7 @@ int main(void) {
     shot("home");
 
     /* Liked Songs with covers */
-    click(home_liked); respond(1, true, true, NULL, &play); settle(&play, &q); settle(&play, &q);
+    tap(home_liked, "Liked Songs"); respond(1, true, true, NULL, &play); settle(&play, &q); settle(&play, &q);
     shot("liked");
 
     /* Now Playing: the square cover, then the cover over the whole glass */
@@ -114,11 +120,11 @@ int main(void) {
     shot("now");
 
     /* lyrics, the sung line in the middle */
-    click(lyrics_button);
+    tap(lyrics_button, "the lyrics button");
     cat_lyrics *ly = &client.lyrics; memset(ly, 0, sizeof *ly); ly->present = true; ly->generation = 41;
     snprintf(ly->instance, sizeof ly->instance, "%s", client.native_instance);
     ly->phase = CAT_LYRICS_AVAILABLE; ly->synced = true; ly->total = ly->count = 3;
-    const char *words[3] = { "We hung the night with paper lanterns", "and let the quiet carry us home", "one small light at a time" };
+    const char *words[3] = { "We keep a slow orbit", "around the kitchen light", "until the morning lands" };
     uint64_t starts[3] = { 0, 80000, 90000 };
     for(int i = 0; i < 3; i++) { ly->lines[i].has_start = true; ly->lines[i].start_ms = starts[i]; snprintf(ly->lines[i].text, sizeof ly->lines[i].text, "%s", words[i]); }
     lyrics_anim = false; lyr.current = -1;
@@ -127,7 +133,7 @@ int main(void) {
     spotify_catalog_back(); album_art = ART_SQUARE; render(); settle(&play, &q);
 
     /* Albums, then one album */
-    view = VIEW_HOME; render(); click(home_albums);
+    view = VIEW_HOME; render(); tap(home_albums, "Albums");
     cat_state albums = play; with_library(&albums, "albums", "Albums", COUNT(ALBUMS), 0, false, false);
     for(unsigned i = 0; i < COUNT(ALBUMS); i++) {
         snprintf(albums.library.entries[i].title, sizeof albums.library.entries[i].title, "%s", ALBUMS[i].title);
@@ -135,8 +141,7 @@ int main(void) {
     }
     playback(&albums, "playing", 41, true); albums.playback = play.playback; covers(&albums, 4, 0x200, 41, 0x100);
     respond(1, true, true, NULL, &albums); settle(&albums, &q); settle(&albums, &q);
-    shot("albums");
-    click(rows[0]);
+    tap(rows[0], "the first album");
     cat_state album = albums; with_library(&album, "album", ALBUMS[0].title, 5, 0, false, true); songs(&album, 5, 0);
     for(unsigned i = 0; i < 5; i++) snprintf(album.tracks[i].artist, sizeof album.tracks[i].artist, "%s", ALBUMS[0].artist);
     album.playback = play.playback; covers(&album, 5, 0x200, 41, 0x100);
@@ -145,13 +150,11 @@ int main(void) {
     respond(1, true, true, NULL, &album); settle(&album, &q); settle(&album, &q);
     shot("album");
 
-    /* Search: typing on the round keyboard, then what was found */
-    view = VIEW_HOME; render(); click(home_search); type("north arcad"); click(key_of('e')); lv_obj_add_state(key_of('e'), LV_STATE_PRESSED);
+    /* Search: typing on the round keyboard */
+    view = VIEW_HOME; render(); tap(home_search, "Search"); type("quillfeathe"); tap(key_of('r'), "the r key"); lv_obj_add_state(key_of('r'), LV_STATE_PRESSED);
     shot("keyboard");
-    lv_obj_remove_state(key_of('e'), LV_STATE_PRESSED); click(kb_search);
-    cat_state found = play; lib_window(&found, "search", "north arcade", 4, "category", false); found.playback = play.playback;
-    for(unsigned i = 0; i < CAT_PAGE_MAX; i++) found.art.row[i] = false;   /* categories carry no covers */
-    respond(1, true, true, NULL, &found); settle(&found, &q);
-    shot("search");
-    return 0;
+    CHECK(!strcmp(kb_value, "quillfeather"), "the keyboard typed \"%s\"", kb_value);
+
+    printf("showcase: %d frames, %d script checks, %d failures\n", shots, checks, failures);
+    return failures ? 1 : 0;
 }
