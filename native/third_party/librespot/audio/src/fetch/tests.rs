@@ -181,3 +181,25 @@ fn a_waiting_reader_only_consumes_published_bytes_and_prefetches_once() {
     assert_eq!(shared.read_position(), 4);
     assert!(commands.try_recv().is_err());
 }
+
+#[test]
+fn initial_cdn_response_skips_bad_edges() {
+    let response = |status, range| {
+        Response::builder()
+            .status(status)
+            .header(CONTENT_RANGE, range)
+            .body(())
+            .unwrap()
+    };
+    let edges = [
+        response(500, "bytes 0-9/100"),
+        response(200, "bytes 0-9/100"),
+        response(206, "bytes 1-9/100"),
+        response(206, "bytes 0-10/100"),
+        response(206, "bytes 0-9/100"),
+    ];
+    let accepted = |edge: &Response<()>| initial_cdn_range(edge, 10).ok();
+    assert_eq!(edges[..4].iter().find_map(accepted), None);
+    assert_eq!(edges.iter().find_map(accepted), Some((9, 100)));
+    assert!(initial_cdn_range(&Response::new(()), 10).is_err());
+}

@@ -683,6 +683,7 @@ impl AudioFileStreaming {
         let mut response_streamer_url = None;
         let urls = cdn_url.try_get_urls()?;
         for url in &urls {
+            cancel.check()?;
             // When the audio file is really small, this `download_size` may turn out to be
             // larger than the audio file we're going to stream later on. This is OK; requesting
             // `Content-Range` > `Content-Length` will return the complete file with status code
@@ -702,15 +703,19 @@ impl AudioFileStreaming {
                 .and_then(|x| x.map_err(Error::from));
 
             match streamer_result {
-                Ok(r) => {
-                    response_streamer_url = Some((r, streamer, url));
-                    break;
-                }
-                Err(e) => warn!("Fetching {url} failed with error {e:?}, trying next"),
+                Ok(r) => match initial_cdn_range(&r, minimum_download_size) {
+                    Ok(range) => {
+                        response_streamer_url = Some((r, streamer, url, range));
+                        break;
+                    }
+                    Err(e) => warn!("Invalid CDN response ({e}), trying next edge"),
+                },
+                Err(_) => warn!("CDN request failed, trying next edge"),
             }
         }
 
-        let Some((response, streamer, url)) = response_streamer_url else {
+        let Some((response, streamer, url, (upper_bound, file_size))) = response_streamer_url
+        else {
             return Err(Error::unavailable(format!(
                 "{} URLs failed, none left to try",
                 urls.len()
@@ -718,23 +723,6 @@ impl AudioFileStreaming {
         };
 
         trace!("Streaming from {url}");
-
-        let code = response.status();
-        if code != StatusCode::PARTIAL_CONTENT {
-            debug!("Opening audio file expected partial content but got: {code}");
-            return Err(AudioFileError::StatusCode(code).into());
-        }
-
-        let header_value = response
-            .headers()
-            .get(CONTENT_RANGE)
-            .ok_or(AudioFileError::Header)?;
-        let (upper_bound, file_size) = parse_initial_range(header_value.to_str()?)?;
-        if upper_bound + 1 > minimum_download_size {
-            return Err(Error::data_loss(
-                "initial audio range exceeds requested length",
-            ));
-        }
 
         let initial_request = StreamingRequest {
             streamer,
@@ -794,6 +782,28 @@ impl AudioFileStreaming {
             shared,
         })
     }
+}
+
+// Validate each edge before committing to its response body. Transport
+// success alone can still be a CDN error page or the wrong byte range.
+fn initial_cdn_range<B>(response: &Response<B>, requested: usize) -> Result<(usize, usize), Error> {
+    let code = response.status();
+    if code != StatusCode::PARTIAL_CONTENT {
+        return Err(AudioFileError::StatusCode(code).into());
+    }
+
+    let header_value = response
+        .headers()
+        .get(CONTENT_RANGE)
+        .ok_or(AudioFileError::Header)?;
+    let (upper_bound, file_size) = parse_initial_range(header_value.to_str()?)?;
+    if upper_bound + 1 > requested {
+        return Err(Error::data_loss(
+            "initial audio range exceeds requested length",
+        ));
+    }
+
+    Ok((upper_bound, file_size))
 }
 
 pub fn parse_initial_range(value: &str) -> Result<(usize, usize), Error> {
