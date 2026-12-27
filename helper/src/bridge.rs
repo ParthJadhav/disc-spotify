@@ -650,14 +650,19 @@ struct PacketTiming {
 }
 
 impl PacketTiming {
-    fn record(&mut self, now: Instant) {
+    fn record(&mut self, now: Instant, padded_stop: bool) {
         let s = &mut self.summary;
         s.packets = s.packets.saturating_add(1);
         if let Some(last) = self.last.replace(now) {
             let gap = now.saturating_duration_since(last);
             self.span = self.span.saturating_add(gap);
             s.span_us = self.span.as_micros().min(u64::MAX as u128) as u64;
-            s.max_gap_us = s.max_gap_us.max(gap.as_micros().min(u64::MAX as u128) as u64);
+            let gap_us = gap.as_micros().min(u64::MAX as u128) as u64;
+            if s.max_gap_packet == 0 || gap_us > s.max_gap_us {
+                s.max_gap_packet = s.packets;
+                s.max_gap_us = gap_us;
+            }
+            if padded_stop { s.padded_stop_gap_us = gap_us; }
             s.under_1_ms += u64::from(gap < Duration::from_millis(1));
             s.over_30_ms += u64::from(gap > Duration::from_millis(30));
             s.over_100_ms += u64::from(gap > Duration::from_millis(100));
@@ -787,10 +792,11 @@ impl Wire {
         admitted(self.end,&CANCEL)?;
         self.control.sender_datagram(&packet[..n])?;
         // Account actual full submission even if its post-check then refuses.
-        self.counts=next;self.padding_for_next=0;
+        self.counts=next;
         if let Some(timing) = &mut self.counts.timing {
-            timing.record(Instant::now());
+            timing.record(Instant::now(), self.padding_for_next != 0);
         }
+        self.padding_for_next=0;
         self.seq=self.seq.wrapping_add(1);self.timestamp=self.timestamp.wrapping_add(352);
         self.marker=false;
         admitted(self.end,&CANCEL)

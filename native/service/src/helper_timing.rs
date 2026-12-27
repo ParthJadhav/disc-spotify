@@ -4,6 +4,12 @@ pub(crate) struct SenderTiming {
     pub packets: u64,
     pub span_us: u64,
     pub max_gap_us: u64,
+    /// One-based index of the packet ending the largest gap. Zero if absent.
+    #[serde(default)]
+    pub max_gap_packet: u64,
+    /// Interval before STOP's partial packet, if there was one.
+    #[serde(default)]
+    pub padded_stop_gap_us: u64,
     pub under_1_ms: u64,
     pub over_30_ms: u64,
     pub over_100_ms: u64,
