@@ -10,6 +10,13 @@ REFUSALS = [
     "receiver_refusal_retries_once_activated_only_for_a_live_start",
     "replacement_helper_switches_modes_only_for_a_refused_connection",
 ]
+
+
+def receiver_names():
+    bridge = (RUNNER.parents[1] / "helper/tests/bridge.rs").read_text()
+    return re.findall(r"#\[test\]\s+fn (\w+)\(\)", bridge)
+
+
 CHECKS = [
     "native_repeated_reverse_seeks_match_replay_and_bound_io",
     "checkpoint_skips_split_packets_and_resumes_before_another_split",
@@ -83,17 +90,18 @@ esac
             self.assertEqual((root / "order").read_text().splitlines(), expected, result.stderr)
             if mode == "receiver":
                 emulator = (root / "emulator").read_text()
-                self.assertIn("--exact", emulator)
-                self.assertIn("performance_tests::split_start_and_pcm_frames_stay_aligned", emulator)
-                for name in REFUSALS:
-                    self.assertNotIn(name, emulator)
-                    if expect_upload:
-                        self.assertIn(name, (root / "command").read_text())
+                names = receiver_names()
+                self.assertIn("--exact", emulator.split())
+                self.assertCountEqual(re.findall(r"performance_tests::(\w+)", emulator),
+                                      [name for name in names if name not in REFUSALS])
+                if expect_upload:
+                    command = (root / "command").read_text()
+                    self.assertIn("set -- --exact $receiver_tests", command)
+                    self.assertCountEqual(re.findall(r"performance_tests::(\w+)", command), names)
             return result
 
     def test_receiver_requires_each_selected_case_and_both_real_refusals(self):
-        bridge = (RUNNER.parents[1] / "helper/tests/bridge.rs").read_text()
-        names = re.findall(r"#\[test\]\s+fn (\w+)\(\)", bridge)
+        names = receiver_names()
         all_rows = [f"test performance_tests::{name} ... ok" for name in names]
         local = [row for row, name in zip(all_rows, names) if name not in REFUSALS]
         self.assertEqual(len(local), 18)
