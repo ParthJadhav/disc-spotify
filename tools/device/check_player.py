@@ -1,4 +1,4 @@
-"""Observe a DISC over SSH. Only 'cycle --resume-paused' controls a test track."""
+"""Observe a DISC over SSH. Playback controls require explicit --resume-paused."""
 import argparse
 import hashlib
 import os
@@ -147,7 +147,7 @@ def evaluate(raw, expected, seconds):
             "rss_kib": {role: after[role][3] for role in after}, "available_kib": available}
 
 
-def remote_command(probe, seconds, cycle):
+def remote_command(probe, seconds, mode):
     # Keep a descriptor to the verified file. Linux can execute it repeatedly
     # through procfs after unlink, even if SSH dies in the middle of a window.
     digest = hashlib.sha256(probe).hexdigest()
@@ -170,12 +170,13 @@ cleanup || exit 1
 trap - EXIT HUP INT TERM
 set -- /proc/self/fd/9 "$2"
 """
-    action = 'exec "$1" --resume-paused "$2"' if cycle else SAMPLE
+    action = {None: SAMPLE, "cycle": 'exec "$1" --resume-paused "$2"',
+              "advance": 'exec "$1" --advance-paused "$2"'}[mode]
     return shlex.join(["sh", "-c", prepare + action, "disc-check", digest, str(seconds)])
 
 
-def run_probe(host, control, seconds, *, cycle=False):
-    name = "exercise-player" if cycle else "catalog-status"
+def run_probe(host, control, seconds, *, mode=None):
+    name = "exercise-player" if mode else "catalog-status"
     probe = (HERE.parents[1] / "build/device" / name).read_bytes()
     ssh = ["ssh", "-T", "-S", control, "-o", "BatchMode=yes", "-o", "ProxyCommand=false",
            "-o", "ConnectTimeout=5"]
@@ -188,12 +189,13 @@ def run_probe(host, control, seconds, *, cycle=False):
 
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
-        proc = subprocess.run([*ssh, host, remote_command(probe, seconds, cycle)], input=probe,
-                              capture_output=True, timeout=seconds + 40 if cycle else 2 * seconds + 12)
+        timeout = {None: 2 * seconds + 12, "cycle": seconds + 40, "advance": seconds + 330}[mode]
+        proc = subprocess.run([*ssh, host, remote_command(probe, seconds, mode)], input=probe,
+                              capture_output=True, timeout=timeout)
     finally:
         signal.signal(signal.SIGTERM, previous)
     if proc.returncode:
-        if cycle and proc.returncode == 1:
+        if mode and proc.returncode == 1:
             reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
                        b"unconfirmed\n": "pause_unconfirmed"}
             raise CheckFailed(reasons.get(proc.stdout, "remote_failure"))
@@ -205,28 +207,30 @@ def observe(host, control, expected, seconds):
     return evaluate(run_probe(host, control, seconds), expected, seconds)
 
 
-def exercise(host, control, seconds):
-    raw = run_probe(host, control, seconds, cycle=True)
+def exercise(host, control, seconds, mode):
+    raw = run_probe(host, control, seconds, mode=mode)
     match = re.fullmatch(rb"ok ([0-9]{1,5}) ([0-9]{1,8})\n", raw)
     if not match:
-        raise CheckFailed("invalid_cycle")
+        raise CheckFailed("invalid_" + mode)
     elapsed, delta = map(int, match.groups())
     if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
             not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
-        raise CheckFailed("invalid_cycle")
+        raise CheckFailed("invalid_" + mode)
     return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle"))
+    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle", "advance"))
     p.add_argument("seconds", type=int, nargs="?", default=10)
     p.add_argument("--resume-paused", action="store_true",
-                   help="required for cycle, resume an already paused track and pause it again")
+                   help="cycle pauses the same track, advance pauses its immediate queue successor")
     a = p.parse_args()
-    if (a.expect == "cycle") != a.resume_paused:
-        p.error("cycle and --resume-paused must be used together")
-    if a.resume_paused and not 3 <= a.seconds <= 60:
+    if (a.expect in ("cycle", "advance")) != a.resume_paused:
+        p.error("use --resume-paused only and always with cycle or advance")
+    if a.expect == "advance" and not 3 <= a.seconds <= 10:
+        p.error("advance requires 3 to 10 seconds")
+    if a.expect == "cycle" and not 3 <= a.seconds <= 60:
         p.error("cycle requires 3 to 60 seconds")
     if not 3 <= a.seconds <= 120:
         p.error("expected 3 to 120 seconds")
@@ -236,8 +240,8 @@ def main():
     result = {"event": "disc_player_window_v1", "expect": a.expect, "success": False}
     try:
         if a.resume_paused:
-            result["event"] = "disc_player_cycle_v1"
-            result.update(exercise(host, control, a.seconds))
+            result["event"] = f"disc_player_{a.expect}_v1"
+            result.update(exercise(host, control, a.seconds, a.expect))
         else:
             result.update(observe(host, control, a.expect, a.seconds))
         result["success"] = True

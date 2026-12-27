@@ -26,14 +26,15 @@ class Exercise(unittest.TestCase):
                         "tools/device/exercise_player.c", "ui/catalog_ipc.c", "-o", cls.binary],
                        cwd=ROOT, check=True)
 
-    def run_case(self, case):
+    def run_case(self, case, advance=False):
         with ExitStack() as cleanup, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
             server.bind(self.path)
             cleanup.callback(Path(self.path).unlink)
             Path(self.path).chmod(0o600)
             server.listen()
             server.settimeout(0.04)
-            with subprocess.Popen([self.binary, "--resume-paused", "3"],
+            mode = "--advance-paused" if advance else "--resume-paused"
+            with subprocess.Popen([self.binary, mode, "3"],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                 try:
                     actions = self.serve(server, child, case)
@@ -50,9 +51,11 @@ class Exercise(unittest.TestCase):
         playing = case == "already playing"
         gen = GENERATION
         elapsed = 0
+        near_end = case.startswith("end ")
+        target = 175500 if near_end else 1000
         start = time.monotonic()
         while child.poll() is None:
-            self.assertLess(time.monotonic() - start, 14, (case, actions))
+            self.assertLess(time.monotonic() - start, 18, (case, actions))
             try:
                 conn, _ = server.accept()
             except TimeoutError:
@@ -69,16 +72,21 @@ class Exercise(unittest.TestCase):
                                           pairing_url="https://accounts.spotify.com/pair",
                                           capabilities=dict(page=20, position=1, queue=1))
                 elif cmd == "queue_status":
-                    result["queue"] = dict(schema=1, instance_id=INSTANCE, epoch=3, generation=gen,
+                    replacement = gen != GENERATION and case == "end new queue"
+                    committing = gen != GENERATION and (
+                        (case == "end pending" and elapsed < 950) or
+                        (case == "end signal" and elapsed < 9300))
+                    result["queue"] = dict(schema=1, instance_id=INSTANCE, epoch=4 if replacement else 3,
+                                           generation=GENERATION if committing else gen,
                                            enabled=True, kind="album", error=None,
-                                           pending=case == "queue pending", auto_enabled=True,
-                                           can_next=True, can_previous=False,
+                                           pending=case == "queue pending" or committing, auto_enabled=case != "end disarmed",
+                                           can_next=True, can_previous=gen != GENERATION,
                                            current=dict(title="PRIVATE", artist="PRIVATE", duration_ms=180000))
                 else:
                     if cmd != "status":
                         self.assertIn(cmd, ("resume", "pause"))
                         self.assertEqual(request["instance_id"], INSTANCE)
-                        self.assertEqual(request["generation"], GENERATION)
+                        self.assertEqual(request["generation"], gen)
                         actions.append(cmd)
                         result["accepted"] = True
                         if cmd == "resume":
@@ -91,6 +99,8 @@ class Exercise(unittest.TestCase):
                             if case in ("lost resume", "restart"):
                                 continue
                         else:
+                            if case == "end signal":
+                                self.assertGreaterEqual(elapsed, 9300)
                             playing = False
                             if case == "lost pause":
                                 continue
@@ -99,11 +109,18 @@ class Exercise(unittest.TestCase):
                             gen += 1
                         if case != "frozen":
                             elapsed = int(1000 * (time.monotonic() - start))
+                        if near_end and gen == GENERATION and elapsed >= 4500:
+                            gen += 2 if case == "end jump" else 1
+                            target = elapsed = 0
+                            start = time.monotonic()
+                            if case == "end signal":
+                                child.send_signal(signal.SIGHUP)
                     samples = 88200 + elapsed * 88
-                    player = dict(phase="playing" if playing else "paused", generation=gen,
+                    loading = gen != GENERATION and case == "end signal" and elapsed < 8800
+                    player = dict(phase="loading" if loading else "playing" if playing else "paused", generation=gen,
                                   pcm_samples=samples, pcm_nonzero=samples - 1, failed=False,
-                                  sink_running=playing, control_pending=False, load_pending=False,
-                                  join_complete=False, position_ms=1000 + elapsed,
+                                  sink_running=playing and not loading, control_pending=False, load_pending=loading,
+                                  join_complete=False, position_ms=target + elapsed,
                                   duration_ms=3000 if case == "short" else 180000)
                     result["state"] = dict(phase="signed_in", generation=5, grant_present=True, busy=False,
                                            query="", tracks=[], offset=0, error=None, has_more=False,
@@ -118,6 +135,28 @@ class Exercise(unittest.TestCase):
         code, out, actions = self.run_case("normal")
         self.assertEqual((code, actions), (0, ["resume", "pause"]), out)
         self.assertGreaterEqual(int(out.split()[1]), 3000)
+
+    def test_advance_measures_only_the_next_track(self):
+        code, out, actions = self.run_case("end success", advance=True)
+        self.assertEqual((code, actions), (0, ["resume", "pause"]), out)
+        self.assertTrue(3000 <= int(out.split()[1]) < 5000)
+
+    def test_advance_waits_for_queue_commit_after_the_new_sink_starts(self):
+        code, out, actions = self.run_case("end pending", advance=True)
+        self.assertEqual((code, actions), (0, ["resume", "pause"]), out)
+
+    def test_advance_requires_an_armed_queue_and_short_tail(self):
+        for case in ("normal", "end disarmed"):
+            self.assertEqual(self.run_case(case, advance=True), (1, b"refused\n", []))
+        self.assertEqual(self.run_case("end success"), (1, b"refused\n", []))
+
+    def test_advance_refuses_replacement_queue_or_second_successor(self):
+        for case in ("end new queue", "end jump"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case(case, advance=True), (1, b"unconfirmed\n", ["resume"]))
+
+    def test_advance_pauses_on_hangup_during_the_transition(self):
+        self.assertEqual(self.run_case("end signal", advance=True), (1, b"paused\n", ["resume", "pause"]))
 
     def test_reject_unsafe_initial_state(self):
         for case in ("already playing", "short", "queue pending"):

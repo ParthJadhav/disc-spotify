@@ -94,6 +94,34 @@ confirmation. For `pause_unconfirmed` or any transport or cleanup error,
 inspect playback and the temporary stage before another pass. Do not send a
 control to a replacement track. Stop the test track after the final pass.
 
+### Check one transition
+
+For a separate transition test, first pause with 4–10 seconds left on an
+armed queue that can advance, with repeat off. Make sure no other controller
+will use the player during the test.
+
+```sh
+python3 -I -B tools/device/check_player.py advance 3 --resume-paused
+python3 -I -B tools/device/check_player.py paused 5
+```
+
+This explicitly permits playback to move to the next generation in the same
+queue. The DISC resumes the tail, checks progress, waits up to 30 seconds for
+the next load, then measures 3–10 seconds on that track and pauses it. A
+successful observation requires over 20 seconds of additional headroom on
+the successor. A short track triggers an immediate pause attempt. A hangup
+also triggers cleanup. If the same queue is still preparing the next track,
+the guard can wait up to four minutes for the pending step before the
+eight-second pause and confirmation window. The measurement still fails
+if the step took over 30 seconds.
+The player must still be reachable to confirm the outcome.
+
+The test never sends Next. A simultaneous Next by another controller in the
+same queue could look like an automatic transition. A new service, a new
+queue or a jump of two or more generations is outside the guard's scope.
+Treat a missing confirmation as a failed check and inspect actual playback
+before continuing. Stop the test track when finished.
+
 ## Interrupted transfers
 
 Run `scripts/test-native-audio-mips.sh` for the offline MIPS suite. With the
