@@ -673,8 +673,10 @@ completion/structural snapshots. No seek is represented as a new track load.
 Natural completion after an explicit acknowledged seek still requires genuine
 decoder exhaustion, the current request/proof epoch, positive admitted PCM,
 legal EOS, drained actual decoder packet queue, full declared-source span and
-EOF proof, plus matching sink/helper STOP ACKs. The strict reader replays and
-validates pages from BOS during seek but does not decode the skipped prefix.
+EOF proof, plus matching sink/helper STOP ACKs. The strict reader accounts for
+every page from BOS. It can consume the next pages of the same uninterrupted
+native stream on a forward seek (see v8.10). Other seeks replay from BOS.
+Both paths validate pages without decoding skipped packets.
 Replay retains the strict source limits (32 MiB, 8192 pages, 1,000,000 acquired
 packets) and a 60-second cooperative decoder guard, including initial restore.
 Resident in-stream seeks apply the earlier watchdog described above.
@@ -1103,3 +1105,18 @@ aborts the attempt. The player receives only the admitted file.
 
 This is a source-selection policy. Requests, responses, capabilities, error
 codes, and the PCM output format are unchanged.
+
+## v8.10 forward seek on a live stream (#65)
+
+The native streaming reader can keep its current Ogg parser, buffered
+packets and contiguous verified byte range when the target falls strictly
+past every packet already acquired. It never jumps to a byte offset or
+fills a hole in the evidence. Published ranges of the current private
+spool stay fixed. Page, packet and byte limits still cover the entire file.
+Zero, backward, boundary and post-EOS seeks start again from the beginning.
+
+A new proof epoch still invalidates the old completion snapshot. The
+reader must process the remaining pages and verify the actual suffix
+and EOF. Every nonzero seek still clears continuous-prefix evidence.
+The wire protocol, cancellation, seek acknowledgement and natural
+completion rules are unchanged.

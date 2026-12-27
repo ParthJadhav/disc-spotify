@@ -27,7 +27,7 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     # Include the service to retain its vendored OpenSSL feature unification.
     cargo test --offline --locked -p disc-resident-service -p librespot-audio --features offline-native-catalog-test --lib -- --test-threads=1
     # Include session limits, HTTP reuse, decoder buffers, structural EOF and seek tests.
-    cargo test --offline --locked -p disc-resident-service -p librespot-core -p librespot-playback --features offline-native-catalog-test --lib -- --test-threads=1
+    cargo test --offline --locked -p disc-resident-service -p librespot-core -p librespot-playback -p symphonia-format-ogg --features offline-native-catalog-test --lib -- --test-threads=1
     cargo test --offline --locked -p disc-trust -- --test-threads=1
     # Exercise the real entrypoints without cfg(test) or access to a network.
     # Only synthetic state in the disposable container, never a host vault.

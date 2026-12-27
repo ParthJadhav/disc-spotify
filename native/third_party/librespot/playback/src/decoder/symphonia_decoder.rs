@@ -587,6 +587,33 @@ mod native_envelope_tests {
     }
 
     #[test]
+    fn native_forward_and_reverse_seeks_match_full_replay_pcm_and_evidence() {
+        for seed in [include_bytes!("../../../../fixtures/seek-160k.ogg").as_slice(),
+            include_bytes!("../../../../fixtures/seek-320k.ogg").as_slice()] {
+            let (bytes, _) = long_seek::long_track(seed, 32);
+            let mut replay = SymphoniaDecoder::new_strict(Cursor::new(bytes.clone())).unwrap();
+            let mut native = SymphoniaDecoder::new_native_spotify_stream(Cursor::new(bytes)).unwrap();
+            replay.bind_play_request(17, 0).unwrap();
+            native.bind_play_request(17, 0).unwrap();
+            for target in [16000, 23000, 6000, 27000, 31000] {
+                assert_eq!(native.seek(target).unwrap(), replay.seek(target).unwrap());
+                assert!(native.structural_evidence().is_none());
+                for _ in 0..4 {
+                    let (position, packet) = native.next_packet().unwrap().unwrap();
+                    let (reference, expected) = replay.next_packet().unwrap().unwrap();
+                    assert_eq!(position.position_ms, reference.position_ms);
+                    assert_eq!(packet.samples().unwrap(), expected.samples().unwrap());
+                }
+            }
+            assert_eq!(drain(&mut native).unwrap(), drain(&mut replay).unwrap());
+            let proof = native.structural_evidence().unwrap();
+            assert!(proof.exhausted_after_seek_for(17));
+            assert!(!proof.complete_for(17) && !proof.exhausted_after_seek_for(18));
+            assert_eq!(proof.proof_epoch, replay.structural_evidence().unwrap().proof_epoch);
+        }
+    }
+
+    #[test]
     fn interleaved_samples_reuse_storage_and_preserve_pcm() {
         use symphonia::core::audio::{Layout, SampleBuffer, SignalSpec};
         // Start with too little space to exercise growth on a stream change.
