@@ -169,8 +169,14 @@ mod control {
             let started = Instant::now();
             self.begin_options(started, end).map_err(|error| {
                 if let Some(t) = timing { t.keepalive(started.elapsed(), Some(error)); }
-                crate::Fault::Control
+                Self::options_fault(error)
             })
+        }
+        fn options_fault(error: Error) -> crate::Fault {
+            match error {
+                Error::Cancelled => crate::Fault::Cancelled,
+                _ => crate::Fault::Control,
+            }
         }
         // No new RTSP request until this reply has been checked. DATA alone
         // can proceed concurrently, with the same absolute OPTIONS deadline.
@@ -181,7 +187,11 @@ mod control {
             if let Some(t) = timing {
                 if result != Ok(false) { t.keepalive(started.elapsed(), result.err()); }
             }
-            result.map(|_| ()).map_err(|_| crate::Fault::Control)
+            result.map(|_| ()).map_err(Self::options_fault)?;
+            // STOP padding and FLUSH must not get ahead of a queued resend
+            // refusal that arrived during the blocking TCP read.
+            if wait { self.sender_poll_control(timing)?; }
+            Ok(())
         }
         pub(crate) fn sender_poll_control(&mut self, timing: &mut Option<crate::PacketTiming>) -> Result<(), crate::Fault> {
             let mut fds = self.sender_fds()?;
@@ -263,7 +273,11 @@ mod control {
             if fds[3].revents & (libc::POLLERR|libc::POLLHUP|libc::POLLNVAL)!=0 && fds[3].revents & libc::POLLIN==0 {return Err(crate::Fault::Io);}
             Ok(fds[3].revents & libc::POLLIN !=0)
         }
-        pub(crate) fn sender_datagram(&self, bytes: &[u8]) -> Result<(), crate::Fault> {
+        pub(crate) fn sender_datagram(&mut self, bytes: &[u8], timing: &mut Option<crate::PacketTiming>) -> Result<(), crate::Fault> {
+            // The DATA budget can outlive an OPTIONS already in flight.
+            if let Some(p) = self.options.as_ref() {
+                if Instant::now() >= p.end { self.sender_options(p.end, false, timing)?; }
+            }
             let endpoint = self.endpoints().map_err(|_| crate::Fault::Control)?.server.address();
             let socket = self.control.as_ref().ok_or(crate::Fault::Control)?;
             match socket.send_to(bytes, endpoint) {
@@ -846,7 +860,7 @@ impl Wire {
             self.timestamp,FIXTURE_SSRC,c_int::from(self.marker),packet.as_mut_ptr(),packet.len())};
         if n!=1424{return Err(Fault::Packetizer);}
         admitted(self.end,&CANCEL)?;
-        self.control.sender_datagram(&packet[..n])?;
+        self.control.sender_datagram(&packet[..n], &mut self.counts.timing)?;
         // Account actual full submission even if its post-check then refuses.
         self.counts=next;
         if let Some(timing) = &mut self.counts.timing {

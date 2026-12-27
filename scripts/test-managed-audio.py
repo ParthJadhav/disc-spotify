@@ -14,6 +14,7 @@ import tempfile
 import time
 
 
+KEEPALIVE_CASES = ("keepalive", "slow_reply", "stalled_reply", "resend_stop", "resend_flush", "cancel_stop")
 OPTIONS_OK = b"RTSP/1.0 200 OK\r\nCSeq: 1\r\nContent-Length: 0\r\n\r\n"
 
 
@@ -124,6 +125,7 @@ def rtsp_request(reader, method, sequence):
     if method == b"SET_PARAMETER":
         assert headers[b"content-type"] == b"text/parameters"
         assert body == b"volume: -24.000000\r\n"
+    return headers
 
 
 def rtsp_ok(connection, sequence):
@@ -146,6 +148,69 @@ def abandon(client, receiver, helper, phase):
     assert failed["start_phase"] == phase and failed["wire_packets"] == 0
 
 
+def keepalive_case(client, connection, reader, acks, helper, cancel_at, port):
+    # Keepalive runs after the first DATA ACK past five seconds.
+    time.sleep(5.2)
+    client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", 4) + bytes(4))
+    assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
+    rtsp_request(reader, b"OPTIONS", len(HANDSHAKE) + 1)
+    if cancel_at in ("resend_stop", "resend_flush", "cancel_stop"):
+        # Leave one pending frame, then request STOP or FLUSH during OPTIONS.
+        connection.sendall(b"RTSP/1.0 200 OK\r\nCSe")
+        client.sendall(b"DSCP\x02" + bytes([3 if cancel_at == "resend_flush" else 4]) + bytes(6))
+        assert not select.select([connection, client], [], [], 0.06)[0]
+        if cancel_at != "cancel_stop":
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                udp.bind(("127.0.0.1", 61002))
+                udp.sendto(b"\x80\xd5\0\x01\0\x01\0\x01", ("127.0.0.1", port))
+            connection.sendall(b"q: 6\r\nContent-Length: 0\r\n\r\n")
+        else:
+            helper.terminate()
+        assert helper.wait(timeout=2) == 1
+        failed = json.loads(helper.stdout.readline())
+        assert failed["wire_packets"] == 0, failed["wire_packets"]
+        assert (failed["state"], failed["kind"]) == (5, 7 if cancel_at == "cancel_stop" else 13), failed["kind"]
+        assert not failed["stop_acks"] and not failed["flush_acks"] and failed["cleanup_confirmed"]
+        return
+    if cancel_at == "slow_reply":
+        # Require audio progress while a legal reply is incomplete.
+        # Only finish it after the packet AND the DATA ACK arrive.
+        connection.sendall(b"RTSP/1.0 200 OK\r\nCSe")
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink:
+            sink.bind(("127.0.0.1", 61001))
+            sink.settimeout(0.4)
+            n = 351 * 4  # complete the outstanding 352-frame packet
+            client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", n) + bytes(n))
+            assert len(sink.recv(2048)) > 1400
+            assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
+        # No overlapping control exchanges, even on immediate Stop.
+        client.sendall(b"DSCP\x02\x04" + bytes(6))
+        assert not select.select([connection, client], [], [], 0.06)[0]
+        connection.sendall(b"q: 6\r\nContent-Length: 0\r\n\r\n")
+        rtsp_request(reader, b"TEARDOWN", 7)
+        rtsp_ok(connection, 7)
+        assert acks.read(12) == b"DSCP\x02\x84" + bytes(6)
+        stopped = json.loads(helper.stdout.readline())
+        assert stopped["state"] == 4 and stopped["wire_packets"] == 1
+        assert stopped["sender"]["keepalives"] == 1
+        assert stopped["sender"]["keepalive_error"] == 0
+        assert stopped["sender"]["max_keepalive_us"] >= 55_000
+        return retire_idle(helper)
+    if cancel_at == "keepalive":
+        connection.sendall(b"RTSP/1.0 503 Unavailable\r\nCSeq: 6\r\n\r\n")
+    else:
+        # No more DATA. The original OPTIONS deadline still applies.
+        connection.sendall(b"RTSP/1.0 200 OK\r\nCSe")
+    assert helper.wait(timeout=2) == 1
+    failed = json.loads(helper.stdout.readline())
+    assert (failed["state"], failed["kind"]) == (5, 9)
+    assert failed["sender"]["keepalives"] == 1
+    assert failed["sender"]["keepalive_error"] == (10 if cancel_at == "keepalive" else 4)
+    assert failed["sender"]["packets"] == 0
+    assert not failed["stop_acks"] and failed["cleanup_confirmed"]
+    return
+
+
 def handshake(client, receiver, helper, cancel_at):
     if cancel_at == "stream":
         # The previous session closes the first readiness connection
@@ -160,56 +225,17 @@ def handshake(client, receiver, helper, cancel_at):
     with receiver.accept()[0] as connection, connection.makefile("rb") as reader:
         connection.settimeout(2)
         for sequence, (phase, method) in enumerate(HANDSHAKE, 1):
-            rtsp_request(reader, method, sequence)
+            headers = rtsp_request(reader, method, sequence)
+            if method == b"SETUP":
+                port = int(headers[b"transport"].split(b"control_port=")[1].split(b";")[0])
             if cancel_at == phase:
                 return abandon(client, connection, helper, phase)
             rtsp_ok(connection, sequence)
         with client.makefile("rb") as acks:
             assert acks.read(12) == b"DSCP\x02\x81" + bytes(6)
             assert json.loads(helper.stdout.readline())["state"] == 2
-            if cancel_at in ("keepalive", "slow_reply", "stalled_reply"):
-                # Keepalive runs after the first DATA ACK past five seconds.
-                time.sleep(5.2)
-                client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", 4) + bytes(4))
-                assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
-                rtsp_request(reader, b"OPTIONS", len(HANDSHAKE) + 1)
-                if cancel_at == "slow_reply":
-                    # Require audio progress while a legal reply is incomplete.
-                    # Only finish it after the packet AND the DATA ACK arrive.
-                    connection.sendall(b"RTSP/1.0 200 OK\r\nCSe")
-                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink:
-                        sink.bind(("127.0.0.1", 61001))
-                        sink.settimeout(0.4)
-                        n = 351 * 4  # complete the outstanding 352-frame packet
-                        client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", n) + bytes(n))
-                        assert len(sink.recv(2048)) > 1400
-                        assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
-                    # No overlapping control exchanges, even on immediate Stop.
-                    client.sendall(b"DSCP\x02\x04" + bytes(6))
-                    assert not select.select([connection, client], [], [], 0.06)[0]
-                    connection.sendall(b"q: 6\r\nContent-Length: 0\r\n\r\n")
-                    rtsp_request(reader, b"TEARDOWN", 7)
-                    rtsp_ok(connection, 7)
-                    assert acks.read(12) == b"DSCP\x02\x84" + bytes(6)
-                    stopped = json.loads(helper.stdout.readline())
-                    assert stopped["state"] == 4 and stopped["wire_packets"] == 1
-                    assert stopped["sender"]["keepalives"] == 1
-                    assert stopped["sender"]["keepalive_error"] == 0
-                    assert stopped["sender"]["max_keepalive_us"] >= 55_000
-                    return retire_idle(helper)
-                if cancel_at == "keepalive":
-                    connection.sendall(b"RTSP/1.0 503 Unavailable\r\nCSeq: 6\r\n\r\n")
-                else:
-                    # No more DATA. The original OPTIONS deadline still applies.
-                    connection.sendall(b"RTSP/1.0 200 OK\r\nCSe")
-                assert helper.wait(timeout=2) == 1
-                failed = json.loads(helper.stdout.readline())
-                assert (failed["state"], failed["kind"]) == (5, 9)
-                assert failed["sender"]["keepalives"] == 1
-                assert failed["sender"]["keepalive_error"] == (10 if cancel_at == "keepalive" else 4)
-                assert failed["sender"]["packets"] == 0
-                assert not failed["stop_acks"] and failed["cleanup_confirmed"]
-                return
+            if cancel_at in KEEPALIVE_CASES:
+                return keepalive_case(client, connection, reader, acks, helper, cancel_at, port)
             if cancel_at == "stream":
                 # A cancelled helper must close the native end without a
                 # fabricated STOP acknowledgement or another DATA request.
@@ -255,7 +281,7 @@ def exercise_start(audio, receiver, cancel_at, *, host_helper=None):
         ">IIQIIIHxx", os.getpid(), os.geteuid(), 1, 5000, 5000, len(pem), len(bytes(audio))
     )
     start = b"DSCP\x02\x01\0\0" + struct.pack("<IIHH", 8, 44100, 2, 1)
-    observe = cancel_at in ("keepalive", "slow_reply", "stalled_reply")
+    observe = cancel_at in KEEPALIVE_CASES
     env = dict(os.environ, DISC_PLAYBACK_DIAGNOSTIC="1" if observe else "0")
     with subprocess.Popen(command, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
@@ -322,7 +348,7 @@ def exercise(root):
         receiver.bind(("127.0.0.1", 5000))
         receiver.listen()
         receiver.settimeout(8)
-        for phase in (7, 2, 3, 4, 5, 8, "stream", "silent", "keepalive", "slow_reply", "stalled_reply", None):
+        for phase in (7, 2, 3, 4, 5, 8, "stream", "silent", *KEEPALIVE_CASES, None):
             exercise_start(audio, receiver, phase)
         seen = set()
         for case in ("activating", "clean", "listening", "helper", "clean"):

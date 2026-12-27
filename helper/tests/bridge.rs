@@ -284,6 +284,21 @@ mod performance_tests {
     }
 
     #[test]
+    fn keepalive_expiring_during_packetization_prevents_a_late_datagram() {
+        let (mut control, _peer, sink) = control::synthetic_idle();
+        let mut timing = Some(PacketTiming::default());
+        let deadline = Instant::now() + Duration::from_millis(60);
+        control.sender_keepalive(deadline, &mut timing).ok().unwrap();
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(2));
+        let result = control.sender_datagram(&[0; 1424], &mut timing);
+        assert!(matches!(result, Err(Fault::Control)));
+        assert_eq!(control.state(), control::State::Poisoned);
+        assert_eq!(timing.unwrap().summary.keepalive_error, 4);
+        sink.set_nonblocking(true).unwrap();
+        assert_eq!(sink.recv_from(&mut [0; 1]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
     fn fragmented_keepalive_still_checks_status_sequence_and_exact_framing() {
         use std::io::Write;
         for (suffix, expected) in [
