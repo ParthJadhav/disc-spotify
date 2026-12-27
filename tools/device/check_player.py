@@ -1,4 +1,4 @@
-"""Observe a DISC over SSH. Playback controls require explicit --resume-paused."""
+"""Observe a DISC over SSH. Only start, cycle and advance can play audio."""
 import argparse
 import hashlib
 import os
@@ -10,6 +10,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "queue-status"))
@@ -147,7 +148,7 @@ def evaluate(raw, expected, seconds):
             "rss_kib": {role: after[role][3] for role in after}, "available_kib": available}
 
 
-def remote_command(probe, seconds, mode):
+def remote_command(probe, seconds, mode, args=()):
     # Keep a descriptor to the verified file. Linux can execute it repeatedly
     # through procfs after unlink, even if SSH dies in the middle of a window.
     digest = hashlib.sha256(probe).hexdigest()
@@ -168,15 +169,18 @@ chmod 500 "$stage/probe"
 exec 9< "$stage/probe"
 cleanup || exit 1
 trap - EXIT HUP INT TERM
-set -- /proc/self/fd/9 "$2"
+shift
+set -- /proc/self/fd/9 "$@"
 """
     action = {None: SAMPLE, "cycle": 'exec "$1" --resume-paused "$2"',
-              "advance": 'exec "$1" --advance-paused "$2"'}[mode]
-    return shlex.join(["sh", "-c", prepare + action, "disc-check", digest, str(seconds)])
+              "advance": 'exec "$1" --advance-paused "$2"',
+              "catalog": 'exec "$1" "$3"',
+              "start": 'exec "$1" --select-row "$2" "$3" "$4" "$5" "$6" "$7"'}[mode]
+    return shlex.join(["sh", "-c", prepare + action, "disc-check", digest, str(seconds), *map(str, args)])
 
 
-def run_probe(host, control, seconds, *, mode=None):
-    name = "exercise-player" if mode else "catalog-status"
+def run_probe(host, control, seconds, *, mode=None, args=()):
+    name = {None: "catalog-status", "catalog": "catctl"}.get(mode, "exercise-player")
     probe = (HERE.parents[1] / "build/device" / name).read_bytes()
     ssh = ["ssh", "-T", "-S", control, "-o", "BatchMode=yes", "-o", "ProxyCommand=false",
            "-o", "ConnectTimeout=5"]
@@ -189,8 +193,9 @@ def run_probe(host, control, seconds, *, mode=None):
 
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
-        timeout = {None: 2 * seconds + 12, "cycle": seconds + 40, "advance": seconds + 330}[mode]
-        proc = subprocess.run([*ssh, host, remote_command(probe, seconds, mode)], input=probe,
+        timeout = {None: 2 * seconds + 12, "cycle": seconds + 40, "advance": seconds + 330,
+                   "catalog": 25, "start": seconds + 130}[mode]
+        proc = subprocess.run([*ssh, host, remote_command(probe, seconds, mode, args)], input=probe,
                               capture_output=True, timeout=timeout)
     finally:
         signal.signal(signal.SIGTERM, previous)
@@ -207,8 +212,68 @@ def observe(host, control, expected, seconds):
     return evaluate(run_probe(host, control, seconds), expected, seconds)
 
 
-def exercise(host, control, seconds, mode):
-    raw = run_probe(host, control, seconds, mode=mode)
+def search_row(host, control, query, index, seconds):
+    """Resolve a public search result. No client on the laptop sends SELECT."""
+    def request(command, **fields):
+        message = json.dumps(dict(v=8, command=command, **fields), ensure_ascii=False, separators=(",", ":"))
+        raw = run_probe(host, control, 0, mode="catalog", args=(message,))
+        reply = json.loads(raw)
+        admitted = command in ("search_categories", "library_open")
+        if (not isinstance(reply, dict) or reply.get("ok") is not True or reply.get("error") is not None or
+                reply.get("accepted") is not admitted):
+            raise CheckFailed("catalog_refused")
+        return reply
+
+    def quiet(state):
+        playback = state["playback"]
+        if (not state["grant_present"] or state["authorization"]["phase"] != "complete" or
+                state["busy"] or state["error"] or state["load_queued"] or state.get("reconnecting") or
+                playback["phase"] not in ("idle", "stopped") or playback["failed"] or
+                playback["control_pending"] or playback["load_pending"] or playback["sink_running"]):
+            raise CheckFailed("refused")
+        return playback["generation"]
+
+    instance = request("info")["info"]["instance_id"]
+    if not re.fullmatch(r"[0-9a-f]{32}", instance):
+        raise CheckFailed("invalid_instance")
+    state = request("status")["state"]
+    before = quiet(state)
+
+    def navigate(previous, command, view, **fields):
+        generation = previous["generation"]
+        request(command, instance_id=instance, generation=generation, **fields)
+        deadline = time.monotonic() + 35
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            current = request("status")["state"]
+            if current["busy"]:
+                continue
+            library = current["library"]
+            if (quiet(current) != before or current["generation"] != generation + 1 or
+                    current["phase"] != "ready" or current["offset"] or
+                    library["view"] != view or library["scanning"]):
+                raise CheckFailed("catalog_changed")
+            return current
+        raise CheckFailed("search_timeout")
+
+    groups = navigate(state, "search_categories", "search", query=query)
+    if groups["library"]["title"] != query or groups["library"]["entries"][0]["kind"] != "tracks":
+        raise CheckFailed("catalog_changed")
+    page = navigate(groups, "library_open", "tracks", index=0)
+    generation = page["generation"]
+    data = request("track_durations", instance_id=instance, generation=generation, offset=0)["track_durations"]
+    rows = data["rows"]
+    if (data["schema_version"] != 1 or data["generation"] != generation or data["offset"] or
+            len(rows) != len(page["tracks"]) or not 0 <= index < len(rows) or rows[index]["index"] != index):
+        raise CheckFailed("catalog_changed")
+    duration = rows[index]["duration_ms"]
+    if type(duration) is not int or duration < seconds * 1000 + 30000:
+        raise CheckFailed("duration_unavailable")
+    return instance, generation, before, index, duration
+
+
+def exercise(host, control, seconds, mode, args=()):
+    raw = run_probe(host, control, seconds, mode=mode, args=args)
     match = re.fullmatch(rb"ok ([0-9]{1,5}) ([0-9]{1,8})\n", raw)
     if not match:
         raise CheckFailed("invalid_" + mode)
@@ -221,15 +286,23 @@ def exercise(host, control, seconds, mode):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle", "advance"))
+    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle", "advance", "start"))
     p.add_argument("seconds", type=int, nargs="?", default=10)
+    p.add_argument("--search", help="public test query for start, replaces the current browser page")
+    p.add_argument("--select-row", type=int, help="play this 1-based Top tracks result, then leave it paused")
     p.add_argument("--resume-paused", action="store_true",
                    help="cycle pauses the same track, advance pauses its immediate queue successor")
     a = p.parse_args()
     if (a.expect in ("cycle", "advance")) != a.resume_paused:
         p.error("use --resume-paused only and always with cycle or advance")
-    if a.expect == "advance" and not 3 <= a.seconds <= 10:
-        p.error("advance requires 3 to 10 seconds")
+    if a.expect == "start":
+        if (not a.search or not a.search.isprintable() or a.search.strip() != a.search or
+                len(a.search.encode()) > 96 or a.select_row not in range(1, 21)):
+            p.error("start requires --search (1–96 printable bytes) and --select-row (1–20)")
+    elif a.search is not None or a.select_row is not None:
+        p.error("only start accepts --search and --select-row")
+    if a.expect in ("advance", "start") and not 3 <= a.seconds <= 10:
+        p.error("advance and start require 3 to 10 seconds")
     if a.expect == "cycle" and not 3 <= a.seconds <= 60:
         p.error("cycle requires 3 to 60 seconds")
     if not 3 <= a.seconds <= 120:
@@ -239,15 +312,17 @@ def main():
         p.error("set DISC_HOST to root@host and DISC_CONTROL to the matching SSH master")
     result = {"event": "disc_player_window_v1", "expect": a.expect, "success": False}
     try:
-        if a.resume_paused:
+        if a.resume_paused or a.expect == "start":
             result["event"] = f"disc_player_{a.expect}_v1"
-            result.update(exercise(host, control, a.seconds, a.expect))
+            args = search_row(host, control, a.search, a.select_row - 1, a.seconds) if a.expect == "start" else ()
+            result.update(exercise(host, control, a.seconds, a.expect, args))
         else:
             result.update(observe(host, control, a.expect, a.seconds))
         result["success"] = True
     except CheckFailed as exc:
         result["reason"] = str(exc)
-    except (OSError, subprocess.SubprocessError, RecursionError, StopIteration, ValueError, OverflowError):
+    except (OSError, subprocess.SubprocessError, RecursionError, StopIteration, ValueError, OverflowError,
+            KeyError, IndexError, TypeError):
         result["reason"] = "observation_failed"
     print(json.dumps(result, separators=(",", ":")))
     return 0 if result["success"] else 1

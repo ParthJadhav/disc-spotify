@@ -37,8 +37,8 @@ python3 -I -B tools/device/check_player.py playing 20
 python3 -I -B tools/device/check_player.py paused 5
 ```
 
-`check_player.py` checks the SSH master, then uses one SSH channel for
-upload, verification and execution. It verifies the probe's SHA-256 in a
+`check_player.py` checks the SSH master, then uses one SSH channel per
+probe for upload, verification and execution. It verifies the probe's SHA-256 in a
 private temporary RAM directory, opens the executable, removes the file
 and directory, then runs it through the open descriptor. The kernel frees
 the probe when the last process exits. An incomplete upload fails the hash
@@ -64,6 +64,40 @@ The JSON reports CPU as a percentage of one core over the window and RSS and
 available RAM in KiB at its end. The DACP publisher is a separate process
 while playing. RSS can include shared pages. No raw response, track name,
 account setting, boot ID or process ID goes in the report.
+
+## Start without a tap
+
+Use a dedicated, signed-in test DISC at a suitable listening level with no
+other controller. This changes the browser page and queue and **plays audio**.
+Choose a public search query and a 1-based result in Top tracks. Search terms
+can appear in process arguments. Keep private information out of them.
+
+```sh
+python3 -I -B tools/device/check_player.py start 3 --search "$PUBLIC_QUERY" --select-row 2 &&
+python3 -I -B tools/device/check_player.py paused 5
+```
+
+Start accepts 3–10 seconds. The laptop checks idle or stopped playback,
+opens Search and Top tracks through the local catalog socket and verifies
+the duration at the resulting generation. Each call runs a freshly unlinked
+`catctl`. Responses stay in memory. A known duration with at least 30 seconds
+to spare is required. A changed page, failed search or paused player ends the
+attempt before selection. Row order can vary between searches.
+
+The temporary DISC probe checks the same service, playback, page and row
+before sending Select. It expects a fresh radio queue with the selected
+metadata and duration. A new player may reserve a generation before the load.
+On a lost reply or hangup the probe still waits for this selection to commit
+and tries to pause it. The wait is bounded to 90 seconds plus socket timeouts.
+A service restart or a different queue invalidates ownership. Keep the DISC
+exclusive for the whole check because Select itself only fences the catalog.
+
+Success requires sample progress followed by a confirmed pause. The reported
+time covers the progress window and excludes Search and loading. Check the
+paused state separately after an interrupted connection, even if the command
+printed no result. Investigate any unconfirmed playback before another run.
+These checks exercise the native service. Use a verified screenshot and tap
+for the on-screen path and a microphone for audible quality.
 
 ## Resume and pause without a person at the controls
 

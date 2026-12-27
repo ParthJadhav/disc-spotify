@@ -34,7 +34,11 @@ class Exercise(unittest.TestCase):
             server.listen()
             server.settimeout(0.04)
             mode = "--advance-paused" if advance else "--resume-paused"
-            with subprocess.Popen([self.binary, mode, "3"],
+            args = [mode, "3"]
+            if case.startswith("start "):
+                args = ["--select-row", "3", INSTANCE, "5", "0" if case == "start cold" else str(GENERATION), "0",
+                        "20000" if case == "start short" else "180000"]
+            with subprocess.Popen([self.binary, *args],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                 try:
                     actions = self.serve(server, child, case)
@@ -48,8 +52,9 @@ class Exercise(unittest.TestCase):
 
     def serve(self, server, child, case):
         actions = []
+        selecting = case.startswith("start ")
         playing = case == "already playing"
-        gen = GENERATION
+        gen = 0 if case == "start cold" else GENERATION
         elapsed = 0
         near_end = case.startswith("end ")
         target = 175500 if near_end else 1000
@@ -82,8 +87,29 @@ class Exercise(unittest.TestCase):
                                            pending=case == "queue pending" or committing, auto_enabled=case != "end disarmed",
                                            can_next=True, can_previous=gen != GENERATION,
                                            current=dict(title="PRIVATE", artist="PRIVATE", duration_ms=180000))
+                    if selecting and actions:
+                        result["queue"].update(epoch=1 if case == "start cold" else 5 if case == "start replacement" else 4,
+                                               kind="radio", can_previous=False)
+                        if case == "start different":
+                            result["queue"]["current"]["title"] = "OTHER"
+                    elif case == "start cold":
+                        result["queue"].update(epoch=0, kind="none", can_next=False, auto_enabled=False,
+                                               can_previous=False, current=None)
                 else:
-                    if cmd != "status":
+                    if cmd == "select":
+                        self.assertTrue(selecting)
+                        self.assertEqual((request["generation"], request["index"]), (5, 0))
+                        actions.append(cmd)
+                        result["accepted"] = case != "start refused"
+                        if result["accepted"]:
+                            gen += 2 if case == "start cold" else 1
+                            playing = True
+                            start = time.monotonic()
+                            if case == "start signal":
+                                child.send_signal(signal.SIGHUP)
+                            if case == "start lost":
+                                continue
+                    elif cmd != "status":
                         self.assertIn(cmd, ("resume", "pause"))
                         self.assertEqual(request["instance_id"], INSTANCE)
                         self.assertEqual(request["generation"], gen)
@@ -128,8 +154,42 @@ class Exercise(unittest.TestCase):
                                            load_queued=False, playback=player, authorization=dict(
                                                phase="complete", phone_url="", id=0, remaining_ms=0,
                                                cancelable=False, step="playback"))
+                    if selecting:
+                        result["state"].update(
+                            phase="ready", generation=6 if case == "start stale" else 5,
+                            tracks=[dict(uri="spotify:track:" + "0" * 21 + "1", title="PRIVATE", artist="PRIVATE")],
+                            library=dict(view="tracks", title="PRIVATE", entries=[], can_previous=False,
+                                         can_back=True, scanning=False))
+                        if not actions and case != "start paused":
+                            player.update(phase="stopped")
+                        if not actions and case == "start cold":
+                            player.update(phase="idle", position_ms=0, duration_ms=None, pcm_samples=0, pcm_nonzero=0)
+                        if case == "start signal" and playing and elapsed < 700:
+                            # First samples can precede the queue commit.
+                            result["state"]["busy"] = True
                 conn.sendall((json.dumps(result) + "\n").encode())
         return actions
+
+    def test_start_pauses_only_the_selected_search_row(self):
+        for case in ("start retained", "start cold"):
+            with self.subTest(case=case):
+                code, out, actions = self.run_case(case)
+                self.assertEqual((code, actions), (0, ["select", "pause"]), out)
+                self.assertRegex(out, rb"^ok \d+ \d+\n$")
+
+    def test_start_rejects_changed_state_before_playing(self):
+        for case in ("start stale", "start short", "start paused"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case(case), (1, b"refused\n", []))
+
+    def test_start_failure_after_send_is_fenced(self):
+        for case in ("start lost", "start signal", "start replacement", "start different", "start refused"):
+            with self.subTest(case=case):
+                code, out, actions = self.run_case(case)
+                owns = case in ("start lost", "start signal")
+                self.assertEqual((code, actions), (1, ["select", "pause"] if owns else ["select"]), out)
+                self.assertEqual(out, b"paused\n" if owns else
+                                 b"refused\n" if case == "start refused" else b"unconfirmed\n")
 
     def test_play_then_pause(self):
         code, out, actions = self.run_case("normal")
