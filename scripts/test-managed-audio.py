@@ -167,18 +167,46 @@ def handshake(client, receiver, helper, cancel_at):
         with client.makefile("rb") as acks:
             assert acks.read(12) == b"DSCP\x02\x81" + bytes(6)
             assert json.loads(helper.stdout.readline())["state"] == 2
-            if cancel_at == "keepalive":
+            if cancel_at in ("keepalive", "slow_reply", "stalled_reply"):
                 # Keepalive runs after the first DATA ACK past five seconds.
                 time.sleep(5.2)
                 client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", 4) + bytes(4))
                 assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
                 rtsp_request(reader, b"OPTIONS", len(HANDSHAKE) + 1)
-                connection.sendall(b"RTSP/1.0 503 Unavailable\r\nCSeq: 6\r\n\r\n")
+                if cancel_at == "slow_reply":
+                    # Require audio progress while a legal reply is incomplete.
+                    # Only finish it after the packet AND the DATA ACK arrive.
+                    connection.sendall(b"RTSP/1.0 200 OK\r\nCSe")
+                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sink:
+                        sink.bind(("127.0.0.1", 61001))
+                        sink.settimeout(0.4)
+                        n = 351 * 4  # complete the outstanding 352-frame packet
+                        client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", n) + bytes(n))
+                        assert len(sink.recv(2048)) > 1400
+                        assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
+                    # No overlapping control exchanges, even on immediate Stop.
+                    client.sendall(b"DSCP\x02\x04" + bytes(6))
+                    assert not select.select([connection, client], [], [], 0.06)[0]
+                    connection.sendall(b"q: 6\r\nContent-Length: 0\r\n\r\n")
+                    rtsp_request(reader, b"TEARDOWN", 7)
+                    rtsp_ok(connection, 7)
+                    assert acks.read(12) == b"DSCP\x02\x84" + bytes(6)
+                    stopped = json.loads(helper.stdout.readline())
+                    assert stopped["state"] == 4 and stopped["wire_packets"] == 1
+                    assert stopped["sender"]["keepalives"] == 1
+                    assert stopped["sender"]["keepalive_error"] == 0
+                    assert stopped["sender"]["max_keepalive_us"] >= 55_000
+                    return retire_idle(helper)
+                if cancel_at == "keepalive":
+                    connection.sendall(b"RTSP/1.0 503 Unavailable\r\nCSeq: 6\r\n\r\n")
+                else:
+                    # No more DATA. The original OPTIONS deadline still applies.
+                    connection.sendall(b"RTSP/1.0 200 OK\r\nCSe")
                 assert helper.wait(timeout=2) == 1
                 failed = json.loads(helper.stdout.readline())
                 assert (failed["state"], failed["kind"]) == (5, 9)
                 assert failed["sender"]["keepalives"] == 1
-                assert failed["sender"]["keepalive_error"] == 10
+                assert failed["sender"]["keepalive_error"] == (10 if cancel_at == "keepalive" else 4)
                 assert failed["sender"]["packets"] == 0
                 assert not failed["stop_acks"] and failed["cleanup_confirmed"]
                 return
@@ -205,6 +233,10 @@ def handshake(client, receiver, helper, cancel_at):
             assert acks.read(12) == b"DSCP\x02\x84" + bytes(6)
             stopped = json.loads(helper.stdout.readline())
             assert stopped["state"] == 4 and stopped["wire_packets"] == 0
+    retire_idle(helper)
+
+
+def retire_idle(helper):
     assert json.loads(helper.stdout.readline())["state"] == 1
     helper.terminate()
     assert json.loads(helper.stdout.readline())["state"] == 6
@@ -223,7 +255,8 @@ def exercise_start(audio, receiver, cancel_at, *, host_helper=None):
         ">IIQIIIHxx", os.getpid(), os.geteuid(), 1, 5000, 5000, len(pem), len(bytes(audio))
     )
     start = b"DSCP\x02\x01\0\0" + struct.pack("<IIHH", 8, 44100, 2, 1)
-    env = dict(os.environ, DISC_PLAYBACK_DIAGNOSTIC="1" if cancel_at == "keepalive" else "0")
+    observe = cancel_at in ("keepalive", "slow_reply", "stalled_reply")
+    env = dict(os.environ, DISC_PLAYBACK_DIAGNOSTIC="1" if observe else "0")
     with subprocess.Popen(command, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
         try:
@@ -289,7 +322,7 @@ def exercise(root):
         receiver.bind(("127.0.0.1", 5000))
         receiver.listen()
         receiver.settimeout(8)
-        for phase in (7, 2, 3, 4, 5, 8, "stream", "silent", "keepalive", None):
+        for phase in (7, 2, 3, 4, 5, 8, "stream", "silent", "keepalive", "slow_reply", "stalled_reply", None):
             exercise_start(audio, receiver, phase)
         seen = set()
         for case in ("activating", "clean", "listening", "helper", "clean"):

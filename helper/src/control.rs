@@ -261,12 +261,27 @@ pub(crate) fn stock_policy_checks() -> [bool; 10] {
     ]
 }
 struct Reply { bytes: [u8; RESPONSE_CAP], len: usize, frame: ffi::Response }
+impl Reply {
+    fn empty() -> Self {
+        Self { bytes: [0; RESPONSE_CAP], len: 0, frame: ffi::Response::default() }
+    }
+}
+
+// At most one request can own the TCP stream. Only a periodic OPTIONS can
+// overlap audio. All other control messages still use a blocking exchange.
+struct PendingOptions {
+    started: Instant,
+    end: Instant,
+    steps: usize,
+    reply: Reply,
+}
 
 // No Debug implementation: neither Session nor raw response enters diagnostics.
 pub(crate) struct ControlSession {
     tcp: Option<TcpStream>, control: Option<UdpSocket>, timing: Option<UdpSocket>,
     state: State, cseq: u32, generation: u64, sid: u32,
     session: Option<SessionToken>, endpoints: Option<Endpoints>, cancel: Arc<AtomicBool>,
+    options: Option<Box<PendingOptions>>,
     #[cfg(test)] write_chunk: usize,
 }
 impl ControlSession {
@@ -323,7 +338,7 @@ impl ControlSession {
         let mut this = Self {
             tcp: None, control: None, timing: None, state: State::Opening, cseq: 0,
             generation: epoch.generation, sid: correlation(material), session: None,
-            endpoints: None, cancel,
+            endpoints: None, cancel, options: None,
             #[cfg(test)] write_chunk: _write_chunk.max(1),
         };
         let result = (|| {
@@ -435,7 +450,15 @@ impl ControlSession {
     }
     fn exchange_observed(&mut self, method: Method, extra: &[u8], body: &[u8],
                          budget: &mut Budget<'_>, saw_reply: &mut bool) -> Result<Reply, Error> {
+        self.send_request(method, extra, body, budget)?;
+        let mut reply = Reply::empty();
+        if !self.read_reply(method, budget, saw_reply, &mut reply, true)? { return Err(Error::State); }
+        Ok(reply)
+    }
+    fn send_request(&mut self, method: Method, extra: &[u8], body: &[u8],
+                    budget: &mut Budget<'_>) -> Result<(), Error> {
         budget.check()?;
+        if self.options.is_some() { return Err(Error::State); }
         // v2 DJ02: a session-bound method is never sent without the SETUP token.
         if method.session_bound() {
             stock_token(self.session.as_ref().ok_or(Error::State)?)?;
@@ -457,7 +480,13 @@ impl ControlSession {
                 Err(e) if transient(&e) => (), Err(_) => return Err(Error::Io),
             }
         }
-        let mut reply = Reply { bytes: [0; RESPONSE_CAP], len: 0, frame: ffi::Response::default() };
+        Ok(())
+    }
+    // Both paths use the same bounded frame parser and correlation checks.
+    // A nonblocking read keeps its partial frame and original budget on EAGAIN.
+    fn read_reply(&mut self, method: Method, budget: &mut Budget<'_>, saw_reply: &mut bool,
+                  reply: &mut Reply, wait: bool) -> Result<bool, Error> {
+        let stream = self.tcp.as_mut().ok_or(Error::State)?;
         loop {
             budget.check()?;
             // Input and output do not overlap; enum returns are integer-safe.
@@ -478,19 +507,28 @@ impl ControlSession {
                         correlate(&reply.bytes[..reply.frame.header_bytes], expected)?;
                     }
                     budget.check()?;
-                    return Ok(reply);
+                    return Ok(true);
                 }
                 1 if reply.len < RESPONSE_CAP => (), _ => return Err(Error::Framing),
             }
-            stream.set_read_timeout(Some(budget.slice()?)).map_err(|_| Error::Io)?;
             budget.check()?;
             let end = RESPONSE_CAP;
             #[cfg(test)] let end = end.min(reply.len.saturating_add(self.write_chunk));
-            let result = stream.read(&mut reply.bytes[reply.len..end]);
+            let remaining = &mut reply.bytes[reply.len..end];
+            let result = if wait {
+                stream.set_read_timeout(Some(budget.slice()?)).map_err(|_| Error::Io)?;
+                budget.check()?;
+                stream.read(remaining)
+            } else {
+                let n = unsafe { libc::recv(stream.as_raw_fd(), remaining.as_mut_ptr().cast(),
+                                             remaining.len(), libc::MSG_DONTWAIT) };
+                if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
+            };
             budget.check()?;
             match result {
                 Ok(0) => return Err(Error::Eof),
                 Ok(n) => { *saw_reply = true; reply.len += n; }
+                Err(e) if !wait && e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
                 Err(e) if transient(&e) => (), Err(_) => return Err(Error::Io),
             }
         }
@@ -534,18 +572,41 @@ impl ControlSession {
     // timeout and only OPTIONS rearms it (docs/research/receiver-spin.md, issue #28); without a periodic OPTIONS it
     // polls with a zero timeout for the rest of the track. Same exchange, CSeq and 750-ms cap as FLUSH; a failure
     // poisons the session like any other control fault.
-    pub(crate) fn keepalive_until(&mut self, deadline: Instant) -> Result<(), Error> {
-        let deadline = deadline.min(Instant::now() + OPERATION);
+    fn begin_options(&mut self, started: Instant, deadline: Instant) -> Result<(), Error> {
+        let deadline = deadline.min(started + OPERATION);
         let flag = Arc::clone(&self.cancel); let mut budget = Budget::until(deadline, &flag);
+        budget.stop = Some(&|| crate::CANCEL.load(Ordering::Acquire));
         let result = (|| {
             budget.check()?;
             if !matches!(self.state, State::PeerRecordAcknowledged | State::FlushAcknowledged) { return Err(Error::State); }
-            self.exchange(Method::Options, &[], &[], &mut budget)?;
+            self.send_request(Method::Options, &[], &[], &mut budget)?;
             budget.check()?;
+            self.options = Some(Box::new(PendingOptions {
+                started, end: deadline, steps: budget.steps, reply: Reply::empty(),
+            }));
             Ok(())
         })();
         if result.is_err() { self.poison(); }
         result
+    }
+    fn progress_options(&mut self, deadline: Instant, wait: bool) -> Result<bool, Error> {
+        let mut pending = self.options.take().ok_or(Error::State)?;
+        let flag = Arc::clone(&self.cancel);
+        let mut budget = Budget::until(pending.end.min(deadline), &flag);
+        budget.stop = Some(&|| crate::CANCEL.load(Ordering::Acquire));
+        budget.steps = pending.steps;
+        match self.read_reply(Method::Options, &mut budget, &mut false, &mut pending.reply, wait) {
+            Ok(false) => {
+                pending.steps = budget.steps;
+                self.options = Some(pending);
+                Ok(false)
+            }
+            Ok(true) => Ok(true),
+            Err(error) => {
+                self.poison();
+                Err(error)
+            }
+        }
     }
     // Explicit remote TEARDOWN only. A 200 is peer protocol ACK, not drain/restore.
     pub(crate) fn close(&mut self) -> Result<(), Error> {
