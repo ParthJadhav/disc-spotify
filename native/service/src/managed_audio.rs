@@ -677,6 +677,9 @@ mod playback_diagnostic_tests {
         assert_eq!(json["event"], "disc_sender_timing_v1");
         assert_eq!(json["sender"]["packets"], 43);
         assert_eq!(json["sender"]["over_100_ms"], 1);
+        // The original timing helper has no gap position or padding interval.
+        assert_eq!(json["sender"]["max_gap_packet"], 0);
+        assert_eq!(json["sender"]["padded_stop_gap_us"], 0);
         report.state = 3;
         assert!(super::packet_timing_line(&report).is_some());
         report.state = 6;

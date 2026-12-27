@@ -4,13 +4,27 @@ include!("../src/bridge.rs");
 mod performance_tests {
     use super::*;
     #[test]
+    fn locate_long_holds_at_the_padded_stop_packet_or_inside_the_track() {
+        for (during, end, peak_packet) in [(23, 160, 3), (170, 160, 2)] {
+            let mut timing = PacketTiming::default();
+            let start = Instant::now();
+            timing.record(start, false);
+            timing.record(start + Duration::from_millis(during), false);
+            assert_eq!(timing.summary.padded_stop_gap_us, 0);
+            timing.record(start + Duration::from_millis(during + end), true);
+            assert_eq!(timing.summary.max_gap_packet, peak_packet);
+            assert_eq!(timing.summary.padded_stop_gap_us, end * 1000);
+            assert_eq!(timing.summary.over_100_ms, if during > 100 { 2 } else { 1 });
+        }
+    }
+    #[test]
     fn packet_timing_counts_strict_thresholds_and_excludes_seek_holds() {
         let mut timing = PacketTiming::default();
         let mut now = Instant::now();
-        timing.record(now);
+        timing.record(now, false);
         for gap in [500, 1000, 30_000, 30_001, 100_000, 100_001] {
             now += Duration::from_micros(gap);
-            timing.record(now);
+            timing.record(now, false);
         }
         let summary = timing.summary;
         assert_eq!((summary.packets, summary.span_us, summary.max_gap_us), (7, 261_502, 100_001));
@@ -22,7 +36,7 @@ mod performance_tests {
         assert_eq!(parsed["sender"]["packets"], 7);
         counts.reset_timing();
         let timing = counts.timing.as_mut().unwrap();
-        timing.record(now + Duration::from_secs(4));
+        timing.record(now + Duration::from_secs(4), false);
         assert_eq!((timing.summary.packets, timing.summary.span_us), (1, 0));
         assert_eq!(timing.summary.max_gap_us, 0);
     }
@@ -34,7 +48,7 @@ mod performance_tests {
         Accounting::default().append_timing(&mut line, PublicState::Stopped);
         assert_eq!(line, original);
         let mut timer = PacketTiming::default();
-        timer.record(Instant::now());
+        timer.record(Instant::now(), false);
         let counts = Accounting {timing: Some(timer), ..Accounting::default()};
         counts.append_timing(&mut line, PublicState::Listening);
         assert_eq!(line, original);
