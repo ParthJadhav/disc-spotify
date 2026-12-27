@@ -4,6 +4,34 @@ include!("../src/bridge.rs");
 mod performance_tests {
     use super::*;
     #[test]
+    fn keepalive_timing_counts_only_the_next_packet_and_resets_at_flush() {
+        let mut timing = PacketTiming::default();
+        let start = Instant::now();
+        timing.keepalive(Duration::from_micros(200), None);
+        timing.record(start, false);
+        timing.record(start + Duration::from_millis(50), false);
+        assert_eq!(timing.summary.max_after_keepalive_us, 0);
+        timing.keepalive(Duration::from_millis(10), None);
+        timing.record(start + Duration::from_millis(72), false);
+        timing.record(start + Duration::from_millis(172), false);
+        timing.keepalive(Duration::from_millis(3), Some(control::Error::Status));
+        let mut counts = Accounting { timing: Some(timing), ..Accounting::default() };
+        let mut line = String::from("{\"state\":5}\n");
+        counts.append_timing(&mut line, PublicState::Failed);
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let summary = &parsed["sender"];
+        assert_eq!(summary["keepalives"], 3);
+        assert_eq!(summary["keepalive_error"], 10);
+        assert_eq!(summary["max_keepalive_us"], 10_000);
+        assert_eq!(summary["max_after_keepalive_us"], 22_000);
+        assert_eq!(summary["max_gap_us"], 100_000);
+        counts.reset_timing();
+        let cleared = counts.timing.as_ref().unwrap();
+        assert_eq!(cleared.summary.keepalives, 0);
+        assert_eq!(cleared.summary.keepalive_error, 0);
+        assert_eq!(cleared.summary.max_after_keepalive_us, 0);
+    }
+    #[test]
     fn locate_long_holds_at_the_padded_stop_packet_or_inside_the_track() {
         for (during, end, peak_packet) in [(23, 160, 3), (170, 160, 2)] {
             let mut timing = PacketTiming::default();

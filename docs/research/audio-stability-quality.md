@@ -23,12 +23,25 @@ python3 -I -B tools/device/check_player.py cycle 60 --resume-paused
 python3 -I -B tools/device/check_player.py playing 50
 ```
 
-Look only for `disc_sender_timing_v1` in the RAM service's private standard
+Look for `disc_sender_timing_v1` in the RAM service's private standard
 error log. Match the last report to the correct action. A seek ends one
 interval with FLUSH (state 3). Pause and Stop close the stream (state 4).
 The next DATA starts a fresh timing interval. Compare the selected
 `format` of the matching accepted `disc_audio_alternative_v1` event in
 standard output. A preference alone does not identify the actual file.
+
+A failed stream can emit a separate `disc_sender_fault_v1` summary
+(state 5). Keep it out of the successful windows. Both summaries count
+periodic receiver OPTIONS requests in `keepalives` and record the longest
+exchange in `max_keepalive_us`. A nonzero `keepalive_error` identifies a
+failed keepalive using the control error codes in `helper/src/control.rs`.
+A general control fault (kind 9) alone cannot identify the failed operation.
+
+`max_after_keepalive_us` measures the largest packet gap ending at the
+first submission after a successful keepalive in the same interval. The
+gap includes pacing and may include the final padded STOP packet. Use it
+to locate a delay, without assuming the request caused the entire gap.
+Older reports omit these fields and are read as zero.
 
 The helper samples a monotonic clock after each successful audio datagram
 submission. It reports the packet count, span from first to last packet in
@@ -190,3 +203,22 @@ from START through receiver setup. See the [device log](../DEVICE-LOG.md).
 
 This test covers outages while paused. It provides no evidence about
 sound at the headphone jack or an exit during a DATA request.
+
+### Periodic receiver requests on the DISC
+
+With service `4fc03ba6` and helper `b9cd28e8`, a 320 kbps selection and
+two resumes on the same generation produced the following intervals.
+The last two rows each include a separate 50 s or longer process sample.
+
+| Action | Packets | OPTIONS | Longest exchange (ms) | Largest gap after reply (ms) | Largest gap (ms) | Gaps over 30 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Start, 10 s | 1,308 | 2 | 56.871 | 58.382 | 58.382 | 3 |
+| Resume, 60 s | 7,558 | 11 | 132.188 | 132.450 | 132.450 | 5 |
+| Resume, 60 s | 7,569 | 12 | 1.394 | 23.373 | 24.604 | 0 |
+
+The largest gap in the first minute ended on packet 630, near the first
+five-second OPTIONS exchange. The helper acknowledged the previous DATA
+before sending OPTIONS but waited for the reply before reading more DATA.
+The UI averaged 16.01% of one core in the first minute's sample and 0.97%
+in the second. The receiver and system load varied. Use a delayed reply
+fixture to test the ordering independently. The microphone was unavailable.

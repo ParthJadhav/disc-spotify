@@ -167,6 +167,21 @@ def handshake(client, receiver, helper, cancel_at):
         with client.makefile("rb") as acks:
             assert acks.read(12) == b"DSCP\x02\x81" + bytes(6)
             assert json.loads(helper.stdout.readline())["state"] == 2
+            if cancel_at == "keepalive":
+                # Keepalive runs after the first DATA ACK past five seconds.
+                time.sleep(5.2)
+                client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", 4) + bytes(4))
+                assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
+                rtsp_request(reader, b"OPTIONS", len(HANDSHAKE) + 1)
+                connection.sendall(b"RTSP/1.0 503 Unavailable\r\nCSeq: 6\r\n\r\n")
+                assert helper.wait(timeout=2) == 1
+                failed = json.loads(helper.stdout.readline())
+                assert (failed["state"], failed["kind"]) == (5, 9)
+                assert failed["sender"]["keepalives"] == 1
+                assert failed["sender"]["keepalive_error"] == 10
+                assert failed["sender"]["packets"] == 0
+                assert not failed["stop_acks"] and failed["cleanup_confirmed"]
+                return
             if cancel_at == "stream":
                 # A cancelled helper must close the native end without a
                 # fabricated STOP acknowledgement or another DATA request.
@@ -208,7 +223,8 @@ def exercise_start(audio, receiver, cancel_at, *, host_helper=None):
         ">IIQIIIHxx", os.getpid(), os.geteuid(), 1, 5000, 5000, len(pem), len(bytes(audio))
     )
     start = b"DSCP\x02\x01\0\0" + struct.pack("<IIHH", 8, 44100, 2, 1)
-    with subprocess.Popen(command,
+    env = dict(os.environ, DISC_PLAYBACK_DIAGNOSTIC="1" if cancel_at == "keepalive" else "0")
+    with subprocess.Popen(command, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
         try:
             helper.stdin.write(config + pem + bytes(audio))
@@ -273,7 +289,7 @@ def exercise(root):
         receiver.bind(("127.0.0.1", 5000))
         receiver.listen()
         receiver.settimeout(8)
-        for phase in (7, 2, 3, 4, 5, 8, "stream", "silent", None):
+        for phase in (7, 2, 3, 4, 5, 8, "stream", "silent", "keepalive", None):
             exercise_start(audio, receiver, phase)
         seen = set()
         for case in ("activating", "clean", "listening", "helper", "clean"):
