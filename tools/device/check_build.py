@@ -102,33 +102,50 @@ def rebind(device, directory, record, binary):
 
 
 def restore(device, directory, record, report):
+    # Report only fixed step names. Never copy remote output, paths or the
+    # private receipt into a failure report.
+    report["restore_step"] = "check_backup"
     label = record["label"]
     require(LABEL.fullmatch(label), "invalid_label")
     original = directory / "original-ui"
     require(not original.is_symlink() and sha(original.read_bytes()) == record["base"]["ui"],
             "invalid_backup")
+    report["restore_step"] = "reconcile"
     device.reconcile(label, record["boot"], record["base"])
+    report["restore_step"] = "inspect_owner"
     current = device.snapshot(label, recovering=True)
     verify(record, current)
     if current["source"] == "ram":
+        report["restore_step"] = "check_playback"
         device.quiet(record["ticket"])
+        report["restore_step"] = "restore_native"
         device.native(label, record["boot"])
+        report["restore_step"] = "verify_native"
         current = device.snapshot(label)
         verify(record, current)
     require(current["source"] == "base", "restore_incomplete")
     # A failed activation can leave the original UI bound and the newly
     # restarted supervisor still reopening the session.
+    report["restore_step"] = "wait_for_install"
     device.quiet(None)
     if not matched(record, current, "base"):
+        report["restore_step"] = "restore_ui"
         rebind(device, directory, record, original)
+    report["restore_step"] = "verify_ui"
     require(matched(record, device.snapshot(label), "base"), "restore_incomplete")
+    report["restore_step"] = "release_native"
     device.cleanup(label, record["boot"])
+    report["restore_step"] = "verify_idle"
     report["installed"] = device.observe("idle")
+    report["restore_step"] = "verify_install"
     require(matched(record, device.snapshot(label), "base"), "restore_incomplete")
+    report["restore_step"] = "release_ui"
     for stage in record["ui_stages"]:
         require(re.fullmatch(label + "_[0-9a-f]{16}", stage), "invalid_stage")
         device.release_ui(stage, record["base"]["ui"], record["ram"]["ui"])
+    report["restore_step"] = "release_backup"
     original.unlink()
+    del report["restore_step"]
     report["restored"] = True
 
 
@@ -313,6 +330,13 @@ for file in /proc/sys/kernel/random/boot_id "$n/exe" "$helper" "$u/exe" "$base/d
 done
 """
 
+# Distinguish an absent process from a changed installation or binding.
+# These codes belong to INSPECT only. Other scripts reuse exit statuses.
+INSPECTION_ERRORS = {
+    2: "unexpected_installation", 3: "duplicate_process", 4: "missing_process",
+    5: "unexpected_owner", 6: "unexpected_executable", 7: "unexpected_ui_binding",
+}
+
 # Only the recorded boot and owner may release a stranded lock. flock
 # distinguishes a stale transfer from one still running after host loss.
 # With no resident or helper left, an empty init stop record and trial
@@ -431,6 +455,8 @@ class Device:
                               capture_output=True, timeout=timeout)
         if proc.returncode == 255:
             raise Refused("ssh_failed")
+        if script == INSPECT and proc.returncode in INSPECTION_ERRORS:
+            raise Refused(INSPECTION_ERRORS[proc.returncode])
         require(not proc.returncode, "device_refused")
         return proc.stdout
 

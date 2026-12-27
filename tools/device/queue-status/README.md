@@ -111,6 +111,12 @@ python3 -I -B tools/device/check_build.py restore "$trial"
 Recovery checks the boot, installed and candidate files, service owner,
 UI binding and playback state. It refuses to take over playing audio.
 If it refuses, check the observed state before any further handoff.
+For a failed return, `restore_step` identifies where verification stopped.
+For example, `verify_ui` means the binding check after returning to the
+installed service failed, while `release_native` means the binding was
+verified but cleanup could not be confirmed. A completed playback window
+alone never counts as a successful return. The labels contain no paths,
+process IDs or remote output.
 The private original UI copy is deleted after confirmed restoration.
 Never commit the directory or include its contents in a bug report.
 Record only sanitized measurements and build hashes in the device log.
