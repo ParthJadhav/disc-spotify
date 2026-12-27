@@ -41,6 +41,18 @@ pub(super) fn stream_from(
     ScratchFile,
     mpsc::UnboundedReceiver<StreamLoaderCommand>,
 ) {
+    stream_at_rate(size, cdn_url, 1)
+}
+
+pub(super) fn stream_at_rate(
+    size: usize,
+    cdn_url: String,
+    bytes_per_second: usize,
+) -> (
+    AudioFileStreaming,
+    ScratchFile,
+    mpsc::UnboundedReceiver<StreamLoaderCommand>,
+) {
     let directory = tempfile::tempdir().unwrap();
     let (writer, read_file) = create_audio_spool(size as u64, directory.path()).unwrap();
     let cancellation = LoadCancellation::new();
@@ -48,7 +60,7 @@ pub(super) fn stream_from(
         cancellation: cancellation.clone(),
         cdn_url,
         file_size: size,
-        bytes_per_second: 1,
+        bytes_per_second,
         cond: Condvar::new(),
         download_status: Mutex::new(AudioFileDownloadStatus {
             requested: RangeSet::new(),
@@ -176,6 +188,19 @@ fn partial_reads_preserve_gaps_and_ignore_the_writers_cursor() {
         file.read(&mut data).unwrap_err().kind(),
         io::ErrorKind::ConnectionAborted
     );
+}
+
+#[test]
+fn first_request_scales_with_nominal_rate_but_caps_speculation() {
+    let params = AudioFetchParams::default();
+    assert_eq!(params.initial_size(0), 64 * 1024);
+    for kbps in [96, 160, 320] {
+        let rate = kbps * 1024 / 8;
+        assert_eq!(params.initial_size(rate), 6 * rate);
+    }
+    assert_eq!(params.initial_size(usize::MAX), 256 * 1024);
+    let short = AudioFetchParams { read_ahead_during_playback: Duration::ZERO, ..params };
+    assert_eq!(short.initial_size(40 * 1024), 64 * 1024);
 }
 
 #[test]

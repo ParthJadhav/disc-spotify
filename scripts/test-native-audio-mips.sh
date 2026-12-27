@@ -94,6 +94,6 @@ REMOTE
 result=$(gzip -1c < "$binary" | ssh "${ssh_args[@]}" "$DISC_HOST" "sha=$sha; filter=$filter; $remote") ||
   { printf '%s\n' "$result" >&2; exit 1; }
 printf '%s\n' "$result"
-# libtest exits successfully with zero matches. Require all seven scenarios.
+# libtest exits successfully with zero matches. Require all eight scenarios.
 count=$(grep -c "^test $filter.* \.\.\. ok$" <<<"$result" || :)
-[[ $count -ge 7 ]] || { echo "Missing interrupted audio cases" >&2; exit 1; }
+[[ $count -ge 8 ]] || { echo "Missing interrupted audio cases" >&2; exit 1; }

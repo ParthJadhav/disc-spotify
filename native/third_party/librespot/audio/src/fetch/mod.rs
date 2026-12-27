@@ -206,9 +206,8 @@ pub struct AudioFetchParams {
     /// to avoid run-away block sizes and pre-fetching.
     pub maximum_assumed_ping_time: Duration,
 
-    /// Before playback starts, this many seconds of data must be present.
-    /// Note: the calculations are done using the nominal bitrate of the file. The actual amount
-    /// of audio data may be larger or smaller.
+    /// Extra nominal coverage in the first request for headers and decoder startup.
+    /// Bytes are published as they arrive. Playback need not wait for this whole window.
     pub read_ahead_before_playback: Duration,
 
     /// While playing back, this many seconds of data ahead of the current read position are
@@ -248,6 +247,15 @@ impl Default for AudioFetchParams {
 static AUDIO_FETCH_PARAMS: OnceLock<AudioFetchParams> = OnceLock::new();
 
 impl AudioFetchParams {
+    fn initial_size(&self, bytes_per_second: usize) -> usize {
+        // The first 64 KiB used to force a second network round trip after
+        // about 1.4 seconds of 320 kbps playback. Request the normal streaming
+        // window up front, bounded even for a bad rate or a cancelled load.
+        let window = self.read_ahead_before_playback.saturating_add(self.read_ahead_during_playback);
+        let bytes = (window.as_secs_f32() * bytes_per_second as f32) as usize;
+        bytes.min(256 * 1024).max(self.minimum_download_size)
+    }
+
     pub fn set(params: AudioFetchParams) -> Result<(), AudioFetchParams> {
         AUDIO_FETCH_PARAMS.set(params)
     }
@@ -728,12 +736,12 @@ impl AudioFileStreaming {
     ) -> Result<AudioFileStreaming, Error> {
         cancel.check()?;
 
-        let minimum_download_size = AudioFetchParams::get().minimum_download_size;
+        let requested = AudioFetchParams::get().initial_size(bytes_per_second);
 
         let mut urls = cdn_url.try_get_urls()?;
         urls.dedup();
         let (initial_request, url, file_size) =
-            select_initial(&session, &cancel, &urls, minimum_download_size).await?;
+            select_initial(&session, &cancel, &urls, requested).await?;
 
         cancel.check()?;
         let shared = Arc::new(AudioFileShared {
