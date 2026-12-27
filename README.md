@@ -78,7 +78,7 @@ More: [contributing rules](AGENTS.md), [release workflow](docs/RELEASING.md),
 | Artwork decoder | [`ui/tools/diskos_artdec.c`](ui/tools/diskos_artdec.c) | Decodes covers in a separate process. |
 | Firmware | [`firmware/`](firmware/) | Init scripts, the signed app updater and the image recipe on top of diskOS. |
 | Installer | [`installer/`](installer/) | Builds and flashes the image from the user's own FiiO file. |
-| Device tools | [`tools/device/`](tools/device/) | Screenshots, taps and status probes over SSH for development. |
+| Device tools | [`tools/device/`](tools/device/queue-status/README.md) | Screenshots, taps and status probes over SSH for development. |
 
 ## Names and licenses
 

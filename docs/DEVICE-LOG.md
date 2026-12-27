@@ -3,6 +3,13 @@
 Short record of what was checked on a real DISC, newest first. Screenshots stay on the development Mac
 (`artifacts/device-testing/<date>/<label>` in the research tree); this log keeps the outcome.
 
+## 2026-12-27
+
+| What | Build | Result |
+|---|---|---|
+| Installed baseline and navigation | UI `605d5644`, native `399fdc61`, helper `1022fe9e`, decoder `9e6920e8` | SSH at 394 s uptime, 72,800 KiB available RAM, 50,532 KiB free userdata. Charging. Saved sign-in active. Verified 360×360 framebuffer, rotation, swipes to Apps, tap into Riffnook, keyboard search, categories and 20 Top tracks. Selection opened Now Playing with art. |
+| Steady playback and automatic advance | Same installed set, observer `b78978a1` | Fixed a false rejection of the current queue and accounted for the separate DACP publisher. Playing over 10.12 s, 891,776 additional samples, CPU per core native 4.83%, UI 1.51%, audio 2.46%, stock player 7.67%. Touch Pause held PCM still and Resume advanced it. Natural end advanced to the next generation and played. Paused over 5.04 s, zero new samples. Deliberately expecting playing while paused failed. Both observation stages were removed. Stop left a disarmed queue, which the original check rejected. After correcting it, stopped playback passed over 4.03 s without new samples. Microphone access denied, so audible output and stutter remain unverified. |
+
 ## 2026-12-12
 
 | What | Build | Result |

@@ -95,7 +95,7 @@ int main(int argc, char **argv) {
         if (n <= 0) goto done;
         sent += (size_t)n;
     }
-    char reply[8192];
+    char reply[32768];
     size_t used = 0;
     for (;;) {
         if (used == sizeof reply || wait_fd(fd, POLLIN, end)) goto done;
