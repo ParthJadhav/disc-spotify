@@ -1300,9 +1300,16 @@ mod wifi_resume_tests {
                 s.recovery_context=Some(context.clone());
             }
             // The successor was prepared, but session loss won before Load.
+            let (_control,rx)=watch::channel(None);
+            let mut cancel=super::super::cancellation(context.local_stop.subscribe(),rx,0,None);
             session.shutdown();
             if observed_first {assert!(context.observe_invalid(&state));}
-            network_failure(&state,"session_invalidated",1);
+            let result=crate::playback::select_with_lookup(
+                async {Err(Failure::new("session_invalidated",1))},async {None},&mut cancel,
+            ).await;
+            let error=result.err().unwrap();
+            assert_eq!(error.phase,if observed_first {"resident_playback"}else{"session_invalidated"});
+            queue_actor::finish(&state,&Err(error));
             assert!(!player.output_failed().ok().unwrap());
             assert!(context.observe_invalid(&state));
             assert!(player.close_invalidated().await.is_ok());
@@ -1340,7 +1347,7 @@ mod wifi_resume_tests {
             match drop {
                 "track_unavailable"=>network_failure(&s,"track_unavailable",14),
                 "queue_context"=>network_failure(&s,"queue_context",9),
-                "cancel"=>network_failure(&s,"audio_retry",1),
+                "cancel"=>network_failure(&s,"resident_playback",1),
                 "disarm"=>s.lock().unwrap().queue.disarm(),
                 "stop"=>c.request_stop(),
                 _=>s.lock().unwrap().queue.select_admitted(),
