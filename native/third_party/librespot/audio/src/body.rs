@@ -10,6 +10,7 @@ pub const AUDIO_DATA_QUEUE_CAPACITY: usize = 4;
 
 pub struct AudioBodyReader<B> {
     body: B,
+    first: Option<Bytes>,
     remaining: usize,
     idle_timeout: Duration,
 }
@@ -21,12 +22,24 @@ where
     pub fn new(body: B, length: usize, idle_timeout: Duration) -> Self {
         Self {
             body,
+            first: None,
             remaining: length,
             idle_timeout,
         }
     }
 
+    /// Require actual progress before committing to an initial CDN response.
+    /// Keep just one checked frame for the normal bounded writer.
+    pub(crate) async fn prime(mut self) -> Result<Self, Error> {
+        self.first = Some(self.next_chunk().await?
+            .ok_or_else(|| Error::data_loss("empty initial audio range"))?);
+        Ok(self)
+    }
+
     pub async fn next_chunk(&mut self) -> Result<Option<Bytes>, Error> {
+        if let Some(first) = self.first.take() {
+            return Ok(Some(first));
+        }
         let deadline = tokio::time::Instant::now() + self.idle_timeout;
         loop {
             let frame = tokio::time::timeout_at(deadline, self.body.frame())

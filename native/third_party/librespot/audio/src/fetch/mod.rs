@@ -22,6 +22,7 @@ use librespot_core::{Error, FileId, Session, cdn_url::CdnUrl};
 
 use self::receive::audio_file_fetch;
 
+use crate::body::AudioBodyReader;
 use crate::range_set::{Range, RangeSet};
 use crate::scratch::{ScratchFile, create_audio_spool};
 
@@ -262,9 +263,8 @@ pub enum AudioFile {
     Streaming(AudioFileStreaming),
 }
 
-#[derive(Debug)]
 pub struct StreamingRequest {
-    initial_response: Option<Response<Incoming>>,
+    initial_response: Option<AudioBodyReader<Incoming>>,
     offset: usize,
     length: usize,
 }
@@ -715,18 +715,8 @@ impl AudioFileStreaming {
 
         let mut urls = cdn_url.try_get_urls()?;
         urls.dedup();
-        let mut attempts = 0;
-        let (initial_request, url, file_size) = first_cdn_response(&urls, |url| {
-            attempts += 1;
-            initial_stream(&session, &cancel, url, minimum_download_size)
-        }).await?;
-        if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1")) {
-            let winner = urls.iter().position(|value| *value == url).map_or(0, |i| i + 1);
-            librespot_core::disc_eprintln!(
-                "{{\"event\":\"disc_initial_range_v1\",\"edges\":{},\"attempts\":{},\"winner\":{}}}",
-                urls.len(), attempts, winner
-            );
-        }
+        let (initial_request, url, file_size) =
+            select_initial(&session, &cancel, &urls, minimum_download_size).await?;
 
         cancel.check()?;
         let shared = Arc::new(AudioFileShared {
@@ -781,7 +771,7 @@ impl AudioFileStreaming {
     }
 }
 
-// The first valid headers win. A healthy edge is the only one contacted.
+// The first valid range with data wins. A healthy edge is the only one contacted.
 // After the normal ping ceiling, keep the original request alive alongside
 // one alternative. No detached task, and no spool until a response wins.
 async fn first_cdn_response<'a, T, F>(
@@ -830,6 +820,28 @@ where
     Err(Error::unavailable("no usable audio response"))
 }
 
+async fn select_initial<'a>(
+    session: &Session,
+    cancel: &LoadCancellation,
+    urls: &[&'a str],
+    requested: usize,
+) -> Result<(StreamingRequest, &'a str, usize), Error> {
+    let mut attempts = 0;
+    let (request, url, size, body_wait) = first_cdn_response(urls, |url| {
+        attempts += 1;
+        initial_stream(session, cancel, url, requested, urls.len() > 1)
+    }).await?;
+    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let winner = urls.iter().position(|value| *value == url).map_or(0, |i| i + 1);
+        let ms = body_wait.map_or_else(|| "null".to_owned(), |duration| duration.as_millis().to_string());
+        librespot_core::disc_eprintln!(
+            "{{\"event\":\"disc_initial_range_v1\",\"edges\":{},\"attempts\":{},\"winner\":{},\"first_data_ms\":{}}}",
+            urls.len(), attempts, winner, ms
+        );
+    }
+    Ok((request, url, size))
+}
+
 // Missing, malformed or failed responses are local to one edge. Cancellation
 // and explicit service throttling end the whole selection.
 async fn initial_stream<'a>(
@@ -837,8 +849,24 @@ async fn initial_stream<'a>(
     cancel: &LoadCancellation,
     url: &'a str,
     requested: usize,
-) -> Result<Option<(StreamingRequest, &'a str, usize)>, Error> {
+    competing: bool,
+) -> Result<Option<(StreamingRequest, &'a str, usize, Option<Duration>)>, Error> {
     cancel.check()?;
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(AudioFileError::Cancelled.into()),
+        // The response budget includes the first nonempty data frame.
+        result = tokio::time::timeout(Duration::from_secs(10), initial_range(session, url, requested, competing)) =>
+            result.unwrap_or(Ok(None)),
+    }
+}
+
+async fn initial_range<'a>(
+    session: &Session,
+    url: &'a str,
+    requested: usize,
+    competing: bool,
+) -> Result<Option<(StreamingRequest, &'a str, usize, Option<Duration>)>, Error> {
     let mut streamer = match session.spclient().stream_from_cdn(url, 0, requested) {
         Ok(streamer) => streamer,
         Err(error) if error.kind == librespot_core::error::ErrorKind::ResourceExhausted => {
@@ -846,8 +874,7 @@ async fn initial_stream<'a>(
         }
         Err(_) => return Ok(None),
     };
-    let Ok(Some(Ok(response))) = tokio::time::timeout(Duration::from_secs(10), streamer.next()).await
-    else {
+    let Some(Ok(response)) = streamer.next().await else {
         return Ok(None);
     };
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
@@ -860,12 +887,23 @@ async fn initial_stream<'a>(
     let Ok((upper_bound, file_size)) = initial_cdn_range(&response, requested) else {
         return Ok(None);
     };
+    let reader = AudioBodyReader::new(response.into_body(), upper_bound + 1,
+        AudioFetchParams::get().download_timeout);
+    // With only one edge there is no race. Keep its first read in the
+    // receiver so the ordinary one-shot reconnect also covers byte zero.
+    let (reader, body_wait) = if competing {
+        let start = std::time::Instant::now();
+        let Ok(reader) = reader.prime().await else { return Ok(None); };
+        (reader, Some(start.elapsed()))
+    } else {
+        (reader, None)
+    };
     let request = StreamingRequest {
-        initial_response: Some(response),
+        initial_response: Some(reader),
         offset: 0,
         length: upper_bound + 1,
     };
-    Ok(Some((request, url, file_size)))
+    Ok(Some((request, url, file_size, body_wait)))
 }
 
 // Validate each edge before committing to its response body. Transport
