@@ -168,6 +168,10 @@ def keepalive_case(client, connection, reader, acks, helper, cancel_at, port):
             helper.terminate()
         assert helper.wait(timeout=2) == 1
         failed = json.loads(helper.stdout.readline())
+        # START, DATA, then STOP/FLUSH must already have been admitted. A
+        # refusal while still waiting for that command tests the wrong path.
+        assert failed["requests"] == 3
+        assert failed["sender"]["keepalive_error"] == (3 if cancel_at == "cancel_stop" else 0)
         assert failed["wire_packets"] == 0, failed["wire_packets"]
         assert (failed["state"], failed["kind"]) == (5, 7 if cancel_at == "cancel_stop" else 13), failed["kind"]
         assert not failed["stop_acks"] and not failed["flush_acks"] and failed["cleanup_confirmed"]
