@@ -285,3 +285,58 @@ unmeasured.
 The Linux audio tests also check failed ranges, out-of-order completion
 and rejection of an oversized write before it changes any bytes. The
 receiver still publishes each range only after the whole write succeeds.
+
+## Forward seek on the DISC, 27 December 2026
+
+The streaming reader keeps its Vorbis mapping state, unread packets, page
+sequence and verified bytes for a forward target beyond the end of every
+packet acquired so far. Already published ranges in this private spool
+are immutable. The first packet whose end reaches the target still wins,
+including a packet carried across pages. Other seeks replay from byte zero.
+The reader keeps the same cumulative resource limits, starts a new evidence
+epoch and clears the count of packets returned to the decoder. A nonzero
+seek can qualify suffix exhaustion only after new playback and a verified
+end. It cannot certify continuous playback from the beginning.
+
+On a 60 s synthetic track, three forward seeks and draining the remainder
+read 2,357,892 source bytes once, down from 5,478,020. Separate fixtures
+compare decoded samples at 160 and 320 kbps against replay and test a
+damaged final page, expired seek budget, packet cap, seeks at a packet
+boundary, an unconsumed target, reverse seeks, and replay after EOS.
+
+### Paused, fully downloaded 320 kbps file
+
+The same 434.720 s track occupied 17,725,235 bytes in RAM. An on-device shell
+timed each request from before admission until STATUS reported both the target
+position and no pending control. Times include the 30 ms debounce, process and
+IPC overhead, 25 ms poll sleeps and the 10 ms resolution of /proc/uptime.
+Service CPU is the change in process user plus system ticks. All 15 targets
+were within 22 ms on each build. One overlapping pair of test invocations
+was discarded, then both sequences ran serially.
+
+| Operation | Original seconds, five trials | Candidate seconds, five trials | Median CPU ticks before → after |
+|---|---|---|---|
+| 80% → 90% | 1.70, 1.70, 1.72, 1.74, 1.70 | 0.25, 0.28, 0.25, 0.30, 0.32 | 161 → 20 |
+| 90% → 80% | 1.53, 1.52, 1.53, 1.53, 1.56 | 1.77, 1.54, 1.63, 1.59, 1.70 | 143 → 147 |
+| One point at a time, 91–95% | 1.73, 1.74, 1.77, 1.81, 1.77 | 0.09, 0.13, 0.23, 0.07, 0.09 | 168 → 2 |
+
+The median forward jump went from 1.70 to 0.28 seconds. Short steps went
+from 1.77 to 0.09 seconds. Backward seeks still paid for a full replay and
+the median rose from 1.53 to 1.63 seconds. This comparison uses one file
+on one device, without an attempt to control background load.
+
+### Streaming and cancellation
+
+Initial 90% seeks on that track while it was downloading took 7.985 s
+before and 9.610 s after, including SSH polling. Both landed 2 ms before
+the target. A long forward seek from the beginning still needs to acquire
+the complete intervening range. The device also reached 90% on a 12-minute
+file at 160 kbps and a 25-minute file at 96 kbps. The higher rates did not
+fit the admission policy on those tracks. No claim about 12 minutes at
+320 kbps on hardware follows from the host fixture.
+
+A playing seek to 88 s reached 88.023 s and returned 600,192 additional
+samples across 18 observations. Seeking near the end and resuming allowed
+one automatic transition. Stop during a separate in-flight 95% seek was
+confirmed within 87 ms, followed by 6.05 s without PCM growth. A fresh
+selection still played, paused and stopped.
