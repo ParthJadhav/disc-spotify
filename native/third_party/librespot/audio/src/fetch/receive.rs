@@ -82,9 +82,14 @@ async fn receive_range(
     if code != StatusCode::PARTIAL_CONTENT {
         if code == StatusCode::TOO_MANY_REQUESTS {
             let uri: hyper::Uri = shared.cdn_url.parse()?;
-            session
+            let wait = session
                 .http_client()
                 .record_throttle(uri.host().unwrap_or_default(), response.headers());
+            // Keep the slot until queued reads can try again. Releasing it
+            // immediately would discard their reservations during cooldown.
+            // The enclosing select still handles cancellation and close.
+            drop(response);
+            tokio::time::sleep(wait.min(librespot_core::http_client::RATE_LIMIT_MAX_WAIT)).await;
         }
         return Err(AudioFileError::StatusCode(code).into());
     }
@@ -555,7 +560,7 @@ pub(super) async fn audio_file_fetch(
 mod tests {
     use super::*;
 
-    async fn reply(server: &tokio::net::TcpListener, start: usize, response: &[u8]) {
+    async fn reply(server: &tokio::net::TcpListener, range_header: &str, response: &[u8]) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         let (mut socket, _) = server.accept().await.unwrap();
         let mut lines = BufReader::new(&mut socket).lines();
@@ -570,7 +575,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(range.unwrap(), format!("bytes={start}-7"));
+        assert_eq!(range.unwrap(), range_header);
         socket.write_all(response).await.unwrap();
         socket.shutdown().await.unwrap();
     }
@@ -583,8 +588,8 @@ mod tests {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/fixture", server.local_addr().unwrap());
         let respond = async {
-            reply(&server, 0, CUT).await;
-            reply(&server, 3, b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\n\r\ndefgh").await;
+            reply(&server, "bytes=0-7", CUT).await;
+            reply(&server, "bytes=3-7", b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\n\r\ndefgh").await;
         };
         let run = async {
             let session = Session::new(Default::default(), None);
@@ -627,13 +632,10 @@ mod tests {
         const SHORT: &[u8] = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 2\r\n\r\nde";
         const WRONG_SIZE: &[u8] = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/9\r\nContent-Length: 5\r\n\r\ndefgh";
         const REFUSED: &[u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
-        const LIMITED: &[u8] =
-            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 20\r\nContent-Length: 0\r\n\r\n";
         for (first, retry, expected, kind) in [
             (CUT, Some(SHORT), "abcde", ErrorKind::Unavailable),
             (CUT, Some(WRONG_SIZE), "abc", ErrorKind::DataLoss),
             (REFUSED, None, "", ErrorKind::FailedPrecondition),
-            (LIMITED, None, "", ErrorKind::FailedPrecondition),
         ] {
             let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let url = format!("http://{}/fixture", server.local_addr().unwrap());
@@ -648,9 +650,9 @@ mod tests {
                 .add_range(&Range::new(0, 8));
             let (tx, mut rx) = mpsc::channel(12);
             let serve = async {
-                reply(&server, 0, first).await;
+                reply(&server, "bytes=0-7", first).await;
                 if let Some(data) = retry {
-                    reply(&server, 3, data).await;
+                    reply(&server, "bytes=3-7", data).await;
                 }
             };
             let request = StreamingRequest {
@@ -679,11 +681,66 @@ mod tests {
                 expected.len()
             );
             assert_eq!(status.pending_bytes(), expected.len());
-            if first == LIMITED {
-                let next = session.spclient().stream_from_cdn(url.as_str(), 0, 8);
-                assert!(matches!(next, Err(error) if error.kind == ErrorKind::ResourceExhausted));
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_audio_allows_a_queued_seek_after_a_short_cooldown() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fixture", server.local_addr().unwrap());
+        let session = Session::new(Default::default(), None);
+        let (reader, _writer, _rx) = super::super::tests::stream_from(8, url.clone());
+        let shared = reader.shared;
+        shared
+            .download_status
+            .lock()
+            .unwrap()
+            .requested
+            .add_range(&Range::new(0, 8));
+        let (tx, mut rx) = mpsc::channel(8);
+        let work = |offset, length| {
+            receive_data(
+                session.clone(),
+                shared.clone(),
+                tx.clone(),
+                StreamingRequest {
+                    initial_response: None,
+                    offset,
+                    length,
+                },
+            )
+        };
+        let serve = async {
+            reply(
+                &server,
+                "bytes=0-2",
+                b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 1\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await;
+            let start = Instant::now();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(shared.download_slots.available_permits(), 0);
+            let probe = session.spclient().stream_from_cdn(url.as_str(), 3, 5);
+            assert!(matches!(probe, Err(error) if error.kind == ErrorKind::ResourceExhausted));
+            reply(&server, "bytes=3-7", b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\n\r\ndefgh").await;
+            assert!(start.elapsed() >= Duration::from_millis(950));
+        };
+        let (first, seek, _) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(biased; work(0, 3), work(3, 5), serve)
+        })
+        .await
+        .unwrap();
+        assert_eq!(first.unwrap_err().kind, ErrorKind::FailedPrecondition);
+        seek.unwrap();
+        drop(tx);
+        let mut bytes = Vec::new();
+        while let Some(data) = rx.recv().await {
+            if let ReceivedData::Data(chunk) = data {
+                assert_eq!(chunk.offset, 3 + bytes.len());
+                bytes.extend_from_slice(&chunk.data);
             }
         }
+        assert_eq!(bytes, b"defgh");
     }
 
     #[tokio::test]
@@ -700,7 +757,7 @@ mod tests {
             .add_range(&Range::new(0, 8));
         let (tx, _data) = mpsc::channel(AUDIO_DATA_QUEUE_CAPACITY);
         let serve = async {
-            reply(&server, 0, CUT).await;
+            reply(&server, "bytes=0-7", CUT).await;
             let (socket, _) = server.accept().await.unwrap();
             assert_eq!(shared.download_slots.available_permits(), 0);
             shared.cancellation.cancel();
