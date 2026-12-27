@@ -173,7 +173,8 @@ def handshake(client, receiver, helper, cancel_at):
                 assert helper.wait(timeout=1) == 1
                 failed = json.loads(helper.stdout.readline())
                 assert failed["state"] == 5 and failed["kind"] == 7
-                assert failed["data_acks"] == 1 and failed["abort_discard_frames"] == 1
+                # Cancellation may race the post-send counter, even after we read the ACK.
+                assert failed["valid_input_frames"] == 1 and failed["abort_discard_frames"] == 1
                 assert failed["cleanup_confirmed"] and not failed["stop_acks"]
                 return
             # A live client must still reach STOP and a new idle epoch.
