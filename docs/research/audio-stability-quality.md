@@ -249,3 +249,53 @@ sent both, then held STOP until the rest of the reply arrived. Separate
 cases cover an incomplete reply with no further DATA, rejection, cancellation,
 and receiver resend requests during STOP and FLUSH. The test checks sender
 behavior only.
+
+### Headroom when streaming starts
+
+With `DISC_PLAYBACK_DIAGNOSTIC=1` the service emits two more numeric
+events. Both describe the encrypted input to the decoder.
+
+- `disc_audio_buffer_v1` records the decoder offset, consecutive bytes
+  ready from that offset, consecutive bytes requested there and the
+  nominal bytes per second on entry to streaming mode. A request includes
+  bytes that have arrived. Never add the two counts.
+- `disc_audio_wait_v1` records the first eight successful read waits of
+  at least 20 ms per stream. It reports the starting offset, ready bytes
+  after the wait, streaming mode and elapsed microseconds. This can
+  include seeks. A blocked input read can overlap buffered playback.
+  Cancellations and failed reads are outside this count.
+
+The first range now combines the existing startup and playback windows.
+At nominal 96, 160 and 320 kbps that asks for 72, 120 and 240 KiB,
+respectively, with a hard upper bound of 256 KiB. Each chunk becomes
+readable as it lands. Skipping early or racing a second CDN can cost
+extra network bytes. The scratch file, four-frame queue and memory
+admission test keep their existing limits.
+
+On the DISC, an adaptive HTTP/1 read delivered 120 KiB in a single
+frame during the new loopback test. The audio reader rejected it at
+64 KiB and the test timed out. Both Linux and MIPS emulation had passed.
+The shared client now limits the HTTP/1 buffer to 64 KiB too. This
+also constrains unusually large response headers. Catalog bodies still
+span multiple reads under their own limits, including a 1 MiB chunked
+reply in the host tests.
+
+Run `scripts/test-native-audio-mips.sh --device` with the player
+stopped. The loopback server withholds the remainder of the first
+response until the reader consumes an 8 KiB prefix. It then stalls
+the next GET. The 64 KiB request left only 56 KiB for playback. With
+the new window the reader can consume five nominal seconds at 320 kbps
+and release the fetch task and its permit before the server closes.
+
+On the DISC, four old and seven new 320 kbps starts all entered streaming
+mode at byte 7,335. The requested coverage remaining there rose from
+58,201 to 238,425 bytes (1.42 to 5.82 nominal seconds). Actual ready
+bytes varied from 8,466 to 31,745 before and 8,464 to 68,038 after.
+The case for this change is the extra coverage once that response
+arrives. Live first PCM ranged from 684–2,065 ms before and 664–7,315 ms
+after. The slowest trial spent 4,382 ms opening the stream and tried
+two hosts. These runs do not establish a startup speedup.
+
+Two input waits during a paused seek lasted 64 and 181 ms. No observed
+sender gap exceeded 30 ms in either set. These short trials cannot
+explain the earlier 443 ms delay or establish how playback sounded.
