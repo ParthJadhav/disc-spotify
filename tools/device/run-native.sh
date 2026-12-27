@@ -1,14 +1,25 @@
 #!/usr/bin/env bash
 # Run a development player service (native + audio helper) on a DISC from RAM, replacing the running one.
 #   tools/device/run-native.sh LABEL NATIVE_BINARY HELPER_BINARY
+#   tools/device/run-native.sh --restore LABEL   # retire exactly this live test run and start the installed service
 # Stages both binaries in /tmp/disc-dev/LABEL (tmpfs, gone at reboot), stops the running disc-resident-service with
 # TERM (never KILL), and verifies that the staged process owns the catalog listener. Launches with the
 # shipping feature flags. Saved sign-in in /usr/data/disc-spotify/vault is reused. Env: DISC_HOST, DISC_CONTROL.
 set -euo pipefail
-LABEL=$1; NATIVE=$2; HELPER=$3
+if [[ $# = 2 && $1 = --restore ]]; then
+  MODE=restore; LABEL=$2; NSHA=-; HSHA=-
+elif [[ $# = 3 && $1 != --restore ]]; then
+  MODE=run; LABEL=$1; NATIVE=$2; HELPER=$3
+else
+  echo "usage: $0 LABEL NATIVE_BINARY HELPER_BINARY | --restore LABEL" >&2
+  exit 2
+fi
 HOST=${DISC_HOST:-root@192.168.1.63}; CTL=${DISC_CONTROL:?set DISC_CONTROL to the ssh control socket}
 [[ $LABEL =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "bad label" >&2; exit 2; }
-NSHA=$(shasum -a 256 "$NATIVE" | cut -d' ' -f1); HSHA=$(shasum -a 256 "$HELPER" | cut -d' ' -f1)
+if [[ $MODE = run ]]; then
+  NSHA=$(shasum -a 256 "$NATIVE" | cut -d' ' -f1)
+  HSHA=$(shasum -a 256 "$HELPER" | cut -d' ' -f1)
+fi
 ssh_() { ssh -S "$CTL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5 "$HOST" "$@"; }
 D=/tmp/disc-dev/$LABEL
 # Serialize cleanup and upload so a second run cannot remove a partial
@@ -32,9 +43,10 @@ finish_upload() {
   ssh_ "rmdir /tmp/disc-dev/.upload" || echo staging_lock_retained >&2
 }
 trap finish_upload EXIT
-# /tmp is RAM (tmpfs) on a 128 MiB player with no swap: staging another ~15 MB pair next to old ones while
-# a player runs has OOM-rebooted the DISC. Drop earlier stages no live process executes from before staging.
-ssh_ sh -s <<'CLEAN'
+if [[ $MODE = run ]]; then
+  # /tmp is RAM (tmpfs) on a 128 MiB player with no swap: staging another ~15 MB pair next to old ones while
+  # a player runs has OOM-rebooted the DISC. Drop earlier stages no live process executes from before staging.
+  ssh_ sh -s <<'CLEAN'
 for d in /tmp/disc-dev/*; do
   [ -d "$d" ] && [ ! -L "$d" ] || continue
   for p in /proc/[0-9]*; do
@@ -48,15 +60,22 @@ for d in /tmp/disc-dev/*; do
   echo "freed old stage $d"
 done
 CLEAN
-ssh_ "set -eu; umask 077; mkdir $D"
-uploading=1
-ssh_ "cat > $D/disc-resident-service" < "$NATIVE"
-ssh_ "cat > $D/disc-audio" < "$HELPER"
-uploading=0
-ssh_ sh -s -- "$D" "$NSHA" "$HSHA" <<'REMOTE'
+  ssh_ "set -eu; umask 077; mkdir $D"
+  uploading=1
+  # Stream into the final files. An extra compressed copy also costs RAM.
+  if command -v gzip >/dev/null && ssh_ 'command -v gunzip >/dev/null'; then
+    gzip -1c < "$NATIVE" | ssh_ "gunzip -c > $D/disc-resident-service"
+    gzip -1c < "$HELPER" | ssh_ "gunzip -c > $D/disc-audio"
+  else
+    ssh_ "cat > $D/disc-resident-service" < "$NATIVE"
+    ssh_ "cat > $D/disc-audio" < "$HELPER"
+  fi
+  uploading=0
+fi
+ssh_ sh -s -- "$D" "$NSHA" "$HSHA" "$MODE" <<'REMOTE'
 set -eu
 umask 077
-d=$1
+d=$1; mode=$4
 # Preserve the previous UI helper binding, but release retired native
 # binaries before measuring or restarting the installed service.
 release_stage() {
@@ -72,22 +91,26 @@ release_stage() {
   done
   rm -rf "$1"
 }
-trap 'release_stage "$d" || echo stage_retained >&2' EXIT
-[ "$(sha256sum $d/disc-resident-service | cut -d' ' -f1)" = "$2" ] && [ "$(sha256sum $d/disc-audio | cut -d' ' -f1)" = "$3" ] || { echo transfer_mismatch; exit 3; }
-chmod 0500 $d/disc-resident-service $d/disc-audio
-# Private RAM scratch; reject symlinks/non-private existing paths. The native
-# pins this directory and verifies tmpfs before admitting any streamed audio.
-awk '$2=="/run"&&$3=="tmpfs"{f=1}END{exit !f}' /proc/mounts || { echo scratch_refused; exit 4; }
-for path in /run/disc-spotify /run/disc-spotify/scratch; do
-  [ ! -L "$path" ] || { echo scratch_refused; exit 4; }
-  [ -e "$path" ] || mkdir -m 700 "$path" || { echo scratch_refused; exit 4; }
-  [ -d "$path" ] && ls -ldn "$path" | awk -v uid="$(id -u)" '
-    NF==9 && $1=="drwx------" && $3==uid {ok=1} END {exit !ok}
-  ' || { echo scratch_refused; exit 4; }
-done
-# queues the stock boot may not mount
-[ -e /dev/mqueue ] || mkdir -m 755 /dev/mqueue
-awk '$2=="/dev/mqueue"&&$3=="mqueue"{f=1}END{exit !f}' /proc/mounts || mount -t mqueue mqueue /dev/mqueue
+if [ "$mode" = run ]; then
+  trap 'release_stage "$d" || echo stage_retained >&2' EXIT
+  [ "$(sha256sum $d/disc-resident-service | cut -d' ' -f1)" = "$2" ] && [ "$(sha256sum $d/disc-audio | cut -d' ' -f1)" = "$3" ] || { echo transfer_mismatch; exit 3; }
+  chmod 0500 $d/disc-resident-service $d/disc-audio
+  # Private RAM scratch; reject symlinks/non-private existing paths. The native
+  # pins this directory and verifies tmpfs before admitting any streamed audio.
+  awk '$2=="/run"&&$3=="tmpfs"{f=1}END{exit !f}' /proc/mounts || { echo scratch_refused; exit 4; }
+  for path in /run/disc-spotify /run/disc-spotify/scratch; do
+    [ ! -L "$path" ] || { echo scratch_refused; exit 4; }
+    [ -e "$path" ] || mkdir -m 700 "$path" || { echo scratch_refused; exit 4; }
+    [ -d "$path" ] && ls -ldn "$path" | awk -v uid="$(id -u)" '
+      NF==9 && $1=="drwx------" && $3==uid {ok=1} END {exit !ok}
+    ' || { echo scratch_refused; exit 4; }
+  done
+  # queues the stock boot may not mount
+  [ -e /dev/mqueue ] || mkdir -m 755 /dev/mqueue
+  awk '$2=="/dev/mqueue"&&$3=="mqueue"{f=1}END{exit !f}' /proc/mounts || mount -t mqueue mqueue /dev/mqueue
+elif [ "$mode" != restore ]; then
+  exit 2
+fi
 # Native checks both stale sockets under its exclusive state-directory lock.
 # Leave the pathnames untouched, including on a failed launch.
 init=/etc/init.d/S99disc_spotify
@@ -116,6 +139,43 @@ stop_stage() {
     n=$((n+1))
   done
 }
+owns_catalog() {
+  catalog=/usr/data/disc-spotify/catalog.sock
+  [ -S "$catalog" ] || return 1
+  # /proc/net/unix uses the target ABI. On Linux MIPS SOCK_STREAM is 2
+  # and SOCK_DGRAM is 1, the reverse of the development host.
+  inode=$(awk -v s="$catalog" '$8==s && $4=="00010000" && $5=="0002" && $6=="01"{print $7}' /proc/net/unix) || return 1
+  case "$inode" in ''|*[!0-9]*) return 1;; esac
+  for fd in /proc/"$pid"/fd/*; do
+    [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ] && return 0
+  done
+  return 1
+}
+installed_ready() {
+  [ ! -e "$run/native.stop" ] && [ -f "$run/native.owner" ] || return 1
+  read -r pid start executable_inode < "$run/native.owner" || return 1
+  case "$pid" in ''|*[!0-9]*) return 1;; esac
+  [ "$pid" -gt 1 ] && [ "$(cat "$run/native.pid" 2>/dev/null)" = "$pid" ] || return 1
+  path=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
+  case "$path" in
+    /opt/diskos/bin/disc-resident-service|/usr/data/disc-spotify/app/*/disc-resident-service) ;;
+    *) return 1;;
+  esac
+  [ "/proc/$pid/exe" -ef "$path" ] &&
+    [ "$(ls -diL "$path" | awk '{print $1}')" = "$executable_inode" ] &&
+    [ "$(awk '{sub(/^.*\) /,"");print $20}' "/proc/$pid/stat")" = "$start" ] &&
+    owns_catalog
+}
+restore_service() {
+  # Startup can exit zero with DISABLED. Require the new owner's listener.
+  DISC_SPOTIFY_START=ui "$init" start || return 1
+  n=0
+  until installed_ready; do
+    [ "$n" -lt 30 ] || return 1
+    sleep 0.5
+    n=$((n+1))
+  done
+}
 old_stage=
 for p in /proc/[0-9]*; do
   exe=$(readlink "$p/exe" 2>/dev/null) || continue
@@ -129,6 +189,26 @@ for p in /proc/[0-9]*; do
     */disc-resident-service) echo unknown_native_owner; exit 4;;
   esac
 done
+if [ "$mode" = restore ]; then
+  [ "$managed" = 0 ] && [ "$old_stage" = "$d" ] && [ -x "$init" ] || { echo restore_owner_refused; exit 4; }
+  # The UI hot-replacement tool can rebind only the base firmware alias.
+  [ "$(readlink /tmp/disc-spotify-app)" = /opt/diskos/bin ] &&
+    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] &&
+    /opt/diskos/bin/diskos-selected || { echo restore_unavailable; exit 4; }
+  stop_stage "$old_stage" || { echo stage_stop_failed; exit 4; }
+  release_stage "$old_stage" || { echo old_stage_still_active; exit 4; }
+  restore_service || { echo init_restore_failed; exit 5; }
+  echo "installed service started; rebind the UI with tools/device/deploy-ui.sh"
+  exit 0
+fi
+# Carry the original init ownership through successive RAM runs. A machine
+# with no supervisor at the first swap must stay that way on failed launch.
+if [ "$managed" = 1 ] || { [ -n "$old_stage" ] && [ -f "$old_stage/restore-init" ]; }; then
+  : > "$d/restore-init"
+  restore_init=1
+else
+  restore_init=0
+fi
 if [ "$managed" = 1 ]; then
   [ -z "$old_stage" ] || { echo multiple_native_owners; exit 4; }
   "$init" stop || { echo init_stop_failed; exit 4; }
@@ -137,19 +217,6 @@ elif [ -n "$old_stage" ]; then
   release_stage "$old_stage" || { echo old_stage_still_active; exit 4; }
 fi
 
-owns_catalog() {
-  stage_pid "$d" || return 1
-  catalog=/usr/data/disc-spotify/catalog.sock
-  [ -S "$catalog" ] || return 1
-  # /proc/net/unix uses the target ABI. On Linux MIPS SOCK_STREAM is 2
-  # and SOCK_DGRAM is 1, the reverse of the development host.
-  inode=$(awk -v s="$catalog" '$8==s && $4=="00010000" && $5=="0002" && $6=="01"{print $7}' /proc/net/unix) || return 1
-  case "$inode" in ''|*[!0-9]*) return 1;; esac
-  for fd in /proc/"$pid"/fd/*; do
-    [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ] && return 0
-  done
-  return 1
-}
 # After launch only reclaim the stage once retirement is confirmed.
 trap - EXIT
 setsid sh -c '
@@ -161,7 +228,7 @@ setsid sh -c '
   fi
   wait "$child"; echo $? > "$d/native.exit"' sh "$d" </dev/null >/dev/null 2>&1 &
 n=0
-until owns_catalog; do
+until stage_pid "$d" && owns_catalog; do
   if [ -f "$d/native.exit" ] || [ "$n" -ge 30 ]; then
     echo no_owned_catalog_socket
     if stage_pid "$d"; then
@@ -169,8 +236,8 @@ until owns_catalog; do
     fi
     release_stage "$d" || { echo candidate_still_active; exit 5; }
     # An operator-initiated restart must not certify an update trial.
-    if [ "$managed" = 1 ]; then
-      DISC_SPOTIFY_START=ui "$init" start || echo init_restore_failed
+    if [ "$restore_init" = 1 ]; then
+      restore_service || echo init_restore_failed
     fi
     exit 5
   fi

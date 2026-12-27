@@ -24,7 +24,7 @@ setsid() {
     ln -s "$d/disc-resident-service" proc/421/exe
     case "$MODE" in
         unpublished) return 0;;
-        exit) echo 1 >"$d/native.exit"; rm -rf proc/421;;
+        exit|second_exit) echo 1 >"$d/native.exit"; rm -rf proc/421;;
         other) ln -s 'socket:[777]' proc/421/fd/4;;
         *) ln -s 'socket:[888]' proc/421/fd/4;;
     esac
@@ -39,14 +39,68 @@ if [ "$1" = stop ]; then
     rm -rf proc/420
 else
     [ "$DISC_SPOTIFY_START" = ui ] && [ ! -d tmp/disc-dev/current ] || echo premature_restore >>calls
+    if [ "$MODE" = disabled ]; then echo DISABLED; exit 0; fi
+    rm -f run/disc-spotify/native.stop
+    mkdir -p proc/422/fd
+    ln -s "$PWD/opt/diskos/bin/disc-resident-service" proc/422/exe
+    echo 422 >run/disc-spotify/native.pid
+    inode=$(ls -diL proc/422/exe | awk '{print $1}')
+    echo "422 900 $inode" >run/disc-spotify/native.owner
+    echo '422 (resident service) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 900' >proc/422/stat
+    if [ "$MODE" = stale_owner ]; then echo "422 899 $inode" >run/disc-spotify/native.owner; fi
+    if [ "$MODE" = stale_inode ]; then echo '422 900 0' >run/disc-spotify/native.owner; fi
+    [ "$MODE" = no_listener ] || ln -s 'socket:[888]' proc/422/fd/5
 fi
 '''
 
 
+class Upload(unittest.TestCase):
+    def invoke(self, mode):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ssh = root / 'ssh'
+            ssh.write_text(r'''#!/bin/sh
+case "$*" in
+    *"command -v gunzip"*) [ "$UPLOAD_CASE" != plain ];;
+    *"gunzip -c > "*)
+        echo compressed >>calls
+        [ "$UPLOAD_CASE" != interrupted ] || exit 1
+        gunzip -c >>received;;
+    *"cat > "*) echo plain >>calls; cat >>received;;
+    *"mkdir /tmp/disc-dev/"*) echo create >>calls;;
+    *"rm -rf "*) echo discard >>calls;;
+    *"rmdir /tmp/disc-dev/"*) echo unlock >>calls;;
+    *"sh -s -- "*) cat >/dev/null; echo "$*" | awk '{print $NF}' >>calls;;
+    *"sh -s") cat >/dev/null;;
+    *) exit 9;;
+esac
+''')
+            ssh.chmod(0o700)
+            payload = b'test\x00' * 24000
+            (root/'native').write_bytes(payload)
+            (root/'helper').write_bytes(b'helper')
+            args = ['--restore', 'test'] if mode == 'restore' else ['test', 'native', 'helper']
+            result = subprocess.run(['bash', SCRIPT, *args], cwd=root, capture_output=True,
+                                    env=dict(os.environ, UPLOAD_CASE=mode, DISC_CONTROL='/tmp/test',
+                                             DISC_HOST='root@fixture', PATH=directory + ':' + os.environ['PATH']),
+                                    timeout=6)
+            self.assertEqual(result.returncode == 0, mode != 'interrupted', result)
+            if mode in ('compressed', 'plain'):
+                self.assertEqual((root/'received').read_bytes(), payload + b'helper')
+            return (root/'calls').read_text().splitlines()
+
+    def test_only_uploads_for_run_and_discards_a_partial_transfer(self):
+        for mode in ('compressed', 'plain'):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(mode), ['create', mode, mode, 'run', 'unlock'])
+        self.assertEqual(self.invoke('interrupted'), ['create', 'compressed', 'discard', 'unlock'])
+        self.assertEqual(self.invoke('restore'), ['restore', 'unlock'])
+
+
 class NativeSwap(unittest.TestCase):
-    def invoke(self, mode, *, watching=True, installed=True):
+    def invoke(self, mode, *, watching=True, installed=True, restore=None, inherited=False):
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             stage = root/'tmp/disc-dev/current'
             run = root/'run/disc-spotify'
             data = root/'usr/data/disc-spotify'
@@ -55,9 +109,19 @@ class NativeSwap(unittest.TestCase):
             init = root/'etc/init.d/S99disc_spotify'
             init.write_text(INIT)
             init.chmod(0o700)
+            binaries = root/'opt/diskos/bin'
+            binaries.mkdir(parents=True)
+            selector = binaries/'diskos-selected'
+            selector.write_text('#!/bin/sh\n[ "$MODE" != unselected ]\n')
+            selector.chmod(0o700)
+            if mode != 'not_ready':
+                (root/'tmp/.diskos_ready').touch()
+            (root/'tmp/disc-spotify-app').symlink_to(binaries if mode != 'updated' else data)
+            (binaries/'disc-resident-service').touch(mode=0o700)
             if watching:
                 (run/'native.watch').touch()
-            if mode in ('staged', 'bound', 'wrong_pid'):
+            if mode in ('staged', 'bound', 'wrong_pid', 'second_exit', 'disabled',
+                        'no_listener', 'stale_owner', 'stale_inode', 'unselected', 'not_ready', 'updated'):
                 prior = root/'tmp/disc-dev/prior'
                 prior.mkdir()
                 (prior/'disc-resident-service').touch()
@@ -66,6 +130,8 @@ class NativeSwap(unittest.TestCase):
                 old.mkdir()
                 (old/'exe').symlink_to(prior/'disc-resident-service')
                 (run/'native.stop').touch()
+                if inherited:
+                    (prior/'restore-init').touch()
                 if mode == 'bound':
                     ui = root/'proc/419'
                     ui.mkdir()
@@ -76,32 +142,43 @@ class NativeSwap(unittest.TestCase):
             elif installed:
                 old = root/'proc/420'
                 old.mkdir()
-                (old/'exe').symlink_to('/opt/diskos/bin/disc-resident-service')
+                (old/'exe').symlink_to(binaries/'disc-resident-service')
             (root/'proc/mounts').write_text(f'tmpfs {root}/run tmpfs rw 0 0\nmqueue {root}/dev/mqueue mqueue rw 0 0\n')
             catalog = data/'catalog.sock'
             # Linux MIPS assigns stream=2 and datagram=1, unlike the test host.
             kind = '0001' if mode == 'datagram' else '0002'
             (root/'proc/net/unix').write_text(f'0: 2 0 00010000 {kind} 01 888 {catalog}\n')
-            for name in ['disc-resident-service', 'disc-audio']:
-                (stage/name).write_bytes(b'fixture')
+            if restore:
+                stage.rmdir()
+                stage = stage.parent / restore
+            else:
+                for name in ['disc-resident-service', 'disc-audio']:
+                    (stage/name).write_bytes(b'fixture')
             digest = hashlib.sha256(b'fixture').hexdigest()
             shell = REMOTE
             if mode == 'bad_transfer':
                 digest = '0' * 64
-            for prefix in ['/tmp/disc-dev', '/usr/data', '/etc/init.d', '/dev/mqueue', '/proc', '/run']:
+            for prefix in ['/tmp/disc-dev', '/tmp/disc-spotify-app', '/tmp/.diskos_ready', '/opt/diskos/bin',
+                           '/usr/data', '/etc/init.d', '/dev/mqueue', '/proc', '/run']:
                 shell = shell.replace(prefix, str(root)+prefix)
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.bind(str(catalog))
-                result = subprocess.run(['/bin/sh', '-s', '--', stage, digest, digest],
+                result = subprocess.run(['/bin/sh', '-s', '--', stage, digest, digest,
+                                         'restore' if restore else 'run'],
                                         cwd=root, text=True, input=STUB+shell, capture_output=True,
                                         env=dict(os.environ, MODE=mode), timeout=6)
-            if mode == 'staged':
+            if mode == 'staged' and result.returncode == 0:
                 self.assertFalse(prior.exists())
             if mode == 'bound':
                 self.assertTrue(helper.exists())
                 self.assertFalse((prior/'disc-resident-service').exists())
-            if result.returncode != 0:
+            if restore and result.returncode != 0 and mode in ('staged', 'wrong_pid', 'unselected', 'not_ready', 'updated'):
+                self.assertTrue((prior/'disc-resident-service').exists())
+            elif not restore and result.returncode != 0:
                 self.assertEqual(stage.exists(), mode == 'unpublished', result)
+            if not restore and result.returncode == 0:
+                self.assertEqual((stage/'restore-init').exists(),
+                                 inherited if mode in ('bound', 'staged') else installed or watching)
             return result, (root/'calls').read_text().splitlines() if (root/'calls').exists() else []
 
     def test_installed_service_and_watcher_between_restarts_use_init(self):
@@ -115,6 +192,37 @@ class NativeSwap(unittest.TestCase):
         result, calls = self.invoke('bad_transfer')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls, [])
+
+    def test_restore_only_retires_the_named_running_stage_and_preserves_ui_binding(self):
+        for mode in ('staged', 'bound'):
+            with self.subTest(mode=mode):
+                result, calls = self.invoke(mode, restore='prior')
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(calls, ['signal -TERM 420', 'init start'])
+        for mode, label in [('staged', 'another'), ('wrong_pid', 'prior'), ('ok', 'prior')]:
+            with self.subTest(mode=mode, label=label):
+                result, calls = self.invoke(mode, restore=label)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(calls, [])
+
+    def test_failed_successor_only_restores_init_if_the_original_run_stopped_it(self):
+        for inherited in [True, False]:
+            with self.subTest(inherited=inherited):
+                result, calls = self.invoke('staged', inherited=inherited)
+                self.assertEqual(result.returncode, 0, result)
+                result, calls = self.invoke('second_exit', inherited=inherited)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('init_restore_failed', result.stdout)
+                self.assertEqual(calls, ['signal -TERM 420', 'launch'] + (['init start'] if inherited else []))
+
+    def test_restore_requires_enabled_firmware_and_a_verified_installed_listener(self):
+        for mode in ('not_ready', 'unselected', 'updated', 'disabled', 'no_listener', 'stale_owner', 'stale_inode'):
+            with self.subTest(mode=mode):
+                result, calls = self.invoke(mode, restore='prior')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('installed service started', result.stdout)
+                self.assertEqual(calls, [] if mode in ('not_ready', 'unselected', 'updated')
+                                 else ['signal -TERM 420', 'init start'])
 
     def test_only_stop_a_verified_previous_ram_run(self):
         result, calls = self.invoke('staged')
