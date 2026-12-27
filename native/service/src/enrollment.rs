@@ -3728,6 +3728,43 @@ mod performance_tests {
         assert!(matches!(parse_incoming(br#"{"v":8,"command":"status","query":null}"#).unwrap(),Incoming::Invalid(_)));
     }
     #[test]
+    fn status_keeps_the_published_page_alive_without_copying_each_row() {
+        use catalog::library_browser::{EntryView, View};
+        let mut state = State::new("0123456789abcdef0123456789abcdef".into(), 7);
+        state.tracks.push(Row {
+            uri: "synthetic".into(), title: "First track".into(), artist: "Artist".into(),
+            duration_ms: None, art: Default::default(),
+        });
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        let shared = Arc::new(Mutex::new(state));
+        let poll = || {
+            let request = serde_json::from_value(json!({"v":8,"command":"status"})).unwrap();
+            status_reply(request, &shared, &counts)
+        };
+        let tracks = poll();
+        {
+            let mut state = shared.lock().unwrap();
+            assert!(std::ptr::eq(&tracks.state.tracks[0], &state.tracks[0]));
+            state.clear();
+            state.library = Some(View {
+                view: "albums", title: "Albums".into(), filter_root: None,
+                entries: vec![EntryView { title: "Album".into(), artist: "Artist".into(), kind: "album" }],
+                can_previous: false, can_back: true, scanning: false,
+            });
+        }
+        let albums = poll();
+        {
+            let mut state = shared.lock().unwrap();
+            assert!(std::ptr::eq(&albums.state.library.as_ref().unwrap().entries[0],
+                &state.library.as_ref().unwrap().entries[0]));
+            state.clear();
+        }
+        let empty = poll();
+        assert!(empty.state.tracks.is_empty() && empty.state.library.is_none());
+        assert_eq!(serde_json::to_value(tracks).unwrap()["state"]["tracks"][0]["title"], "First track");
+        assert_eq!(serde_json::to_value(albums).unwrap()["state"]["library"]["entries"][0]["title"], "Album");
+    }
+    #[test]
     fn status_snapshot_preserves_wire_values() {
         let shared=Arc::new(Mutex::new(State::new("0123456789abcdef0123456789abcdef".into(),7)));
         let counts=Arc::new(Mutex::new(Stats::default()));
