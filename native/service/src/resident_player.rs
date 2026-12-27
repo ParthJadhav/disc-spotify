@@ -259,7 +259,8 @@ impl PlaybackHandle {
     ) -> Result<()> {
         let handle = self.clone();
         let mut changed = self.subscribe();
-        let mut result = bounded(
+        let draining = if phase == "paused" { self.output.pausing_start() } else { None };
+        let wait = bounded(
             "resident_playback",
             seconds,
             async move {
@@ -282,8 +283,20 @@ impl PlaybackHandle {
                 }
             },
             cancellation,
-        )
-        .await;
+        );
+        tokio::pin!(wait);
+        // Interrupting SETUP can leave the receiver unavailable for Resume.
+        // Allow a short grace only for a replacement already in START. Keep
+        // the original control deadline and still interrupt a stuck peer.
+        let mut result = if let Some(interrupt) = draining {
+            match tokio::time::timeout(Duration::from_millis(400), &mut wait).await {
+                Ok(result) => result,
+                Err(_) => {
+                    self.output.cancel_paused_start(interrupt);
+                    wait.await
+                }
+            }
+        } else { wait.await };
         if result.is_err() {
             if self.session.as_ref().is_some_and(Session::is_invalid) {
                 result=Err(Failure::new("session_invalidated",1));
@@ -848,7 +861,9 @@ impl ResidentPlayer {
         model.baseline_samples = output.0;
         model.baseline_starts = output.4;
         model.baseline_stops = output.5;
-        if matches!(command, "pause" | "stop") {
+        if command == "pause" {
+            self.handle.output.interrupt_for_pause().map_err(|_| failure())?;
+        } else if command == "stop" {
             self.handle.output.interrupt().map_err(|_| failure())?;
         }
         match command {
