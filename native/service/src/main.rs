@@ -11,6 +11,7 @@ mod owned_credentials;
 mod qualification;
 mod diagnostics;
 mod dscp_wire;
+mod helper_timing;
 use diagnostics::RecoveryReason;
 mod account;
 mod audio_transport;

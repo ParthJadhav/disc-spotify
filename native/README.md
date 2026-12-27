@@ -58,6 +58,8 @@ Feature flags are enabled only by the exact value `1`:
 - `DISC_SPOTIFY_ART`: artwork fetching/chunks and advertised artwork capability.
 - `DISC_SPOTIFY_QUEUE`: queue status, next/previous and completion-driven advance.
 - `DISC_PLAYBACK_DIAGNOSTIC`: fixed-field playback/helper diagnostic observations.
+  Set to `1` to include [sender timing](../docs/research/audio-stability-quality.md)
+  at a seek, pause or stop when running the matching helper.
 - `DISC_LIBRARY_PROBE`: opt-in diagnostic library probe command.
 
 `offline-native-catalog-test` is a Cargo feature used only for synthetic in-memory

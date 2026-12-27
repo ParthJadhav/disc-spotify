@@ -4,6 +4,46 @@ include!("../src/bridge.rs");
 mod performance_tests {
     use super::*;
     #[test]
+    fn packet_timing_counts_strict_thresholds_and_excludes_seek_holds() {
+        let mut timing = PacketTiming::default();
+        let mut now = Instant::now();
+        timing.record(now);
+        for gap in [500, 1000, 30_000, 30_001, 100_000, 100_001] {
+            now += Duration::from_micros(gap);
+            timing.record(now);
+        }
+        let summary = timing.summary;
+        assert_eq!((summary.packets, summary.span_us, summary.max_gap_us), (7, 261_502, 100_001));
+        assert_eq!((summary.under_1_ms, summary.over_30_ms, summary.over_100_ms), (1, 3, 1));
+        let mut counts = Accounting {timing: Some(timing), ..Accounting::default()};
+        let mut line = String::from("{\"state\":3}\n");
+        counts.append_timing(&mut line, PublicState::Flushed);
+        let parsed: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["sender"]["packets"], 7);
+        counts.reset_timing();
+        let timing = counts.timing.as_mut().unwrap();
+        timing.record(now + Duration::from_secs(4));
+        assert_eq!((timing.summary.packets, timing.summary.span_us), (1, 0));
+        assert_eq!(timing.summary.max_gap_us, 0);
+    }
+
+    #[test]
+    fn packet_timing_cannot_grow_a_full_report_or_change_the_default() {
+        let mut line = String::from("{\"state\":4}\n");
+        let original = line.clone();
+        Accounting::default().append_timing(&mut line, PublicState::Stopped);
+        assert_eq!(line, original);
+        let mut timer = PacketTiming::default();
+        timer.record(Instant::now());
+        let counts = Accounting {timing: Some(timer), ..Accounting::default()};
+        counts.append_timing(&mut line, PublicState::Listening);
+        assert_eq!(line, original);
+        let mut full = format!("{{\"test\":\"{}\"}}\n", "x".repeat(1000));
+        let before = full.clone();
+        counts.append_timing(&mut full, PublicState::Stopped);
+        assert_eq!(full, before);
+    }
+    #[test]
     fn start_watch_leaves_pipelined_data_intact_and_detects_shutdown() {
         use std::io::{Read, Write};
         let (mut stream, mut client) = UnixStream::pair().unwrap();
