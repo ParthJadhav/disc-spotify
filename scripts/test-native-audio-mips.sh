@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # One offline pass by default. --device repeats synthetic transfer or seek
-# cases on a developer DISC, without replacing or connecting to the player.
+# cases on a developer DISC. The player controller tests run only in QEMU.
 set -euo pipefail
 source "$(dirname "$0")/rust-build-common.sh"
 
 suite=audio
 package=librespot-audio
-if [[ ${1:-} == --seek ]]; then
+if [[ ${1:-} == --player ]]; then
+  [[ $# == 1 ]] || { echo "--player runs offline with no additional arguments" >&2; exit 2; }
+  suite=player
+  package=disc-resident-service
+  shift
+elif [[ ${1:-} == --seek ]]; then
   suite=seek
   package=symphonia-format-ogg
   shift
@@ -19,7 +24,7 @@ case "$#:$*" in
     ssh_args=(-T -S "$DISC_CONTROL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5)
     ssh "${ssh_args[@]}" -O check "$DISC_HOST"
     ;;
-  *) echo "usage: $0 [--seek] [--device]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--seek] [--device] | --player" >&2; exit 2 ;;
 esac
 
 out=$ROOT/build/mips-audio-check
@@ -29,19 +34,27 @@ if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then fetch_crate native "$out"; fi
 # for the vendored TLS dependency used for cross compilation. Cargo's JSON
 # identifies this invocation's executable even with stale files in target/.
 run_mips_builder native "$out" sh -euc "$(cat <<'BUILD'
-cargo test --offline --locked --release --no-run --lib -p disc-resident-service -p "$1" \
+package=$1
+suite=$2
+if [ "$suite" = player ]; then
+    set -- --bin "$package"
+else
+    set -- --lib -p "$package"
+fi
+cargo test --offline --locked --release --no-run -p disc-resident-service "$@" \
   -Z panic-abort-tests -Z json-target-spec -Z build-std=std,panic_abort,test \
   --target /tmp/disc-target/$TARGET_NAME.json --message-format=json-render-diagnostics > /out/artifacts.jsonl
-binary=/out/disc-$2-fixtures
-python3 - "$1" "$binary" <<'PY'
+binary=/out/disc-$suite-fixtures
+python3 - "$package" "$binary" "$suite" <<'PY'
 import json
 import shutil
 import sys
 
+target = sys.argv[1] if sys.argv[3] == "player" else sys.argv[1].replace("-", "_")
 with open("/out/artifacts.jsonl") as lines:
     binary, = (a["executable"] for a in map(json.loads, lines)
                if a["reason"] == "compiler-artifact" and a.get("executable")
-               and a["target"]["name"] == sys.argv[1].replace("-", "_") and a["profile"]["test"])
+               and a["target"]["name"] == target and a["profile"]["test"])
 shutil.copy(binary, sys.argv[2])
 PY
 /stage/sdk/bin/$SDK_TRIPLE-strip --strip-all "$binary"
@@ -58,13 +71,24 @@ check_seeks() {
     { echo "Incomplete seek measurements" >&2; return 1; }
 }
 
+# Restrict the service harness to in-process fixtures with no live account.
+player_cases=(catalog::collection:: catalog::queue_provider:: enrollment::queue_actor::
+  enrollment::v8_fixtures:: enrollment::lyrics_seek:: playback::selection_lookup_tests::
+  resident_player::seek_tests::)
+
 # Under QEMU the test binary cannot exec a second MIPS process. Run the
 # scratch isolation case separately, in the same fresh state as its child.
 qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
   --memory 128m --memory-swap 128m --pids-limit 64 --cap-drop ALL \
   --security-opt no-new-privileges:true -e RUSTC_BOOTSTRAP=1 -v "$binary:/tests:ro" "$IMAGE" sh -euc '
     suite=$1
-    set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process
+    shift
+    if [ "$suite" != player ]; then set --; fi
+    set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process "$@"
+    if [ "$suite" = player ]; then
+      timeout -k 3 150 "$@"
+      exit 0
+    fi
     if [ "$suite" = seek ]; then
       timeout -k 3 90 "$@" --ignored --nocapture --format terse --exact demuxer::strict::native_envelope_tests::measure_buffered_long_seeks
       exit 0
@@ -72,8 +96,15 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     epoch=scratch::tests::recovery_epochs_reuse_scratch
     timeout -k 3 90 "$@" --skip "$epoch"
     DISC_SCRATCH_EPOCH_TEST=1 timeout -k 3 15 "$@" --exact "$epoch"
-  ' fixtures "$suite") || { printf '%s\n' "$qemu" >&2; exit 1; }
+  ' fixtures "$suite" "${player_cases[@]}") || { printf '%s\n' "$qemu" >&2; exit 1; }
 printf '%s\n' "$qemu"
+if [[ $suite == player ]]; then
+  for group in "${player_cases[@]}"; do
+    grep -q "^test $group.* \.\.\. ok$" <<<"$qemu" ||
+      { echo "Missing MIPS player cases for $group" >&2; exit 1; }
+  done
+  exit 0
+fi
 if [[ $suite == seek ]]; then check_seeks "$qemu"; fi
 [[ ${1:-} == --device ]] || exit 0
 

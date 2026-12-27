@@ -53,6 +53,7 @@ scripts/build-helper.sh [OUT]    # default build/helper/disc-audio
 scripts/test-native.sh [OUT]     # default build/native-tests/tests.log
 scripts/test-native-audio-mips.sh # MIPS audio tests under QEMU, no DISC required
 scripts/test-native-audio-mips.sh --seek # Compare buffered seeks on a synthetic 12-minute track
+scripts/test-native-audio-mips.sh --player # Queue, controls and recovery with the MIPS service tests
 ```
 
 The build commands first run `cargo fetch --locked` with network access, including
@@ -69,6 +70,14 @@ emulator process because the MIPS program cannot start another copy of
 itself on a different host architecture. The optional
 [device pass](../tools/device/queue-status/README.md#interrupted-transfers)
 uses the same executable for synthetic transfers on a real DISC.
+
+The `--player` pass runs only in QEMU and rejects `--device`. It builds
+the service test harness with the default features and runs the collection,
+queue provider, queue actor, v8, lyrics and seek, selection lookup, and
+resident seek fixtures. Each group must report passing tests. The queue
+snapshot microbenchmark remains opt-in. These fixtures use temporary
+synthetic state inside a network-isolated container. No test harness
+is installed on the DISC or added to the shipping build.
 
 The `--seek` pass builds the Ogg fixture instead. It compares full replay
 and indexed reads on a 12-minute stream made from the 320 kbps fixture.
