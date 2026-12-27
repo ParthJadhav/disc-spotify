@@ -149,7 +149,9 @@ mod performance_tests {
             assert_eq!(switches, i32::from(!listening));
             assert_eq!(result.is_ok(), status == 200);
             assert_eq!(trace.phase, 7);
-            assert_eq!(trace.error == 0, status == 200);
+            assert_eq!(trace.error, if status == 200 { 0 } else { 10 });
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
         }
         let listener = bound_receiver();
         let port = listener.local_addr().unwrap().port();
