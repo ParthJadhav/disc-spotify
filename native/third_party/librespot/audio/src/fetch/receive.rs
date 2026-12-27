@@ -579,6 +579,52 @@ pub(super) async fn audio_file_fetch(
 mod tests {
     use super::*;
 
+    async fn reply(server: &tokio::net::TcpListener, start: usize, response: &[u8]) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (mut socket, _) = server.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        let mut range = None;
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.is_empty() { break; }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("range") {
+                    range = Some(value.trim().to_owned());
+                }
+            }
+        }
+        assert_eq!(range.unwrap(), format!("bytes={start}-7"));
+        socket.write_all(response).await.unwrap();
+        socket.shutdown().await.unwrap();
+    }
+
+    const CUT: &[u8] = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-7/8\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabc";
+
+    #[tokio::test]
+    async fn interrupted_audio_resumes_at_the_first_unreceived_byte() {
+        use std::io::Read;
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fixture", server.local_addr().unwrap());
+        let respond = async {
+            reply(&server, 0, CUT).await;
+            reply(&server, 3, b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 5\r\n\r\ndefgh").await;
+        };
+        let run = async {
+            let session = Session::new(Default::default(), None);
+            let (mut reader, writer, rx) = super::super::tests::stream_from(8, url.clone());
+            let (tx, complete) = oneshot::channel();
+            let (request, _, _) = super::super::initial_stream(&session, &reader.shared.cancellation, &url, 8)
+                .await.unwrap().unwrap();
+            audio_file_fetch(session, reader.shared.clone(), request, writer, rx, tx).await.unwrap();
+            let mut bytes = [0; 8];
+            complete.await.unwrap().read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, b"abcdefgh");
+            bytes.fill(0);
+            reader.read_exact(&mut bytes).unwrap();
+            assert_eq!(&bytes, b"abcdefgh");
+        };
+        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(respond, run) }).await.unwrap();
+    }
+
     #[test]
     fn large_ranges_do_not_wrap_the_rate_on_mips() {
         let mib = 1024 * 1024;
