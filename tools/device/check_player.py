@@ -189,7 +189,7 @@ def run_probe(host, control, seconds, *, mode=None):
 
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
-        timeout = {None: 2 * seconds + 12, "cycle": seconds + 40, "advance": seconds + 90}[mode]
+        timeout = {None: 2 * seconds + 12, "cycle": seconds + 40, "advance": seconds + 330}[mode]
         proc = subprocess.run([*ssh, host, remote_command(probe, seconds, mode)], input=probe,
                               capture_output=True, timeout=timeout)
     finally:

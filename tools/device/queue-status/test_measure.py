@@ -157,7 +157,7 @@ class PlayerWindow(unittest.TestCase):
                 mock.patch("subprocess.run", side_effect=responses) as run:
             self.assertEqual(measure.main(), 0)
             self.assertIn("--advance-paused", run.call_args.args[0][-1])
-            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 80)
+            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 300)
             self.assertEqual(json.loads(out.getvalue()), dict(event="disc_player_advance_v1",
                              expect="advance", success=True, seconds=3.05, pcm_delta=269010, paused=True))
 

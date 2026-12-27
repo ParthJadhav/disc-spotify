@@ -98,20 +98,29 @@ static bool ready(unsigned window, bool advance) {
 /* Only an explicit advance permits one further load in the original queue.
  * Check both STATUS and QUEUE_STATUS before taking ownership of it. Selection
  * changes the queue epoch, even if it happened to allocate this generation. */
-static bool follow_successor(void) {
-    if (!successor || player->generation != successor ||
-        !request(CAT_QUEUE_STATUS) || client.queue.epoch != epoch ||
-        client.queue.generation != successor || client.queue.pending ||
-        !client.queue.enabled || !client.queue.has_current) return false;
+enum transition { UNAVAILABLE, REPLACED, PENDING, ADOPTED };
+
+static enum transition follow_successor(void) {
+    if (!successor || (player->generation != successor && player->generation != generation))
+        return REPLACED;
+    if (!request(CAT_QUEUE_STATUS)) return UNAVAILABLE;
+    if (client.queue.epoch != epoch) return REPLACED;
+    if (client.queue.pending && client.queue.generation == generation) return PENDING;
+    if (player->generation != successor || client.queue.generation != successor ||
+        client.queue.pending || !client.queue.enabled || !client.queue.has_current) return UNAVAILABLE;
     generation = successor;
     successor = 0;
-    return true;
+    return ADOPTED;
 }
 
 /* A failed exchange drops the client's socket pin. Rediscover only the
  * original service, and never follow a selection or a second transition. */
 static bool restore_pause(bool *clean) {
-    uint64_t deadline = now_ms() + (successor ? 30000 : 8000);
+    uint64_t deadline = now_ms() + 8000;
+    /* The provider has 30 s, then up to five attempts can each wait 1 s
+     * on scratch and 30 s on preflight. The admitted load gets 45 s. Only
+     * an observed step in the original queue earns this extra time. */
+    uint64_t pending_limit = now_ms() + 240000;
     unsigned attempts = 0;
     while (now_ms() < deadline) {
         delay_ms(100);
@@ -120,13 +129,15 @@ static bool restore_pause(bool *clean) {
             continue;
         }
         if (strcmp(instance, client.native_instance)) return false;
-        if (player->generation != generation) {
-            if (!successor || player->generation != successor) return false;
+        if (player->generation != generation || (successor && !strcmp(player->phase, "stopped"))) {
             *clean = false;
-            if (!follow_successor()) {
-                if (client.queue.epoch && client.queue.epoch != epoch) return false;
+            enum transition step = follow_successor();
+            if (step == REPLACED) return false;
+            if (step != ADOPTED) {
+                if (step == PENDING && now_ms() < pending_limit) deadline = now_ms() + 8000;
                 continue;
             }
+            deadline = now_ms() + 8000;
             attempts = 0;
         }
         if (settled("paused")) {
@@ -171,7 +182,9 @@ static bool advance_track(unsigned window) {
         }
         if (player->generation != successor) return false;
         if (player->load_pending || strcmp(player->phase, "playing")) continue;
-        return follow_successor() && progressed && now_ms() - start + 1000 >= remaining &&
+        enum transition step = follow_successor();
+        if (step == PENDING) continue;
+        return step == ADOPTED && progressed && now_ms() - start + 1000 >= remaining &&
                !client.queue.skipped && !client.queue.error[0] && player->has_duration &&
                player->has_position && player->duration_ms > player->position_ms &&
                player->duration_ms - player->position_ms > window + 20000;

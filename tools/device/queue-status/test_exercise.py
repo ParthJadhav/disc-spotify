@@ -55,7 +55,7 @@ class Exercise(unittest.TestCase):
         target = 175500 if near_end else 1000
         start = time.monotonic()
         while child.poll() is None:
-            self.assertLess(time.monotonic() - start, 14, (case, actions))
+            self.assertLess(time.monotonic() - start, 18, (case, actions))
             try:
                 conn, _ = server.accept()
             except TimeoutError:
@@ -73,9 +73,13 @@ class Exercise(unittest.TestCase):
                                           capabilities=dict(page=20, position=1, queue=1))
                 elif cmd == "queue_status":
                     replacement = gen != GENERATION and case == "end new queue"
-                    result["queue"] = dict(schema=1, instance_id=INSTANCE, epoch=4 if replacement else 3, generation=gen,
+                    committing = gen != GENERATION and (
+                        (case == "end pending" and elapsed < 950) or
+                        (case == "end signal" and elapsed < 9300))
+                    result["queue"] = dict(schema=1, instance_id=INSTANCE, epoch=4 if replacement else 3,
+                                           generation=GENERATION if committing else gen,
                                            enabled=True, kind="album", error=None,
-                                           pending=case == "queue pending", auto_enabled=case != "end disarmed",
+                                           pending=case == "queue pending" or committing, auto_enabled=case != "end disarmed",
                                            can_next=True, can_previous=gen != GENERATION,
                                            current=dict(title="PRIVATE", artist="PRIVATE", duration_ms=180000))
                 else:
@@ -95,6 +99,8 @@ class Exercise(unittest.TestCase):
                             if case in ("lost resume", "restart"):
                                 continue
                         else:
+                            if case == "end signal":
+                                self.assertGreaterEqual(elapsed, 9300)
                             playing = False
                             if case == "lost pause":
                                 continue
@@ -110,9 +116,10 @@ class Exercise(unittest.TestCase):
                             if case == "end signal":
                                 child.send_signal(signal.SIGHUP)
                     samples = 88200 + elapsed * 88
-                    player = dict(phase="playing" if playing else "paused", generation=gen,
+                    loading = gen != GENERATION and case == "end signal" and elapsed < 8800
+                    player = dict(phase="loading" if loading else "playing" if playing else "paused", generation=gen,
                                   pcm_samples=samples, pcm_nonzero=samples - 1, failed=False,
-                                  sink_running=playing, control_pending=False, load_pending=False,
+                                  sink_running=playing and not loading, control_pending=False, load_pending=loading,
                                   join_complete=False, position_ms=target + elapsed,
                                   duration_ms=3000 if case == "short" else 180000)
                     result["state"] = dict(phase="signed_in", generation=5, grant_present=True, busy=False,
@@ -133,6 +140,10 @@ class Exercise(unittest.TestCase):
         code, out, actions = self.run_case("end success", advance=True)
         self.assertEqual((code, actions), (0, ["resume", "pause"]), out)
         self.assertTrue(3000 <= int(out.split()[1]) < 5000)
+
+    def test_advance_waits_for_queue_commit_after_the_new_sink_starts(self):
+        code, out, actions = self.run_case("end pending", advance=True)
+        self.assertEqual((code, actions), (0, ["resume", "pause"]), out)
 
     def test_advance_requires_an_armed_queue_and_short_tail(self):
         for case in ("normal", "end disarmed"):

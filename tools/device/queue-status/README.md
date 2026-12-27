@@ -110,7 +110,10 @@ queue. The DISC resumes the tail, checks progress, waits up to 30 seconds for
 the next load, then measures 3–10 seconds on that track and pauses it. A
 successful observation requires over 20 seconds of additional headroom on
 the successor. A short track triggers an immediate pause attempt. A hangup
-also triggers cleanup, which can wait up to 30 seconds across the switch.
+also triggers cleanup. If the same queue is still preparing the next track,
+the guard can wait up to four minutes for the pending step before the
+eight-second pause and confirmation window. The measurement still fails
+if the step took over 30 seconds.
 The player must still be reachable to confirm the outcome.
 
 The test never sends Next. A simultaneous Next by another controller in the
