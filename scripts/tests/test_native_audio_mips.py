@@ -1,10 +1,15 @@
-"""Replay the MIPS seek runner's output offline with synthetic observations."""
+"""Replay MIPS runner output offline with synthetic observations."""
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
 
 RUNNER = Path(__file__).resolve().parents[1] / "test-native-audio-mips.sh"
+REFUSALS = [
+    "receiver_refusal_retries_once_activated_only_for_a_live_start",
+    "replacement_helper_switches_modes_only_for_a_refused_connection",
+]
 CHECKS = [
     "native_repeated_reverse_seeks_match_replay_and_bound_io",
     "checkpoint_skips_split_packets_and_resumes_before_another_split",
@@ -19,8 +24,8 @@ ROWS = [
 ]
 
 
-class SeekReports(unittest.TestCase):
-    def run_check(self, local, remote=None, *, expect_upload=False):
+class MipsReports(unittest.TestCase):
+    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek"):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "runner").write_bytes(RUNNER.read_bytes())
@@ -33,7 +38,13 @@ IMAGE=test
 DISC_SKIP_FETCH=1
 DISC_HOST=root@fixture.invalid
 DISC_CONTROL=unused
-run_mips_builder() { printf fixture > "$2/disc-seek-fixtures"; }
+run_mips_builder() {
+    if [[ $1 == helper ]]; then
+        printf fixture > "$2/disc-receiver-fixtures"
+    else
+        printf fixture > "$2/disc-seek-fixtures"
+    fi
+}
 docker() {
     while [[ $# -gt 0 && $1 != sh ]]; do shift; done
     [[ $# -gt 0 ]] || return 3
@@ -42,6 +53,7 @@ docker() {
 ssh() {
     if [[ $* == *"-O check"* ]]; then return 0; fi
     echo upload >> order
+    printf '%s' "${!#}" > command
     cat >/dev/null
     cat remote
 }
@@ -49,6 +61,7 @@ ssh() {
             # Run the actual inner shell. Stand in for the two QEMU commands.
             timer = root / "timeout"
             timer.write_text("""#!/bin/sh
+printf '%s' "$*" > emulator
 case " $* " in
   *" --ignored "*) echo measurements >> order; grep '^seek_fixture ' local ;;
   *) echo checks >> order; grep '^test ' local ;;
@@ -56,14 +69,43 @@ esac
 """)
             timer.chmod(0o700)
             (root / "local").write_text("\n".join(local) + "\n")
-            args = ["bash", "runner", "--seek"]
+            args = ["bash", "runner", "--" + mode]
             if remote is not None:
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
-            expected = ["checks", "measurements"] + (["upload"] if expect_upload else [])
+            expected = ["checks"]
+            if mode == "seek":
+                expected.append("measurements")
+            if expect_upload:
+                expected.append("upload")
+            self.assertTrue((root / "order").exists(), result.stderr)
             self.assertEqual((root / "order").read_text().splitlines(), expected, result.stderr)
+            if mode == "receiver":
+                emulator = (root / "emulator").read_text()
+                self.assertIn("--exact", emulator)
+                self.assertIn("performance_tests::split_start_and_pcm_frames_stay_aligned", emulator)
+                for name in REFUSALS:
+                    self.assertNotIn(name, emulator)
+                    if expect_upload:
+                        self.assertIn(name, (root / "command").read_text())
             return result
+
+    def test_receiver_requires_each_selected_case_and_both_real_refusals(self):
+        bridge = (RUNNER.parents[1] / "helper/tests/bridge.rs").read_text()
+        names = re.findall(r"#\[test\]\s+fn (\w+)\(\)", bridge)
+        all_rows = [f"test performance_tests::{name} ... ok" for name in names]
+        local = [row for row, name in zip(all_rows, names) if name not in REFUSALS]
+        self.assertEqual(len(local), 18)
+        self.assertEqual(self.run_check(local, mode="receiver").returncode, 0)
+        self.assertEqual(self.run_check(local, all_rows, mode="receiver", expect_upload=True).returncode, 0)
+        duplicate = local[1:] + [local[-1]]
+        self.assertEqual(self.run_check(duplicate, all_rows, mode="receiver").returncode, 1)
+        for name in REFUSALS:
+            missing = [row for row in all_rows if name not in row]
+            result = self.run_check(local, missing, mode="receiver", expect_upload=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(name, result.stderr)
 
     def test_offline_checks_are_required_before_upload(self):
         valid = GUARDS + ROWS

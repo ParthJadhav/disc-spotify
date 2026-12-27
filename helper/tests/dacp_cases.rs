@@ -2,12 +2,12 @@ use super::*;
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::{fs::PermissionsExt, net::UnixListener};
-use std::sync::{Mutex, atomic::AtomicU64};
+use std::sync::{Mutex, atomic::AtomicU32};
 
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicU32 = AtomicU32::new(0);
         let path = std::env::temp_dir().join(format!(
             "disc-dacp-{}-{}",
             std::process::id(),

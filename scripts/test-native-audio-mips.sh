@@ -1,15 +1,23 @@
 #!/usr/bin/env bash
-# One offline pass by default. --device repeats synthetic transfer or seek
+# One offline pass by default. --device repeats transfer, receiver or seek
 # cases on a developer DISC. The player controller tests run only in QEMU.
 set -euo pipefail
 source "$(dirname "$0")/rust-build-common.sh"
 
 suite=audio
+crate=native
+out=$ROOT/build/mips-audio-check
 package=librespot-audio
 if [[ ${1:-} == --player ]]; then
   [[ $# == 1 ]] || { echo "--player runs offline with no additional arguments" >&2; exit 2; }
   suite=player
   package=disc-resident-service
+  shift
+elif [[ ${1:-} == --receiver ]]; then
+  suite=receiver
+  crate=helper
+  out=$ROOT/build/mips-bridge-check
+  package=bridge
   shift
 elif [[ ${1:-} == --seek ]]; then
   suite=seek
@@ -24,25 +32,30 @@ case "$#:$*" in
     ssh_args=(-T -S "$DISC_CONTROL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5)
     ssh "${ssh_args[@]}" -O check "$DISC_HOST"
     ;;
-  *) echo "usage: $0 [--seek] [--device] | --player" >&2; exit 2 ;;
+  *) echo "usage: $0 [--seek | --receiver] [--device] | --player" >&2; exit 2 ;;
 esac
 
-out=$ROOT/build/mips-audio-check
 mkdir -p "$out"
-if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then fetch_crate native "$out"; fi
+if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then fetch_crate "$crate" "$out"; fi
 # Keep the test harness out of the shipping build. Include the service package
 # for the vendored TLS dependency used for cross compilation. Cargo's JSON
 # identifies this invocation's executable even with stale files in target/.
-run_mips_builder native "$out" sh -euc "$(cat <<'BUILD'
+run_mips_builder "$crate" "$out" sh -euc "$(cat <<'BUILD'
 package=$1
 suite=$2
-if [ "$suite" = player ]; then
-    set -- --bin "$package"
+if [ "$suite" = receiver ]; then
+    # The helper uses unwinding in both the test and shipping profiles.
+    set -- --test bridge
 else
-    set -- --lib -p "$package"
+    set -- -p disc-resident-service -Z panic-abort-tests
+    if [ "$suite" = player ]; then
+        set -- "$@" --bin "$package"
+    else
+        set -- "$@" --lib -p "$package"
+    fi
 fi
-cargo test --offline --locked --release --no-run -p disc-resident-service "$@" \
-  -Z panic-abort-tests -Z json-target-spec -Z build-std=std,panic_abort,test \
+cargo test --offline --locked --release --no-run "$@" \
+  -Z json-target-spec -Z build-std=std,panic_abort,test \
   --target /tmp/disc-target/$TARGET_NAME.json --message-format=json-render-diagnostics > /out/artifacts.jsonl
 binary=/out/disc-$suite-fixtures
 python3 - "$package" "$binary" "$suite" <<'PY'
@@ -84,9 +97,48 @@ check_seeks() {
 }
 
 # Restrict the service harness to in-process fixtures with no live account.
-player_cases=(catalog::collection:: catalog::queue_provider:: enrollment::queue_actor::
+filters=(catalog::collection:: catalog::queue_provider:: enrollment::queue_actor::
   enrollment::v8_fixtures:: enrollment::lyrics_seek:: playback::selection_lookup_tests::
   resident_player::seek_tests::)
+
+# Only the listed synthetic peers can run on the DISC. The integration
+# binary also contains unrelated DACP tests which spawn subprocesses.
+if [[ $suite == receiver ]]; then
+  filters=(
+    performance_tests::keepalive_timing_counts_only_the_next_packet_and_resets_at_flush
+    performance_tests::locate_long_holds_at_the_padded_stop_packet_or_inside_the_track
+    performance_tests::packet_timing_counts_strict_thresholds_and_excludes_seek_holds
+    performance_tests::packet_timing_cannot_grow_a_full_report_or_change_the_default
+    performance_tests::client_is_disconnected_before_waiting_for_publisher_teardown
+    performance_tests::start_watch_leaves_pipelined_data_intact_and_detects_shutdown
+    performance_tests::readiness_reconnects_only_once_before_the_first_reply_byte
+    performance_tests::keepalive_uses_the_original_deadline_even_while_data_keeps_arriving
+    performance_tests::keepalive_expiring_during_packetization_prevents_a_late_datagram
+    performance_tests::fragmented_keepalive_still_checks_status_sequence_and_exact_framing
+    performance_tests::idle_stream_is_terminal_with_the_existing_deadline_code
+    performance_tests::timing_is_drained_and_validated_resend_is_still_refused
+    performance_tests::audio_blocks_reuse_one_buffer_without_reading_into_the_next_request
+    performance_tests::one_header_byte_starts_the_short_request_budget
+    performance_tests::split_start_and_pcm_frames_stay_aligned
+    performance_tests::invalid_headers_and_truncated_data_cannot_publish_old_samples
+    performance_tests::receiver_refusal_wins_over_ready_pcm
+    performance_tests::ack_obeys_cancellation_and_backpressure_without_duplicate_writes
+  )
+  # QEMU 7.2 returns the host errno via SO_ERROR on an asynchronous
+  # refusal. The DISC and native Linux fixtures must check both cases.
+  hardware_cases=("${filters[@]}"
+    performance_tests::replacement_helper_switches_modes_only_for_a_refused_connection
+    performance_tests::receiver_refusal_retries_once_activated_only_for_a_live_start
+  )
+fi
+check_receiver() {
+  local output=$1 name
+  shift
+  for name in "$@"; do
+    grep -Fxq "test $name ... ok" <<<"$output" ||
+      { echo "Missing MIPS receiver check for $name" >&2; return 1; }
+  done
+}
 
 # Under QEMU the test binary cannot exec a second MIPS process. Run the
 # scratch isolation case separately, in the same fresh state as its child.
@@ -95,9 +147,13 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
   --security-opt no-new-privileges:true -e RUSTC_BOOTSTRAP=1 -v "$binary:/tests:ro" "$IMAGE" sh -euc '
     suite=$1
     shift
-    if [ "$suite" != player ]; then set --; fi
+    case "$suite" in
+      receiver) set -- --exact "$@" ;;
+      player) ;;
+      *) set -- ;;
+    esac
     set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process "$@"
-    if [ "$suite" = player ]; then
+    if [ "$suite" = player ] || [ "$suite" = receiver ]; then
       timeout -k 3 150 "$@"
       exit 0
     fi
@@ -110,14 +166,19 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     epoch=scratch::tests::recovery_epochs_reuse_scratch
     timeout -k 3 90 "$@" --skip "$epoch"
     DISC_SCRATCH_EPOCH_TEST=1 timeout -k 3 15 "$@" --exact "$epoch"
-  ' fixtures "$suite" "${player_cases[@]}") || { printf '%s\n' "$qemu" >&2; exit 1; }
+  ' fixtures "$suite" "${filters[@]}") || { printf '%s\n' "$qemu" >&2; exit 1; }
 printf '%s\n' "$qemu"
 if [[ $suite == player ]]; then
-  for group in "${player_cases[@]}"; do
+  for group in "${filters[@]}"; do
     grep -q "^test $group.* \.\.\. ok$" <<<"$qemu" ||
       { echo "Missing MIPS player cases for $group" >&2; exit 1; }
   done
   exit 0
+fi
+receiver_tests=
+if [[ $suite == receiver ]]; then
+  check_receiver "$qemu" "${filters[@]}"
+  receiver_tests="${hardware_cases[*]}"
 fi
 if [[ $suite == seek ]]; then
   for guard in native_repeated_reverse_seeks_match_replay_and_bound_io \
@@ -161,6 +222,9 @@ chmod 500 "$d/run"
 if [ "$suite" = seek ]; then
     check_memory || exit 3
     set -- --ignored --nocapture --format terse --exact demuxer::strict::native_envelope_tests::measure_buffered_long_seeks
+elif [ "$suite" = receiver ]; then
+    [ -n "$receiver_tests" ] || exit 3
+    set -- --exact $receiver_tests
 else
     set -- fetch::receive::tests::interrupted_audio_
 fi
@@ -176,10 +240,11 @@ wait "$pid"
 pid=
 REMOTE
 )
-result=$(gzip -1c < "$binary" | ssh "${ssh_args[@]}" "$DISC_HOST" "sha=$sha; suite=$suite; $remote") ||
+result=$(gzip -1c < "$binary" | ssh "${ssh_args[@]}" "$DISC_HOST" "sha=$sha; suite=$suite; receiver_tests='$receiver_tests'; $remote") ||
   { printf '%s\n' "$result" >&2; exit 1; }
 printf '%s\n' "$result"
 if [[ $suite == seek ]]; then check_seeks "$result"; exit 0; fi
+if [[ $suite == receiver ]]; then check_receiver "$result" "${hardware_cases[@]}"; exit 0; fi
 # libtest exits successfully with zero matches. Require all eight scenarios.
 filter=fetch::receive::tests::interrupted_audio_
 count=$(grep -c "^test $filter.* \.\.\. ok$" <<<"$result" || :)
