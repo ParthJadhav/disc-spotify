@@ -63,7 +63,7 @@ class Exercise(unittest.TestCase):
             self.assertLess(time.monotonic() - start, 18, (case, actions))
             try:
                 conn, _ = server.accept()
-            except TimeoutError:
+            except socket.timeout:
                 continue
             with conn:
                 conn.settimeout(1)
