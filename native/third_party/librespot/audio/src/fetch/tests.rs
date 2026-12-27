@@ -64,6 +64,7 @@ pub(super) fn stream_from(
     let (stream_loader_command_tx, rx) = mpsc::unbounded_channel();
     (
         AudioFileStreaming {
+            wait_reports: 0,
             read_file,
             position: 0,
             stream_loader_command_tx,
@@ -175,6 +176,33 @@ fn partial_reads_preserve_gaps_and_ignore_the_writers_cursor() {
         file.read(&mut data).unwrap_err().kind(),
         io::ErrorKind::ConnectionAborted
     );
+}
+
+#[test]
+fn streaming_headroom_stops_at_the_first_missing_byte() {
+    let (file, _writer, _commands) = stream(32);
+    let shared = &file.shared;
+    {
+        let mut status = shared.download_status.lock().unwrap();
+        status.requested.add_range(&Range::new(0, 24));
+        status.downloaded.add_range(&Range::new(0, 9));
+        status.downloaded.add_range(&Range::new(12, 10));
+    }
+    shared.set_read_position(7);
+    assert_eq!(shared.coverage(), (7, 2, 17));
+    shared.set_read_position(10);
+    assert_eq!(shared.coverage(), (10, 0, 14));
+    shared.set_read_position(32);
+    assert_eq!(shared.coverage(), (32, 0, 0));
+}
+
+#[test]
+fn slow_read_diagnostics_are_numeric_and_bounded_per_stream() {
+    let mut remaining = 1;
+    assert!(wait_report(&mut remaining, Duration::from_millis(19), 1, 99, false).is_none());
+    let line = wait_report(&mut remaining, Duration::from_micros(44_921), 65536, 4087, true).unwrap();
+    assert_eq!(line, r#"{"event":"disc_audio_wait_v1","streaming":true,"offset":65536,"ready":4087,"wait_us":44921}"#);
+    assert!(wait_report(&mut remaining, Duration::from_secs(1), 3, 4, true).is_none());
 }
 
 #[test]

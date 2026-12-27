@@ -441,7 +441,14 @@ impl StreamLoaderController {
     pub fn set_stream_mode(&self) {
         // optimise download strategy for streaming
         if let Some(ref shared) = self.stream_shared {
-            shared.set_download_streaming(true)
+            shared.set_download_streaming(true);
+            if diagnostics() {
+                let (offset, ready, requested) = shared.coverage();
+                librespot_core::disc_eprintln!(
+                    "{{\"event\":\"disc_audio_buffer_v1\",\"offset\":{},\"ready\":{},\"requested\":{},\"bytes_per_second\":{}}}",
+                    offset, ready, requested, shared.bytes_per_second
+                );
+            }
         }
     }
 
@@ -468,6 +475,7 @@ impl StreamLoaderController {
 }
 
 pub struct AudioFileStreaming {
+    wait_reports: u8,
     read_file: ScratchFile,
     position: u64,
     stream_loader_command_tx: mpsc::UnboundedSender<StreamLoaderCommand>,
@@ -494,6 +502,15 @@ struct AudioFileShared {
 }
 
 impl AudioFileShared {
+    // Bytes the decoder can read without crossing a hole. Total bytes in the
+    // scratch file can overstate this, especially after a random access read.
+    fn coverage(&self) -> (usize, usize, usize) {
+        let status = self.download_status.lock().expect(DOWNLOAD_STATUS_POISON_MSG);
+        let offset = self.read_position();
+        (offset, status.downloaded.contained_length_from_value(offset),
+         status.requested.contained_length_from_value(offset))
+    }
+
     fn is_download_streaming(&self) -> bool {
         self.download_streaming.load(Ordering::Acquire)
     }
@@ -763,6 +780,7 @@ impl AudioFileStreaming {
 
         cancel.check()?;
         Ok(AudioFileStreaming {
+            wait_reports: if diagnostics() { 8 } else { 0 },
             read_file,
             position: 0,
             stream_loader_command_tx,
@@ -831,7 +849,7 @@ async fn select_initial<'a>(
         attempts += 1;
         initial_stream(session, cancel, url, requested, urls.len() > 1)
     }).await?;
-    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1")) {
+    if diagnostics() {
         let winner = urls.iter().position(|value| *value == url).map_or(0, |i| i + 1);
         let ms = body_wait.map_or_else(|| "null".to_owned(), |duration| duration.as_millis().to_string());
         librespot_core::disc_eprintln!(
@@ -959,6 +977,21 @@ pub fn parse_audio_range(value: &str) -> Result<(usize, usize, usize), Error> {
     }
 }
 
+fn diagnostics() -> bool {
+    std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+fn wait_report(left: &mut u8, wait: Duration, offset: usize, ready: usize, streaming: bool) -> Option<String> {
+    if *left == 0 || wait < Duration::from_millis(20) {
+        return None;
+    }
+    *left -= 1;
+    Some(format!(
+        "{{\"event\":\"disc_audio_wait_v1\",\"streaming\":{streaming},\"offset\":{offset},\"ready\":{ready},\"wait_us\":{}}}",
+        wait.as_micros()
+    ))
+}
+
 impl Read for AudioFileStreaming {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         self.shared.cancellation.check_io()?;
@@ -1009,10 +1042,14 @@ impl Read for AudioFileStreaming {
             }
         }
 
+        let mut wait_started = None;
         if available == 0 {
             // All ranges share this condition variable. Only the requested
             // offset becoming readable can satisfy this wait. Other traffic
             // and spurious wakes must not renew the stall budget.
+            if self.wait_reports != 0 {
+                wait_started = Some(std::time::Instant::now());
+            }
             let (updated, wait) = self
                 .shared
                 .cond
@@ -1031,6 +1068,12 @@ impl Read for AudioFileStreaming {
             available = status.downloaded.contained_length_from_value(offset);
         }
         drop(status);
+        if let Some(start) = wait_started {
+            if let Some(line) = wait_report(&mut self.wait_reports, start.elapsed(), offset, available,
+                                            self.shared.is_download_streaming()) {
+                librespot_core::disc_eprintln!("{}", line);
+            }
+        }
         self.shared.cancellation.check_io()?;
         // ScratchFile reopens the reader independently of the writer.
         // Only our own Read and Seek operations move this cursor.
@@ -1144,6 +1187,7 @@ pub fn cancellation_fixture_checks() -> Result<u32, Error> {
         };
         Ok((
             AudioFileStreaming {
+                wait_reports: 0,
                 read_file,
                 position: 0,
                 stream_loader_command_tx: tx,

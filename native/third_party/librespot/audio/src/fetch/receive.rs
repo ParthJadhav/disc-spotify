@@ -180,10 +180,7 @@ async fn receive_data(
         shared.cond.notify_all();
     }
     drop(permit);
-    if retried
-        && std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-    {
+    if retried && super::diagnostics() {
         librespot_core::disc_eprintln!(
             "{{\"event\":\"disc_audio_range_retry_v1\",\"success\":{}}}",
             result.is_ok()
