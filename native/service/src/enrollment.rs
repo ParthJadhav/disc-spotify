@@ -108,14 +108,16 @@ struct State {
     generation: u64,
     query: String,
     offset: u32,
-    tracks: Vec<Row>,
+    // Publish once per page. Concurrent STATUS replies hold their own
+    // reference while serializing, without keeping the state mutex locked.
+    tracks: Arc<Vec<Row>>,
     has_more: bool,
     error: Option<&'static str>,
     load_queued: bool,
     paging_qualified: bool,
     native_next_link_body_validated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    library: Option<catalog::library_browser::View>,
+    library: Option<Arc<catalog::library_browser::View>>,
     #[serde(skip)]
     paging_root: Option<catalog::paging::Root>,
     #[serde(skip)]
@@ -182,7 +184,7 @@ impl State {
             generation,
             query: String::new(),
             offset: 0,
-            tracks: Vec::new(),
+            tracks: Arc::default(),
             has_more: false,
             error: None,
             load_queued: false,
@@ -209,10 +211,15 @@ impl State {
             refused_grant: false,
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn tracks_mut(&mut self) -> &mut Vec<Row> {
+        Arc::make_mut(&mut self.tracks)
+    }
+
     fn clear(&mut self) {
         self.library = None;
         self.library_art.clear();self.context_art=Default::default();
-        self.tracks.clear();
+        self.tracks = Arc::default();
         self.query.clear();
         self.has_more = false;
         self.offset = 0;
@@ -702,14 +709,14 @@ struct StatusSnapshot {
     generation: u64,
     query: String,
     offset: u32,
-    tracks: Vec<Row>,
+    tracks: Arc<Vec<Row>>,
     has_more: bool,
     error: Option<&'static str>,
     load_queued: bool,
     paging_qualified: bool,
     native_next_link_body_validated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    library: Option<catalog::library_browser::View>,
+    library: Option<Arc<catalog::library_browser::View>>,
     playback: DetailedPlayback,
     #[serde(skip_serializing_if="Option::is_none")]
     reconnecting_reason: Option<crate::RecoveryReason>,
@@ -2908,7 +2915,7 @@ async fn worker_cycle(
                 if let Job::Library(_)=&job {
                     let Some(browser)=pending_library.take() else {continue;};
                     let (images,context)=browser.artwork();status.library_art=images;status.context_art=context;
-                    status.library=Some(browser.view());status.offset=browser.offset();status.has_more=browser.has_more();
+                    status.library=Some(Arc::new(browser.view()));status.offset=browser.offset();status.has_more=browser.has_more();
                     status.query.clear();status.error=None;
                     if let Some(mut restored) = browser.liked_root() {
                         restored.rebind(&status.instance, status.generation);
@@ -2922,7 +2929,7 @@ async fn worker_cycle(
                     status.native_next_link_body_validated=native_next_link_body_validated;status.catalog_geometry=geometry;
                 }
                 if let Some(rows) = rows {
-                    status.tracks = rows;
+                    status.tracks = Arc::new(rows);
                     status.phase = "ready";
                 }
                 let mut counts = counts.lock().unwrap_or_else(|e| e.into_inner());
@@ -3474,7 +3481,7 @@ mod duration_tests {
     fn state() -> State {
         let mut state=State::new("0123456789abcdef0123456789abcdef".into(),12345);
         state.grant_present=true;state.busy=false;state.phase="ready";state.generation=7;state.offset=5;state.paging_qualified=true;
-        state.tracks=vec![Row {art:Default::default(),uri:"private-uri".into(),title:"private-title".into(),artist:"private-artist".into(),duration_ms:Some(29_000)},
+        *state.tracks_mut()=vec![Row {art:Default::default(),uri:"private-uri".into(),title:"private-title".into(),artist:"private-artist".into(),duration_ms:Some(29_000)},
             Row {art:Default::default(),uri:"private-uri-2".into(),title:"private-title-2".into(),artist:"private-artist-2".into(),duration_ms:None}];
         state
     }
@@ -3514,7 +3521,7 @@ mod duration_tests {
         state.paging_qualified=false;assert_eq!(reply(request(),&state)["ok"],false);state.paging_qualified=true;
         state.phase="loading";assert_eq!(reply(request(),&state)["ok"],false);state.phase="ready";
         state.error=Some("private");assert_eq!(reply(request(),&state)["ok"],false);state.error=None;
-        state.tracks.clear();assert_eq!(reply(request(),&state)["ok"],false);
+        state.tracks_mut().clear();assert_eq!(reply(request(),&state)["ok"],false);
     }
 }
 
@@ -3613,7 +3620,7 @@ pub(crate) fn assert_filter_queue_seed(browser:&catalog::library_browser::Browse
     let mut state=State::new("a".repeat(32),1);
     state.queue.enabled=true;state.busy=false;
     state.playback.generation=7;
-    state.tracks=browser.tracks().into_iter().map(Row::from).collect();
+    *state.tracks_mut()=browser.tracks().into_iter().map(Row::from).collect();
     assert!(queue_actor::seed(&mut state,index,Some(browser),None).is_ok());
     let request:Request=serde_json::from_value(json!({"v":8,"command":"queue_status"})).unwrap();
     let reply=queue_actor::reply(&request,&state);
@@ -3731,7 +3738,7 @@ mod performance_tests {
     fn status_keeps_the_published_page_alive_without_copying_each_row() {
         use catalog::library_browser::{EntryView, View};
         let mut state = State::new("0123456789abcdef0123456789abcdef".into(), 7);
-        state.tracks.push(Row {
+        state.tracks_mut().push(Row {
             uri: "synthetic".into(), title: "First track".into(), artist: "Artist".into(),
             duration_ms: None, art: Default::default(),
         });
@@ -3746,11 +3753,11 @@ mod performance_tests {
             let mut state = shared.lock().unwrap();
             assert!(std::ptr::eq(&tracks.state.tracks[0], &state.tracks[0]));
             state.clear();
-            state.library = Some(View {
+            state.library = Some(Arc::new(View {
                 view: "albums", title: "Albums".into(), filter_root: None,
                 entries: vec![EntryView { title: "Album".into(), artist: "Artist".into(), kind: "album" }],
                 can_previous: false, can_back: true, scanning: false,
-            });
+            }));
         }
         let albums = poll();
         {
@@ -3769,7 +3776,7 @@ mod performance_tests {
         let shared=Arc::new(Mutex::new(State::new("0123456789abcdef0123456789abcdef".into(),7)));
         let counts=Arc::new(Mutex::new(Stats::default()));
         for (version,reconnecting) in [(7,false),(7,true),(8,false),(8,true)] {
-            {let mut s=shared.lock().unwrap();s.reconnecting=reconnecting;s.tracks.push(Row{art:Default::default(),uri:"synthetic".into(),title:"Title".into(),artist:"Artist".into(),duration_ms:Some(1)});}
+            {let mut s=shared.lock().unwrap();s.reconnecting=reconnecting;s.tracks_mut().push(Row{art:Default::default(),uri:"synthetic".into(),title:"Title".into(),artist:"Artist".into(),duration_ms:Some(1)});}
             let request=serde_json::from_value(json!({"v":version,"command":"status"})).unwrap();
             // JSON object member order has no wire meaning; the shipped UI
             // parses fields by name. Direct serialization uses declaration order,
@@ -3831,7 +3838,7 @@ mod performance_tests {
             state.grant_present = true;
             state.phase = "ready";
             if case == "tracks" {
-                state.tracks = (0..catalog::ROWS).map(|n| Row {
+                *state.tracks_mut() = (0..catalog::ROWS).map(|n| Row {
                     art: Default::default(),
                     uri: format!("spotify:track:{n:022}"),
                     title: format!("Synthetic track {n}"),
@@ -3839,13 +3846,13 @@ mod performance_tests {
                     duration_ms: Some(180000),
                 }).collect();
             } else if case == "albums" {
-                state.library = Some(View {
+                state.library = Some(Arc::new(View {
                     view: "albums", title: "Albums".into(), filter_root: None,
                     entries: (0..catalog::ROWS).map(|n| EntryView {
                         title: format!("Synthetic album {n}"), artist: "Synthetic artist".into(), kind: "album",
                     }).collect(),
                     can_previous: false, can_back: true, scanning: false,
-                });
+                }));
             }
             let shared = Arc::new(Mutex::new(state));
             let mut size = 0;

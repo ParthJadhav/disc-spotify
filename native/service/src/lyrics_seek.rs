@@ -91,9 +91,9 @@ mod tests {
         let mut cancel:Cancellation=Box::pin(std::future::pending());
         player.resume(&mut cancel).await.ok().unwrap();
         let mut s=state();s.playback_handle=Some(player.handle());s.refresh();s.queue.enabled=true;
-        s.tracks.push(Row {art:Default::default(),uri:crate::playback::TRACK.into(),
+        s.tracks_mut().push(Row {art:Default::default(),uri:crate::playback::TRACK.into(),
             title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:Some(3001)});
-        s.tracks.push(Row {art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),
+        s.tracks_mut().push(Row {art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),
             title:"Next".into(),artist:"Synthetic".into(),duration_ms:Some(3001)});
         queue_actor::seed(&mut s,0,None,None).ok().unwrap();
         let generation=s.playback.generation;

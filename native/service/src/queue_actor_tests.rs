@@ -2,7 +2,7 @@ use super::*;
 fn state()->State{
     let mut s=State::new("a".repeat(32),20);s.queue.enabled=true;s.busy=false;s.work=WorkKind::None;
     s.grant_present=true;s.playback_enabled=true;s.playback.generation=10;s.playback.phase="stopped";
-    s.query="synthetic query".into();s.tracks.push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic title".into(),artist:"Synthetic artist".into(),duration_ms:Some(1000)});
+    s.query="synthetic query".into();s.tracks_mut().push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic title".into(),artist:"Synthetic artist".into(),duration_ms:Some(1000)});
     seed(&mut s,0,None,None).ok().unwrap();s
 }
 fn req(command:&str,generation:u64)->Request{serde_json::from_value(json!({"v":7,"command":command,"instance_id":"a".repeat(32),"generation":generation})).unwrap()}
@@ -61,7 +61,7 @@ fn spotify_queue_legacy_select_allows_playing_only_when_enabled(){for enabled in
 fn spotify_queue_failed_retry_rearms_art_for_fresh_generation_and_normal_select() {
     use librespot_protocol::metadata::{Image,ImageGroup,image::Size};
     let mut s=state();s.artwork=catalog::artwork::Engine::new(true);
-    s.tracks[0].art=catalog::artwork::ImagePair::from_group(Some(&ImageGroup{image:vec![Image{file_id:Some(vec![1;20]),size:Some(protobuf::EnumOrUnknown::new(Size::SMALL)),..Default::default()}],..Default::default()}));
+    s.tracks_mut()[0].art=catalog::artwork::ImagePair::from_group(Some(&ImageGroup{image:vec![Image{file_id:Some(vec![1;20]),size:Some(protobuf::EnumOrUnknown::new(Size::SMALL)),..Default::default()}],..Default::default()}));
     let pair=s.tracks[0].art;
     s.artwork.selected(pair,10);
     assert!(s.artwork.manifest(20,&[],Default::default(),10,false,true)["now"].is_null());
@@ -130,7 +130,7 @@ fn user_next_resets_count_but_reads_and_refused_actions_keep_it() {
 fn wifi_restore_keeps_queue_window_context_metadata_and_settings() {
     let mut s=state();s.query.clear();
     let first=s.tracks[0].clone();
-    for id in [2,3] {let mut row=first.clone();row.uri=format!("spotify:track:{id:022}");s.tracks.push(row);}
+    for id in [2,3] {let mut row=first.clone();row.uri=format!("spotify:track:{id:022}");s.tracks_mut().push(row);}
     s.playback.phase="paused";seed(&mut s,1,None,None).ok().unwrap();
     let observed=playback(s.playback);
     s.queue.owner.as_mut().unwrap().model.settings(observed,Some(true),Some(model::Repeat::Context)).unwrap();
@@ -190,10 +190,10 @@ async fn restored_search_suffix_advances_once_and_keeps_cover_and_membership() {
     player.wait_restore(true,&mut cancel).await.ok().unwrap();
     let generation=player.handle().snapshot().ok().unwrap().generation;
     let mut s=state();s.playback.generation=generation-1;s.playback.phase="paused";
-    s.tracks[0].uri=crate::playback::TRACK.into();
+    s.tracks_mut()[0].uri=crate::playback::TRACK.into();
     s.artwork=catalog::artwork::Engine::new(true);
     use librespot_protocol::metadata::{Image,ImageGroup,image::Size};
-    s.tracks[0].art=catalog::artwork::ImagePair::from_group(Some(&ImageGroup{image:vec![Image{file_id:Some(vec![1;20]),size:Some(protobuf::EnumOrUnknown::new(Size::SMALL)),..Default::default()}],..Default::default()}));
+    s.tracks_mut()[0].art=catalog::artwork::ImagePair::from_group(Some(&ImageGroup{image:vec![Image{file_id:Some(vec![1;20]),size:Some(protobuf::EnumOrUnknown::new(Size::SMALL)),..Default::default()}],..Default::default()}));
     seed(&mut s,0,None,None).ok().unwrap();
     s.queue.owner.as_mut().unwrap().saved=Some(true);
     assert_eq!(s.queue.owner.as_ref().unwrap().model.view().kind,model::Kind::Radio);
@@ -226,8 +226,8 @@ async fn restored_search_suffix_advances_once_and_keeps_cover_and_membership() {
 }
 // ---- track boundary inside an outage (session_recovery.rs observe_invalid), through the actor's own paths ----
 fn liked(uris:&[String])->State {
-    let mut s=state();s.query.clear();s.tracks.clear();
-    for (i,uri) in uris.iter().enumerate() {s.tracks.push(Row{art:Default::default(),uri:uri.clone(),title:format!("Synthetic {i}"),artist:"Synthetic".into(),duration_ms:Some(1000+i as u32)});}
+    let mut s=state();s.query.clear();s.tracks_mut().clear();
+    for (i,uri) in uris.iter().enumerate() {s.tracks_mut().push(Row{art:Default::default(),uri:uri.clone(),title:format!("Synthetic {i}"),artist:"Synthetic".into(),duration_ms:Some(1000+i as u32)});}
     seed(&mut s,0,None,None).ok().unwrap();assert_eq!(s.queue.owner.as_ref().unwrap().model.view().kind,model::Kind::Liked);s
 }
 // The AP session is seen invalid: the recovery context decides what the replacement epoch restores.
@@ -341,7 +341,7 @@ async fn outage_after_select_stop_next_continues_the_queue() {
     let (a,b,c,x)=(uri(1),uri(2),uri(3),uri(9));
     let mut s=liked(&[a.clone(),b.clone(),c.clone()]);
     s.playback.phase="playing";s.playback.sink_running=true;
-    s.tracks.push(Row{art:Default::default(),uri:x.clone(),title:"X".into(),artist:"Synthetic".into(),duration_ms:Some(1009)});
+    s.tracks_mut().push(Row{art:Default::default(),uri:x.clone(),title:"X".into(),artist:"Synthetic".into(),duration_ms:Some(1009)});
     let shared=Arc::new(Mutex::new(s));
     let(jobs,mut queued)=mpsc::channel(1);let(controls,mut stops)=mpsc::channel(1);let(cancel_tx,_)=watch::channel(None);
     let stats=Arc::new(Mutex::new(Stats::default()));
@@ -422,7 +422,7 @@ fn queue_radio_only_seeds_selected_search_result() {
         let mut row = s.tracks[0].clone();
         row.uri = format!("spotify:track:{n:022}");
         row.title = format!("Synthetic {n}");
-        s.tracks.push(row);
+        s.tracks_mut().push(row);
     }
     seed(&mut s, 12, None, None).ok().unwrap();
     let owner = s.queue.owner.as_ref().unwrap();

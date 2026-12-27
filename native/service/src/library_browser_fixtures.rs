@@ -97,7 +97,7 @@ fn stale_bindings_absent_grant_and_unavailable_navigation_are_refused() {
 #[test]
 fn root_entries_open_by_bound_index_but_never_become_playable_tracks() {
     let state = ready();
-    state.lock().unwrap().library = Some(catalog::library_browser::View {
+    state.lock().unwrap().library = Some(Arc::new(catalog::library_browser::View {
         filter_root: None,
         view: "albums",
         title: "Albums".into(),
@@ -109,9 +109,9 @@ fn root_entries_open_by_bound_index_but_never_become_playable_tracks() {
         can_previous: false,
         can_back: false,
         scanning: false,
-    });
+    }));
     // Even an accidentally retained track row cannot make a container SELECT valid.
-    state.lock().unwrap().tracks.push(Row {
+    state.lock().unwrap().tracks_mut().push(Row {
         art: Default::default(),
         uri: "spotify:track:0000000000000000000001".into(),
         title: String::new(),
@@ -145,7 +145,7 @@ fn old_status_shape_is_unchanged_when_library_absent_and_clear_removes_it() {
             .get("library")
             .is_none()
     );
-    state.lock().unwrap().library = Some(catalog::library_browser::View {
+    state.lock().unwrap().library = Some(Arc::new(catalog::library_browser::View {
         filter_root: None,
         view: "albums",
         title: "Albums".into(),
@@ -153,7 +153,7 @@ fn old_status_shape_is_unchanged_when_library_absent_and_clear_removes_it() {
         can_previous: false,
         can_back: false,
         scanning: false,
-    });
+    }));
     state.lock().unwrap().clear();
     assert!(state.lock().unwrap().library.is_none());
 }
@@ -163,7 +163,7 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
     let shared = ready();
     let mut state = shared.lock().unwrap();
     state.offset = 5;
-    state.tracks.push(Row {
+    state.tracks_mut().push(Row {
         art: Default::default(),
         uri: "spotify:track:0000000000000000000001".into(),
         title: "Synthetic track".into(),
@@ -173,7 +173,7 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
     let mut value = request("track_durations", None);
     value.offset = Some(5);
     for view in ["playlist", "album", "tracks", "track"] {
-        state.library = Some(catalog::library_browser::View {
+        state.library = Some(Arc::new(catalog::library_browser::View {
         filter_root: None,
             view,
             title: "Synthetic context".into(),
@@ -181,7 +181,7 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
             can_previous: false,
             can_back: true,
             scanning: false,
-        });
+        }));
         assert!(!state.paging_qualified);
         let before = serde_json::to_value(&*state).unwrap();
         assert_eq!(
@@ -218,30 +218,27 @@ fn library_track_durations_require_verified_context_and_current_bindings() {
         state.grant_present = false;
         assert_eq!(track_durations_reply(&value, &state)["ok"], false);
         state.grant_present = true;
-        state.library.as_mut().unwrap().scanning = true;
+        Arc::make_mut(state.library.as_mut().unwrap()).scanning = true;
         assert_eq!(track_durations_reply(&value, &state)["ok"], false);
     }
     // A legacy paging flag and retained track can never qualify a container.
     state.paging_qualified = true;
     for view in ["playlists", "albums", "search", "artists", "artist", "recent", "unknown"] {
-        state.library.as_mut().unwrap().view = view;
-        state.library.as_mut().unwrap().scanning = false;
+        let page = Arc::make_mut(state.library.as_mut().unwrap());
+        page.view = view;
+        page.scanning = false;
         assert_eq!(
             track_durations_reply(&value, &state)["error"],
             "track_durations_unavailable"
         );
     }
-    state.library.as_mut().unwrap().view = "album";
-    state
-        .library
-        .as_mut()
-        .unwrap()
-        .entries
-        .push(catalog::library_browser::EntryView {
-            title: "Synthetic album".into(),
-            artist: String::new(),
-            kind: "album",
-        });
+    let page = Arc::make_mut(state.library.as_mut().unwrap());
+    page.view = "album";
+    page.entries.push(catalog::library_browser::EntryView {
+        title: "Synthetic album".into(),
+        artist: String::new(),
+        kind: "album",
+    });
     assert_eq!(track_durations_reply(&value, &state)["ok"], false);
     state.library = None;
     assert_eq!(track_durations_reply(&value, &state)["ok"], true);
@@ -271,7 +268,7 @@ fn v85_filter_admission_fences_validation_and_last_good_window() {
     let state=ready();
     let mut value=filter_request();value.generation=Some(9);assert_eq!(run(value,&state).0["error"],"stale_catalog");
     let mut value=filter_request();value.instance_id=Some("f".repeat(32));assert_eq!(run(value,&state).0["error"],"stale_instance");
-    state.lock().unwrap().tracks.push(Row{uri:"spotify:track:0000000000000000000001".into(),title:"Last good".into(),artist:String::new(),art:Default::default(),duration_ms:None});
+    state.lock().unwrap().tracks_mut().push(Row{uri:"spotify:track:0000000000000000000001".into(),title:"Last good".into(),artist:String::new(),art:Default::default(),duration_ms:None});
     let (reply,job)=run(filter_request(),&state);
     assert_eq!(reply["accepted"],true);assert_eq!(reply["state"]["generation"],11);
     assert_eq!(reply["state"]["tracks"][0]["title"],"Last good");

@@ -180,7 +180,7 @@ async fn recoverable_failures_keep_the_actor_alive() {
                     until(||fixture.lock().unwrap().paging_gate_waiting).await;
                     {
                         let mut s=state.lock().unwrap();s.queue.enabled=true;s.playback.generation=7;s.playback.phase="playing";
-                        s.tracks.push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:None});
+                        s.tracks_mut().push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:None});
                         assert!(queue_actor::seed(&mut s,0,None,None).is_ok());
                     }
                     let saved=send(json!({"v":8,"command":"save","instance_id":id,"generation":7,"saved":true})).await.ok().unwrap();assert_eq!(saved["accepted"],true,"{saved}");
