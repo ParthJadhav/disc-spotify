@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Run a development player service (native + audio helper) on a DISC from RAM, replacing the running one.
 #   tools/device/run-native.sh LABEL NATIVE_BINARY HELPER_BINARY
+#   tools/device/run-native.sh --from-idle INSTALLED_SHA256 LABEL NATIVE_BINARY HELPER_BINARY
 #   tools/device/run-native.sh --restore LABEL   # retire exactly this live test run and start the installed service
 # Stages both binaries in /tmp/disc-dev/LABEL (tmpfs, gone at reboot), stops the running disc-resident-service with
 # TERM (never KILL), and verifies that the staged process owns the catalog listener. Launches with the
 # shipping feature flags. Saved sign-in in /usr/data/disc-spotify/vault is reused. Env: DISC_HOST, DISC_CONTROL.
 set -euo pipefail
+BASE_SHA=-
+if [[ ${1:-} = --from-idle ]]; then
+  [[ $# = 5 && $2 =~ ^[0-9a-f]{64}$ ]] || { echo "expected installed SHA and build" >&2; exit 2; }
+  BASE_SHA=$2
+  shift 2
+fi
 if [[ $# = 2 && $1 = --restore ]]; then
   MODE=restore; LABEL=$2; NSHA=-; HSHA=-
 elif [[ $# = 3 && $1 != --restore ]]; then
@@ -70,9 +77,14 @@ CLEAN
     ssh_ "cat > $D/disc-resident-service" < "$NATIVE"
     ssh_ "cat > $D/disc-audio" < "$HELPER"
   fi
+  if [[ $BASE_SHA != - ]]; then
+    # An upload can take several seconds. Recheck after it finishes, while
+    # the installed service still owns playback and transfer cleanup is armed.
+    python3 -I -B "$(dirname "$0")/check_player.py" idle 3
+  fi
   uploading=0
 fi
-ssh_ sh -s -- "$D" "$NSHA" "$HSHA" "$MODE" <<'REMOTE'
+ssh_ sh -s -- "$D" "$NSHA" "$HSHA" "$MODE" "$BASE_SHA" <<'REMOTE'
 set -eu
 umask 077
 d=$1; mode=$4
@@ -201,6 +213,13 @@ if [ "$mode" = restore ]; then
   echo "installed service started; rebind the UI with tools/device/deploy-ui.sh"
   exit 0
 fi
+if [ "${5:--}" != - ]; then
+  [ "$managed" = 1 ] && [ -z "$old_stage" ] && installed_ready &&
+    [ "$path" = /opt/diskos/bin/disc-resident-service ] &&
+    [ "$(sha256sum "/proc/$pid/exe" | cut -d' ' -f1)" = "$5" ] ||
+    { echo installed_owner_changed; exit 4; }
+fi
+
 # Carry the original init ownership through successive RAM runs. A machine
 # with no supervisor at the first swap must stay that way on failed launch.
 if [ "$managed" = 1 ] || { [ -n "$old_stage" ] && [ -f "$old_stage/restore-init" ]; }; then
