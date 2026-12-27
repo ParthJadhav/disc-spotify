@@ -125,9 +125,9 @@ class Exercise(unittest.TestCase):
                         actions.append(cmd)
                         result["accepted"] = True
                         if cmd == "resume":
-                            playing = True
+                            playing = case != "qualify resume refused"
                             start = time.monotonic()
-                            if case == "concurrent resume":
+                            if case in ("concurrent resume", "qualify resume refused"):
                                 result.update(accepted=False, ok=False, error="playback_state")
                             if case == "signal":
                                 child.send_signal(signal.SIGHUP)
@@ -230,6 +230,10 @@ class Exercise(unittest.TestCase):
             with self.subTest(cause=cause):
                 code, out, actions = self.run_case("qualify " + cause)
                 self.assertEqual((code, out, actions), (1, b"paused\n", ["select", "pause", "seek", "resume", "pause"]))
+
+    def test_refused_resume_does_not_disown_a_completed_selection(self):
+        result = self.run_case("qualify resume refused")
+        self.assertEqual(result, (1, b"resume_refused\n", ["select", "pause", "seek", "resume"]))
 
     def test_qualify_requires_confirmed_stop_and_disarmed_queue(self):
         for cause in ("armed", "lost stop"):

@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 # Run a development player service (native + audio helper) on a DISC from RAM, replacing the running one.
 #   tools/device/run-native.sh LABEL NATIVE_BINARY HELPER_BINARY
+#   tools/device/run-native.sh --from-idle INSTALLED_SHA256 LABEL NATIVE_BINARY HELPER_BINARY
 #   tools/device/run-native.sh --restore LABEL   # retire exactly this live test run and start the installed service
 # Stages both binaries in /tmp/disc-dev/LABEL (tmpfs, gone at reboot), stops the running disc-resident-service with
 # TERM (never KILL), and verifies that the staged process owns the catalog listener. Launches with the
 # shipping feature flags. Saved sign-in in /usr/data/disc-spotify/vault is reused. Env: DISC_HOST, DISC_CONTROL.
 set -euo pipefail
+BASE_SHA=-
+if [[ ${1:-} = --from-idle ]]; then
+  [[ $# = 5 && $2 =~ ^[0-9a-f]{64}$ ]] || { echo "expected installed SHA and build" >&2; exit 2; }
+  BASE_SHA=$2
+  shift 2
+fi
 if [[ $# = 2 && $1 = --restore ]]; then
   MODE=restore; LABEL=$2; NSHA=-; HSHA=-
 elif [[ $# = 3 && $1 != --restore ]]; then
@@ -22,9 +29,14 @@ if [[ $MODE = run ]]; then
 fi
 ssh_() { ssh -S "$CTL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5 "$HOST" "$@"; }
 D=/tmp/disc-dev/$LABEL
+TRIAL=${DISC_TRIAL_BOOT:--}
+if [[ $TRIAL != - ]]; then
+  [[ $TRIAL =~ ^[0-9a-f]{64}$ && $LABEL =~ ^trial_[0-9a-f]{16}$ ]] || exit 2
+  [[ $MODE = restore || $BASE_SHA != - ]] || exit 2
+fi
 # Serialize cleanup and upload so a second run cannot remove a partial
 # transfer. Never follow a substitute staging root into persistent storage.
-ssh_ sh -s <<'LOCK'
+ssh_ "trial=$TRIAL d=$D sh -s" <<'LOCK'
 set -eu
 umask 077
 base=/tmp/disc-dev
@@ -32,18 +44,46 @@ base=/tmp/disc-dev
 ls -ldn "$base" | awk -v uid="$(id -u)" '
   NF==9 && $1=="drwx------" && $3==uid {ok=1} END {exit !ok}
 ' || exit 3
-mkdir "$base/.upload" || { echo staging_busy; exit 3; }
+if [ "$trial" = - ]; then
+  mkdir "$base/.upload" || { echo staging_busy; exit 3; }
+else
+  # Only a same-boot trial can recover its own lock after loss of SSH.
+  [ "$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)" = "$trial" ] &&
+    command -v flock >/dev/null || exit 3
+  (set -C; echo "$d" >"$base/.upload") || { echo staging_busy; exit 3; }
+fi
 LOCK
 uploading=0
+guard=
+unlock="rmdir /tmp/disc-dev/.upload"
+if [[ $TRIAL != - ]]; then
+  guard="set -eu; exec 9</tmp/disc-dev/.upload; flock -n 9; [ \"\$(cat /tmp/disc-dev/.upload)\" = '$D' ]; "
+  unlock="${guard}rm /tmp/disc-dev/.upload"
+fi
 finish_upload() {
   # Before launch both files belong exclusively to this transfer.
   if [ "$uploading" = 1 ]; then
-    ssh_ "rm -rf '$D'" || echo partial_transfer_retained >&2
+    ssh_ "${guard}rm -rf '$D'" || echo partial_transfer_retained >&2
   fi
-  ssh_ "rmdir /tmp/disc-dev/.upload" || echo staging_lock_retained >&2
+  ssh_ "$unlock" || echo staging_lock_retained >&2
 }
 trap finish_upload EXIT
 if [[ $MODE = run ]]; then
+  if [[ $TRIAL != - ]]; then
+    # Do not prune unrelated runs for an automatic trial. A private marker
+    # survives retirement until the controller verifies the original owner.
+    need=$(( ($(wc -c < "$NATIVE") + $(wc -c < "$HELPER") + 1023) / 1024 ))
+    ssh_ "need=$need sh -s" <<'SPACE'
+set -eu
+# /tmp shares physical memory. Budget the decompressed pair and leave
+# 20 MiB for the player and 4 MiB in tmpfs for probes and staging.
+grep -q ' /tmp tmpfs ' /proc/mounts &&
+  [ "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge "$((need + 20480))" ] &&
+  [ "$(df -k /tmp | awk 'NR==2{print $4}')" -ge "$((need + 4096))" ] ||
+  { echo insufficient_staging_space; exit 3; }
+SPACE
+    ssh_ "${guard}umask 077; mkdir $D; echo '$TRIAL' >$D/trial"
+  else
   # /tmp is RAM (tmpfs) on a 128 MiB player with no swap: staging another ~15 MB pair next to old ones while
   # a player runs has OOM-rebooted the DISC. Drop earlier stages no live process executes from before staging.
   ssh_ sh -s <<'CLEAN'
@@ -61,21 +101,35 @@ for d in /tmp/disc-dev/*; do
 done
 CLEAN
   ssh_ "set -eu; umask 077; mkdir $D"
+  fi
   uploading=1
   # Stream into the final files. An extra compressed copy also costs RAM.
   if command -v gzip >/dev/null && ssh_ 'command -v gunzip >/dev/null'; then
-    gzip -1c < "$NATIVE" | ssh_ "gunzip -c > $D/disc-resident-service"
-    gzip -1c < "$HELPER" | ssh_ "gunzip -c > $D/disc-audio"
+    gzip -1c < "$NATIVE" | ssh_ "${guard}gunzip -c > $D/disc-resident-service"
+    gzip -1c < "$HELPER" | ssh_ "${guard}gunzip -c > $D/disc-audio"
   else
-    ssh_ "cat > $D/disc-resident-service" < "$NATIVE"
-    ssh_ "cat > $D/disc-audio" < "$HELPER"
+    ssh_ "${guard}cat > $D/disc-resident-service" < "$NATIVE"
+    ssh_ "${guard}cat > $D/disc-audio" < "$HELPER"
+  fi
+  if [[ $BASE_SHA != - ]]; then
+    # An upload can take several seconds. Recheck after it finishes, while
+    # the installed service still owns playback and transfer cleanup is armed.
+    python3 -I -B "$(dirname "$0")/check_player.py" idle 3
   fi
   uploading=0
 fi
-ssh_ sh -s -- "$D" "$NSHA" "$HSHA" "$MODE" <<'REMOTE'
+ssh_ sh -s -- "$D" "$NSHA" "$HSHA" "$MODE" "$BASE_SHA" "$TRIAL" <<'REMOTE'
 set -eu
 umask 077
 d=$1; mode=$4
+trial=${6:--}
+if [ "$trial" != - ]; then
+  exec 9</tmp/disc-dev/.upload
+  flock -n 9
+  [ "$(cat /tmp/disc-dev/.upload)" = "$d" ] &&
+    [ ! -L "$d" ] && [ "$(cat "$d/trial")" = "$trial" ] &&
+    [ "$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)" = "$trial" ] || exit 3
+fi
 # Preserve the previous UI helper binding, but release retired native
 # binaries before measuring or restarting the installed service.
 release_stage() {
@@ -83,6 +137,7 @@ release_stage() {
     case "$(readlink "$proc/exe" 2>/dev/null)" in "$1/"*) return 1;; esac
   done
   rm -f "$1/disc-resident-service" || return 1
+  if [ "$trial" != - ]; then return 0; fi
   for proc in /proc/[0-9]*; do
     [ "$(readlink "$proc/exe" 2>/dev/null)" = /usr/data/mq_ui ] || continue
     if tr "\000" "\n" < "$proc/environ" | grep -Fxq "DISC_AUDIO_HELPER_PATH=$1/disc-audio"; then
@@ -168,7 +223,7 @@ installed_ready() {
 }
 restore_service() {
   # Startup can exit zero with DISABLED. Require the new owner's listener.
-  DISC_SPOTIFY_START=ui "$init" start || return 1
+  DISC_SPOTIFY_START=ui "$init" start 9<&- || return 1
   n=0
   until installed_ready; do
     [ "$n" -lt 30 ] || return 1
@@ -189,18 +244,29 @@ for p in /proc/[0-9]*; do
     */disc-resident-service) echo unknown_native_owner; exit 4;;
   esac
 done
+base_enabled() {
+  [ "$(readlink /tmp/disc-spotify-app)" = /opt/diskos/bin ] &&
+    [ ! -e /tmp/.disc_spotify_selection ] && [ ! -L /tmp/.disc_spotify_selection ] &&
+    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] &&
+    /opt/diskos/bin/diskos-selected
+}
 if [ "$mode" = restore ]; then
   [ "$managed" = 0 ] && [ "$old_stage" = "$d" ] && [ -x "$init" ] || { echo restore_owner_refused; exit 4; }
   # The UI hot-replacement tool can rebind only the base firmware alias.
-  [ "$(readlink /tmp/disc-spotify-app)" = /opt/diskos/bin ] &&
-    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] &&
-    /opt/diskos/bin/diskos-selected || { echo restore_unavailable; exit 4; }
+  base_enabled || { echo restore_unavailable; exit 4; }
   stop_stage "$old_stage" || { echo stage_stop_failed; exit 4; }
   release_stage "$old_stage" || { echo old_stage_still_active; exit 4; }
   restore_service || { echo init_restore_failed; exit 5; }
   echo "installed service started; rebind the UI with tools/device/deploy-ui.sh"
   exit 0
 fi
+if [ "${5:--}" != - ]; then
+  [ "$managed" = 1 ] && [ -z "$old_stage" ] && base_enabled && installed_ready &&
+    [ "$path" = /opt/diskos/bin/disc-resident-service ] &&
+    [ "$(sha256sum "/proc/$pid/exe" | cut -d' ' -f1)" = "$5" ] ||
+    { echo installed_owner_changed; exit 4; }
+fi
+
 # Carry the original init ownership through successive RAM runs. A machine
 # with no supervisor at the first swap must stay that way on failed launch.
 if [ "$managed" = 1 ] || { [ -n "$old_stage" ] && [ -f "$old_stage/restore-init" ]; }; then
@@ -226,7 +292,7 @@ setsid sh -c '
   if ! echo "$child" > "$d/native.pid"; then
     kill -TERM "$child"
   fi
-  wait "$child"; echo $? > "$d/native.exit"' sh "$d" </dev/null >/dev/null 2>&1 &
+  wait "$child"; echo $? > "$d/native.exit"' sh "$d" 9<&- </dev/null >/dev/null 2>&1 &
 n=0
 until stage_pid "$d" && owns_catalog; do
   if [ -f "$d/native.exit" ] || [ "$n" -ge 30 ]; then

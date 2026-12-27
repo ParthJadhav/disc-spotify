@@ -380,7 +380,9 @@ static int qualify_rest(unsigned window, const struct window_result *first) {
     struct window_result second = { .began = now_ms() };
     bool clean;
     if (!resume(&clean)) {
-        puts("refused");
+        /* SELECT already committed. Do not erase the trial's ownership
+         * record just because the second playback window was refused. */
+        puts("resume_refused");
         return 1;
     }
     if (!guarded_window(window, clean, false, &second)) return 1;

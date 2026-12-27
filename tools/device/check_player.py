@@ -206,6 +206,7 @@ def run_probe(host, control, seconds, *, mode=None, args=()):
     if proc.returncode:
         if mode and proc.returncode == 1:
             reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
+                       b"resume_refused\n": "resume_refused",
                        b"unconfirmed\n": "pause_unconfirmed", b"seek_unconfirmed\n": "seek_unconfirmed",
                        b"stop_unconfirmed\n": "stop_unconfirmed"}
             raise CheckFailed(reasons.get(proc.stdout, "remote_failure"))
@@ -217,7 +218,7 @@ def observe(host, control, expected, seconds, *, selection=None):
     return evaluate(run_probe(host, control, seconds), expected, seconds, selection=selection)
 
 
-def search_row(host, control, query, index, seconds):
+def search_row(host, control, query, index, seconds, *, with_row=False):
     """Resolve a public search result. No client on the laptop sends SELECT."""
     def request(command, **fields):
         message = json.dumps(dict(v=8, command=command, **fields), ensure_ascii=False, separators=(",", ":"))
@@ -274,7 +275,8 @@ def search_row(host, control, query, index, seconds):
     duration = rows[index]["duration_ms"]
     if type(duration) is not int or duration < seconds * 1000 + 30000:
         raise CheckFailed("duration_unavailable")
-    return instance, generation, before, index, duration
+    arguments = instance, generation, before, index, duration
+    return (arguments, page["tracks"][index]) if with_row else arguments
 
 
 def exercise(host, control, seconds, mode, args=()):

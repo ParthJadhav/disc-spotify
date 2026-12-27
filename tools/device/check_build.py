@@ -1,0 +1,541 @@
+"""Try a MIPS build from RAM, play two short windows, then restore the base install."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+BUILD = ROOT / "build"
+sys.path.insert(0, str(HERE))
+import check_player as player
+from check_player import CheckFailed as Refused
+
+BINARIES = {"native": "disc-resident-service", "helper": "disc-audio", "ui": "mq_ui"}
+DIGEST = re.compile("[0-9a-f]{64}")
+LABEL = re.compile("trial_[0-9a-f]{16}")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def require(condition, reason):
+    if not condition:
+        raise Refused(reason)
+
+
+def selection_ticket(instance, duration, row):
+    # Bind recovery to the same fields checked by the on-device guard.
+    # The private receipt never includes titles, artists or the instance.
+    return sha(json.dumps([instance, row["title"], row["artist"], duration]).encode())
+
+
+def require_quiet(playback, queue, ticket):
+    """Only retire an empty player or the exact trial's single selection."""
+    phase, generation = playback["phase"], playback["generation"]
+    require(not any(playback[k] for k in ("load_pending", "control_pending", "sink_running")),
+            "playback_busy")
+    if phase == "idle" and generation == 0 and queue["kind"] == "none":
+        return
+    require(phase in ("paused", "stopped") and generation in (1, 2) and
+            queue["generation"] == generation and queue["kind"] == "radio" and queue["epoch"] == 1 and
+            ticket == selection_ticket(queue["instance_id"], queue["current"]["duration_ms"], queue["current"]),
+            "unowned_playback")
+
+
+def stage_build(work, with_ui):
+    files = {}
+    for role, name in BINARIES.items():
+        if role == "ui" and not with_ui:
+            continue
+        base = BUILD / role
+        receipt = json.loads((base / f"build-{role}.json").read_bytes())
+        data = (base / name).read_bytes()
+        require(0 < len(data) <= 16 * 1024 * 1024 and
+                sha(data) == receipt["sha256"][name], "build_receipt_mismatch")
+        # A concurrent rebuild cannot change the bytes after validation.
+        files[role] = work / name
+        files[role].write_bytes(data)
+    return files
+
+
+def verify(record, current):
+    require(current["boot"] == record["boot"], "different_boot")
+    source = current["source"]
+    require(source in ("base", "ram") and current["binding"] in ("base", "ram"),
+            "unrecognized_installation")
+    require(all(current[key] == record[source][key] for key in ("native", "helper")) and
+            current["art"] == record["base"]["art"] and
+            current["ui"] in (record["base"]["ui"], record["ram"]["ui"]), "build_changed")
+
+
+def matched(record, current, source):
+    verify(record, current)
+    return (current["source"] == source == current["binding"] and
+            current["ui"] == record[source]["ui"])
+
+
+def save_record(directory, record):
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as handle:
+        json.dump(record, handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    Path(handle.name).replace(directory / "receipt.json")
+
+
+def rebind(device, directory, record, binary):
+    # A disconnected activation can leave an upload or rollback stage behind.
+    # Record a fresh name before each attempt. Recovery never overwrites one.
+    stage = record["label"] + "_" + os.urandom(8).hex()
+    record["ui_stages"].append(stage)
+    save_record(directory, record)
+    device.ui(stage, binary)
+
+
+def restore(device, directory, record, report):
+    label = record["label"]
+    require(LABEL.fullmatch(label), "invalid_label")
+    original = directory / "original-ui"
+    require(not original.is_symlink() and sha(original.read_bytes()) == record["base"]["ui"],
+            "invalid_backup")
+    device.reconcile(label, record["boot"], record["base"])
+    current = device.snapshot(label, recovering=True)
+    verify(record, current)
+    if current["source"] == "ram":
+        device.quiet(record["ticket"])
+        device.native(label, record["boot"])
+        current = device.snapshot(label)
+        verify(record, current)
+    require(current["source"] == "base", "restore_incomplete")
+    # A failed activation can leave the original UI bound and the newly
+    # restarted supervisor still reopening the session.
+    device.quiet(None)
+    if not matched(record, current, "base"):
+        rebind(device, directory, record, original)
+    require(matched(record, device.snapshot(label), "base"), "restore_incomplete")
+    device.cleanup(label, record["boot"])
+    report["installed"] = device.observe("idle")
+    require(matched(record, device.snapshot(label), "base"), "restore_incomplete")
+    for stage in record["ui_stages"]:
+        require(re.fullmatch(label + "_[0-9a-f]{16}", stage), "invalid_stage")
+        device.release_ui(stage, record["base"]["ui"], record["ram"]["ui"])
+    original.unlink()
+    report["restored"] = True
+
+
+def run(device, args, work, report):
+    directory = args.directory
+    files = stage_build(work, args.with_ui)
+    label = "trial_" + os.urandom(8).hex()
+    initial = device.snapshot(label)
+    require(initial["source"] == initial["binding"] == "base", "base_install_required")
+    report["before"] = device.observe("idle")
+    original = directory / "original-ui"
+    data = device.original()
+    require(0 < len(data) <= 16 * 1024 * 1024 and sha(data) == initial["ui"], "invalid_backup")
+    with original.open("xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    files.setdefault("ui", original)
+    base = {key: initial[key] for key in ("ui", "native", "helper", "art")}
+    ram = {key: sha(path.read_bytes()) for key, path in files.items()}
+    if ram["ui"] != base["ui"]:
+        device.check_space(len(data), files["ui"].stat().st_size)
+    record = dict(label=label, boot=initial["boot"], base=base, ram=ram, ticket=None, ui_stages=[])
+    report["build"] = {role: digest[:12] for role, digest in ram.items()}
+    save_record(directory, record)
+    require(matched(record, device.snapshot(label), "base"), "base_changed")
+    device.quiet(None)
+    try:
+        device.native(label, record["boot"], files, base["native"])
+        current = device.snapshot(label)
+        verify(record, current)
+        require(current["source"] == "ram", "unexpected_owner")
+        started = time.monotonic()
+        device.quiet(None)
+        report["startup_wait_ms"] = int((time.monotonic() - started) * 1000)
+        rebind(device, directory, record, files["ui"])
+        require(matched(record, device.snapshot(label), "ram"), "unexpected_owner")
+        report["candidate"] = device.observe("idle")
+        row, identity = device.prepare(args)
+        require(row[2] == 0, "unexpected_playback")
+        record["ticket"] = selection_ticket(row[0], row[4], identity)
+        save_record(directory, record)
+        try:
+            report["playback"] = device.play(args, row)
+        except Refused as error:
+            if str(error) == "refused":
+                record["ticket"] = None
+                save_record(directory, record)
+            raise
+        require(matched(record, device.snapshot(label), "ram"), "unexpected_owner")
+        report["timings"] = device.timings(label)
+    finally:
+        try:
+            restore(device, directory, record, report)
+        except ERRORS as error:
+            report["restore_error"] = reason(error)
+
+
+ERRORS = (Refused, OSError, ValueError, TypeError, KeyError, OverflowError, IndexError,
+          StopIteration, RecursionError, subprocess.SubprocessError, KeyboardInterrupt)
+
+
+def reason(error):
+    # SSH stderr and server responses can contain private data.
+    return str(error) if isinstance(error, Refused) else "operation_failed"
+
+
+def execute(args, device):
+    report = dict(event="disc_build_check_v1", success=False, restored=False)
+    try:
+        directory = args.directory
+        require(directory.is_absolute() and not directory.is_symlink(), "private_directory_required")
+        args.directory = directory = directory.resolve()
+        require(directory != ROOT and ROOT not in directory.parents, "outside_checkout_required")
+        if args.action == "run":
+            directory.mkdir(mode=0o700)
+        st = directory.stat()
+        require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
+                "private_directory_required")
+        with (directory / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.action == "restore":
+                restore(device, directory, json.loads((directory / "receipt.json").read_bytes()), report)
+            else:
+                with tempfile.TemporaryDirectory(dir=directory) as work:
+                    run(device, args, Path(work), report)
+            report["success"] = report["restored"] and "restore_error" not in report
+    except ERRORS as error:
+        report["reason"] = reason(error)
+    return report
+
+
+def parse(argv):
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest="action", required=True)
+    run = commands.add_parser("run", help="temporarily replace an idle base install and play audio")
+    run.add_argument("directory", type=Path, help="new absolute private directory outside the checkout")
+    run.add_argument("--search", required=True, help="public search phrase")
+    run.add_argument("--select-row", type=int, choices=range(1, 21), required=True)
+    run.add_argument("--seconds", type=int, choices=range(3, 11), default=3)
+    run.add_argument("--with-ui", action="store_true", help="also test the built UI")
+    recovery = commands.add_parser("restore", help="finish an interrupted restore, without playback")
+    recovery.add_argument("directory", type=Path)
+    args = p.parse_args(argv)
+    if args.action == "run" and (not args.search.isprintable() or args.search.strip() != args.search
+                                 or not 1 <= len(args.search.encode()) <= 96):
+        p.error("use a public query of 1–96 printable bytes with no outer spaces")
+    return args
+
+
+# Return only known roles and digests. Reject other stages, updater-selected
+# installations, stale executable labels and unknown UI helper bindings.
+INSPECT = r"""
+set -eu
+d=/tmp/disc-dev/$1
+base=/opt/diskos/bin
+alias=/tmp/disc-spotify-app
+run=/run/disc-spotify
+[ "$(readlink "$alias")" = "$base" ] || exit 2
+[ ! -e /tmp/.disc_spotify_selection ] && [ ! -L /tmp/.disc_spotify_selection ] &&
+    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] && "$base/diskos-selected" || exit 2
+n= u= h=
+for p in /proc/[0-9]*; do
+    path=$(readlink "$p/exe" 2>/dev/null) || continue
+    case "$path" in
+      */disc-resident-service) [ -z "$n" ] || exit 3; n=$p;;
+      */disc-audio)
+        if tr '\000' '\n' < "$p/cmdline" | grep -Fxq -- --dacp-publish; then continue; fi
+        [ -z "$h" ] || exit 3; h=$p;;
+      /usr/data/mq_ui) [ -z "$u" ] || exit 3; u=$p;;
+    esac
+done
+[ -n "$n" ] && [ -n "$u" ] || exit 4
+case "$(readlink "$n/exe")" in
+  "$base/disc-resident-service")
+    source=base
+    root=$base
+    [ ! -e "$run/native.stop" ] && [ -f "$run/native.owner" ] || exit 5
+    read -r pid start inode < "$run/native.owner"
+    [ "$n" = "/proc/$pid" ] && [ "$(cat "$run/native.pid")" = "$pid" ] &&
+    [ "$(ls -diL "$n/exe" | awk '{print $1}')" = "$inode" ] &&
+    [ "$(awk '{sub(/^.*\) /,"");print $20}' "$n/stat")" = "$start" ] || exit 5
+    read -r watcher since < "$run/native.watch"
+    case "$watcher:$since" in *[!0-9:]*|:*|*:) exit 5;; esac
+    parent=$(awk '{sub(/^.*\) /,"");print $2}' "$n/stat")
+    # BusyBox can leave the supervisor's shell between the recorded
+    # watch process and the resident child. Accept only the same init script.
+    if [ "$parent" != "$watcher" ]; then
+        [ "$(cat "/proc/$parent/comm")" = S99disc_spotify ] &&
+          [ "$(awk '{sub(/^.*\) /,"");print $2}' "/proc/$parent/stat")" = "$watcher" ] || exit 5
+    fi
+    [ "$(cat "/proc/$watcher/comm")" = S99disc_spotify ] &&
+      [ "$(awk '{sub(/^.*\) /,"");print $20}' "/proc/$watcher/stat")" = "$since" ] || exit 5;;
+  "$d/disc-resident-service")
+    source=ram
+    root=$d
+    [ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ -f "$d/restore-init" ] &&
+    [ "$n" = "/proc/$(cat "$d/native.pid")" ] || exit 5;;
+  *) exit 5;;
+esac
+[ "$n/exe" -ef "$root/disc-resident-service" ] && [ "$u/exe" -ef /usr/data/mq_ui ] || exit 6
+if [ -n "$h" ]; then
+    helper=$h/exe
+    [ "$helper" -ef "$root/disc-audio" ] || exit 6
+else
+    # A managed helper may fail before accepting its first request.
+    # Only retirement can use the private staged file as identity proof.
+    [ "$source" = ram ] && [ "${2:-}" = recover ] || exit 4
+    helper=$root/disc-audio
+    [ -f "$helper" ] && [ ! -L "$helper" ] || exit 6
+fi
+value() { tr '\000' '\n' < "$u/environ" | sed -n "s/^$1=//p"; }
+case "$(value DISC_AUDIO_HELPER_PATH)" in
+  "$alias/disc-audio") binding=base;;
+  "$d/disc-audio") binding=ram;;
+  *) exit 7;;
+esac
+[ "$(value DISC_SPOTIFY_ARTDEC_PATH)" = "$alias/diskos-artdec" ] || exit 7
+echo "$source $binding"
+for file in /proc/sys/kernel/random/boot_id "$n/exe" "$helper" "$u/exe" "$base/diskos-artdec"; do
+    sha256sum "$file" | cut -d' ' -f1
+done
+"""
+
+# Only the recorded boot and owner may release a stranded lock. flock
+# distinguishes a stale transfer from one still running after host loss.
+# With no resident or helper left, an empty init stop record and trial
+# restoration marker are evidence that our handoff needs to restart init.
+RECONCILE = r"""
+set -eu
+d=/tmp/disc-dev/$1
+lock=/tmp/disc-dev/.upload
+run=/run/disc-spotify
+base=/opt/diskos/bin
+[ "$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)" = "$2" ] &&
+    [ "$(readlink /tmp/disc-spotify-app)" = "$base" ] &&
+    [ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ ! -L "$lock" ] || exit 2
+if [ -e "$lock" ]; then
+    [ -f "$lock" ] || exit 3
+    exec 9<"$lock"
+    flock -n 9 && [ /proc/self/fd/9 -ef "$lock" ] && [ "$(cat "$lock")" = "$d" ] || exit 3
+    trap 'if [ /proc/self/fd/9 -ef "$lock" ]; then rm -f "$lock"; fi' EXIT
+fi
+helper=0
+for p in /proc/[0-9]*; do
+    case "$(readlink "$p/exe" 2>/dev/null)" in
+      */disc-resident-service) exit 0;;
+      */disc-audio) helper=1;;
+    esac
+done
+[ "$helper" = 0 ] && [ -f "$d/restore-init" ] && [ "$(cat "$d/trial")" = "$2" ] &&
+    [ -f "$run/native.stop" ] && [ ! -L "$run/native.stop" ] && [ ! -s "$run/native.stop" ] &&
+    [ ! -e "$run/native.owner" ] && [ ! -e "$run/native.pid" ] && [ ! -e "$run/control.lock" ] &&
+    [ ! -e /tmp/.disc_spotify_selection ] && [ ! -L /tmp/.disc_spotify_selection ] &&
+    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] && "$base/diskos-selected" &&
+    [ "$(sha256sum "$base/disc-resident-service" | cut -d' ' -f1)" = "$3" ] &&
+    [ "$(sha256sum "$base/disc-audio" | cut -d' ' -f1)" = "$4" ] || exit 4
+if [ -f "$run/native.watch" ]; then
+    read -r w since < "$run/native.watch"
+    case "$w" in ''|*[!0-9]*) exit 4;; esac
+    [ ! -e "/proc/$w" ] || exit 4
+fi
+DISC_SPOTIFY_START=ui /etc/init.d/S99disc_spotify start 9<&- >/dev/null
+"""
+
+# run-native --restore retains the helper until the UI has been rebound.
+# Remove only this run's known files after checking all live references.
+RELEASE = r"""
+set -eu
+d=/tmp/disc-dev/$1
+[ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ ! -e /tmp/disc-dev/.upload ] || exit 2
+[ -d "$d" ] || exit 0
+[ ! -L "$d/trial" ] && [ "$(cat "$d/trial")" = "$2" ] || exit 3
+for p in /proc/[0-9]*; do
+    case "$(readlink "$p/exe" 2>/dev/null)" in
+      "$d/"*) exit 4;;
+      /usr/data/mq_ui) if tr '\000' '\n' < "$p/environ" | grep -Fq "$d/"; then exit 4; fi;;
+    esac
+done
+rm -f "$d/disc-resident-service" "$d/disc-audio" "$d/native.exit" "$d/native.pid" "$d/native.stderr" "$d/native.stdout" "$d/restore-init" "$d/trial"
+rmdir "$d"
+"""
+
+
+RELEASE_UI = r"""
+set -eu
+for root in /usr/data /tmp; do
+    d=$root/.disc-ui-hotreplace-$1
+    [ ! -L "$root" ] && [ ! -L "$d" ] || exit 1
+    [ -d "$d" ] || continue
+    [ "$(ls -ldn "$d" | awk '{print $1,$3,$4}')" = "drwx------ 0 0" ] || exit 2
+    for file in "$d/previous" "$d/restore" "$d/candidate"; do
+        [ ! -L "$file" ] || exit 3
+        [ -e "$file" ] || continue
+        [ -f "$file" ] || exit 3
+        digest=$(sha256sum "$file" | cut -d' ' -f1)
+        [ "$digest" = "$2" ] || [ "$digest" = "$3" ] || exit 3
+    done
+    rm -f "$d/launch" "$d/previous" "$d/candidate" "$d/restore"
+    rmdir "$d"
+done
+"""
+
+
+def parse_snapshot(raw):
+    fields = raw.decode("ascii").split()
+    require(len(fields) == 7 and all(k in ("base", "ram") for k in fields[:2]) and
+            all(DIGEST.fullmatch(value) for value in fields[2:]), "invalid_snapshot")
+    return dict(zip(("source", "binding", "boot", "native", "helper", "ui", "art"), fields))
+
+
+def timings(raw):
+    """Older builds can lack these events. Never print raw diagnostic fields."""
+    fields = {"disc_select_first_pcm_v1": ("select_ms", "metadata_ms", "key_ms",
+                                         "resolve_ms", "stream_ms", "load_first_pcm_ms"),
+              "disc_sender_timing_v1": ("packets", "max_gap_us", "over_30_ms"),
+              "disc_audio_wait_v1": ("wait_us",)}
+    result = []
+    for line in raw.splitlines()[-16:]:
+        try:
+            obj = json.loads(line)
+            event = obj["event"]
+            data = obj.get("sender", obj) if event == "disc_sender_timing_v1" else obj
+            values = {key: data[key] for key in fields[event]}
+            if all(type(v) is int and 0 <= v < 2 ** 32 for v in values.values()):
+                result.append(dict(event=event, **values))
+        except (KeyError, TypeError, ValueError, RecursionError):
+            continue
+    return result
+
+
+class Device:
+    def __init__(self, host, control):
+        self.host, self.control = host, control
+
+    def shell(self, script, *args, timeout=12):
+        proc = subprocess.run(["ssh", "-T", "-S", self.control, "-o", "BatchMode=yes",
+                               "-o", "ProxyCommand=false", "-o", "ConnectTimeout=5",
+                               self.host, "sh", "-s", "--", *args], input=script.encode(),
+                              capture_output=True, timeout=timeout)
+        if proc.returncode == 255:
+            raise Refused("ssh_failed")
+        require(not proc.returncode, "device_refused")
+        return proc.stdout
+
+    def snapshot(self, label, *, recovering=False):
+        require(LABEL.fullmatch(label), "invalid_label")
+        return parse_snapshot(self.shell(INSPECT, label, "recover" if recovering else "verify"))
+
+    def reconcile(self, label, boot, base):
+        require(LABEL.fullmatch(label) and all(DIGEST.fullmatch(v) for v in
+                (boot, base["native"], base["helper"])), "invalid_receipt")
+        self.shell(RECONCILE, label, boot, base["native"], base["helper"], timeout=40)
+
+    def cleanup(self, label, boot):
+        require(LABEL.fullmatch(label) and DIGEST.fullmatch(boot), "invalid_receipt")
+        self.shell(RELEASE, label, boot)
+
+    def check_space(self, original, replacement):
+        # Budget both stages, an additional copy for rollback and a margin.
+        needed = 2 * (original + replacement) + max(original, replacement) + 1024 * 1024
+        free = self.shell("df -k /usr/data | awk 'NR==2{print $4}'\n")
+        require(free.strip().isdigit() and int(free) * 1024 >= needed, "insufficient_userdata")
+
+    def release_ui(self, stage, original, replacement):
+        require(DIGEST.fullmatch(original) and DIGEST.fullmatch(replacement), "invalid_receipt")
+        self.shell(RELEASE_UI, stage, original, replacement)
+
+    def timings(self, label):
+        require(LABEL.fullmatch(label), "invalid_label")
+        return timings(self.shell(r"""
+file=/tmp/disc-dev/$1/native.stderr
+[ -f "$file" ] && [ ! -L "$file" ] || exit 0
+grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16 | cut -c1-2048
+""", label))
+
+    def original(self):
+        return self.shell("head -c 16777217 /usr/data/mq_ui\n", timeout=60)
+
+    def launch(self, tool, *args, boot="-"):
+        env = dict(os.environ, DISC_RUN="/tmp/disc-spotify-app", DISC_PRESERVE_UI_BACKUPS="1")
+        env["DISC_TRIAL_BOOT"] = boot
+        proc = subprocess.run([HERE / tool, *args], env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+        require(not proc.returncode, "native_handoff" if tool == "run-native.sh" else "ui_handoff")
+
+    def native(self, label, boot, binaries=None, expected=None):
+        if binaries is None:
+            self.launch("run-native.sh", "--restore", label, boot=boot)
+        else:
+            self.launch("run-native.sh", "--from-idle", expected, label, binaries["native"], binaries["helper"],
+                        boot=boot)
+
+    def ui(self, label, path):
+        self.launch("deploy-ui.sh", label, path)
+
+    def quiet(self, ticket):
+        def read(command):
+            raw = player.run_probe(self.host, self.control, 0, mode="catalog",
+                                   args=(json.dumps(dict(v=8, command=command)),))
+            reply = json.loads(raw)
+            require(reply["ok"] is True and reply["accepted"] is False and
+                    reply["error"] is None, "catalog_refused")
+            return reply
+
+        # On a cold session a single recovery sequence can exceed 70 s.
+        # Budget from the first read, even if phases keep alternating.
+        started = time.monotonic()
+        while True:
+            state = read("status")["state"]
+            pb = state["playback"]
+            require(pb["phase"] in ("idle", "paused", "stopped"), "unowned_playback")
+            if not (state["busy"] or state["load_queued"] or state.get("reconnecting")):
+                break
+            reopening = (state["phase"] == "recovering" and not state["grant_present"]
+                         and not state["load_queued"] and not state.get("reconnecting")
+                         and pb["phase"] == "idle" and pb["generation"] == 0
+                         and not any(pb[k] for k in ("load_pending", "control_pending", "sink_running")))
+            require(time.monotonic() - started < (120 if reopening else 35), "service_not_ready")
+            time.sleep(1 if reopening else 0.4)
+        queue = read("queue_status")["queue"]
+        require(not queue["pending"], "queue_changed")
+        require_quiet(pb, queue, ticket)
+
+    def observe(self, phase, selection=None):
+        return player.observe(self.host, self.control, phase, 3, selection=selection)
+
+    def prepare(self, args):
+        return player.search_row(self.host, self.control, args.search, args.select_row - 1,
+                                 2 * args.seconds + 10, with_row=True)
+
+    def play(self, args, row):
+        raw = player.run_probe(self.host, self.control, args.seconds, mode="qualify", args=row)
+        public, generation, epoch = player.qualification(raw, args.seconds, row[2])
+        public["post_stop"] = self.observe("stopped", (row[0], generation, epoch))
+        return public
+
+
+def main():
+    args = parse(sys.argv[1:])
+    host, control = os.environ.get("DISC_HOST", ""), os.environ.get("DISC_CONTROL", "")
+    if not re.fullmatch(r"root@[a-zA-Z0-9.-]+", host) or not control:
+        sys.exit("Set DISC_HOST to root@host and DISC_CONTROL to its authenticated SSH master.")
+    report = execute(args, Device(host, control))
+    print(json.dumps(report, separators=(",", ":")))
+    return 0 if report["success"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

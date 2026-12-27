@@ -70,7 +70,7 @@ case "$*" in
     *"mkdir /tmp/disc-dev/"*) echo create >>calls;;
     *"rm -rf "*) echo discard >>calls;;
     *"rmdir /tmp/disc-dev/"*) echo unlock >>calls;;
-    *"sh -s -- "*) cat >/dev/null; echo "$*" | awk '{print $NF}' >>calls;;
+    *"sh -s -- "*) cat >/dev/null; echo "$*" | awk '{print $(NF-2)}' >>calls;;
     *"sh -s") cat >/dev/null;;
     *) exit 9;;
 esac
@@ -80,11 +80,19 @@ esac
             (root/'native').write_bytes(payload)
             (root/'helper').write_bytes(b'helper')
             args = ['--restore', 'test'] if mode == 'restore' else ['test', 'native', 'helper']
+            if mode in ('trial', 'active'):
+                args = ['--from-idle', '1' * 64, *args]
+                probe = root/'python3'
+                probe.write_text('''#!/bin/sh
+case "$*" in *"check_player.py idle 3") echo idle >>calls;; *) exit 9;; esac
+[ "$UPLOAD_CASE" != active ]
+''')
+                probe.chmod(0o700)
             result = subprocess.run(['bash', SCRIPT, *args], cwd=root, capture_output=True,
                                     env=dict(os.environ, UPLOAD_CASE=mode, DISC_CONTROL='/tmp/test',
                                              DISC_HOST='root@fixture', PATH=directory + ':' + os.environ['PATH']),
                                     timeout=6)
-            self.assertEqual(result.returncode == 0, mode != 'interrupted', result)
+            self.assertEqual(result.returncode == 0, mode not in ('interrupted', 'active'), result)
             if mode in ('compressed', 'plain'):
                 self.assertEqual((root/'received').read_bytes(), payload + b'helper')
             return (root/'calls').read_text().splitlines()
@@ -96,9 +104,30 @@ esac
         self.assertEqual(self.invoke('interrupted'), ['create', 'compressed', 'discard', 'unlock'])
         self.assertEqual(self.invoke('restore'), ['restore', 'unlock'])
 
+    def test_trial_rechecks_idle_between_upload_and_ownership_change(self):
+        sent = ['create', 'compressed', 'compressed', 'idle']
+        self.assertEqual(self.invoke('trial'), sent + ['run', 'unlock'])
+        self.assertEqual(self.invoke('active'), sent + ['discard', 'unlock'])
+
+    def test_trial_needs_both_decompressed_capacity_and_memory_headroom(self):
+        check = SCRIPT.read_text().split("<<'SPACE'\n", 1)[1].split("\nSPACE\n", 1)[0]
+        check = check.replace("/proc/mounts", "mounts").replace("/proc/meminfo", "memory")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'mounts').write_text("tmpfs /tmp tmpfs rw 0 0\n")
+            (root/'foreign').write_bytes(b"other stage")
+            for available, space, allowed in [(32000, 26000, False), (40000, 14000, False),
+                                               (40000, 26000, True)]:
+                (root/'memory').write_text(f"MemAvailable: {available} kB\n")
+                setup = 'need=12500\ndf() { echo fs; echo tmpfs size used ' + str(space) + '; }\n'
+                result = subprocess.run(["sh"], text=True, input=setup + check,
+                                        cwd=root, capture_output=True, timeout=2)
+                self.assertEqual(result.returncode == 0, allowed, result)
+                self.assertEqual((root/'foreign').read_bytes(), b"other stage")
+
 
 class NativeSwap(unittest.TestCase):
-    def invoke(self, mode, *, watching=True, installed=True, restore=None, inherited=False):
+    def invoke(self, mode, *, watching=True, installed=True, restore=None, inherited=False, expected="-"):
         with tempfile.TemporaryDirectory(dir='/tmp') as temporary:
             root = Path(temporary).resolve()
             stage = root/'tmp/disc-dev/current'
@@ -143,6 +172,12 @@ class NativeSwap(unittest.TestCase):
                 old = root/'proc/420'
                 old.mkdir()
                 (old/'exe').symlink_to(binaries/'disc-resident-service')
+                if expected != "-":
+                    (old/'fd').mkdir()
+                    (old/'fd/3').symlink_to("socket:[888]")
+                    (old/'stat').write_text("420 (native) S " + "0 " * 18 + "700\n")
+                    (run/'native.pid').write_text("420\n")
+                    (run/'native.owner').write_text(f"420 700 {(old/'exe').stat().st_ino}\n")
             (root/'proc/mounts').write_text(f'tmpfs {root}/run tmpfs rw 0 0\nmqueue {root}/dev/mqueue mqueue rw 0 0\n')
             catalog = data/'catalog.sock'
             # Linux MIPS assigns stream=2 and datagram=1, unlike the test host.
@@ -164,7 +199,7 @@ class NativeSwap(unittest.TestCase):
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.bind(str(catalog))
                 result = subprocess.run(['/bin/sh', '-s', '--', stage, digest, digest,
-                                         'restore' if restore else 'run'],
+                                         'restore' if restore else 'run', expected],
                                         cwd=root, text=True, input=STUB+shell, capture_output=True,
                                         env=dict(os.environ, MODE=mode), timeout=6)
             if mode == 'staged' and result.returncode == 0:
@@ -187,6 +222,16 @@ class NativeSwap(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(calls, ['init stop', 'launch'])
             self.assertIn('started native pid=421', result.stdout)
+
+    def test_trial_requires_exact_installed_owner_after_upload(self):
+        digest = hashlib.sha256(b"").hexdigest()
+        for installed, expected in ((False, digest), (True, "0" * 64)):
+            result, calls = self.invoke("ok", installed=installed, expected=expected)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(calls)
+        result, calls = self.invoke("ok", expected=digest)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(calls, ["init stop", "launch"])
 
     def test_bad_transfer_is_rejected_before_shutdown(self):
         result, calls = self.invoke('bad_transfer')

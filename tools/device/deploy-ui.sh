@@ -67,7 +67,7 @@ fi
 # Each replacement keeps a full copy of the UI it replaced on /usr/data (UBIFS, ~69 MB, shared with settings, the music DB
 # and the Spotify vault); 24 stages filled it to 100 %. After a successful swap keep only this stage and the oldest one
 # (the backup of the UI that was running before the first dev swap, normally stock diskOS).
-if [ $status = 0 ] && [ "$OLD_SHA" != "$NEW_SHA" ]; then
+if [ $status = 0 ] && [ "$OLD_SHA" != "$NEW_SHA" ] && [ "${DISC_PRESERVE_UI_BACKUPS:-0}" != 1 ]; then
   ssh_ "cd /usr/data && keep=\$(ls -dtr .disc-ui-hotreplace-* 2>/dev/null | head -1) && for d in .disc-ui-hotreplace-*; do
     [ \"\$d\" = \"\$keep\" ] || [ \"\$d\" = .disc-ui-hotreplace-$LABEL ] || rm -rf \"./\$d\"; done; df -k /usr/data | tail -1" | sed 's/^/userdata: /'
 fi
