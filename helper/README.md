@@ -118,7 +118,14 @@ restarts avahi-daemon. Session stop cancels/joins the worker and withdraws the
 group before RTSP TEARDOWN. Child cleanup uses TERM, a 100 ms grace, then
 KILL/reap; Linux PDEATHSIG plus the parent PID race check handles helper death.
 
-The five-second RTSP OPTIONS keepalive, DACP-ID and Active-Remote stay unchanged.
+The five-second RTSP OPTIONS keepalive runs on the existing control socket.
+After the DATA acknowledgement the helper sends one OPTIONS and reads its
+reply in the same poll loop that services audio. DATA can continue while
+the reply is incomplete. The 750 ms deadline includes the write and all
+partial reads, even if no further audio arrives. There is no new thread or
+retry. FLUSH and STOP wait for the checked reply and recheck pending UDP
+requests before discarding or padding any audio. A malformed or overdue
+reply still ends the session. DACP-ID and Active-Remote stay unchanged.
 There is no input-device reader or rim/volume handler. Physical delivery and
 mDNS behavior still need coordinator qualification. The [round-3 static
 analysis](../docs/research/dacp-avahi-round3.md) identifies mq_player's watchdog

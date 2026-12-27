@@ -112,7 +112,7 @@ mod control {
         let mut session = ControlSession {
             tcp: Some(stream), control: None, timing: None, state: State::Opening,
             cseq: 0, generation: 0, sid: 0, session: None, endpoints: None,
-            cancel: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)), options: None,
             #[cfg(test)] write_chunk: usize::MAX,
         };
         let reply = session.exchange_observed(Method::Options, &[], &[], budget, saw_reply)?;
@@ -132,7 +132,7 @@ mod control {
         let endpoint=|s:&UdpSocket|LoopbackEndpoint{port:s.local_addr().unwrap().port()};
         let endpoints=Endpoints{server:endpoint(&server),control:endpoint(&server),timing:endpoint(&server),local_control:endpoint(&control),local_timing:endpoint(&timing)};
         let session=ControlSession{tcp:Some(tcp),control:Some(control),timing:Some(timing),state:State::PeerRecordAcknowledged,
-            cseq:5,generation:1,sid:0,session:None,endpoints:Some(endpoints),cancel:Arc::new(AtomicBool::new(false)),write_chunk:usize::MAX};
+            cseq:5,generation:1,sid:0,session:None,endpoints:Some(endpoints),cancel:Arc::new(AtomicBool::new(false)),options:None,write_chunk:usize::MAX};
         session.sender_arm().ok().unwrap();(session,peer,server)
     }
     #[cfg(test)]
@@ -164,12 +164,41 @@ mod control {
             self.control.as_ref().ok_or(crate::Fault::Control)?
                 .set_nonblocking(true).map_err(|_| crate::Fault::Io)
         }
-        pub(crate) fn sender_poll_control(&self) -> Result<(), crate::Fault> {
+        pub(crate) fn sender_keepalive(&mut self, end: Instant, timing: &mut Option<crate::PacketTiming>)
+            -> Result<(),crate::Fault> {
+            let started = Instant::now();
+            self.begin_options(started, end).map_err(|error| {
+                if let Some(t) = timing { t.keepalive(started.elapsed(), Some(error)); }
+                Self::options_fault(error)
+            })
+        }
+        fn options_fault(error: Error) -> crate::Fault {
+            match error {
+                Error::Cancelled => crate::Fault::Cancelled,
+                _ => crate::Fault::Control,
+            }
+        }
+        // No new RTSP request until this reply has been checked. DATA alone
+        // can proceed concurrently, with the same absolute OPTIONS deadline.
+        pub(crate) fn sender_options(&mut self, end: Instant, wait: bool, timing: &mut Option<crate::PacketTiming>)
+            -> Result<(),crate::Fault> {
+            let Some(started) = self.options.as_ref().map(|p| p.started) else { return Ok(()) };
+            let result = self.progress_options(end, wait);
+            if let Some(t) = timing {
+                if result != Ok(false) { t.keepalive(started.elapsed(), result.err()); }
+            }
+            result.map(|_| ()).map_err(Self::options_fault)?;
+            // STOP padding and FLUSH must not get ahead of a queued resend
+            // refusal that arrived during the blocking TCP read.
+            if wait { self.sender_poll_control(timing)?; }
+            Ok(())
+        }
+        pub(crate) fn sender_poll_control(&mut self, timing: &mut Option<crate::PacketTiming>) -> Result<(), crate::Fault> {
             let mut fds = self.sender_fds()?;
             let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 0) };
             if n < 0 { return Err(crate::Fault::Io); }
-            if n == 0 { return Ok(()); }
-            self.sender_ready(&fds)
+            if n == 0 && self.options.is_none() { return Ok(()); }
+            self.sender_ready(&fds, timing)
         }
         fn sender_fds(&self) -> Result<[libc::pollfd;3], crate::Fault> {
             let fd = |n| libc::pollfd {fd:n,events:libc::POLLIN,revents:0};
@@ -177,7 +206,22 @@ mod control {
                 fd(self.control.as_ref().ok_or(crate::Fault::Control)?.as_raw_fd()),
                 fd(self.timing.as_ref().ok_or(crate::Fault::Control)?.as_raw_fd())])
         }
-        fn sender_ready(&self, fds:&[libc::pollfd]) -> Result<(),crate::Fault> {
+        fn sender_ready(&mut self, fds:&[libc::pollfd], timing: &mut Option<crate::PacketTiming>) -> Result<(),crate::Fault> {
+            if let Some(p) = self.options.as_ref() {
+                if fds[0].revents != 0 || Instant::now() >= p.end {
+                    self.sender_options(p.end, false, timing)?;
+                }
+            } else if fds[0].revents != 0 {
+                // UDP alone cannot detect a receiver that has closed RTSP.
+                let mut budget = Budget::new(&self.cancel);
+                budget.stop = Some(&|| crate::CANCEL.load(Ordering::Acquire));
+                self.no_unsolicited(&mut budget).map_err(|error| match error {
+                    Error::Cancelled => crate::Fault::Cancelled,
+                    Error::Deadline | Error::StepLimit => crate::Fault::Deadline,
+                    Error::Io => crate::Fault::Io,
+                    _ => crate::Fault::Control,
+                })?;
+            }
             // Timing is not used by this fixed-clock sender. Drain bounded datagrams
             // rather than leaving an unread socket full for the lifetime of a track.
             if fds[2].revents != 0 {
@@ -190,16 +234,6 @@ mod control {
                     }
                 }
             }
-            // UDP submission alone cannot detect a receiver that has closed RTSP.
-            // One nonblocking peek on the existing TCP stream; no reconnect/replay.
-            let mut budget = Budget::new(&self.cancel);
-            budget.stop = Some(&|| crate::CANCEL.load(Ordering::Acquire));
-            if fds[0].revents != 0 { self.no_unsolicited(&mut budget).map_err(|error| match error {
-                Error::Cancelled => crate::Fault::Cancelled,
-                Error::Deadline | Error::StepLimit => crate::Fault::Deadline,
-                Error::Io => crate::Fault::Io,
-                _ => crate::Fault::Control,
-            })?; }
             if fds[1].revents == 0 {return Ok(());}
             let endpoint = self.endpoints().map_err(|_| crate::Fault::Control)?.control.address();
             let socket = self.control.as_ref().ok_or(crate::Fault::Control)?;
@@ -223,21 +257,27 @@ mod control {
                 }
             }
         }
-        pub(crate) fn sender_wait(&self, fd:i32, end:Instant, cancel:&AtomicBool)->Result<bool,crate::Fault> {
+        pub(crate) fn sender_wait(&mut self, fd:i32, end:Instant, cancel:&AtomicBool,
+                                  timing: &mut Option<crate::PacketTiming>)->Result<bool,crate::Fault> {
             crate::admitted(end,cancel)?;
             let control=self.sender_fds()?;
             let mut fds=[control[0],control[1],control[2],
                 libc::pollfd{fd,events:libc::POLLIN,revents:0},
                 libc::pollfd{fd:crate::dacp::wake::signal_fd(),events:libc::POLLIN,revents:0}];
-            let ms=end.saturating_duration_since(Instant::now()).as_millis().max(1).min(i32::MAX as u128)as i32;
+            let until = self.options.as_ref().map_or(end, |p| p.end.min(end));
+            let ms=until.saturating_duration_since(Instant::now()).as_millis().max(1).min(i32::MAX as u128)as i32;
             let n=unsafe{libc::poll(fds.as_mut_ptr(),fds.len()as _,ms)};
             crate::admitted(end,cancel)?;
             if n<0 {return if io::Error::last_os_error().kind()==io::ErrorKind::Interrupted {Ok(false)}else{Err(crate::Fault::Io)};}
-            self.sender_ready(&fds[..3])?;
+            self.sender_ready(&fds[..3], timing)?;
             if fds[3].revents & (libc::POLLERR|libc::POLLHUP|libc::POLLNVAL)!=0 && fds[3].revents & libc::POLLIN==0 {return Err(crate::Fault::Io);}
             Ok(fds[3].revents & libc::POLLIN !=0)
         }
-        pub(crate) fn sender_datagram(&self, bytes: &[u8]) -> Result<(), crate::Fault> {
+        pub(crate) fn sender_datagram(&mut self, bytes: &[u8], timing: &mut Option<crate::PacketTiming>) -> Result<(), crate::Fault> {
+            // The DATA budget can outlive an OPTIONS already in flight.
+            if let Some(p) = self.options.as_ref() {
+                if Instant::now() >= p.end { self.sender_options(p.end, false, timing)?; }
+            }
             let endpoint = self.endpoints().map_err(|_| crate::Fault::Control)?.server.address();
             let socket = self.control.as_ref().ok_or(crate::Fault::Control)?;
             match socket.send_to(bytes, endpoint) {
@@ -820,7 +860,7 @@ impl Wire {
             self.timestamp,FIXTURE_SSRC,c_int::from(self.marker),packet.as_mut_ptr(),packet.len())};
         if n!=1424{return Err(Fault::Packetizer);}
         admitted(self.end,&CANCEL)?;
-        self.control.sender_datagram(&packet[..n])?;
+        self.control.sender_datagram(&packet[..n], &mut self.counts.timing)?;
         // Account actual full submission even if its post-check then refuses.
         self.counts=next;
         if let Some(timing) = &mut self.counts.timing {
@@ -848,26 +888,27 @@ fn request_shape(op:u8,n:usize)->Result<()> {
         FLUSH|STOP if n==0=>Ok(()),_=>Err(Fault::Dscp),
     }
 }
+type StreamControl<'a> = (&'a mut control::ControlSession, &'a mut Option<PacketTiming>);
 fn request<'a>(
     stream: &UnixStream,
     idle_end: Instant,
-    control: Option<&control::ControlSession>,
+    mut control: Option<StreamControl<'_>>,
     storage: &'a mut [u8; dscp_wire::PCM_BYTES],
 ) -> Result<(u8, &'a [u8], Instant, Instant)> {
     // Take the available header in one read. Even a single byte ends the idle
     // wait and starts the shared budget for the rest of the frame and its ACK.
     let mut h = [0u8; dscp_wire::HEADER];
-    let got = helper_read(stream, &mut h, 1, idle_end, control).map_err(|e|
+    let got = helper_read(stream, &mut h, 1, idle_end, &mut control).map_err(|e|
         if control.is_some() && matches!(e, Fault::Deadline) { Fault::StreamIdle } else { e })?;
     let first = Instant::now();
     let end = first + IO_CAP;
-    helper_read(stream, &mut h[got..], dscp_wire::HEADER - got, end, control)?;
+    helper_read(stream, &mut h[got..], dscp_wire::HEADER - got, end, &mut control)?;
     let op = h[5];
     let n = u32::from_le_bytes(h[8..12].try_into().map_err(|_| Fault::Dscp)?) as usize;
     request_shape(op, n)?;
     if h != dscp_wire::header(op, n) { return Err(Fault::Dscp); }
     let body = storage.get_mut(..n).ok_or(Fault::Dscp)?;
-    helper_read(stream, body, n, end, control)?;
+    helper_read(stream, body, n, end, &mut control)?;
     admitted(end, &CANCEL)?;
     Ok((op, body, end, first))
 }
@@ -954,8 +995,12 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
         let mut keepalive=Instant::now();
         loop {
             let idle=Instant::now()+IDLE_CAP;
-            let(op,body,end,_)=request(&stream,idle,Some(&wire.control),&mut storage)?;
+            let control = (&mut wire.control, &mut wire.counts.timing);
+            let(op,body,end,_)=request(&stream,idle,Some(control),&mut storage)?;
             wire.end=end;wire.counts.request()?;
+            if matches!(op, FLUSH | STOP) {
+                wire.control.sender_options(end, true, &mut wire.counts.timing)?;
+            }
             match op {
                 DATA=>{
                     wire.counts.input(body.len())?;
@@ -964,18 +1009,14 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                     if code!=1||raw.state!=1||raw.frames>351||wire.counts.pending()?!=raw.frames as u64 {
                         return Err(wire.fault.unwrap_or(Fault::Packetizer));
                     }
-                    wire.control.sender_poll_control()?;
+                    wire.control.sender_poll_control(&mut wire.counts.timing)?;
                     helper_ack(&stream,DATA,end,&CANCEL)?;
                     wire.counts.data_acks=wire.counts.data_acks.checked_add(1).ok_or(Fault::Bounds)?;
-                    // after the ACK, so native's pacing never waits on it (issue #28)
+                    // Read the reply from the ordinary sender poll loop. A slow
+                    // OPTIONS reply must not stall the next DATA (issue #28).
                     if keepalive.elapsed()>=KEEPALIVE_EVERY {
-                        let started = wire.counts.timing.as_ref().map(|_| Instant::now());
-                        let result = wire.control.keepalive_until(end);
+                        wire.control.sender_keepalive(end, &mut wire.counts.timing)?;
                         keepalive=Instant::now();
-                        if let (Some(first), Some(timing)) = (started, wire.counts.timing.as_mut()) {
-                            timing.keepalive(keepalive.saturating_duration_since(first), result.err());
-                        }
-                        result.map_err(|_|Fault::Control)?;
                     }
                 }
                 FLUSH=>{
@@ -1004,7 +1045,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                         ||wire.counts.padding!=before_padding+planned as u64||wire.counts.pending()?!=0{
                         return Err(Fault::Packetizer);
                     }
-                    wire.control.sender_poll_control()?;
+                    wire.control.sender_poll_control(&mut wire.counts.timing)?;
                     let before=wire.control.sender_cseq();
                     drop(dacp.take()); // Withdraw before RTSP leaves RECORDed state.
                     wire.control.close_until(end).map_err(|_|Fault::Control)?;
@@ -1057,12 +1098,12 @@ fn socket_progress(n: isize, end: Instant, cancel: &AtomicBool) -> Result<usize>
 }
 
 fn helper_read(stream: &UnixStream, bytes: &mut [u8], minimum: usize, end: Instant,
-    control: Option<&control::ControlSession>) -> Result<usize> {
+    control: &mut Option<StreamControl<'_>>) -> Result<usize> {
     let mut got = 0;
     for _ in 0..STEPS {
         if got >= minimum { return Ok(got); }
         let fd = stream.as_raw_fd();
-        let ready = if let Some(c) = control { c.sender_wait(fd, end, &CANCEL)? }
+        let ready = if let Some((c, timing)) = control { c.sender_wait(fd, end, &CANCEL, timing)? }
             else { poll_fd(fd, libc::POLLIN, end, &CANCEL)? };
         if !ready { continue; }
         let rest = &mut bytes[got..];

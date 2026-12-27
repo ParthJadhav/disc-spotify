@@ -261,31 +261,96 @@ mod performance_tests {
     }
 
     #[test]
+    fn keepalive_uses_the_original_deadline_even_while_data_keeps_arriving() {
+        use std::io::Write;
+        let (mut control, mut peer, _udp) = control::synthetic_idle();
+        let (stream, mut writer) = UnixStream::pair().unwrap();
+        let mut storage = [0u8; dscp_wire::PCM_BYTES];
+        let mut timing = Some(PacketTiming::default());
+        let end = Instant::now() + Duration::from_millis(100);
+        control.sender_keepalive(end, &mut timing).ok().unwrap();
+        peer.write_all(b"RTSP/1.0 200 OK\r\nCSeq: 6\r\n").unwrap();
+        let data = [dscp_wire::header(DATA, 4).as_slice(), &[0; 4]].concat();
+        writer.write_all(&data).unwrap();
+        let first = request(&stream, Instant::now() + IDLE_CAP, Some((&mut control, &mut timing)), &mut storage);
+        assert!(matches!(first, Ok((DATA, _, _, _))));
+        assert_eq!(timing.as_ref().unwrap().summary.keepalives, 0);
+        std::thread::sleep(end.saturating_duration_since(Instant::now()) + Duration::from_millis(2));
+        writer.write_all(&data).unwrap();
+        let late = request(&stream, Instant::now() + IDLE_CAP, Some((&mut control, &mut timing)), &mut storage);
+        assert!(matches!(late, Err(Fault::Control)));
+        assert_eq!(control.state(), control::State::Poisoned);
+        assert_eq!(timing.unwrap().summary.keepalive_error, 4);
+    }
+
+    #[test]
+    fn keepalive_expiring_during_packetization_prevents_a_late_datagram() {
+        let (mut control, _peer, sink) = control::synthetic_idle();
+        let mut timing = Some(PacketTiming::default());
+        let deadline = Instant::now() + Duration::from_millis(60);
+        control.sender_keepalive(deadline, &mut timing).ok().unwrap();
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(2));
+        let result = control.sender_datagram(&[0; 1424], &mut timing);
+        assert!(matches!(result, Err(Fault::Control)));
+        assert_eq!(control.state(), control::State::Poisoned);
+        assert_eq!(timing.unwrap().summary.keepalive_error, 4);
+        sink.set_nonblocking(true).unwrap();
+        assert_eq!(sink.recv_from(&mut [0; 1]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn fragmented_keepalive_still_checks_status_sequence_and_exact_framing() {
+        use std::io::Write;
+        for (suffix, expected) in [
+            ("6\r\n\r\n", 0),
+            ("7\r\n\r\n", 9),
+            ("6\r\n\r\nextra", 9),
+            ("6\r\nContent-Length: 4097\r\n\r\n", 9),
+        ] {
+            let (mut control, mut peer, _udp) = control::synthetic_idle();
+            let mut timing = Some(PacketTiming::default());
+            let end = Instant::now() + IO_CAP;
+            control.sender_keepalive(end, &mut timing).ok().unwrap();
+            peer.write_all(b"RTSP/1.0 200 OK\r\nCSeq: ").unwrap();
+            control.sender_options(end, false, &mut timing).ok().unwrap();
+            assert_eq!(timing.as_ref().unwrap().summary.keepalives, 0);
+            peer.write_all(suffix.as_bytes()).unwrap();
+            let result = control.sender_options(end, true, &mut timing);
+            assert_eq!(result.is_ok(), expected == 0, "{suffix:?}");
+            assert_eq!(control.sender_cseq(), 6);
+            assert_eq!(control.state() == control::State::Poisoned, expected != 0);
+            let summary = timing.unwrap().summary;
+            assert_eq!(summary.keepalives, 1);
+            assert_eq!(summary.keepalive_error, expected);
+        }
+    }
+
+    #[test]
     fn idle_stream_is_terminal_with_the_existing_deadline_code() {
-        let (control,_peer,_udp)=control::synthetic_idle();
+        let (mut control,_peer,_udp)=control::synthetic_idle();
         let (stream,_hold)=UnixStream::pair().unwrap();stream.set_nonblocking(true).unwrap();
         let mut storage = [0u8; dscp_wire::PCM_BYTES];
-        let result=request(&stream,Instant::now()+Duration::from_millis(20),Some(&control), &mut storage);
+        let result=request(&stream,Instant::now()+Duration::from_millis(20),Some((&mut control, &mut None)), &mut storage);
         assert!(matches!(result,Err(Fault::StreamIdle)));
         assert_eq!(Fault::StreamIdle.code(),Fault::Deadline.code());
     }
     #[test]
     fn timing_is_drained_and_validated_resend_is_still_refused() {
-        let (control,_peer,udp)=control::synthetic_idle();
+        let (mut control,_peer,udp)=control::synthetic_idle();
         let endpoints=control.endpoints().ok().unwrap();
         for _ in 0..4 {udp.send_to(b"timing",endpoints.local_timing.address()).unwrap();}
-        control.sender_poll_control().ok().unwrap();
+        control.sender_poll_control(&mut None).ok().unwrap();
         let mut byte=[0u8];
         let pending=unsafe{libc::recv(control.synthetic_timing_fd(),byte.as_mut_ptr().cast(),1,libc::MSG_PEEK|libc::MSG_DONTWAIT)};
         assert_eq!(pending,-1);assert_eq!(io::Error::last_os_error().kind(),io::ErrorKind::WouldBlock);
         udp.send_to(&[0x80,0xd5,0,1,0,1,0,1],endpoints.local_control.address()).unwrap();
-        assert!(matches!(control.sender_poll_control(),Err(Fault::ResendRequired)));
-        assert!(control.sender_poll_control().is_ok());
+        assert!(matches!(control.sender_poll_control(&mut None),Err(Fault::ResendRequired)));
+        assert!(control.sender_poll_control(&mut None).is_ok());
     }
     #[test]
     fn audio_blocks_reuse_one_buffer_without_reading_into_the_next_request() {
         use std::io::{Read, Write};
-        let (control, _peer, _udp) = control::synthetic_idle();
+        let (mut control, _peer, _udp) = control::synthetic_idle();
         let (stream, mut writer) = UnixStream::pair().unwrap();
         stream.set_nonblocking(true).unwrap();
         let mut storage = [0xa5u8; dscp_wire::PCM_BYTES];
@@ -298,7 +363,7 @@ mod performance_tests {
         }
         writer.write_all(&frames).unwrap();
         for (i, (expected, len)) in blocks.iter().copied().enumerate() {
-            let (op, body, end, first) = request(&stream, Instant::now() + IDLE_CAP, Some(&control), &mut storage).ok().unwrap();
+            let (op, body, end, first) = request(&stream, Instant::now() + IDLE_CAP, Some((&mut control, &mut None)), &mut storage).ok().unwrap();
             assert_eq!(op, expected);
             assert_eq!(end - first, IO_CAP);
             assert_eq!(body.len(), len);
@@ -316,12 +381,12 @@ mod performance_tests {
     #[test]
     fn one_header_byte_starts_the_short_request_budget() {
         use std::io::Write;
-        let (control, _peer, _udp) = control::synthetic_idle();
+        let (mut control, _peer, _udp) = control::synthetic_idle();
         let (stream, mut writer) = UnixStream::pair().unwrap();
         writer.write_all(b"D").unwrap();
         let started = Instant::now();
         let mut storage = [0u8; dscp_wire::PCM_BYTES];
-        let result = request(&stream, started + Duration::from_secs(3), Some(&control), &mut storage);
+        let result = request(&stream, started + Duration::from_secs(3), Some((&mut control, &mut None)), &mut storage);
         assert!(matches!(result, Err(Fault::Deadline)));
         assert!(started.elapsed() >= IO_CAP);
     }
@@ -372,7 +437,7 @@ mod performance_tests {
     #[test]
     fn receiver_refusal_wins_over_ready_pcm() {
         use std::io::{Read, Write};
-        let (control, _peer, udp) = control::synthetic_idle();
+        let (mut control, _peer, udp) = control::synthetic_idle();
         let endpoints = control.endpoints().ok().unwrap();
         let (mut stream, mut writer) = UnixStream::pair().unwrap();
         stream.set_nonblocking(true).unwrap();
@@ -381,7 +446,7 @@ mod performance_tests {
         writer.write_all(&[1, 2, 3, 4]).unwrap();
         udp.send_to(&[0x80, 0xd5, 0, 1, 0, 1, 0, 1], endpoints.local_control.address()).unwrap();
         let mut storage = [0; dscp_wire::PCM_BYTES];
-        let result = request(&stream, Instant::now() + IO_CAP, Some(&control), &mut storage);
+        let result = request(&stream, Instant::now() + IO_CAP, Some((&mut control, &mut None)), &mut storage);
         assert!(matches!(result, Err(Fault::ResendRequired)));
         let mut untouched = [0; dscp_wire::HEADER];
         stream.read_exact(&mut untouched).unwrap();
