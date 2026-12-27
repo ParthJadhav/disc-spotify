@@ -204,6 +204,133 @@ fn a_waiting_reader_only_consumes_published_bytes_and_prefetches_once() {
     assert!(commands.try_recv().is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn slow_first_edge_only_starts_one_delayed_alternative() {
+    use std::cell::RefCell;
+    use tokio::time::{Instant, sleep};
+    let start = Instant::now();
+    let calls = RefCell::new(Vec::new());
+    let grace = AudioFetchParams::get().maximum_assumed_ping_time;
+    let winner = first_cdn_response(&["slow", "fast", "unused"], |name| {
+        calls.borrow_mut().push((name, start.elapsed()));
+        async move {
+            sleep(if name == "slow" { Duration::from_secs(6) } else { Duration::from_millis(50) }).await;
+            Ok(Some(name))
+        }
+    }).await.unwrap();
+    assert_eq!(winner, "fast");
+    assert_eq!(start.elapsed(), grace + Duration::from_millis(50));
+    assert_eq!(calls.into_inner(), [("slow", Duration::ZERO), ("fast", grace)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fast_responses_and_immediate_failures_do_not_wait_for_the_timer() {
+    let start = tokio::time::Instant::now();
+    let mut calls = Vec::new();
+    let winner = first_cdn_response(&["bad", "good", "unused"], |name| {
+        calls.push(name);
+        std::future::ready(Ok((name != "bad").then_some(name)))
+    }).await.unwrap();
+    assert_eq!(winner, "good");
+    assert_eq!(start.elapsed(), Duration::ZERO);
+    assert_eq!(calls, ["bad", "good"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn invalid_alternative_does_not_cancel_a_slow_valid_primary() {
+    let mut calls = Vec::new();
+    let winner = first_cdn_response(&["slow", "invalid", "unused"], |name| {
+        calls.push(name);
+        async move {
+            if name == "slow" {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                Ok(Some(name))
+            } else {
+                Ok(None)
+            }
+        }
+    }).await.unwrap();
+    assert_eq!(winner, "slow");
+    assert_eq!(calls, ["slow", "invalid"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn throttled_alternative_does_not_discard_authorized_work_or_probe_a_third_host() {
+    for success in [true, false] {
+        let mut calls = Vec::new();
+        let result = first_cdn_response(&["slow", "cooldown", "unused"], |name| {
+            calls.push(name);
+            async move {
+                if name == "slow" {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    Ok(success.then_some(name))
+                } else {
+                    Err(Error::resource_exhausted("cooldown"))
+                }
+            }
+        }).await;
+        assert_eq!(calls, ["slow", "cooldown"]);
+        if success {
+            assert_eq!(result.unwrap(), "slow");
+        } else {
+            assert_eq!(result.unwrap_err().kind, librespot_core::error::ErrorKind::ResourceExhausted);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_selection_drops_both_requests() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Guard<'a>(&'a AtomicUsize);
+    impl Drop for Guard<'_> {
+        fn drop(&mut self) { self.0.fetch_add(1, Ordering::Relaxed); }
+    }
+    let drops = AtomicUsize::new(0);
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        first_cdn_response(&["a", "b", "c"], |_| async {
+            let _guard = Guard(&drops);
+            std::future::pending::<Result<Option<()>, Error>>().await
+        }),
+    ).await;
+    assert!(result.is_err());
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn initial_range_obeys_a_throttled_hosts_retry_after() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/fixture", server.local_addr().unwrap());
+    let respond = async {
+        let (mut socket, _) = server.accept().await.unwrap();
+        let mut lines = BufReader::new(&mut socket).lines();
+        let mut range = false;
+        while let Some(line) = lines.next_line().await.unwrap() {
+            if line.is_empty() { break; }
+            range |= line.eq_ignore_ascii_case("Range: bytes=0-9");
+        }
+        assert!(range);
+        socket.write_all(b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 15\r\nContent-Length: 0\r\n\r\n")
+            .await.unwrap();
+    };
+    let session = Session::new(Default::default(), None);
+    let cancel = LoadCancellation::new();
+    let run = async {
+        let mut calls = 0;
+        let result = first_cdn_response(&[url.as_str(), "unused"], |name| {
+            calls += 1;
+            initial_stream(&session, &cancel, name, 10)
+        }).await;
+        assert_eq!(calls, 1);
+        assert!(matches!(result, Err(error) if error.kind == librespot_core::error::ErrorKind::ResourceExhausted));
+        let retry = session.spclient().stream_from_cdn(url.as_str(), 0, 10);
+        assert!(matches!(retry, Err(error) if error.kind == librespot_core::error::ErrorKind::ResourceExhausted));
+    };
+    tokio::time::timeout(Duration::from_secs(4), async { tokio::join!(respond, run) })
+        .await.unwrap();
+}
+
 #[test]
 fn initial_cdn_response_skips_bad_edges() {
     let response = |status, range| {
