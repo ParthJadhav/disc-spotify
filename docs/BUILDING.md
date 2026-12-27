@@ -79,12 +79,14 @@ snapshot microbenchmark remains opt-in. These fixtures use temporary
 synthetic state inside a network-isolated container. No test harness
 is installed on the DISC or added to the shipping build.
 
-The `--seek` pass builds the Ogg fixture instead. It compares full replay
-and indexed reads on a 12-minute stream made from the 320 kbps fixture.
+The `--seek` pass runs the Ogg tests under QEMU, including split packets,
+seek limits and replay equivalence. A separate process then compares full
+replay and indexed reads on a 12-minute stream made from the 320 kbps fixture.
 Each reader seeks first to 90%, then alternates between 80% and 90% three
 times. Each row reports bytes read and microseconds spent inside the
 reader's seek operation. The test compares the returned packet contents
-and timing. It excludes network, decryption, decoding and audio output.
+and timing. The script checks all 14 measurements in order, including the
+stream size and target. It excludes network, decryption, decoding and audio output.
 Keep emulator and hardware measurements separate.
 
 For a dedicated idle DISC with the authenticated SSH session described in

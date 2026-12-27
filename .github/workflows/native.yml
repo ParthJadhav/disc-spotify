@@ -1,15 +1,16 @@
 name: Native and helper fixtures
 on:
   push:
-    paths: ['native/**', 'ui/catalog_ipc.*', 'ui/spotify_json.h', 'ui/jsmn.h', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', '.github/workflows/native.yml']
+    paths: ['native/**', 'ui/catalog_ipc.*', 'ui/spotify_json.h', 'ui/jsmn.h', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', '.github/workflows/native.yml']
   pull_request:
-    paths: ['native/**', 'ui/catalog_ipc.*', 'ui/spotify_json.h', 'ui/jsmn.h', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', '.github/workflows/native.yml']
+    paths: ['native/**', 'ui/catalog_ipc.*', 'ui/spotify_json.h', 'ui/jsmn.h', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', '.github/workflows/native.yml']
 jobs:
   linux-fixtures:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s scripts/tests -p test_docker_limits.py
+      - run: python3 -I -B -m unittest discover -s scripts/tests -p test_native_audio_mips.py
       - run: docker build -t disc-spotify-rust - < firmware/mips/Dockerfile.rust
       - run: scripts/test-native.sh
         env:

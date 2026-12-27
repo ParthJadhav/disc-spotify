@@ -66,9 +66,21 @@ sha=$(shasum -a 256 "$binary" | cut -d' ' -f1)
 echo "MIPS $suite fixture $sha"
 
 check_seeks() {
-  [[ $(grep -c '^seek_fixture profile=Exact ' <<<"$1") == 7 &&
-     $(grep -c '^seek_fixture profile=SpotifyZeroAlign4V1 ' <<<"$1") == 7 ]] ||
-    { echo "Incomplete seek measurements" >&2; return 1; }
+  # Require the same seven positions on the same stream for both readers.
+  # Row counts alone also accept a repeated row in place of a missing one.
+  awk '
+    $1 == "seek_fixture" {
+      profile = n < 7 ? "Exact" : "SpotifyZeroAlign4V1"
+      i = n % 7
+      if (!n) total = $5
+      if (NF != 7 || $2 != ("profile=" profile) || $3 != ("index=" i) ||
+          $4 != (i % 2 ? "percent=80" : "percent=90") ||
+          $5 != total || $5 !~ /^total_bytes=[1-9][0-9]*$/ ||
+          $6 !~ /^read_bytes=[0-9]+$/ || $7 !~ /^elapsed_us=[0-9]+$/) bad = 1
+      n++
+    }
+    END { if (bad || n != 14) exit 1 }
+  ' <<<"$1" || { echo "Invalid or incomplete seek measurements" >&2; return 1; }
 }
 
 # Restrict the service harness to in-process fixtures with no live account.
@@ -90,6 +102,8 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
       exit 0
     fi
     if [ "$suite" = seek ]; then
+      # Run all strict Ogg checks in a separate process before timing.
+      timeout -k 3 90 "$@"
       timeout -k 3 90 "$@" --ignored --nocapture --format terse --exact demuxer::strict::native_envelope_tests::measure_buffered_long_seeks
       exit 0
     fi
@@ -105,7 +119,15 @@ if [[ $suite == player ]]; then
   done
   exit 0
 fi
-if [[ $suite == seek ]]; then check_seeks "$qemu"; fi
+if [[ $suite == seek ]]; then
+  for guard in native_repeated_reverse_seeks_match_replay_and_bound_io \
+               checkpoint_skips_split_packets_and_resumes_before_another_split \
+               reverse_seek_preserves_limits_and_checks_the_unseen_suffix; do
+    grep -Fxq "test demuxer::strict::native_envelope_tests::$guard ... ok" <<<"$qemu" ||
+      { echo "Missing MIPS seek check for $guard" >&2; exit 1; }
+  done
+  check_seeks "$qemu"
+fi
 [[ ${1:-} == --device ]] || exit 0
 
 # One session owns the directory through cleanup, even on a partial upload.
