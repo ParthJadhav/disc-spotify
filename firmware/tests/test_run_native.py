@@ -79,7 +79,9 @@ class NativeSwap(unittest.TestCase):
                 (old/'exe').symlink_to('/opt/diskos/bin/disc-resident-service')
             (root/'proc/mounts').write_text(f'tmpfs {root}/run tmpfs rw 0 0\nmqueue {root}/dev/mqueue mqueue rw 0 0\n')
             catalog = data/'catalog.sock'
-            (root/'proc/net/unix').write_text(f'0: 2 0 00010000 0001 01 888 {catalog}\n')
+            # Linux MIPS assigns stream=2 and datagram=1, unlike the test host.
+            kind = '0001' if mode == 'datagram' else '0002'
+            (root/'proc/net/unix').write_text(f'0: 2 0 00010000 {kind} 01 888 {catalog}\n')
             for name in ['disc-resident-service', 'disc-audio']:
                 (stage/name).write_bytes(b'fixture')
             digest = hashlib.sha256(b'fixture').hexdigest()
@@ -137,10 +139,12 @@ class NativeSwap(unittest.TestCase):
         self.assertEqual(calls, ['init stop', 'launch'])
 
     def test_foreign_listener_does_not_prove_readiness(self):
-        result, calls = self.invoke('other')
-        self.assertNotEqual(result.returncode, 0)
-        self.assertNotIn('started native', result.stdout)
-        self.assertEqual(calls, ['init stop', 'launch', 'signal -TERM 421', 'init start'])
+        for mode in ('other', 'datagram'):
+            with self.subTest(mode=mode):
+                result, calls = self.invoke(mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('started native', result.stdout)
+                self.assertEqual(calls, ['init stop', 'launch', 'signal -TERM 421', 'init start'])
 
     def test_failed_launch_restores_only_a_previously_managed_service(self):
         for watching in [True, False]:
