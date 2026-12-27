@@ -66,7 +66,7 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     suite=$1
     set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process
     if [ "$suite" = seek ]; then
-      timeout -k 3 90 "$@" --ignored --nocapture --format terse measure_buffered_long_seeks
+      timeout -k 3 90 "$@" --ignored --nocapture --format terse --exact demuxer::strict::native_envelope_tests::measure_buffered_long_seeks
       exit 0
     fi
     epoch=scratch::tests::recovery_epochs_reuse_scratch
@@ -107,7 +107,7 @@ test "$(sha256sum "$d/run" | cut -d' ' -f1)" = "$sha"
 chmod 500 "$d/run"
 if [ "$suite" = seek ]; then
     check_memory || exit 3
-    set -- --ignored --nocapture --format terse measure_buffered_long_seeks
+    set -- --ignored --nocapture --format terse --exact demuxer::strict::native_envelope_tests::measure_buffered_long_seeks
 else
     set -- fetch::receive::tests::interrupted_audio_
 fi
