@@ -154,14 +154,16 @@ async fn resume_after_paused_helper_exit_keeps_the_player() {
 
     // The managed-helper setting is process-wide. Exercise the real player,
     // socket authentication and child supervisor in their own test process.
-    if std::env::var_os("DISC_PAUSED_HELPER_CHILD").is_none() {
-        let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "managed_audio::tests::resume_after_paused_helper_exit_keeps_the_player", "--nocapture"])
-            .env("DISC_PAUSED_HELPER_CHILD", "1").output().unwrap();
-        assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
-                "{}", String::from_utf8_lossy(&result.stderr));
+    let Ok(scenario) = std::env::var("DISC_PAUSED_HELPER_CHILD") else {
+        for scenario in ["resume", "invalidated", "invalidated-failed", "cancel"] {
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "managed_audio::tests::resume_after_paused_helper_exit_keeps_the_player", "--nocapture"])
+                .env("DISC_PAUSED_HELPER_CHILD", scenario).output().unwrap();
+            assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                    "{scenario}: {}", String::from_utf8_lossy(&result.stderr));
+        }
         return;
-    }
+    };
 
     let dir = PathBuf::from(format!("/dev/shm/disc-paused-helper-{}", std::process::id()));
     for p in [&dir, &dir.join("vault"), &dir.join("scratch")] {
@@ -176,12 +178,22 @@ async fn resume_after_paused_helper_exit_keeps_the_player() {
     }).ok().unwrap();
     let (stop, stopped) = watch::channel(false);
     let mut launches = 0;
+    let session = librespot_core::Session::new(Default::default(), None);
+    let (canceller, mut cancelled) = watch::channel(false);
     let supervisor = supervise_helper(stopped, || {
         launches += 1;
+        if launches == 2 && scenario.starts_with("invalidated") {
+            session.shutdown();
+            if scenario == "invalidated-failed" { return Err(fault()); }
+            return spawn_fixture(&dir, "normal");
+        }
+        if launches == 2 && scenario == "cancel" {
+            canceller.send_replace(true);
+            return spawn_fixture(&dir, "normal");
+        }
         spawn_fixture(&dir, if launches == 1 { "exit-on-pause" } else { "pcm" })
     });
     let drive = async {
-        let session = librespot_core::Session::new(Default::default(), None);
         let mut cancel: crate::Cancellation = Box::pin(std::future::pending());
         ensure_available().await.ok().unwrap();
         let mut player = ResidentPlayer::new_helper_fixture(session.clone(), socket.clone()).ok().unwrap();
@@ -198,11 +210,28 @@ async fn resume_after_paused_helper_exit_keeps_the_player() {
         while available() || socket.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let mut cancelled: crate::Cancellation = Box::pin(std::future::ready(Ok(())));
-        assert_eq!(player.resume(&mut cancelled).await.err().unwrap().phase, "audio_retry");
+        let mut interrupted: crate::Cancellation = Box::pin(std::future::ready(Ok(())));
+        assert_eq!(player.resume(&mut interrupted).await.err().unwrap().phase, "audio_retry");
         assert_eq!(view().phase, "paused");
         assert!(!view().control_pending && !available());
-        assert!(player.resume(&mut cancel).await.is_ok(), "resume lost the retired helper");
+        cancel = Box::pin(async move {
+            cancelled.changed().await.unwrap();
+            Ok(())
+        });
+        let result = player.resume(&mut cancel).await;
+        if scenario != "resume" {
+            let error = result.err().unwrap();
+            let invalid = scenario.starts_with("invalidated");
+            assert_eq!((error.phase, error.kind), (if invalid { "session_invalidated" } else { "audio_retry" }, 1));
+            assert_eq!(view().phase, "paused");
+            assert!(!view().control_pending && !view().failed);
+            assert_eq!(view().pcm_samples, paused.pcm_samples);
+            if invalid { let _ = player.close_invalidated().await; }
+            else { assert!(player.close().await.is_ok()); }
+            stop.send_replace(true);
+            return;
+        }
+        assert!(result.is_ok(), "resume lost the retired helper");
         let resumed = view();
         assert_eq!(resumed.generation, paused.generation);
         assert_eq!(resumed.phase, "playing");
@@ -222,6 +251,40 @@ async fn resume_after_paused_helper_exit_keeps_the_player() {
     assert_eq!(launches, 2);
     assert!(!socket.exists());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recheck_published_helper_before_play() {
+    let _serial = SUPERVISOR_TEST.lock().await;
+    let (stop, stopped) = watch::channel(false);
+    let (directory, first) = fixture("normal");
+    let mut first = Some(first);
+    let supervisor = supervise_helper(stopped, || match first.take() {
+        Some(owner) => Ok(owner),
+        None => spawn_fixture(&directory, "normal"),
+    });
+    let drive = async {
+        let sender = RETRY.lock().unwrap().as_ref().unwrap().clone();
+        request_helper(&sender).await.ok().unwrap();
+        let original = ready_helper().unwrap();
+        // Hold the single runtime thread until this private child has closed
+        // its listener. The ready marker is stale when Play enters the queue.
+        assert_eq!(unsafe { libc::kill(original.pid as i32, libc::SIGTERM) }, 0);
+        let until = Instant::now() + Duration::from_secs(2);
+        while directory.join("audio.sock").exists() {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(available());
+        assert!(request_helper(&sender).await.is_ok());
+        assert!(!Arc::ptr_eq(&ready_helper().unwrap(), &original));
+        stop.send_replace(true);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::join!(biased; supervisor, drive)
+    }).await.unwrap();
+    assert!(result.is_err());
+    fs::remove_dir(directory).unwrap();
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]

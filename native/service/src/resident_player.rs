@@ -711,6 +711,19 @@ impl ResidentPlayer {
 }
 
 impl ResidentPlayer {
+    async fn ready_for_output(&self, cancellation: &mut Cancellation) -> Result<()> {
+        let result = tokio::select! { biased;
+            _ = self.session.invalidated() => return Err(Failure::new("session_invalidated", 1)),
+            _ = cancellation.as_mut() => return Err(Failure::new("audio_retry", 1)),
+            ready = crate::managed_audio::ensure_available() => ready,
+        };
+        // A helper reply may coincide with session loss before the periodic
+        // recovery monitor cancels this worker. Preserve its clean handoff.
+        if self.session.is_invalid() {
+            return Err(Failure::new("session_invalidated", 1));
+        }
+        result
+    }
     #[cfg(any(test, feature = "qualification"))]
     pub async fn select(&self, uri: &str, cancellation: &mut Cancellation) -> Result<()> {
         self.select_at(uri,cancellation,Instant::now(),0).await
@@ -728,6 +741,9 @@ impl ResidentPlayer {
         let mut timing=playback::PrepareTiming{stop_ms,..Default::default()};
         let prepared=playback::preflight_timed(&self.session,uri,true,cancellation,&mut timing).await?;
         if prepared.requested.to_uri().ok().as_deref()!=Some(uri) { return Err(failure()); }
+        // Queue steps can start with no helper. A direct selection can also
+        // lose the previously checked helper while resolving the track.
+        self.ready_for_output(cancellation).await?;
         self.handle.output.arm_timing(started,before_prepare_ms,timing);
         self.enqueue_prepared(prepared)?;
         self.handle.wait_for("playing", 45, cancellation).await
@@ -900,10 +916,7 @@ impl ResidentPlayer {
         if view.phase != "paused" || view.failed || view.control_pending || view.load_pending {
             return Err(failure());
         }
-        tokio::select! { biased;
-            _ = cancellation.as_mut() => return Err(Failure::new("audio_retry", 1)),
-            ready = crate::managed_audio::ensure_available() => ready?,
-        }
+        self.ready_for_output(cancellation).await?;
         self.enqueue_control("resume")?;
         self.handle.wait_for("playing", 5, cancellation).await
     }

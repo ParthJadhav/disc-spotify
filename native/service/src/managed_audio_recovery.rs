@@ -4,7 +4,7 @@ static RETRY: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<RetryReply>>> =
     std::sync::Mutex::new(None);
 
 pub(crate) async fn ensure_available() -> crate::Result<()> {
-    if !crate::service_config::settings().is_some_and(|s|s.manage_audio_helper) || available() {
+    if !crate::service_config::settings().is_some_and(|s|s.manage_audio_helper) {
         return Ok(());
     }
     let sender = RETRY.lock().map_err(|_|crate::Failure::new("audio_retry",13))?
@@ -93,6 +93,7 @@ async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut
     while !*stopped.borrow() {
         let inspect=held_until.is_none_or(|at|retirement_attempts<3 && tokio::time::Instant::now()>=at);
         if let Some(current)=owner.as_mut().filter(|_|inspect) {
+            let was_ready = current.ready && !current.stopping;
             let unhealthy = current.poll().is_err();
             let revoked = current.ready && !current.stopping && !available();
             if unhealthy || revoked {
@@ -106,9 +107,10 @@ async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut
                     retirement_attempts=retirement_attempts.saturating_add(1);
                     held_until=Some(tokio::time::Instant::now()+retry_delay(retirement_attempts));
                 }
-                // A request after revocation belongs to the NEXT child. A
-                // request waiting for its own failed launch still fails.
-                if !revoked || !retry_allowed {
+                // The request can reach us before the EOF or SIGCHLD of a
+                // previously ready helper. It belongs to the replacement.
+                // A request waiting for its own failed launch still fails.
+                if !(was_ready || revoked) || !retry_allowed {
                     if let Some(reply)=pending.take(){let _=reply.send(false);}
                 } else {
                     spawn_attempts=0;
@@ -136,7 +138,8 @@ async fn supervise_helper(mut stopped:watch::Receiver<bool>,mut spawn:impl FnMut
             request=requests.recv()=>{
                 let Some(reply)=request else {break;};
                 if reply.is_closed(){continue;}
-                if available(){let _=reply.send(true);continue;}
+                // Always poll the owned child and its listener on the next
+                // iteration before confirming readiness, even on a warm start.
                 // A new Play can wake us before the previous retry timer.
                 pending.take_if(|previous| previous.is_closed());
                 if pending.is_some() {let _=reply.send(false);continue;}
