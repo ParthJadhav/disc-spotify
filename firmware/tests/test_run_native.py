@@ -44,9 +44,11 @@ else
     mkdir -p proc/422/fd
     ln -s "$PWD/opt/diskos/bin/disc-resident-service" proc/422/exe
     echo 422 >run/disc-spotify/native.pid
-    echo "422 900 $(ls -diL proc/422/exe | awk '{print $1}')" >run/disc-spotify/native.owner
+    inode=$(ls -diL proc/422/exe | awk '{print $1}')
+    echo "422 900 $inode" >run/disc-spotify/native.owner
     echo '422 (resident service) S 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 900' >proc/422/stat
-    if [ "$MODE" = stale_owner ]; then echo '422 899 1' >run/disc-spotify/native.owner; fi
+    if [ "$MODE" = stale_owner ]; then echo "422 899 $inode" >run/disc-spotify/native.owner; fi
+    if [ "$MODE" = stale_inode ]; then echo '422 900 0' >run/disc-spotify/native.owner; fi
     [ "$MODE" = no_listener ] || ln -s 'socket:[888]' proc/422/fd/5
 fi
 '''
@@ -119,7 +121,7 @@ class NativeSwap(unittest.TestCase):
             if watching:
                 (run/'native.watch').touch()
             if mode in ('staged', 'bound', 'wrong_pid', 'second_exit', 'disabled',
-                        'no_listener', 'stale_owner', 'unselected', 'not_ready', 'updated'):
+                        'no_listener', 'stale_owner', 'stale_inode', 'unselected', 'not_ready', 'updated'):
                 prior = root/'tmp/disc-dev/prior'
                 prior.mkdir()
                 (prior/'disc-resident-service').touch()
@@ -210,10 +212,11 @@ class NativeSwap(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result)
                 result, calls = self.invoke('second_exit', inherited=inherited)
                 self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn('init_restore_failed', result.stdout)
                 self.assertEqual(calls, ['signal -TERM 420', 'launch'] + (['init start'] if inherited else []))
 
     def test_restore_requires_enabled_firmware_and_a_verified_installed_listener(self):
-        for mode in ('not_ready', 'unselected', 'updated', 'disabled', 'no_listener', 'stale_owner'):
+        for mode in ('not_ready', 'unselected', 'updated', 'disabled', 'no_listener', 'stale_owner', 'stale_inode'):
             with self.subTest(mode=mode):
                 result, calls = self.invoke(mode, restore='prior')
                 self.assertNotEqual(result.returncode, 0)
