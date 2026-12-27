@@ -1,10 +1,12 @@
-//! Audio-rate scheduling for the qualification discard sink, never an ALSA driver.
+//! Audio-rate scheduling for the live helper and the qualification discard sink.
 use std::time::Duration;
 
 pub const SAMPLE_RATE: u64 = 44_100;
 pub const CHANNELS: usize = 2;
 pub const MAX_PACKET_FRAMES: u64 = 4_096;
 pub const MAX_QUALIFICATION_FRAMES: u64 = SAMPLE_RATE * 120;
+// Limit the media time a live decoder may recover after a late block or ACK.
+const MAX_CATCH_UP: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -118,15 +120,19 @@ impl Pacer {
         };
         let projected = self.anchor.checked_add(duration(projected_frames)?)
             .ok_or(Error::Overflow)?;
-        // First decode after start/resume still waits one full packet. A genuinely
-        // missed complete-packet deadline also rebases, without catch-up bursts.
-        let (anchor, clock_frames, deadline) = if self.immediate && self.first {
-            // One priming packet, then full audio-rate intervals. No catch-up burst.
+        let (anchor, clock_frames, deadline) = if self.immediate
+            && (self.first || now.saturating_sub(projected) > MAX_CATCH_UP)
+        {
+            // Prime immediately on start/resume. After a long stall, send the
+            // overdue block now and pace the next block from this new origin.
             (now, 0, now)
-        } else if (self.clock_frames == 0 && !self.immediate) || projected < now {
+        } else if !self.immediate && (self.first || projected < now) {
+            // Keep the original lead-in for the discard sink and end padding.
             (now, frames, now.checked_add(duration(frames)?).ok_or(Error::Overflow)?)
         } else {
-            (self.anchor, projected_frames, projected)
+            // A short delay needs no extra wait. Retain the original frame
+            // clock so the following blocks recover the lost time.
+            (self.anchor, projected_frames, projected.max(now))
         };
         let nonce = self.nonce.checked_add(1).ok_or(Error::Overflow)?;
         self.last_clock = now;
@@ -380,6 +386,62 @@ pub fn clock_fixture_checks() -> Result<u32, Error> {
 #[cfg(test)]
 mod immediate_tests {
     use super::*;
+
+    #[test]
+    fn mixed_blocks_recover_from_recurring_decoder_delays() {
+        let mut p = Pacer::persistent_immediate();
+        p.start(1, Duration::ZERO).unwrap();
+        let first = p.reserve(1, 1024, Duration::ZERO).unwrap();
+        p.commit(first, Duration::ZERO).unwrap();
+        let mut now = Duration::ZERO;
+        let mut worst = Duration::ZERO;
+        let mut frames = 0;
+        for i in 0..1024 {
+            let block = if i % 8 < 2 { 128 } else { 1024 };
+            let previous = now;
+            now += if i % 64 == 21 {
+                Duration::from_millis(35)
+            } else {
+                Duration::from_micros(550)
+            };
+            let plan = p.reserve(1, block, now).unwrap();
+            assert!(plan.deadline() >= now);
+            now = plan.deadline();
+            worst = worst.max(now - previous);
+            p.commit(plan, now).unwrap();
+            frames += block;
+        }
+        assert_eq!(p.admitted_frames(), frames + 1024);
+        assert_eq!(now, Duration::from_nanos(frames * 1_000_000_000 / SAMPLE_RATE));
+        assert_eq!(worst, Duration::from_millis(35));
+    }
+
+    #[test]
+    fn a_late_ack_keeps_at_most_100_ms_of_media_time() {
+        let ms = Duration::from_millis;
+        for (late_ack, catch_up_blocks) in [(120, 10), (121, 0), (4000, 0)] {
+            let mut p = Pacer::persistent_immediate();
+            p.start(1, ms(0)).unwrap();
+            let first = p.reserve(1, 441, ms(0)).unwrap();
+            p.commit(first, ms(0)).unwrap();
+            let on_time = p.reserve(1, 441, ms(1)).unwrap();
+            assert_eq!(on_time.deadline(), ms(10));
+            p.commit(on_time, ms(late_ack)).unwrap();
+            let cancelled = p.reserve(1, 441, ms(late_ack)).unwrap();
+            p.cancel(cancelled).unwrap();
+            assert_eq!(p.admitted_frames(), 882);
+            let late = p.reserve(1, 441, ms(late_ack)).unwrap();
+            assert_eq!(late.deadline(), ms(late_ack));
+            p.commit(late, ms(late_ack)).unwrap();
+            for _ in 0..catch_up_blocks {
+                let catch_up = p.reserve(1, 441, ms(late_ack)).unwrap();
+                assert_eq!(catch_up.deadline(), ms(late_ack));
+                p.commit(catch_up, ms(late_ack)).unwrap();
+            }
+            let next = p.reserve(1, 441, ms(late_ack)).unwrap();
+            assert_eq!(next.deadline(), ms(late_ack + 10));
+        }
+    }
     #[test]
     fn first_packet_primes_once_then_tracks_audio_time_and_resume() {
         let mut p=Pacer::persistent_immediate();p.start(1,Duration::ZERO).unwrap();
@@ -393,6 +455,6 @@ mod immediate_tests {
         p.stop();p.start(1,Duration::from_secs(3)).unwrap();
         let a=p.reserve(1,441,Duration::from_secs(3)).unwrap();assert_eq!(a.deadline(),Duration::from_secs(3));
         p.commit(a,a.deadline()).unwrap();
-        let late=p.reserve(1,441,Duration::from_secs(4)).unwrap();assert_eq!(late.deadline(),Duration::from_millis(4010));
+        let late=p.reserve(1,441,Duration::from_secs(4)).unwrap();assert_eq!(late.deadline(),Duration::from_secs(4));
     }
 }
