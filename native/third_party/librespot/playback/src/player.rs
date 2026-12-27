@@ -1079,9 +1079,9 @@ pub struct PreparedSpool {
     transferred: bool,
 }
 impl PreparedSpool {
-    pub async fn open(session: &Session, file: crate::core::FileId, rate: usize) -> Result<Self, Error> {
-        let mut spool = Self { file_id: file, file: None, cancellation: LoadCancellation::new(), transferred: false };
-        spool.file = Some(AudioFile::open_cancellable(session, file, rate, spool.cancellation.clone()).await?);
+    pub async fn open(source: crate::audio::ResolvedAudioFile<'_>, rate: usize) -> Result<Self, Error> {
+        let mut spool = Self { file_id: source.file_id(), file: None, cancellation: LoadCancellation::new(), transferred: false };
+        spool.file = Some(source.open(rate, spool.cancellation.clone()).await?);
         Ok(spool)
     }
     fn take_for(mut self, expected: crate::core::FileId) -> Result<AudioFile, Error> {

@@ -536,20 +536,35 @@ impl AudioFileShared {
     }
 }
 
+/// A storage lookup owns no scratch reservation, download task or media request.
+/// Keep the location coupled to its original session and file until admission.
+pub struct ResolvedAudioFile<'a> {
+    session: &'a Session,
+    file_id: FileId,
+    location: Location,
+}
+
+enum Location {
+    Cached(fs::File),
+    Remote(CdnUrl),
+}
+
 impl AudioFile {
+    pub async fn resolve(session: &Session, file_id: FileId) -> Result<ResolvedAudioFile<'_>, Error> {
+        let location = match session.cache().and_then(|cache| cache.file(file_id)) {
+            Some(file) => Location::Cached(file),
+            None => Location::Remote(CdnUrl::new(file_id).resolve_audio(session).await?),
+        };
+        Ok(ResolvedAudioFile { session, file_id, location })
+    }
+
     pub async fn open(
         session: &Session,
         file_id: FileId,
         bytes_per_second: usize,
     ) -> Result<AudioFile, Error> {
-        Self::open_inner(
-            session,
-            file_id,
-            bytes_per_second,
-            LoadCancellation::new(),
-            false,
-        )
-        .await
+        Self::resolve(session, file_id).await?
+            .open_inner(bytes_per_second, LoadCancellation::new(), false).await
     }
 
     pub async fn open_cancellable(
@@ -561,27 +576,45 @@ impl AudioFile {
         tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(AudioFileError::Cancelled.into()),
-            result = Self::open_inner(session, file_id, bytes_per_second, cancel.clone(), true) => result,
+            result = async {
+                cancel.check()?;
+                Self::resolve(session, file_id).await?
+                    .open_inner(bytes_per_second, cancel.clone(), true).await
+            } => result,
+        }
+    }
+}
+
+impl ResolvedAudioFile<'_> {
+    pub fn file_id(&self) -> FileId { self.file_id }
+
+    pub async fn open(self, bytes_per_second: usize, cancel: LoadCancellation) -> Result<AudioFile, Error> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(AudioFileError::Cancelled.into()),
+            result = self.open_inner(bytes_per_second, cancel.clone(), true) => result,
         }
     }
 
     async fn open_inner(
-        session: &Session,
-        file_id: FileId,
+        self,
         bytes_per_second: usize,
         cancel: LoadCancellation,
         cancellable: bool,
     ) -> Result<AudioFile, Error> {
         cancel.check()?;
-        if let Some(file) = session.cache().and_then(|cache| cache.file(file_id)) {
-            debug!("File {file_id} already in cache");
-            cancel.check()?;
-            return Ok(if cancellable {
-                AudioFile::CachedCancellable(file, cancel)
-            } else {
-                AudioFile::Cached(file)
-            });
-        }
+        let Self { session, file_id, location } = self;
+        let cdn_url = match location {
+            Location::Cached(file) => {
+                debug!("File {file_id} already in cache");
+                return Ok(if cancellable {
+                    AudioFile::CachedCancellable(file, cancel)
+                } else {
+                    AudioFile::Cached(file)
+                });
+            }
+            Location::Remote(url) => url,
+        };
 
         debug!("Downloading file {file_id}");
 
@@ -589,7 +622,7 @@ impl AudioFile {
 
         let streaming = AudioFileStreaming::open_cancellable(
             session.clone(),
-            file_id,
+            cdn_url,
             complete_tx,
             bytes_per_second,
             cancel,
@@ -612,7 +645,9 @@ impl AudioFile {
 
         Ok(AudioFile::Streaming(streaming.await?))
     }
+}
 
+impl AudioFile {
     pub fn get_stream_loader_controller(&self) -> Result<StreamLoaderController, Error> {
         match self {
             AudioFile::Streaming(stream) => stream.shared.cancellation.check()?,
@@ -658,9 +693,10 @@ impl AudioFileStreaming {
         complete_tx: oneshot::Sender<ScratchFile>,
         bytes_per_second: usize,
     ) -> Result<AudioFileStreaming, Error> {
+        let cdn_url = CdnUrl::new(file_id).resolve_audio(&session).await?;
         Self::open_cancellable(
             session,
-            file_id,
+            cdn_url,
             complete_tx,
             bytes_per_second,
             LoadCancellation::new(),
@@ -670,13 +706,12 @@ impl AudioFileStreaming {
 
     async fn open_cancellable(
         session: Session,
-        file_id: FileId,
+        cdn_url: CdnUrl,
         complete_tx: oneshot::Sender<ScratchFile>,
         bytes_per_second: usize,
         cancel: LoadCancellation,
     ) -> Result<AudioFileStreaming, Error> {
         cancel.check()?;
-        let cdn_url = CdnUrl::new(file_id).resolve_audio(&session).await?;
 
         let minimum_download_size = AudioFetchParams::get().minimum_download_size;
 
