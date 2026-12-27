@@ -223,6 +223,17 @@ If a replacement fails to take the catalog socket, the runner can restart
 the installed service after confirming the candidate exited. Successive RAM
 runs remember whether the first one stopped the installed supervisor.
 
+Redeploy the UI after switching native runs so the receiver guard uses
+the active helper. A matching local and live UI hash still restarts the
+process. The tool verifies the executable, inode, old owner, bindings,
+watcher and a writable launch receipt first. `reused=1` means it kept
+the live executable and used a temporary receipt in RAM. Existing
+userdata backups stay intact. A different binary is compressed when the
+DISC has gunzip, checked after decompression, then swapped with a backup.
+If a normal launch fails the tool attempts to restore the old bindings.
+Keep the Mac copy even with this protection. A disconnected SSH master
+or power loss can leave a stage or an uncertain result.
+
 For the base firmware, end a test with the exact label of the live RAM service.
 This command requires the UI alias to point to the base installation in
 `/opt/diskos/bin`. It refuses an updater-selected app, a disabled installation

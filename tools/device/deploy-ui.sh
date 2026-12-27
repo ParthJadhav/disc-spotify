@@ -52,12 +52,22 @@ python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$C
   --watcher-pid "$WATCH_PID" --watcher-start "$WATCH_START" --binary "$BIN" \
   --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$ART" --art-decoder-sha256 "$ART_SHA" \
   ${OLD_ENV[@]+"${OLD_ENV[@]}"} --execute || status=$?
-[ -n "$RESTORED" ] && ssh_ "rm -rf '$RESTORED'"
-[ -n "$RESTORED_ART" ] && ssh_ "rm -f '$RESTORED_ART'; rmdir '${RESTORED_ART%/diskos-artdec}' 2>/dev/null; true"
-# Every stage keeps a full copy of the UI it replaced on /usr/data (UBIFS, ~69 MB, shared with settings, the music DB
+# A failed or uncertain launch can still depend on the rollback bindings.
+# On confirmed success remove only our copies. A stage can have other owners.
+if [ "$status" = 0 ]; then
+  if [[ -n $RESTORED && $RESTORED/disc-audio != "$HELPER" ]] && valid_tmp_path "$RESTORED"; then
+    ssh_ "rm -f '$RESTORED/disc-audio' && { rmdir '$RESTORED' 2>/dev/null || :; }"
+  fi
+  if [[ -n $RESTORED_ART && $RESTORED_ART != "$ART" ]] && valid_tmp_path "$RESTORED_ART"; then
+    ssh_ "rm -f '$RESTORED_ART' && { rmdir '${RESTORED_ART%/diskos-artdec}' 2>/dev/null || :; }"
+  fi
+fi
+# Only changed binaries create a backup. A same-binary relaunch uses a temporary
+# launch receipt in RAM, so leave all existing userdata backups alone.
+# Each replacement keeps a full copy of the UI it replaced on /usr/data (UBIFS, ~69 MB, shared with settings, the music DB
 # and the Spotify vault); 24 stages filled it to 100 %. After a successful swap keep only this stage and the oldest one
 # (the backup of the UI that was running before the first dev swap, normally stock diskOS).
-if [ $status = 0 ]; then
+if [ $status = 0 ] && [ "$OLD_SHA" != "$NEW_SHA" ]; then
   ssh_ "cd /usr/data && keep=\$(ls -dtr .disc-ui-hotreplace-* 2>/dev/null | head -1) && for d in .disc-ui-hotreplace-*; do
     [ \"\$d\" = \"\$keep\" ] || [ \"\$d\" = .disc-ui-hotreplace-$LABEL ] || rm -rf \"./\$d\"; done; df -k /usr/data | tail -1" | sed 's/^/userdata: /'
 fi
