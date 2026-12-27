@@ -874,7 +874,7 @@ impl ResidentPlayer {
             model.seek_pending=Some(u64::from(self.handle.ingress.load(Ordering::SeqCst)));
             model.structural_evidence=None;model.seek_completed=false;
             model.completion=CompletionView {generation,..CompletionView::default()};
-            if view.sink_running {self.handle.output.interrupt().map_err(|_|failure())?;}
+            if view.sink_running {self.handle.output.interrupt_for_seek().map_err(|_|failure())?;}
             self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?.seek(position_ms);
         }
         let player=self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?;

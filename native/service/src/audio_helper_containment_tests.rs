@@ -155,8 +155,10 @@ async fn helper_exit_during_playback_or_pause() {
     // The managed-helper setting is process-wide. Exercise the real player,
     // socket authentication and child supervisor in their own test process.
     let Ok(scenario) = std::env::var("DISC_PLAYBACK_HELPER_CHILD") else {
-        for scenario in ["between-data", "before-ack", "twice", "stop-wait",
-                         "resume", "invalidated", "invalidated-failed", "cancel"] {
+        for scenario in [
+            "no-stop", "pause-start", "stop-start", "seek-wait", "between-data", "before-ack",
+            "twice", "stop-wait", "resume", "invalidated", "invalidated-failed", "cancel",
+        ] {
             let result = Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "managed_audio::tests::helper_exit_during_playback_or_pause", "--nocapture"])
                 .env("DISC_PLAYBACK_HELPER_CHILD", scenario).output().unwrap();
@@ -182,7 +184,8 @@ async fn helper_exit_during_playback_or_pause() {
     let session = librespot_core::Session::new(Default::default(), None);
     let (canceller, mut cancelled) = watch::channel(false);
     let (launching, mut replacement) = watch::channel(false);
-    let streaming = matches!(scenario.as_str(), "between-data" | "before-ack" | "twice" | "stop-wait");
+    let streaming = matches!(scenario.as_str(), "between-data" | "before-ack" | "twice"
+        | "stop-wait" | "seek-wait" | "pause-start" | "stop-start" | "no-stop");
     let supervisor = supervise_helper(stopped, || {
         launches += 1;
         if streaming {
@@ -190,6 +193,9 @@ async fn helper_exit_during_playback_or_pause() {
             return spawn_fixture(&dir, match (scenario.as_str(), launches) {
                 ("before-ack", 1) => "before-ack",
                 ("stop-wait", 2) => "silent",
+                ("seek-wait", 2) => "seek-wait",
+                ("no-stop", 2) => "no-stop",
+                ("pause-start" | "stop-start", 2) => "start-wait",
                 (_, 1) | ("twice", 2) => "between-data",
                 _ => "pcm",
             });
@@ -219,12 +225,55 @@ async fn helper_exit_during_playback_or_pause() {
         if streaming {
             let playing = view();
             assert_eq!(playing.phase, "playing");
-            if scenario == "stop-wait" {
+            if scenario == "no-stop" {
                 replacement.changed().await.unwrap();
                 let samples = view().pcm_samples;
-                tokio::time::timeout(Duration::from_secs(1), player.stop(&mut cancel))
-                    .await.unwrap().ok().unwrap();
-                assert_eq!(view().phase, "stopped");
+                while view().pcm_samples == samples {
+                    assert!(!view().failed);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                // The replacement started, then closed before its STOP ACK.
+                // This must fail the request without terminating the service.
+                assert!(player.pause(&mut cancel).await.is_err());
+                assert!(view().failed && !session.is_invalid());
+                let end = player.handle().completion_snapshot().ok().unwrap();
+                assert!(!end.helper_stop_ack && !end.sink_stop_ack);
+            } else if scenario == "seek-wait" {
+                replacement.changed().await.unwrap();
+                let samples = view().pcm_samples;
+                // Hold the new helper before LISTENING until Seek is admitted.
+                // Its first command after START must be FLUSH, never old DATA.
+                let (seek, ()) = tokio::join!(biased;
+                    player.seek(playing.generation, 1500, &mut cancel),
+                    async {
+                        assert!(view().control_pending);
+                        fs::write(dir.join("audio.sock.seek"), []).unwrap();
+                    }
+                );
+                assert!(seek.is_ok(), "a seek during replacement must not lose the stream");
+                while view().pcm_samples == samples {
+                    assert!(!view().failed);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(view().generation, playing.generation);
+                assert_eq!(view().phase, "playing");
+                assert!(view().position_ms.abs_diff(1500) < 250);
+                player.pause(&mut cancel).await.ok().unwrap();
+            } else if matches!(scenario.as_str(), "stop-wait" | "pause-start" | "stop-start") {
+                replacement.changed().await.unwrap();
+                if scenario != "stop-wait" {
+                    while !dir.join("audio.sock.starting").exists() {
+                        assert!(!view().failed);
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                }
+                let samples = view().pcm_samples;
+                let pause = scenario == "pause-start";
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    if pause { player.pause(&mut cancel).await } else { player.stop(&mut cancel).await }
+                }).await.unwrap().ok().unwrap();
+                assert_eq!(view().phase, if pause { "paused" } else { "stopped" });
+                assert!(!view().failed);
                 assert_eq!(view().pcm_samples, samples);
             } else {
                 while !view().failed && view().phase != "stopped" {

@@ -2294,7 +2294,7 @@ impl PlayerInternal {
         self.send_event(PlayerEvent::TrackTerminated {track_id,play_request_id,reason,sink_stopped,structural_evidence});
     }
 
-    fn ensure_sink_stopped(&mut self, temporarily: bool) {
+    fn ensure_sink_stopped(&mut self, temporarily: bool) -> bool {
         match self.sink_status {
             SinkStatus::Running => {
                 trace!("== Stopping sink ==");
@@ -2309,9 +2309,28 @@ impl PlayerInternal {
                             callback(self.sink_status);
                         }
                     }
-                    Err(e) => {
-                        error!("{e}");
-                        exit(1);
+                    Err(_) => {
+                        // A lost STOP acknowledgement ends this request. Never
+                        // retry STOP, announce a successful Pause/Stop or exit
+                        // the process that also owns the session and catalog.
+                        self.sink_status = SinkStatus::Closed;
+                        let reason = TerminalReason::SinkStopFailure;
+                        playback_failure_diagnostic(
+                            PlaybackFailureSite::Terminal, PlaybackFailureDetail::Terminal(reason),
+                        );
+                        match mem::replace(&mut self.state, PlayerState::Stopped) {
+                            PlayerState::Playing { track_id, play_request_id, .. }
+                            | PlayerState::Paused { track_id, play_request_id, .. }
+                            | PlayerState::EndOfTrack { track_id, play_request_id, .. }
+                            | PlayerState::Loading { track_id, play_request_id, .. } => {
+                                self.send_event(PlayerEvent::TrackTerminated {
+                                    track_id, play_request_id, reason,
+                                    sink_stopped: false, structural_evidence: None,
+                                });
+                            }
+                            PlayerState::Stopped | PlayerState::Invalid => (),
+                        }
+                        return false;
                     }
                 }
             }
@@ -2325,6 +2344,7 @@ impl PlayerInternal {
             }
             SinkStatus::Closed => (),
         }
+        true
     }
 
     fn handle_player_stop(&mut self) {
@@ -2351,7 +2371,7 @@ impl PlayerInternal {
             } => {
                 let track_id = track_id.clone();
 
-                self.ensure_sink_stopped(false);
+                if !self.ensure_sink_stopped(false) { return; }
                 self.send_event(PlayerEvent::Stopped {
                     track_id,
                     play_request_id,
@@ -2402,7 +2422,7 @@ impl PlayerInternal {
             // Its adapter settles the admitted control from the terminal ACK;
             // there is no Paused callback, second STOP or metadata-bearing log.
             PlayerState::EndOfTrack { .. } if self.sink_status==SinkStatus::Closed => (),
-            PlayerState::Paused { .. } => self.ensure_sink_stopped(false),
+            PlayerState::Paused { .. } => { self.ensure_sink_stopped(false); }
             PlayerState::Playing {
                 ref track_id,
                 play_request_id,
@@ -2413,7 +2433,7 @@ impl PlayerInternal {
 
                 self.state.playing_to_paused();
 
-                self.ensure_sink_stopped(false);
+                if !self.ensure_sink_stopped(false) { return; }
                 self.send_event(PlayerEvent::Paused {
                     track_id,
                     play_request_id,
@@ -2638,7 +2658,7 @@ impl PlayerInternal {
             }
             self.send_event(playing);
         } else {
-            self.ensure_sink_stopped(false);
+            if !self.ensure_sink_stopped(false) { return; }
 
             self.state = PlayerState::Paused {
                 track_id: track_id.clone(),
@@ -2675,11 +2695,10 @@ impl PlayerInternal {
         let play_request_id =
             play_request_id_option.unwrap_or(self.play_request_id_generator.get());
 
-        self.send_event(PlayerEvent::PlayRequestIdChanged { play_request_id });
-
-        if !self.config.gapless {
-            self.ensure_sink_stopped(play);
+        if !self.config.gapless && !self.ensure_sink_stopped(play) {
+            return Err(Error::internal("Audio output could not stop for a new load"));
         }
+        self.send_event(PlayerEvent::PlayRequestIdChanged { play_request_id });
 
         if matches!(self.state, PlayerState::Invalid) {
             return Err(Error::internal(format!(
