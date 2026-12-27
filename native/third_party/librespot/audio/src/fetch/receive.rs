@@ -624,7 +624,7 @@ mod tests {
         };
         let run = async {
             let session = Session::new(Default::default(), None);
-            let (tx, _complete) = oneshot::channel();
+            let (tx, complete) = oneshot::channel();
             let mut reader = super::super::AudioFileStreaming::open_urls(
                 session, &[&url], tx, RATE, super::super::LoadCancellation::new(),
             ).await.unwrap();
@@ -653,6 +653,12 @@ mod tests {
             reader.read_exact(&mut window[RATE..]).unwrap();
             assert!(window.iter().all(|&byte| byte == 0x5a));
             reader.shared.cancellation.cancel();
+            // Wait for the fetch loop to drop its completion sender and the
+            // pending transfer to release the only slot before closing the
+            // server socket. Runtime teardown must not do the cleanup for us.
+            phase.set("fetch cleanup");
+            assert!(complete.await.is_err());
+            let _slot = reader.shared.download_slots.acquire().await.unwrap();
         };
         if tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(serve, run) }).await.is_err() {
             panic!("timed out in {} with {} bytes ready", phase.get(), ready.get());
