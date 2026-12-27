@@ -164,6 +164,56 @@ class BuildCheck(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertNotIn("restore", self.device.calls)
 
+    def interrupted(self):
+        self.device.fault = "lost_return"
+        failed = trial.execute(self.args, self.device)
+        self.assertFalse(failed["restored"])
+        self.device = Device()
+        self.device.live["boot"] = "a" * 64
+        return trial.parse(["inspect", str(self.work)])
+
+    def test_observe_reboot_without_adopting_it_for_recovery(self):
+        args = self.interrupted()
+        receipt = (self.work / "receipt.json").read_bytes()
+        with patch.object(self.device, "reconcile", side_effect=AssertionError), \
+                patch.object(self.device, "release_ui", side_effect=AssertionError):
+            result = trial.execute(args, self.device)
+        self.assertTrue(result["success"], result)
+        self.assertFalse(result["same_boot"])
+        self.assertFalse(result["restored"])
+        self.assertEqual(result["event"], "disc_build_inspect_v1")
+        self.assertEqual(result["installed"]["pcm_delta"], 0)
+        for private in (INSTANCE, BASE["native"], self.device.live["boot"], json.loads(receipt)["label"]):
+            self.assertNotIn(private, json.dumps(result))
+        self.assertEqual((self.work / "receipt.json").read_bytes(), receipt)
+        self.assertEqual((self.work / "original-ui").read_bytes(), OLD)
+        retry = trial.execute(trial.parse(["restore", str(self.work)]), self.device)
+        self.assertEqual(retry["reason"], "different_boot")
+        self.assertFalse(retry["restored"])
+        self.assertEqual(self.device.calls, [])
+
+    def test_inspection_checks_all_original_binaries_binding_and_playback(self):
+        args = self.interrupted()
+        for key, value in dict(native="c" * 64, helper="c" * 64, art="c" * 64,
+                               ui="c" * 64, binding="ram", source="ram").items():
+            with self.subTest(key=key), patch.dict(self.device.live, {key: value}):
+                result = trial.execute(args, self.device)
+                self.assertFalse(result["success"])
+                self.assertNotIn("installed", result)
+        self.device.phase = "playing"
+        self.assertFalse(trial.execute(args, self.device)["success"])
+        self.assertEqual(self.device.calls, [])
+
+    def test_inspection_catches_a_second_change_during_the_idle_window(self):
+        args = self.interrupted()
+        initial = self.device.live
+        for change in [dict(boot="c" * 64), dict(ui="c" * 64), dict(binding="ram")]:
+            with patch.object(self.device, "snapshot", side_effect=[initial, dict(initial, **change)]):
+                result = trial.execute(args, self.device)
+                self.assertFalse(result["success"])
+                self.assertNotIn("installed", result)
+        self.assertEqual(self.device.calls, [])
+
     def test_other_queue_or_duration_is_not_the_trial(self):
         pb = dict(phase="paused", generation=2, load_pending=False, control_pending=False, sink_running=False)
         q = dict(instance_id=INSTANCE, epoch=1, generation=2, kind="radio", current=ROW)
