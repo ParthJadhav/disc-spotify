@@ -1,5 +1,6 @@
-"""Check a stable DISC playback window over an authenticated SSH master. Read only."""
+"""Observe a DISC over SSH. Only 'cycle --resume-paused' controls a test track."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import os
 import json
@@ -147,15 +148,20 @@ def evaluate(raw, expected, seconds):
             "rss_kib": {role: after[role][3] for role in after}, "available_kib": available}
 
 
-def observe(host, control, expected, seconds):
-    probe = (HERE.parents[1] / "build/device/catalog-status").read_bytes()
+@contextmanager
+def staged_probe(host, control, name):
+    probe = (HERE.parents[1] / "build/device" / name).read_bytes()
     digest = hashlib.sha256(probe).hexdigest()
     ssh = ["ssh", "-T", "-S", control, "-o", "BatchMode=yes", "-o", "ProxyCommand=false",
            "-o", "ConnectTimeout=5"]
 
-    def run(*args, data=b"", timeout=8):
+    def run(*args, data=b"", timeout=8, cycle=False):
         proc = subprocess.run([*ssh, *args], input=data, capture_output=True, timeout=timeout)
         if proc.returncode:
+            if cycle and proc.returncode == 1:
+                reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
+                           b"unconfirmed\n": "pause_unconfirmed"}
+                raise CheckFailed(reasons.get(proc.stdout, "remote_failure"))
             raise CheckFailed("remote_failure")
         return proc.stdout
 
@@ -164,19 +170,17 @@ def observe(host, control, expected, seconds):
                        'mktemp -d /tmp/disc-check.XXXXXX').strip().decode("ascii")
     if not re.fullmatch(r"/tmp/disc-check\.[A-Za-z0-9]{6}", stage):
         raise CheckFailed("invalid_stage")
-    helper = stage + "/catalog-status"
+    helper = stage + "/" + name
 
     def interrupt(signum, frame):
         raise CheckFailed("interrupted")
 
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
-        run(host, f"set -e; umask 077; cd {stage}; cat > catalog-status; "
-                  f"test \"$(sha256sum catalog-status | cut -d' ' -f1)\" = {digest}; chmod 500 catalog-status",
+        run(host, f"set -e; umask 077; cd {stage}; cat > {name}; "
+                  f"test \"$(sha256sum {name} | cut -d' ' -f1)\" = {digest}; chmod 500 {name}",
             data=probe)
-        raw = run(host, shlex.join(["sh", "-s", "--", helper, str(seconds)]),
-                  data=SAMPLE, timeout=2 * seconds + 12)
-        return evaluate(raw, expected, seconds)
+        yield run, helper
     finally:
         signal.signal(signal.SIGTERM, previous)
         try:
@@ -185,11 +189,38 @@ def observe(host, control, expected, seconds):
             raise CheckFailed("cleanup_failed") from None
 
 
+def observe(host, control, expected, seconds):
+    with staged_probe(host, control, "catalog-status") as (run, helper):
+        raw = run(host, shlex.join(["sh", "-s", "--", helper, str(seconds)]),
+                  data=SAMPLE, timeout=2 * seconds + 12)
+        return evaluate(raw, expected, seconds)
+
+
+def exercise(host, control, seconds):
+    with staged_probe(host, control, "exercise-player") as (run, helper):
+        raw = run(host, shlex.join(["exec", helper, "--resume-paused", str(seconds)]),
+                  timeout=seconds + 40, cycle=True)
+        match = re.fullmatch(rb"ok ([0-9]{1,5}) ([0-9]{1,8})\n", raw)
+        if not match:
+            raise CheckFailed("invalid_cycle")
+        elapsed, delta = map(int, match.groups())
+        if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
+                not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
+            raise CheckFailed("invalid_cycle")
+        return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
+
+
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped"))
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle"))
     p.add_argument("seconds", type=int, nargs="?", default=10)
+    p.add_argument("--resume-paused", action="store_true",
+                   help="required for cycle, resume an already paused track and pause it again")
     a = p.parse_args()
+    if (a.expect == "cycle") != a.resume_paused:
+        p.error("cycle and --resume-paused must be used together")
+    if a.resume_paused and not 3 <= a.seconds <= 60:
+        p.error("cycle requires 3 to 60 seconds")
     if not 3 <= a.seconds <= 120:
         p.error("expected 3 to 120 seconds")
     host, control = os.environ.get("DISC_HOST", ""), os.environ.get("DISC_CONTROL", "")
@@ -197,7 +228,11 @@ def main():
         p.error("set DISC_HOST to root@host and DISC_CONTROL to the matching SSH master")
     result = {"event": "disc_player_window_v1", "expect": a.expect, "success": False}
     try:
-        result.update(observe(host, control, a.expect, a.seconds))
+        if a.resume_paused:
+            result["event"] = "disc_player_cycle_v1"
+            result.update(exercise(host, control, a.seconds))
+        else:
+            result.update(observe(host, control, a.expect, a.seconds))
         result["success"] = True
     except CheckFailed as exc:
         result["reason"] = str(exc)

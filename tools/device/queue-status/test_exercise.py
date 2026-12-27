@@ -1,4 +1,5 @@
 """Run the real resume guard and catalog client against a private synthetic socket."""
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import signal
@@ -26,9 +27,9 @@ class Exercise(unittest.TestCase):
                        cwd=ROOT, check=True)
 
     def run_case(self, case):
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        with ExitStack() as cleanup, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
             server.bind(self.path)
-            self.addCleanup(Path(self.path).unlink)
+            cleanup.callback(Path(self.path).unlink)
             Path(self.path).chmod(0o600)
             server.listen()
             server.settimeout(0.04)
@@ -64,7 +65,7 @@ class Exercise(unittest.TestCase):
                 result = dict(v=request["v"], ok=True, error=None, accepted=False)
                 if cmd == "info":
                     instance = "b" * 32 if actions and case == "restart" else INSTANCE
-                    result["info"] = dict(client_id="1" * 32, instance_id=instance, backend="native",
+                    result["info"] = dict(client_id="65b708073fc0480ea92a077233ca87bd", instance_id=instance, backend="native",
                                           pairing_url="https://accounts.spotify.com/pair",
                                           capabilities=dict(page=20, position=1, queue=1))
                 elif cmd == "queue_status":
@@ -122,7 +123,6 @@ class Exercise(unittest.TestCase):
                 code, _, actions = self.run_case(case)
                 self.assertNotEqual(code, 0)
                 self.assertEqual(actions, [])
-                self.doCleanups()
 
     def test_interrupt_or_error_pauses_original_only(self):
         for case in ("lost resume", "signal", "frozen", "replacement", "restart", "lost pause"):
@@ -132,4 +132,3 @@ class Exercise(unittest.TestCase):
                 changed = case in ("replacement", "restart")
                 self.assertEqual(actions, ["resume"] if changed else ["resume", "pause"], out)
                 self.assertEqual(out.strip(), b"unconfirmed" if changed else b"paused")
-                self.doCleanups()

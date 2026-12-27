@@ -116,6 +116,39 @@ class PlayerWindow(unittest.TestCase):
             measure.observe("root@device", "/private/tmp/ctl", "playing", 3)
         self.assertIn("rmdir /tmp/disc-check.abc123", calls[-1])
 
+    def test_cycle_needs_explicit_opt_in_and_a_short_window(self):
+        for args in (["cycle", "3"], ["cycle", "61", "--resume-paused"],
+                     ["paused", "5", "--resume-paused"], ["cycle", "3", "--resume"]):
+            with self.subTest(args=args), mock.patch("sys.argv", ["measure", *args]), \
+                    mock.patch.object(subprocess, "run") as run, contextlib.redirect_stderr(io.StringIO()), \
+                    self.assertRaises(SystemExit):
+                measure.main()
+            run.assert_not_called()
+
+    def test_cycle_requires_exit_status_and_sanitized_progress(self):
+        for code, raw, reason in ((0, b"ok 3050 269010\n", None),
+                                  (0, b"ok 1 0\n", "invalid_cycle"),
+                                  (0, b"ok 3050 269010\nPRIVATE\n", "invalid_cycle"),
+                                  (1, b"paused\n", "failed_paused"),
+                                  (1, b"refused\n", "refused"),
+                                  (1, b"unconfirmed\n", "pause_unconfirmed"),
+                                  (1, b"ok 3050 269010\n", "remote_failure")):
+            def ok(data=b""):
+                return subprocess.CompletedProcess([], 0, data, b"PRIVATE")
+
+            responses = [ok(), ok(b"/tmp/disc-check.abc123\n"), ok(),
+                         subprocess.CompletedProcess([], code, raw, b"PRIVATE"), ok()]
+            out = io.StringIO()
+            with self.subTest(reason=reason), mock.patch("sys.argv", ["measure", "cycle", "3", "--resume-paused"]), \
+                    mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
+                    mock.patch.object(Path, "read_bytes", return_value=b"probe"), contextlib.redirect_stdout(out), \
+                    mock.patch.object(subprocess, "run", side_effect=responses) as run:
+                self.assertEqual(measure.main(), int(reason is not None))
+                self.assertIn("exercise-player --resume-paused 3", run.call_args_list[3].args[0][-1])
+                self.assertIn("rmdir /tmp/disc-check.abc123", run.call_args.args[0][-1])
+                self.assertEqual(json.loads(out.getvalue()).get("reason"), reason)
+                self.assertNotIn("PRIVATE", out.getvalue())
+
     def test_bounded_ssh_and_cleanup_without_private_output(self):
         def ok(raw=b""):
             return subprocess.CompletedProcess([], 0, raw, b"PRIVATE")
