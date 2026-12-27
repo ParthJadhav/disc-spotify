@@ -57,6 +57,33 @@ available RAM in KiB at its end. The DACP publisher is a separate process
 while playing. RSS can include shared pages. No raw response, track name,
 account setting, boot ID or process ID goes in the report.
 
+## Return from a RAM build
+
+Keep the original UI binary and its verified hash on the development Mac.
+Finish playback before switching services. Use a fresh label for each build.
+The runner checks the new binaries in RAM before retiring the previous service.
+It streams a compressed upload when the host has gzip and the DISC has gunzip.
+If a replacement fails to take the catalog socket, the runner can restart
+the installed service after confirming the candidate exited. Successive RAM
+runs remember whether the first one stopped the installed supervisor.
+
+For the base firmware, end a test with the exact label of the live RAM service.
+This command requires the UI alias to point to the base installation in
+`/opt/diskos/bin`. It refuses an updater-selected app, a disabled installation
+or a different owner. After it succeeds, rebind the UI to the
+installed helper. For example, after a run labelled `candidate1`, with the
+original UI in `$ORIGINAL_UI`, run
+
+```sh
+tools/device/run-native.sh --restore candidate1 &&
+    DISC_RUN=/tmp/disc-spotify-app tools/device/deploy-ui.sh restored1 "$ORIGINAL_UI"
+```
+
+Check the running hashes, the UI helper path, sign-in and idle playback
+again. A helper still named by the UI stays in RAM until a later run can
+reclaim it or the device reboots. If a transfer or SSH session breaks, inspect
+the actual processes and bindings before repeating either command.
+
 ## Single reads
 
 For an already staged temporary collector, `catalog_status.py` accepts
