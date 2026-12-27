@@ -648,7 +648,7 @@ mod native_envelope_tests {
     }
 
     #[test]
-    fn native_boundary_reverse_and_post_eos_replay_from_the_beginning() {
+    fn native_boundary_and_reverse_reuse_validated_pages_until_eos() {
         let (bytes, end) = long_track(include_bytes!("../../fixtures/seek-320k.ogg"), 30);
         let len = bytes.len();
         let (mut reader, read) = counted(bytes, len as u64, None, StrictEnvelope::SpotifyZeroAlign4V1);
@@ -660,15 +660,55 @@ mod native_envelope_tests {
         let packet = reader.next_packet().unwrap().unwrap();
         let before = read.load(Ordering::Relaxed);
         assert_eq!(seek(&mut reader, packet.ts + packet.dur, 3).actual_ts, packet.ts);
-        assert!(read.load(Ordering::Relaxed) > before + len/3);
+        assert!(read.load(Ordering::Relaxed) - before < len/8);
         let before = read.load(Ordering::Relaxed);
         seek(&mut reader, end/4, 4);
-        assert!(read.load(Ordering::Relaxed) > before + len/6);
+        assert!(read.load(Ordering::Relaxed) - before < len/8);
         drain(&mut reader).unwrap();
         let before = read.load(Ordering::Relaxed);
         seek(&mut reader, end*9/10, 5);
         assert!(read.load(Ordering::Relaxed) > before + len/2);
         assert!(!reader.witness.eos_observed && !reader.witness.source_span_complete());
+    }
+
+    #[test]
+    fn native_repeated_reverse_seeks_match_replay_and_bound_io() {
+        for seed in [include_bytes!("../../fixtures/seek-160k.ogg").as_slice(),
+            include_bytes!("../../fixtures/seek-320k.ogg").as_slice()] {
+            let (bytes, end) = long_track(seed, 60);
+            let len = bytes.len();
+            let (mut reader, read) = counted(bytes.clone(), len as u64, None, StrictEnvelope::SpotifyZeroAlign4V1);
+            let mut replay = make(bytes, len as u64, None, StrictEnvelope::Exact);
+            let track_id = reader.witness.selected_serial;
+            for (index, percent) in [93, 81, 76, 90, 90, 14, 19, 61, 60, 92].iter().enumerate() {
+                let before = read.load(Ordering::Relaxed);
+                let epoch = index as u64 + 2;
+                let target = || SeekTo::TimeStamp { ts: end * percent / 100, track_id };
+                let seek = reader.seek(SeekMode::Accurate, target(), epoch).unwrap();
+                let expected = replay.seek(SeekMode::Accurate, target(), epoch).unwrap();
+                assert_eq!(seek.actual_ts, expected.actual_ts);
+                assert_eq!(reader.witness.generation, epoch);
+                assert_eq!(reader.witness.packets_returned, 0);
+                assert!(!reader.witness.prefix_verified && !reader.witness.source_span_complete());
+                assert_eq!(reader.packets_acquired, replay.packets_acquired);
+                assert_eq!(reader.witness.pages_verified, replay.witness.pages_verified);
+                assert_eq!(reader.witness.bytes_verified, replay.witness.bytes_verified);
+                if index != 0 {
+                    let delta = read.load(Ordering::Relaxed) - before;
+                    assert!(delta < len/8, "target {} read {} of {} bytes", percent, delta, len);
+                }
+                // Seek across both queued and consumed target packets.
+                if index % 2 == 0 {
+                    for _ in 0..4 {
+                        let a = reader.next_packet().unwrap().unwrap();
+                        let b = replay.next_packet().unwrap().unwrap();
+                        assert_eq!((a.ts, a.dur, a.data), (b.ts, b.dur, b.data));
+                    }
+                }
+            }
+            assert_eq!(drain(&mut reader), drain(&mut replay));
+            assert!(reader.witness.source_span_complete() && !reader.witness.structurally_complete);
+        }
     }
 
     #[test]
