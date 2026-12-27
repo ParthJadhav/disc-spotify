@@ -33,6 +33,15 @@ struct PageInfo {
     absgp: u64,
 }
 
+// Between the first timed audio page and EOS, the setup, start bound and
+// codec parameters are fixed. Only the preceding page and block vary at a
+// fully drained packet boundary. Never retain encoded audio in the index.
+#[derive(Copy, Clone)]
+pub(crate) struct AudioBoundary {
+    previous: PageInfo,
+    block_exp: u8,
+}
+
 #[derive(Default)]
 pub struct InspectState {
     bound: Option<Bound>,
@@ -358,6 +367,24 @@ impl LogicalStream {
     }
 
     pub fn strict_partial_packet_len(&self) -> usize { self.part_len }
+
+    pub(crate) fn audio_boundary(&mut self) -> Option<AudioBoundary> {
+        let previous = self.prev_page_info?;
+        if self.start_bound.is_none() || self.end_bound.is_some() || self.part_len != 0 ||
+            self.has_packets() || self.strict_previous_audio_granule != Some(previous.absgp) {
+            return None;
+        }
+        Some(AudioBoundary { previous, block_exp: *self.mapper.previous_vorbis_block_exp()? })
+    }
+
+    pub(crate) fn restore_boundary(&mut self, boundary: AudioBoundary) -> Option<()> {
+        *self.mapper.previous_vorbis_block_exp()? = boundary.block_exp;
+        self.packets.clear();
+        self.part_len = 0;
+        self.prev_page_info = Some(boundary.previous);
+        self.strict_previous_audio_granule = Some(boundary.previous.absgp);
+        Some(())
+    }
 
     /// Returns true if the logical stream has packets buffered.
     pub fn has_packets(&self) -> bool {

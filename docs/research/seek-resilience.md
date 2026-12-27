@@ -3,10 +3,10 @@
 Implementation on `feat/portable-spotidisc-reliability`, 2026-10-20.
 Issue: https://github.com/ParthJadhav/disc-spotify/issues/65
 
-## Behavior and bounds
+## Original behavior and bounds (20 October 2026)
 
-Strict Ogg seeking still validates a replay from BOS. This patch does not add an
-index or eliminate prefix CRC/decryption cost. Instead the resident player
+Strict Ogg seeks in this version replay from BOS. Later measurements below
+cover forward reuse and indexed seeks. The resident player
 observes consumed source bytes through a wrapping `AtomicU32` heartbeat on the
 existing load cancellation token. Background downloads alone do not count as
 progress. Successful streaming and cached reads advance the heartbeat; zero-byte
@@ -292,7 +292,8 @@ The streaming reader keeps its Vorbis mapping state, unread packets, page
 sequence and verified bytes for a forward target beyond the end of every
 packet acquired so far. Already published ranges in this private spool
 are immutable. The first packet whose end reaches the target still wins,
-including a packet carried across pages. Other seeks replay from byte zero.
+including a packet carried across pages. This version replayed other seeks
+from byte zero.
 The reader keeps the same cumulative resource limits, starts a new evidence
 epoch and clears the count of packets returned to the decoder. A nonzero
 seek can qualify suffix exhaustion only after new playback and a verified
@@ -340,3 +341,59 @@ samples across 18 observations. Seeking near the end and resuming allowed
 one automatic transition. Stop during a separate in-flight 95% seek was
 confirmed within 87 ms, followed by 6.05 s without PCM growth. A fresh
 selection still played, paused and stopped.
+
+## Returning to verified pages on the DISC, 28 December 2026
+
+The private streaming spool keeps a single immutable copy of each published
+range. The reader now remembers at most 128 page boundaries across that
+file, spaced by at least one 128th of its length. On this path the index
+uses at most 8 KiB of element storage. It holds no encoded or decoded audio.
+A boundary is eligible only after all packets have been consumed, the
+initial timing is known and no partial packet crosses the boundary.
+
+Every packet up to the chosen point must end strictly before the target.
+That rule keeps a seek to a packet end on the correct packet. A jump
+restores the previous block size, granule, page sequence, byte extent and
+packet count. The same reader retains the Vorbis setup and the start bound.
+Resuming still validates the next page and every page through EOS. A
+nonzero seek cannot certify continuous playback. See the [v8.10 behavior](../../native/CONTRACT-v8.md#v810-seeking-on-a-live-stream-65).
+
+Before the change, a 93% to 81% backward seek on a 1,177,731-byte
+synthetic stream reread 983,040 bytes. The regression checks every
+revisit in a ten-seek sequence at 160 and 320 kbps against a full replay.
+Each revisit reads less than one eighth of the stream. Tests also cover a
+split packet, changes in Vorbis block size, equal packet-end targets, a
+queued packet, CRC failure, page and packet limits, deadline expiry, zero
+and EOS. The decoder comparison checks PCM samples against the exact
+reader. Eight focused Ogg cases passed in release builds under MIPS
+emulation and on the DISC.
+
+### Matched hardware trials
+
+Tested native `60b1cad2` and `705ae865` with the same `314bcbf5` helper
+and installed `605d5644` UI. Used the same 434.720 s track at 320 kbps.
+After the initial seek to 90%, checked the full 17,725,235-byte scratch
+file had 34,624 allocated 512-byte blocks. Ran one 80% and 90% warm-up,
+then timed five alternating 80% and 90% pairs, five steps up through 95%
+and five back to 90%. Playback stayed paused. Each timing includes
+admission, debouncing, polling and reporting position on the DISC. The
+clock resolves 10 ms. Position error never exceeded 22 ms.
+
+| Action | Baseline seconds | Indexed seconds | Median seconds | Median service CPU ticks |
+|---|---|---|---|---|
+| 90% to 80% | 1.85, 1.79, 2.09, 1.86, 1.92 | 0.17, 0.07, 0.15, 0.36, 0.09 | 1.86 → 0.15 | 157 → 2 |
+| Return to 90% | 0.32, 0.31, 0.38, 0.43, 0.32 | 0.08, 0.16, 0.70, 0.05, 0.06 | 0.32 → 0.08 | 20 → 2 |
+| Forward by 1% | 0.13, 0.18, 0.12, 0.10, 0.15 | 0.11, 0.09, 0.11, 0.11, 0.14 | 0.13 → 0.11 | 3 → 2 |
+| Back by 1% | 2.53, 2.17, 2.27, 1.95, 1.77 | 0.28, 0.19, 0.12, 0.19, 0.12 | 2.17 → 0.19 | 181 → 2 |
+
+Service RSS increased by 8 KiB in each timed sequence, from 12,064 to
+12,072 KiB and from 12,028 to 12,036 KiB respectively. Both tests stopped
+with no PCM growth for 3.03 s and verified return to the installed player.
+
+Startup activity varied. One indexed return to 90% took 0.70 s despite
+one service CPU tick. A separate indexed repeat waited for UI usage below
+3% of a core. All 20 seeks then took 0.05–0.10 s. That repeat stopped
+cleanly but SSH failed during the final return check, so it is outside the
+paired comparison. The initial 90% seeks with the download in progress
+took 3.550, 2.619 and 10.431 seconds including SSH. The first trip into
+unread audio still has to acquire and verify that part of the stream.
