@@ -510,6 +510,7 @@ mod tail_diagnostic_tests {
 mod native_envelope_tests {
     use super::*;
     use std::io::{self, Cursor, Read, Seek};
+    use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
     use symphonia_core::io::MediaSource;
 
     const RAW: &[u8] = include_bytes!("../../fixtures/highpacket.ogg");
@@ -518,6 +519,7 @@ mod native_envelope_tests {
         cursor: Cursor<Vec<u8>>,
         declared: u64,
         fail_at: Option<u64>,
+        read: Arc<AtomicUsize>,
     }
     impl Read for Source {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
@@ -527,7 +529,9 @@ mod native_envelope_tests {
                 if position >= boundary { return Err(io::ErrorKind::Other.into()); }
                 buffer.len().min(usize::try_from(boundary - position).unwrap_or(usize::MAX))
             } else { buffer.len() };
-            self.cursor.read(&mut buffer[..size])
+            let n = self.cursor.read(&mut buffer[..size])?;
+            self.read.fetch_add(n, Ordering::Relaxed);
+            Ok(n)
         }
     }
     impl Seek for Source {
@@ -538,12 +542,19 @@ mod native_envelope_tests {
         fn byte_len(&self) -> Option<u64> { Some(self.declared) }
     }
     fn make(bytes: Vec<u8>, declared: u64, fail_at: Option<u64>, profile: StrictEnvelope) -> StrictOggReader {
-        let source = MediaSourceStream::new(Box::new(Source {cursor: Cursor::new(bytes), declared, fail_at}), Default::default());
+        counted(bytes, declared, fail_at, profile).0
+    }
+    fn counted(bytes: Vec<u8>, declared: u64, fail_at: Option<u64>, profile: StrictEnvelope)
+        -> (StrictOggReader, Arc<AtomicUsize>) {
+        let read = Arc::new(AtomicUsize::new(0));
+        let source = MediaSourceStream::new(Box::new(Source {cursor: Cursor::new(bytes),
+            declared, fail_at, read: read.clone()}), Default::default());
         let options = FormatOptions {enable_gapless: true, ..Default::default()};
-        match profile {
+        let reader = match profile {
             StrictEnvelope::Exact => StrictOggReader::try_new(source, &options, 1, Default::default()),
             StrictEnvelope::SpotifyZeroAlign4V1 => StrictOggReader::try_new_spotify_zero_align4_v1(source, &options, 1, Default::default()),
-        }.unwrap()
+        }.unwrap();
+        (reader, read)
     }
     fn drain(reader: &mut StrictOggReader) -> std::result::Result<u64, StrictFailure> {
         let mut packets = 0;
@@ -566,6 +577,87 @@ mod native_envelope_tests {
 
     mod long_seek { use symphonia_core as core; include!("../../fixtures/long_seek.rs"); }
     use long_seek::long_track;
+
+    #[test]
+    fn native_forward_seeks_read_the_stream_once_and_recheck_the_tail() {
+        let (bytes, end) = long_track(include_bytes!("../../fixtures/seek-320k.ogg"), 60);
+        let len = bytes.len();
+        let (mut reader, read) = counted(bytes.clone(), len as u64, None, StrictEnvelope::SpotifyZeroAlign4V1);
+        let mut replay = make(bytes, len as u64, None, StrictEnvelope::Exact);
+        let track_id = reader.witness.selected_serial;
+        for epoch in 2..=4 {
+            let target = || SeekTo::TimeStamp { ts: end * (epoch + 4) / 10, track_id };
+            let seek = reader.seek(SeekMode::Accurate, target(), epoch).unwrap();
+            let expected = replay.seek(SeekMode::Accurate, target(), epoch).unwrap();
+            assert_eq!(seek.actual_ts, expected.actual_ts);
+            assert_eq!(reader.witness.generation, epoch);
+            assert_eq!(reader.witness.packets_returned, 0);
+            assert!(!reader.witness.prefix_verified && !reader.witness.source_span_complete());
+            assert_eq!(reader.packets_acquired, replay.packets_acquired);
+            assert_eq!(reader.witness.pages_verified, replay.witness.pages_verified);
+            if epoch != 3 { // Also seek across a packet still queued by the previous seek.
+                let packet = reader.next_packet().unwrap().unwrap();
+                assert_eq!(packet.data, replay.next_packet().unwrap().unwrap().data);
+            }
+        }
+        assert_eq!(drain(&mut reader), drain(&mut replay));
+        assert!(reader.witness.source_span_complete() && reader.witness.packet_queue_drained);
+        assert!(!reader.witness.structurally_complete && !reader.witness.prefix_verified);
+        assert_eq!(read.load(Ordering::Relaxed), len);
+    }
+
+    #[test]
+    fn forward_seek_observes_budget_packet_limits_and_unread_corruption() {
+        let (bytes, end) = long_track(include_bytes!("../../fixtures/seek-160k.ogg"), 30);
+        let len = bytes.len();
+        let profile = StrictEnvelope::SpotifyZeroAlign4V1;
+        let mut reader = make(bytes.clone(), len as u64, None, profile);
+        let track_id = reader.witness.selected_serial;
+        let target = |ts| SeekTo::TimeStamp { ts, track_id };
+        let seek = |reader: &mut StrictOggReader, epoch| reader.seek(SeekMode::Accurate, target(end/3), epoch).unwrap();
+        seek(&mut reader, 2);
+        reader.limits.max_packets = reader.packets_acquired + 1;
+        assert_eq!(reader.seek(SeekMode::Accurate, target(end/2), 3).unwrap_err(), StrictFailure::ResourceLimit);
+        assert!(!reader.witness.source_span_complete());
+
+        let mut reader = make(bytes.clone(), len as u64, None, profile);
+        seek(&mut reader, 2);
+        let expired = SeekBudget { started: std::time::Instant::now() - std::time::Duration::from_secs(61) };
+        assert_eq!(reader.seek_with_budget(target(end/2), 3, expired).unwrap_err(), StrictFailure::ResourceLimit);
+        assert!(!reader.witness.source_span_complete());
+
+        let mut corrupt = bytes;
+        corrupt[len - 1] ^= 1;
+        let mut reader = make(corrupt, len as u64, None, profile);
+        seek(&mut reader, 2);
+        assert_eq!(reader.seek(SeekMode::Accurate, target(end), 3).unwrap_err(), StrictFailure::Crc);
+        assert!(matches!(reader.next_packet(), Err(StrictFailure::Crc)));
+        assert!(!reader.witness.source_span_complete());
+    }
+
+    #[test]
+    fn native_boundary_reverse_and_post_eos_replay_from_the_beginning() {
+        let (bytes, end) = long_track(include_bytes!("../../fixtures/seek-320k.ogg"), 30);
+        let len = bytes.len();
+        let (mut reader, read) = counted(bytes, len as u64, None, StrictEnvelope::SpotifyZeroAlign4V1);
+        let track_id = reader.witness.selected_serial;
+        let seek = |reader: &mut StrictOggReader, ts, epoch| {
+            reader.seek(SeekMode::Accurate, SeekTo::TimeStamp {ts, track_id}, epoch).unwrap()
+        };
+        seek(&mut reader, end/2, 2);
+        let packet = reader.next_packet().unwrap().unwrap();
+        let before = read.load(Ordering::Relaxed);
+        assert_eq!(seek(&mut reader, packet.ts + packet.dur, 3).actual_ts, packet.ts);
+        assert!(read.load(Ordering::Relaxed) > before + len/3);
+        let before = read.load(Ordering::Relaxed);
+        seek(&mut reader, end/4, 4);
+        assert!(read.load(Ordering::Relaxed) > before + len/6);
+        drain(&mut reader).unwrap();
+        let before = read.load(Ordering::Relaxed);
+        seek(&mut reader, end*9/10, 5);
+        assert!(read.load(Ordering::Relaxed) > before + len/2);
+        assert!(!reader.witness.eos_observed && !reader.witness.source_span_complete());
+    }
 
     #[test]
     fn realistic_160k_and_320k_long_tracks_seek_and_restore_at_ninety_percent() {
