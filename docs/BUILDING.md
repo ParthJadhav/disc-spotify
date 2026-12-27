@@ -52,6 +52,7 @@ scripts/build-native.sh [OUT]    # default build/native/disc-resident-service
 scripts/build-helper.sh [OUT]    # default build/helper/disc-audio
 scripts/test-native.sh [OUT]     # default build/native-tests/tests.log
 scripts/test-native-audio-mips.sh # MIPS audio tests under QEMU, no DISC required
+scripts/test-native-audio-mips.sh --seek # Compare buffered seeks on a synthetic 12-minute track
 ```
 
 The build commands first run `cargo fetch --locked` with network access, including
@@ -68,6 +69,20 @@ emulator process because the MIPS program cannot start another copy of
 itself on a different host architecture. The optional
 [device pass](../tools/device/queue-status/README.md#interrupted-transfers)
 uses the same executable for synthetic transfers on a real DISC.
+
+The `--seek` pass builds the Ogg fixture instead. It compares full replay
+and indexed reads on a 12-minute stream made from the 320 kbps fixture.
+Each reader seeks first to 90%, then alternates between 80% and 90% three
+times. Each row reports bytes read and microseconds spent inside the
+reader's seek operation. The test compares the returned packet contents
+and timing. It excludes network, decryption, decoding and audio output.
+Keep emulator and hardware measurements separate.
+
+For a dedicated idle DISC with the authenticated SSH session described in
+the device guide, use `scripts/test-native-audio-mips.sh --seek --device`.
+The device pass runs after emulation and requires 55 MiB of available RAM
+before and after upload. It generates the track in memory, one copy at a
+time, and uses no account or music files.
 
 ### Fresh-machine setup
 

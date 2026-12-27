@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
-# One offline pass by default. --device repeats only the synthetic transfer
+# One offline pass by default. --device repeats synthetic transfer or seek
 # cases on a developer DISC, without replacing or connecting to the player.
 set -euo pipefail
 source "$(dirname "$0")/rust-build-common.sh"
 
+suite=audio
+package=librespot-audio
+if [[ ${1:-} == --seek ]]; then
+  suite=seek
+  package=symphonia-format-ogg
+  shift
+fi
 case "$#:$*" in
   0:) ;;
   1:--device)
@@ -12,7 +19,7 @@ case "$#:$*" in
     ssh_args=(-T -S "$DISC_CONTROL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5)
     ssh "${ssh_args[@]}" -O check "$DISC_HOST"
     ;;
-  *) echo "usage: $0 [--device]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--seek] [--device]" >&2; exit 2 ;;
 esac
 
 out=$ROOT/build/mips-audio-check
@@ -22,38 +29,52 @@ if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then fetch_crate native "$out"; fi
 # for the vendored TLS dependency used for cross compilation. Cargo's JSON
 # identifies this invocation's executable even with stale files in target/.
 run_mips_builder native "$out" sh -euc "$(cat <<'BUILD'
-cargo test --offline --locked --release --no-run --lib -p disc-resident-service -p librespot-audio \
+cargo test --offline --locked --release --no-run --lib -p disc-resident-service -p "$1" \
   -Z panic-abort-tests -Z json-target-spec -Z build-std=std,panic_abort,test \
   --target /tmp/disc-target/$TARGET_NAME.json --message-format=json-render-diagnostics > /out/artifacts.jsonl
-python3 - <<'PY'
+binary=/out/disc-$2-fixtures
+python3 - "$1" "$binary" <<'PY'
 import json
 import shutil
+import sys
 
 with open("/out/artifacts.jsonl") as lines:
     binary, = (a["executable"] for a in map(json.loads, lines)
                if a["reason"] == "compiler-artifact" and a.get("executable")
-               and a["target"]["name"] == "librespot_audio" and a["profile"]["test"])
-shutil.copy(binary, "/out/disc-audio-fixtures")
+               and a["target"]["name"] == sys.argv[1].replace("-", "_") and a["profile"]["test"])
+shutil.copy(binary, sys.argv[2])
 PY
-/stage/sdk/bin/$SDK_TRIPLE-strip --strip-all /out/disc-audio-fixtures
-python3 /source/scripts/check-mips-elf.py --float "$DISC_FLOAT" /out/disc-audio-fixtures
+/stage/sdk/bin/$SDK_TRIPLE-strip --strip-all "$binary"
+python3 /source/scripts/check-mips-elf.py --float "$DISC_FLOAT" "$binary"
 BUILD
-)"
-binary=$out/disc-audio-fixtures
+)" fixture "$package" "$suite"
+binary=$out/disc-$suite-fixtures
 sha=$(shasum -a 256 "$binary" | cut -d' ' -f1)
-echo "MIPS audio fixture $sha"
-filter=fetch::receive::tests::interrupted_audio_
+echo "MIPS $suite fixture $sha"
+
+check_seeks() {
+  [[ $(grep -c '^seek_fixture profile=Exact ' <<<"$1") == 7 &&
+     $(grep -c '^seek_fixture profile=SpotifyZeroAlign4V1 ' <<<"$1") == 7 ]] ||
+    { echo "Incomplete seek measurements" >&2; return 1; }
+}
 
 # Under QEMU the test binary cannot exec a second MIPS process. Run the
 # scratch isolation case separately, in the same fresh state as its child.
-docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
+qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
   --memory 128m --memory-swap 128m --pids-limit 64 --cap-drop ALL \
   --security-opt no-new-privileges:true -e RUSTC_BOOTSTRAP=1 -v "$binary:/tests:ro" "$IMAGE" sh -euc '
-    epoch=scratch::tests::recovery_epochs_reuse_scratch
+    suite=$1
     set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process
+    if [ "$suite" = seek ]; then
+      timeout -k 3 90 "$@" --ignored --nocapture --format terse --exact demuxer::strict::native_envelope_tests::measure_buffered_long_seeks
+      exit 0
+    fi
+    epoch=scratch::tests::recovery_epochs_reuse_scratch
     timeout -k 3 90 "$@" --skip "$epoch"
     DISC_SCRATCH_EPOCH_TEST=1 timeout -k 3 15 "$@" --exact "$epoch"
-  '
+  ' fixtures "$suite") || { printf '%s\n' "$qemu" >&2; exit 1; }
+printf '%s\n' "$qemu"
+if [[ $suite == seek ]]; then check_seeks "$qemu"; fi
 [[ ${1:-} == --device ]] || exit 0
 
 # One session owns the directory through cleanup, even on a partial upload.
@@ -63,7 +84,12 @@ set -eu
 umask 077
 ulimit -c 0
 [ ! -L /tmp ] && grep -q ' /tmp tmpfs ' /proc/mounts || exit 3
-awk '/^MemAvailable:/ && $2 >= 28000 {ok=1} END {exit !ok}' /proc/meminfo
+minimum=28000
+if [ "$suite" = seek ]; then minimum=56320; fi
+check_memory() {
+    awk -v minimum="$minimum" '/^MemAvailable:/ && $2 >= minimum {ok=1} END {exit !ok}' /proc/meminfo
+}
+check_memory || exit 3
 df -k /tmp | awk '$NF == "/tmp" && $4 >= 16000 {ok=1} END {exit !ok}'
 d=$(mktemp -d /tmp/disc-fetch.XXXXXX)
 pid=
@@ -79,7 +105,13 @@ trap 'exit 4' INT HUP TERM
 gzip -dc > "$d/run"
 test "$(sha256sum "$d/run" | cut -d' ' -f1)" = "$sha"
 chmod 500 "$d/run"
-TMPDIR="$d" RUSTC_BOOTSTRAP=1 "$d/run" --test-threads=1 -Z unstable-options --force-run-in-process "$filter" &
+if [ "$suite" = seek ]; then
+    check_memory || exit 3
+    set -- --ignored --nocapture --format terse --exact demuxer::strict::native_envelope_tests::measure_buffered_long_seeks
+else
+    set -- fetch::receive::tests::interrupted_audio_
+fi
+TMPDIR="$d" RUSTC_BOOTSTRAP=1 "$d/run" --test-threads=1 -Z unstable-options --force-run-in-process "$@" &
 pid=$!
 n=0
 while kill -0 "$pid" 2>/dev/null; do
@@ -91,9 +123,11 @@ wait "$pid"
 pid=
 REMOTE
 )
-result=$(gzip -1c < "$binary" | ssh "${ssh_args[@]}" "$DISC_HOST" "sha=$sha; filter=$filter; $remote") ||
+result=$(gzip -1c < "$binary" | ssh "${ssh_args[@]}" "$DISC_HOST" "sha=$sha; suite=$suite; $remote") ||
   { printf '%s\n' "$result" >&2; exit 1; }
 printf '%s\n' "$result"
+if [[ $suite == seek ]]; then check_seeks "$result"; exit 0; fi
 # libtest exits successfully with zero matches. Require all eight scenarios.
+filter=fetch::receive::tests::interrupted_audio_
 count=$(grep -c "^test $filter.* \.\.\. ok$" <<<"$result" || :)
 [[ $count -ge 8 ]] || { echo "Missing interrupted audio cases" >&2; exit 1; }

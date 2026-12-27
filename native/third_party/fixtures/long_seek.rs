@@ -16,6 +16,9 @@ pub fn long_track(seed: &[u8], seconds: u64) -> (Vec<u8>, u64) {
     let step=granule(pages[3])-end;
     assert!((4000..=5200).contains(&pages[3].len()));
     let mut bytes=pages[..3].concat();let mut sequence=3u32;
+    // Avoid geometric growth and a second large allocation on a 128 MiB DISC.
+    let repeats = (seconds * 44100).saturating_sub(end).div_ceil(step);
+    bytes.reserve_exact(repeats as usize * pages[3].len());
     while end<seconds*44100 {
         let mut page=pages[3].to_vec();end+=step;
         assert_eq!(page[5],0); // No partial packet/continuation at the repeat boundary.
