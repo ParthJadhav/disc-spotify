@@ -84,6 +84,8 @@ class Exercise(unittest.TestCase):
                         if cmd == "resume":
                             playing = True
                             start = time.monotonic()
+                            if case == "concurrent resume":
+                                result.update(accepted=False, ok=False, error="playback_state")
                             if case == "signal":
                                 child.send_signal(signal.SIGHUP)
                             if case in ("lost resume", "restart"):
@@ -123,6 +125,12 @@ class Exercise(unittest.TestCase):
                 code, _, actions = self.run_case(case)
                 self.assertNotEqual(code, 0)
                 self.assertEqual(actions, [])
+
+    def test_no_cleanup_after_definite_resume_refusal(self):
+        code, out, actions = self.run_case("concurrent resume")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(actions, ["resume"])
+        self.assertEqual(out.strip(), b"refused")
 
     def test_interrupt_or_error_pauses_original_only(self):
         for case in ("lost resume", "signal", "frozen", "replacement", "restart", "lost pause"):

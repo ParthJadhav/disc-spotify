@@ -79,7 +79,7 @@ seeks, changes volume, or writes to the library.
 
 The program attempts to pause even after a dropped resume reply, hangup or
 termination signal. Controls stay bound to the original service and track.
-`refused` means the preconditions failed before resume. `failed_paused`
+`refused` means the preconditions failed or resume was declined. `failed_paused`
 means the original generation was observed paused after a failed check.
 A service failure, track change, forced kill or lost connection can prevent
 confirmation. For `pause_unconfirmed` or any transport or cleanup error,

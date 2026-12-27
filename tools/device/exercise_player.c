@@ -35,21 +35,24 @@ static void delay_ms(unsigned ms) {
     nanosleep(&delay, NULL);
 }
 
+static bool completed(int rc) {
+    while (!rc) {
+        rc = cat_step(&client, now_ms());
+        if (!rc) delay_ms(5);
+    }
+    return rc == 1;
+}
+
 static bool request(cat_command command) {
     int rc;
     uint64_t now = now_ms();
-    if (command == CAT_PAUSE || command == CAT_RESUME)
+    if (command == CAT_PAUSE)
         rc = cat_begin_playback(&client, PLAYER_SOCKET, command, instance, generation, now);
     else if (command == CAT_QUEUE_STATUS)
         rc = cat_begin_queue(&client, PLAYER_SOCKET, command, instance, 0, now);
     else
         rc = cat_begin(&client, PLAYER_SOCKET, command, NULL, 0, 0, 0, now);
-    while (!rc) {
-        rc = cat_step(&client, now_ms());
-        if (!rc) delay_ms(5);
-    }
-    return rc == 1 && client.ok &&
-           (client.accepted == (command == CAT_PAUSE || command == CAT_RESUME));
+    return completed(rc) && client.ok && (client.accepted == (command == CAT_PAUSE));
 }
 
 static bool read_queue(void) {
@@ -152,9 +155,18 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Even a lost reply can follow admission of the resume. */
+    /* A different controller can resume between ready() and admission. Never
+     * pause on a definite refusal. A lost reply after sending the complete
+     * request, including its newline, can still mean we started playback. */
+    int rc = cat_begin_playback(&client, PLAYER_SOCKET, CAT_RESUME, instance,
+                                generation, now_ms());
+    bool replied = completed(rc);
+    if (rc < 0 || client.sent != client.request_len || (replied && !client.accepted)) {
+        puts("refused");
+        return 1;
+    }
     uint64_t elapsed = 0, delta = 0;
-    bool clean = request(CAT_RESUME) && observe(window, &elapsed, &delta);
+    bool clean = replied && observe(window, &elapsed, &delta);
     bool paused = restore_pause(&clean);
     if (!paused || !clean || interrupted || !same_queue()) {
         puts(paused ? "paused" : "unconfirmed");
