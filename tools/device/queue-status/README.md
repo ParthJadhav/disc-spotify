@@ -1,55 +1,70 @@
-# Read-only queue observation
+# A repeatable check on a real DISC
 
-Separate derivative of the existing `../catalog_status.c` and Python collector.
-Default STATUS and `--completion` remain supported; `--queue-status` sends only
-`{"v":7,"command":"queue_status"}`. No arbitrary request, playback, navigation,
-login or account mutation is available. The C delta adds only that fixed request
-and argument branch. Socket parent/ownership/mode/inode checks, root peer check,
-750ms absolute deadline, pipe-only output and 8192-byte response cap are unchanged.
+The coordinating session owns the DISC. Only run the observation after verifying
+the running builds and the screen. Keep the SSH master and private captures
+outside the repository. Use the authenticated master in `DISC_CONTROL` and
+the same explicit `root@host` in `DISC_HOST`. No stored password is needed.
 
-The Python collector validates the exact 12-field producer in
-`../../functional-integration/spotify-queue/CONTRACT.md` and `queue_actor.rs`.
-It retains only schema, queue kind/error enums, epoch/generation, booleans,
-current presence and optional numeric duration. Titles, artists and instance IDs
-are validated in memory and discarded. Unknown fields/enums, duplicate keys,
-malformed metadata and inconsistent empty/pending queues fail closed. No raw
-response or remote error text is printed or saved, including failures.
+## One pass
 
-This is one observation. It does not assert identity continuity across separate
-reads: the private instance is not exported or compared to INFO. ROOT must keep
-its existing native process/boot identity fence before comparing generations.
-Queue generation refers to playback, not the browse window; STATUS remains the
-authority for PCM and player phase. `enabled=true,kind=none` is a valid empty
-queue, distinct from a disabled feature. Duration can be null.
-
-ROOT uses the existing SDK/container and temporary RAM deployment path. Compile
-only this C source, using the same established target recipe (paths supplied by
-ROOT's existing mounts):
-
-```sh
-/stage/sdk/bin/mipsel-linux-muslsf-gcc -O2 -Wall -Wextra -Werror -std=c11 -static -mips32r2 -msoft-float -mnan=2008 catalog_status.c -o catalog-status
-```
-
-After ROOT verifies and stages the binary under its private `/tmp` directory,
-invoke the collector through the existing authenticated SSH master. The output
-directory must not already exist:
+1. Run the synthetic checks first. Build the probes with the project's
+   [MIPS SDK](../../../docs/BUILDING.md). They are development tools only.
+2. Record the uptime, active UI, service and helper hashes, battery/charging
+   state, free RAM and space on /usr/data. Check that the service is signed in.
+   Pick one reproducible action and keep the track, screen and duration the
+   same on both builds. Keep volume and library membership unchanged.
+3. Exercise the actual UI with [device_test.py](../device_test.py) and check the
+   resulting screen. A successful input write alone cannot prove navigation.
+   The glass is physically circular, 360×360. Allow at least 8 px around touch
+   targets, 6 px around text and 36 px per target.
+4. Once the state settles, check a stable window. The example below expects
+   idle, playing, then paused. Start and pause playback yourself between
+   checks. These commands never start, select, save or stop a track.
+5. If a check fails, inspect the cause, add a failing fixture, and test the
+   smallest change. Rebuild for MIPS, verify the running hashes and repeat the
+   same action on the DISC. Check adjacent cases such as Next and Back. End
+   test playback, remove temporary stages, and verify recovery. Record the
+   sanitized result in [DEVICE-LOG](../../../docs/DEVICE-LOG.md). Review the
+   change, tests and invocation together before merging through a PR.
 
 ```sh
-python3 -I -B experiments/device-testing/queue-status/catalog_status.py --host root@DISC --control /private/tmp/EXISTING_MASTER --helper /tmp/ROOT_OWNED/catalog-status --queue-status --output /private/tmp/NEW_QUEUE_OBSERVATION
+python3 -I -B -m unittest discover -s tools/device/queue-status
+scripts/build-device-tools.sh
+tools/device/check-player.sh idle 5
+# Start a test track on the DISC and let it settle.
+tools/device/check-player.sh playing 20
+# Pause it on the DISC.
+tools/device/check-player.sh paused 5
 ```
 
-Omit `--queue-status` for STATUS, or replace it with `--completion`; modes are
-mutually exclusive. Never invoke the C helper with raw output redirected to a
-file or terminal; only this collector captures its response in memory. It saves
-one sanitized `result.json` (0600) in the new private directory (0700), and prints
-the same sanitized JSON. SSH and each remote observation are bounded to five
-seconds; the helper's entire socket/output transaction remains 750ms.
+`check-player.sh` verifies the SSH master, uploads just the read-only collector
+into a private temporary RAM directory, verifies its SHA-256, and removes it
+on exit. Use the exit status of the whole command. Loss of SSH can prevent
+cleanup. Inspect the failed run's stage after reconnecting.
 
-Host parser/privacy checks, without SSH or target compilation:
+The measurement reads STATUS about once a second, checking the queue and
+process identities at both ends. A steady track must stay on the same
+playback generation with a running sink, increase PCM every sample, and
+average within 10% of 88,200 interleaved samples per second. Paused, stopped
+and idle counters must stay still. Loading, recovery, a natural track change,
+a service restart or a changing queue invalidates the comparison. Use short
+windows away from transitions. These are checks of sampled progress. They
+cannot establish audibility, exclude brief stutters or measure packet timing.
+Use [listen.py](../listen.py) and a quiet baseline for separate acoustic evidence.
 
-```sh
-python3 -I -B experiments/device-testing/queue-status/test_catalog_status.py
-```
+The JSON reports CPU as a percentage of one core over the window and RSS and
+available RAM in KiB at its end. The DACP publisher is a separate process
+while playing. RSS can include shared pages. No raw response, track name,
+account setting, boot ID or process ID goes in the report.
 
-Target compilation and physical observations are ROOT-only and remain separate
-from these host checks.
+## Single reads
+
+For an already staged temporary collector, `catalog_status.py` accepts
+`--host`, `--control`, `--helper` and a new private `--output` directory.
+Use no mode flag for STATUS, `--queue-status` for a queue observation, or
+`--completion` for cached terminal evidence. The helper sends only these
+three fixed v7 requests, checks the socket and root peer, and writes only
+to a pipe within a 750 ms deadline. The host accepts STATUS frames up to
+32,768 bytes and at most 8,192 bytes for the other replies. It accepts the
+legacy and [current queue schemas](../../../native/CONTRACT-v8.md), validates
+additive settings and discards them. Only the sanitized observation is saved.

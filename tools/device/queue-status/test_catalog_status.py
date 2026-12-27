@@ -1,5 +1,6 @@
 """Host parser/privacy tests; never opens SSH or a device socket."""
 import importlib.util
+import hashlib
 import json
 import contextlib
 import io
@@ -57,7 +58,8 @@ class StatusProjection(unittest.TestCase):
 
     def test_frame_and_duplicate_fields_refused(self):
         raw = wire(fixture())
-        for value in (raw[:-1], raw + b"\n", b" " * 8193 + raw,
+        self.assertEqual(module.project(raw.rjust(32768)), module.project(raw))
+        for value in (raw[:-1], raw + b"\n", raw.rjust(32769),
                       raw.replace(b'"v": 7', b'"v": 7, "v": 7')):
             with self.assertRaises(ValueError):
                 module.project(value)
@@ -118,6 +120,35 @@ class QueueProjection(unittest.TestCase):
     def reject(self, item):
         with self.assertRaises(ValueError):
             module.project(wire(item), queue_status=True)
+
+    def test_current_queue_settings_are_validated_and_discarded(self):
+        # Current native includes the v8 fields even in replies to v7 peers.
+        item = queued()
+        expected = module.project(wire(item), queue_status=True)
+        item["queue"].update(saved=True, shuffle=True, repeat="track")
+        self.assertEqual(module.project(wire(item), queue_status=True), expected)
+        item["queue"].update(skipped=2, saved=None, repeat="context")
+        self.assertEqual(module.project(wire(item), queue_status=True), expected)
+        for key, value in (("saved", 1), ("shuffle", None), ("repeat", "PRIVATE"),
+                           ("repeat", []), ("skipped", True), ("skipped", -1), ("skipped", 2**32)):
+            with self.subTest(key=key, value=value):
+                broken = json.loads(json.dumps(item))
+                broken["queue"][key] = value
+                self.reject(broken)
+        for key in ("saved", "shuffle", "repeat"):
+            broken = json.loads(json.dumps(item))
+            del broken["queue"][key]
+            self.reject(broken)
+
+    def test_current_empty_queue(self):
+        item = queued()
+        item["queue"].update(kind="none", current=None, epoch=0, generation=0, auto_enabled=False,
+                             can_next=False, saved=None, shuffle=False, repeat="off", skipped=0)
+        self.assertFalse(module.project(wire(item), queue_status=True)["queue"]["current_present"])
+        for key, value in (("saved", False), ("shuffle", True), ("repeat", "track")):
+            broken = json.loads(json.dumps(item))
+            broken["queue"][key] = value
+            self.reject(broken)
 
     def test_only_queue_numbers_closed_enums_and_booleans_are_retained(self):
         item = queued()
@@ -228,12 +259,16 @@ class QueueProjection(unittest.TestCase):
                 self.assertEqual(output.stat().st_mode & 0o777, 0o700)
                 self.assertEqual((output / "result.json").stat().st_mode & 0o777, 0o600)
 
-    def test_c_transport_diff_is_only_fixed_request_and_mode(self):
+    def test_c_transport_diff_is_only_fixed_request_mode_and_status_limit(self):
         here = Path(__file__).parent
         derivative = (here / "catalog_status.c").read_text()
         derivative = derivative.replace('static const char queue_request[] = "{\\"v\\":7,\\"command\\":\\"queue_status\\"}\\n";\n', "", 1)
         derivative = derivative.replace('    } else if (argc == 2 && !strcmp(argv[1], "--queue-status")) {\n        request = queue_request;\n        request_size = sizeof queue_request - 1;\n', "", 1)
-        self.assertEqual(derivative, (here.parent / "catalog_status.c").read_text())
+        derivative = derivative.replace("char reply[32768];", "char reply[8192];", 1)
+        # Digest of the original, pre-queue transport. It lives in the research
+        # tree, outside this repository. Keep this guard usable in a clean clone.
+        self.assertEqual(hashlib.sha256(derivative.encode()).hexdigest(),
+                         "22c339f7f0a9e3f1a3262141fdccc849c8d2b03622ba5ab3a9c89ed5e37f3983")
 
 
 if __name__ == "__main__":

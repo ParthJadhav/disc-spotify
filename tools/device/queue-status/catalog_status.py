@@ -22,8 +22,11 @@ REASONS = {"none", "decoder_exhausted", "read_failure", "decode_failure", "sampl
 COMPLETION_BOOLEANS = ("terminal_observed", "decoder_integrity_verified", "sink_stop_ack", "helper_stop_ack", "failed")
 QUEUE_BOOLEANS = ("enabled", "pending", "auto_enabled", "can_next", "can_previous")
 QUEUE_KINDS = {"none", "playlist", "album", "liked", "radio"}
-QUEUE_ERRORS = {"queue_unavailable", "radio_unavailable", "playback_failed", "queue_limit"}
+QUEUE_ERRORS = {"queue_unavailable", "radio_unavailable", "playback_failed", "queue_limit",
+                "save_forbidden", "save_unavailable", "save_unconfirmed", "track_unavailable"}
 QUEUE_FIELDS = {"schema", "instance_id", "epoch", "kind", "generation", "error", "current", *QUEUE_BOOLEANS}
+QUEUE_SETTINGS = {"saved", "shuffle", "repeat"}
+QUEUE_SHAPES = (QUEUE_FIELDS, QUEUE_FIELDS | QUEUE_SETTINGS, QUEUE_FIELDS | QUEUE_SETTINGS | {"skipped"})
 
 
 def unique(pairs):
@@ -39,12 +42,22 @@ def project_queue(root):
     if set(root) != {"v", "ok", "accepted", "error", "queue"}:
         raise ValueError("invalid_queue_reply")
     view = root["queue"]
-    if (type(view) is not dict or set(view) != QUEUE_FIELDS or
+    if (type(view) is not dict or set(view) not in QUEUE_SHAPES or
             type(view["schema"]) is not int or view["schema"] != 1 or
             type(view["instance_id"]) is not str or
             not re.fullmatch(r"[0-9a-f]{32}", view["instance_id"]) or
             type(view["kind"]) is not str or view["kind"] not in QUEUE_KINDS):
         raise ValueError("invalid_queue")
+    # These additions also appear in version 7 replies. Validate the complete
+    # group but never persist the account's saved state or playback settings.
+    if "saved" in view:
+        if ((view["saved"] is not None and type(view["saved"]) is not bool) or
+                type(view["shuffle"]) is not bool or view["repeat"] not in ("off", "context", "track")):
+            raise ValueError("invalid_queue_settings")
+        if view["kind"] == "none" and (view["saved"] is not None or view["shuffle"] or view["repeat"] != "off"):
+            raise ValueError("invalid_empty_queue")
+    if "skipped" in view and (type(view["skipped"]) is not int or not 0 <= view["skipped"] < 2**32):
+        raise ValueError("invalid_skipped")
     error = view["error"]
     if error is not None and (type(error) is not str or error not in QUEUE_ERRORS):
         raise ValueError("invalid_queue_error")
@@ -80,10 +93,11 @@ def project_queue(root):
     return {"queue": safe}
 
 
-def project(raw, completion=False, queue_status=False):
+def project(raw, completion=False, queue_status=False, *, require_ready=False):
     if completion and queue_status:
         raise ValueError("invalid_mode")
-    if not 0 < len(raw) <= 8192 or not raw.endswith(b"\n") or raw.count(b"\n") != 1:
+    limit = 8192 if queue_status or completion else 32768
+    if not 0 < len(raw) <= limit or not raw.endswith(b"\n") or raw.count(b"\n") != 1:
         raise ValueError("invalid_frame")
     root = json.loads(raw, object_pairs_hook=unique)
     if (type(root) is not dict or type(root.get("v")) is not int or root["v"] != 7 or
@@ -102,6 +116,8 @@ def project(raw, completion=False, queue_status=False):
         state = root.get("state")
         if type(state) is not dict or type(state.get("playback")) is not dict:
             raise ValueError("invalid_state")
+        if require_ready and (state.get("phase") not in ("ready", "signed_in") or state.get("error", True) is not None):
+            raise ValueError("catalog_not_ready")
         view = state["playback"]
         if type(view.get("phase")) is not str or view["phase"] not in PHASES:
             raise ValueError("invalid_phase")
