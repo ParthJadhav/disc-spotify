@@ -9,7 +9,7 @@ LABEL=$1; NATIVE=$2; HELPER=$3
 HOST=${DISC_HOST:-root@192.168.1.63}; CTL=${DISC_CONTROL:?set DISC_CONTROL to the ssh control socket}
 [[ $LABEL =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "bad label" >&2; exit 2; }
 NSHA=$(shasum -a 256 "$NATIVE" | cut -d' ' -f1); HSHA=$(shasum -a 256 "$HELPER" | cut -d' ' -f1)
-ssh_() { ssh -S "$CTL" -o BatchMode=yes "$HOST" "$@"; }
+ssh_() { ssh -S "$CTL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5 "$HOST" "$@"; }
 D=/tmp/disc-dev/$LABEL
 # Serialize cleanup and upload so a second run cannot remove a partial
 # transfer. Never follow a substitute staging root into persistent storage.
@@ -141,7 +141,9 @@ owns_catalog() {
   stage_pid "$d" || return 1
   catalog=/usr/data/disc-spotify/catalog.sock
   [ -S "$catalog" ] || return 1
-  inode=$(awk -v s="$catalog" '$8==s && $4=="00010000" && $5=="0001" && $6=="01"{print $7}' /proc/net/unix) || return 1
+  # /proc/net/unix uses the target ABI. On Linux MIPS SOCK_STREAM is 2
+  # and SOCK_DGRAM is 1, the reverse of the development host.
+  inode=$(awk -v s="$catalog" '$8==s && $4=="00010000" && $5=="0002" && $6=="01"{print $7}' /proc/net/unix) || return 1
   case "$inode" in ''|*[!0-9]*) return 1;; esac
   for fd in /proc/"$pid"/fd/*; do
     [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ] && return 0

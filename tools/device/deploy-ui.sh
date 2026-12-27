@@ -7,11 +7,17 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 LABEL=$1; BIN=${2:-$ROOT/build/ui/mq_ui}
 HOST=${DISC_HOST:-root@192.168.1.63}; CTL=${DISC_CONTROL:?set DISC_CONTROL to the ssh control socket}; RUN=${DISC_RUN:-/tmp/disc-wired-2}
-ssh_() { ssh -S "$CTL" -o BatchMode=yes "$HOST" "$@"; }
+ssh_() { ssh -S "$CTL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5 "$HOST" "$@"; }
+valid_tmp_path() { [[ $1 =~ ^/tmp/[-A-Za-z0-9_.]+(/[-A-Za-z0-9_.]+)*$ && ! $1 =~ /\.{1,2}(/|$) ]]; }
+[[ $LABEL =~ ^[A-Za-z0-9_-]+$ ]] && valid_tmp_path "$RUN" || { echo "bad stage" >&2; exit 2; }
 # The UI's receiver guard recognises the audio helper by this exact path: take it from the running player's
 # --audio-helper argument, or a hot restart mid-song will run local init and tear the receiver down.
 HELPER=$(ssh_ 'for p in /proc/[0-9]*; do case "$(readlink $p/exe 2>/dev/null)" in */disc-resident-service) tr "\0" "\n" < $p/cmdline | grep -A1 -x -- --audio-helper | tail -1; break;; esac; done')
-HELPER=${HELPER:-$RUN/disc-audio}; echo "audio helper: $HELPER"
+HELPER=${HELPER:-$RUN/disc-audio}
+if [[ $HELPER != /opt/diskos/bin/disc-audio ]]; then
+  valid_tmp_path "$HELPER" && [[ $HELPER == /tmp/*/disc-audio ]] || { echo "unsupported audio helper" >&2; exit 2; }
+fi
+echo "audio helper: $HELPER"
 read -r UI_PID UI_START UI_COMM OLD_SHA WATCH_PID WATCH_START HELPER_SHA ART_SHA < <(ssh_ '
   for p in /proc/[0-9]*; do c=$(tr "\0" " " < $p/cmdline 2>/dev/null)
     case "$c" in "/bin/sh /usr/project/fiio_init.sh "*) w=${p#/proc/}; ws=$(cut -d" " -f22 $p/stat);; esac
@@ -29,10 +35,11 @@ RESTORED_ART=$(ssh_ "a=\$(tr '\0' '\n' < /proc/$UI_PID/environ | sed -n 's/^DISC
 [ -n "$RESTORED_ART" ] && echo "restored old art decoder binding for the swap: $RESTORED_ART"
 # the running UI's own bindings (what the hot-replace check compares against), from its environment
 read -r OLD_HELPER OLD_HELPER_SHA OLD_ART OLD_ART_SHA < <(ssh_ "e=/proc/$UI_PID/environ; h=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p'); a=\$(tr '\0' '\n' < \$e | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p'); [ -f \"\$h\" ] || h=; [ -f \"\$a\" ] || a=; echo \${h:--} \$([ -n \"\$h\" ] && sha256sum \$h | cut -d' ' -f1 || echo -) \${a:--} \$([ -n \"\$a\" ] && sha256sum \$a | cut -d' ' -f1 || echo -)")
-# On installed firmware the UI binds the helper and art decoder through the /tmp/disc-spotify-app link onto
-# /opt/diskos/bin: keep exactly those bindings for the new UI (the check accepts that link, not /opt paths).
+# Only the installed service needs the verified /tmp alias to /opt/diskos/bin.
+# Keep the active helper's hash. The old UI can belong to a different run and
+# its helper is only a rollback binding.
 ART=$RUN/diskos-artdec
-case "$OLD_HELPER" in /tmp/disc-spotify-app/*) HELPER=$OLD_HELPER HELPER_SHA=$OLD_HELPER_SHA; echo "installed binding: $HELPER";; esac
+case "$HELPER" in /opt/diskos/bin/disc-audio) HELPER=/tmp/disc-spotify-app/disc-audio;; esac
 case "$OLD_ART" in /tmp/disc-spotify-app/*) ART=$OLD_ART ART_SHA=$OLD_ART_SHA;; esac
 OLD_ENV=()
 [ "$OLD_HELPER" != - ] && OLD_ENV+=(--old-audio-helper "$OLD_HELPER" --old-audio-helper-sha256 "$OLD_HELPER_SHA")
