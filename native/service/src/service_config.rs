@@ -513,9 +513,9 @@ mod runtime_ownership {
     mod tests {
         use super::*;
         use std::{os::fd::{FromRawFd, OwnedFd}, os::unix::{fs::DirBuilderExt, net::UnixListener},
-            sync::atomic::{AtomicU64, Ordering}};
+            sync::atomic::{AtomicUsize, Ordering}};
 
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         struct Fixture(Settings);
         impl Fixture {
             fn new() -> Self {

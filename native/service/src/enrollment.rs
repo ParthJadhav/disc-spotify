@@ -3783,22 +3783,42 @@ mod performance_tests {
         }
     }
     #[test]
-    #[ignore = "host microbenchmark; run with --ignored --nocapture"]
+    #[ignore = "microbenchmark; run with --ignored --nocapture"]
     fn status_poll_cost() {
+        use catalog::library_browser::{EntryView, View};
         use std::hint::black_box;
-        let shared=Arc::new(Mutex::new(State::new("0123456789abcdef0123456789abcdef".into(),7)));
-        let counts=Arc::new(Mutex::new(Stats::default()));
-        {let mut state=shared.lock().unwrap();for _ in 0..10 {state.tracks.push(Row{art:Default::default(),uri:"spotify:track:synthetic".into(),title:"Synthetic title".into(),artist:"Synthetic artist".into(),duration_ms:Some(1000)});}}
-        let bytes=br#"{"v":8,"command":"status"}"#;
-        for direct in [false,true] {
-            let started=std::time::Instant::now();
-            for _ in 0..5000 {
-                let request=match if direct {parse_incoming(black_box(bytes))}else{serde_json::from_slice::<Incoming>(black_box(bytes))}.unwrap() {Incoming::Request(r)=>r,_=>panic!("request")};
-                let response=status_reply(request,&shared,&counts);
-                let encoded=if direct {serde_json::to_vec(&response).unwrap()}else{serde_json::to_vec(&serde_json::to_value(response).unwrap()).unwrap()};
-                black_box(encoded);
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        let bytes = br#"{"v":8,"command":"status"}"#;
+        for case in ["empty", "tracks", "albums"] {
+            let mut state = State::new("0123456789abcdef0123456789abcdef".into(), 7);
+            state.grant_present = true;
+            state.phase = "ready";
+            if case == "tracks" {
+                state.tracks = (0..catalog::ROWS).map(|n| Row {
+                    art: Default::default(),
+                    uri: format!("spotify:track:{n:022}"),
+                    title: format!("Synthetic track {n}"),
+                    artist: "Synthetic artist".into(),
+                    duration_ms: Some(180000),
+                }).collect();
+            } else if case == "albums" {
+                state.library = Some(View {
+                    view: "albums", title: "Albums".into(), filter_root: None,
+                    entries: (0..catalog::ROWS).map(|n| EntryView {
+                        title: format!("Synthetic album {n}"), artist: "Synthetic artist".into(), kind: "album",
+                    }).collect(),
+                    can_previous: false, can_back: true, scanning: false,
+                });
             }
-            librespot_core::disc_eprintln!("status_poll direct={direct} iterations=5000 elapsed_us={}",started.elapsed().as_micros());
+            let shared = Arc::new(Mutex::new(state));
+            let mut size = 0;
+            let started = std::time::Instant::now();
+            for _ in 0..5000 {
+                let Incoming::Request(request) = parse_incoming(black_box(bytes)).unwrap() else { panic!("request") };
+                let response = status_reply(request, &shared, &counts);
+                size = black_box(serde_json::to_vec(&response).unwrap()).len();
+            }
+            librespot_core::disc_eprintln!("status_poll page={case} bytes={size} iterations=5000 elapsed_us={}", started.elapsed().as_micros());
         }
     }
 
