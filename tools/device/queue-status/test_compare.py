@@ -1,0 +1,110 @@
+"""Offline comparisons are built only from complete, distinct trial reports."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "compare_builds.py"
+
+
+def fixture(build="a", ready=800):
+    quiet = dict(samples=4, seconds=3.01, pcm_delta=0, nonzero_delta=0)
+
+    def segment(ms):
+        return dict(ready_ms=ms, seconds=3, pcm_delta=264600)
+
+    sender = dict(event="disc_sender_timing_v1", packets=100, max_gap_us=22000, over_30_ms=0)
+    return dict(event="disc_build_check_v1", success=True, restored=True,
+                before=quiet.copy(), candidate=quiet.copy(), installed=quiet.copy(),
+                build=dict(native=build * 12, helper="b" * 12, ui="c" * 12),
+                playback=dict(start=segment(ready), resume=segment(450), seek_error_ms=5,
+                              seek_ms=190, stop_ms=34, stopped=True, post_stop=quiet.copy()),
+                timings=[dict(event="disc_select_first_pcm_v1", select_ms=ready - 20,
+                              metadata_ms=100, key_ms=60, resolve_ms=80, stream_ms=70, load_first_pcm_ms=160),
+                         sender, dict(sender, max_gap_us=32000, over_30_ms=1)])
+
+
+class Compare(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.before = self.save("before", fixture())
+        self.after = self.save("after", fixture("d", 615))
+
+    def save(self, label, value):
+        path = self.root / ("PRIVATE-" + label)
+        path.write_text(value if isinstance(value, str) else json.dumps(value))
+        return path
+
+    def run_compare(self, before, after, ok=False):
+        result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "--before", *before, "--after", *after],
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 0 if ok else 1, result.stderr)
+        self.assertEqual(result.stderr, b"")
+        self.assertNotIn(b"PRIVATE", result.stdout)
+        output = json.loads(result.stdout)
+        self.assertIs(output["success"], ok)
+        if not ok:
+            self.assertEqual(set(output), {"event", "success", "reason"})
+        return output
+
+    def test_medians_keep_outliers_and_omit_incomplete_diagnostic_deltas(self):
+        last = fixture("d", 608)
+        last["timings"] = last["timings"][:2]
+        last["private"] = "PRIVATE"
+        trial = self.run_compare(
+            [self.before, self.save("slow", fixture(ready=12500)), self.save("fast", fixture(ready=600))],
+            [self.after, self.save("missing", last)], True)
+        self.assertEqual(trial["changed"], ["native"])
+        self.assertFalse(trial["workload_verified"])
+        start = trial["metrics"]["start_ready_ms"]
+        self.assertEqual(start["before"], dict(n=3, min=600, median=800, max=12500))
+        self.assertEqual(start["after"]["median"], 611.5)
+        self.assertEqual(start["median_delta"], -188.5)
+        self.assertEqual(trial["metrics"]["select_to_pcm_ms"]["before"]["median"], 780)
+        self.assertEqual(trial["metrics"]["metadata_ms"]["before"]["median"], 100)
+        gap = trial["metrics"]["max_sender_gap_us"]
+        self.assertEqual(gap["before"]["median"], 32000)
+        self.assertEqual(gap["after"]["n"], 1)
+        self.assertIsNone(gap["median_delta"])
+        self.assertEqual(trial["metrics"]["sender_gaps_over_30_ms"]["before"]["median"], 1)
+        self.assertEqual(trial["metrics"]["sender_packets"]["before"]["median"], 200)
+
+    def test_failed_unsafe_or_non_playback_reports_cannot_contribute(self):
+        for location, key, value in [
+            ((), "success", 1), ((), "restored", False), ((), "restore_error", "PRIVATE"),
+            ((), "event", "disc_build_inspect_v1"), (("build",), "native", "PRIVATE"),
+            (("installed",), "pcm_delta", 10), (("playback", "post_stop"), "nonzero_delta", 4),
+            (("playback",), "stopped", False), (("playback",), "seek_error_ms", -1),
+            (("playback", "start"), "ready_ms", True), (("playback", "resume"), "seconds", float("nan")),
+            (("playback", "resume"), "pcm_delta", 0), (("timings", 1), "packets", 0),
+        ]:
+            with self.subTest(key=key):
+                data = fixture("d")
+                node = data
+                for field in location:
+                    node = node[field]
+                node[key] = value
+                self.run_compare([self.before], [self.after, self.save("bad", data)])
+
+    def test_saved_input_cannot_mix_builds_repeat_trials_or_change_window_length(self):
+        self.assertEqual(self.run_compare([self.before], [self.save("copy", fixture())])["reason"],
+                         "duplicate_report")
+        other = self.save("other", fixture("f"))
+        self.assertEqual(self.run_compare([self.before, other], [self.after])["reason"], "mixed_builds")
+        long = fixture("d")
+        long["playback"]["start"].update(seconds=6, pcm_delta=529200)
+        self.assertEqual(self.run_compare([self.before], [self.save("long", long)])["reason"],
+                         "incompatible_windows")
+
+    def test_reports_are_bounded_and_bad_input_is_not_echoed(self):
+        data = json.dumps(fixture("d"))
+        for invalid in ["PRIVATE", data + " " * 65536, data[:-1] + ', "restored":true}']:
+            self.run_compare([self.before], [self.save("invalid", invalid)])
+        link = self.root / "PRIVATE-link"
+        link.symlink_to(self.after)
+        self.run_compare([self.before], [link])
+        self.run_compare([self.before], [self.root / "PRIVATE-missing"])
