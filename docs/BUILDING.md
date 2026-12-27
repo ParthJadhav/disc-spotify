@@ -53,6 +53,7 @@ scripts/build-helper.sh [OUT]    # default build/helper/disc-audio
 scripts/test-native.sh [OUT]     # default build/native-tests/tests.log
 scripts/test-native-audio-mips.sh # MIPS audio tests under QEMU, no DISC required
 scripts/test-native-audio-mips.sh --seek # Compare buffered seeks on a synthetic 12-minute track
+scripts/test-native-audio-mips.sh --decoder # Check decoded samples and seek positions against full replay
 scripts/test-native-audio-mips.sh --player # Queue, controls and recovery with the MIPS service tests
 scripts/test-native-audio-mips.sh --receiver # Audio helper with synthetic loopback peers
 ```
@@ -93,6 +94,13 @@ resident seek fixtures. Each group must report passing tests. The queue
 snapshot microbenchmark remains opt-in. These fixtures use temporary
 synthetic state inside a network-isolated container. No test harness
 is installed on the DISC or added to the shipping build.
+
+The offline `--decoder` pass checks the samples produced after forward and
+reverse seeks against full replay. It also checks opening at 90% of long
+160 and 320 kbps tracks and rejecting invalid trailing data. Every test
+listed by the MIPS playback library must pass once. The test uses generated
+tracks and a network-isolated QEMU process. It rejects `--device` and
+does not test the output hardware.
 
 The `--seek` pass runs the Ogg tests under QEMU, including split packets,
 seek limits and replay equivalence. A separate process then compares full

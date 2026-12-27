@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One offline pass by default. --device repeats transfer, receiver or seek
-# cases on a developer DISC. The player controller tests run only in QEMU.
+# cases on a developer DISC. Player and decoder tests run only in QEMU.
 set -euo pipefail
 source "$(dirname "$0")/rust-build-common.sh"
 
@@ -8,10 +8,10 @@ suite=audio
 crate=native
 out=$ROOT/build/mips-audio-check
 package=librespot-audio
-if [[ ${1:-} == --player ]]; then
-  [[ $# == 1 ]] || { echo "--player runs offline with no additional arguments" >&2; exit 2; }
-  suite=player
-  package=disc-resident-service
+if [[ ${1:-} == --player || ${1:-} == --decoder ]]; then
+  [[ $# == 1 ]] || { echo "$1 runs offline with no additional arguments" >&2; exit 2; }
+  suite=${1#--}
+  if [[ $suite == player ]]; then package=disc-resident-service; else package=librespot-playback; fi
   shift
 elif [[ ${1:-} == --receiver ]]; then
   suite=receiver
@@ -32,7 +32,7 @@ case "$#:$*" in
     ssh_args=(-T -S "$DISC_CONTROL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5)
     ssh "${ssh_args[@]}" -O check "$DISC_HOST"
     ;;
-  *) echo "usage: $0 [--seek | --receiver] [--device] | --player" >&2; exit 2 ;;
+  *) echo "usage: $0 [--seek | --receiver] [--device] | --player | --decoder" >&2; exit 2 ;;
 esac
 
 mkdir -p "$out"
@@ -153,6 +153,11 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
       *) set -- ;;
     esac
     set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process "$@"
+    if [ "$suite" = decoder ]; then
+      timeout -k 3 15 "$@" --list
+      timeout -k 3 90 "$@"
+      exit 0
+    fi
     if [ "$suite" = player ] || [ "$suite" = receiver ]; then
       timeout -k 3 150 "$@"
       exit 0
@@ -169,6 +174,20 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     DISC_SCRATCH_EPOCH_TEST=1 timeout -k 3 15 "$@" --exact "$epoch"
   ' fixtures "$suite" "${filters[@]}") || { printf '%s\n' "$qemu" >&2; exit 1; }
 printf '%s\n' "$qemu"
+if [[ $suite == decoder ]]; then
+  # Check the compiled suite, including the player lifecycle tests in the
+  # same library. A filter or omitted feature must not silently lose PCM checks.
+  listed=$(awk '$2 == "test" && sub(/:$/, "", $1) {print $1}' <<<"$qemu" | LC_ALL=C sort -u)
+  passed=$(awk '$1 == "test" && $3 == "..." && $4 == "ok" {print $2}' <<<"$qemu" | LC_ALL=C sort)
+  [[ $listed == "$passed" ]] || { echo "Incomplete MIPS decoder results" >&2; exit 1; }
+  for guard in native_forward_and_reverse_seeks_match_full_replay_pcm_and_evidence \
+               long_track_seek_and_initial_position_restore_decode_at_ninety_percent \
+               native_envelope_rejects_nonzero_or_oversized_suffix_and_exact_stays_exact; do
+    grep -Fxq "decoder::symphonia_decoder::native_envelope_tests::$guard" <<<"$listed" ||
+      { echo "Missing MIPS decoder check for $guard" >&2; exit 1; }
+  done
+  exit 0
+fi
 if [[ $suite == player ]]; then
   for group in "${filters[@]}"; do
     grep -q "^test $group.* \.\.\. ok$" <<<"$qemu" ||
