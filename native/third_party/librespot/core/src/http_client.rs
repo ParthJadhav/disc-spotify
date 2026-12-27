@@ -323,7 +323,8 @@ impl HttpClient {
         wait
     }
 
-    fn record_throttle(&self, host: &str, headers: &HeaderMap<HeaderValue>) -> Duration {
+    /// Record a 429 from a buffered or streaming request to this host.
+    pub fn record_throttle(&self, host: &str, headers: &HeaderMap<HeaderValue>) -> Duration {
         let hint = Self::provider_wait(headers).unwrap_or_default();
         self.throttle(host, hint.max(Duration::from_secs(1)))
     }

@@ -715,56 +715,20 @@ impl AudioFileStreaming {
 
         let minimum_download_size = AudioFetchParams::get().minimum_download_size;
 
-        let mut response_streamer_url = None;
-        let urls = cdn_url.try_get_urls()?;
-        for url in &urls {
-            cancel.check()?;
-            // When the audio file is really small, this `download_size` may turn out to be
-            // larger than the audio file we're going to stream later on. This is OK; requesting
-            // `Content-Range` > `Content-Length` will return the complete file with status code
-            // 206 Partial Content.
-            let mut streamer =
-                session
-                    .spclient()
-                    .stream_from_cdn(*url, 0, minimum_download_size)?;
-
-            // Get the first chunk with the headers to get the file size.
-            // The remainder of that chunk with possibly also a response body is then
-            // further processed in `audio_file_fetch`.
-            let streamer_result = tokio::time::timeout(Duration::from_secs(10), streamer.next())
-                .await
-                .map_err(|_| AudioFileError::WaitTimeout.into())
-                .and_then(|x| x.ok_or_else(|| AudioFileError::NoData.into()))
-                .and_then(|x| x.map_err(Error::from));
-
-            match streamer_result {
-                Ok(r) => match initial_cdn_range(&r, minimum_download_size) {
-                    Ok(range) => {
-                        response_streamer_url = Some((r, streamer, url, range));
-                        break;
-                    }
-                    Err(e) => warn!("Invalid CDN response ({e}), trying next edge"),
-                },
-                Err(_) => warn!("CDN request failed, trying next edge"),
-            }
+        let mut urls = cdn_url.try_get_urls()?;
+        urls.dedup();
+        let mut attempts = 0;
+        let (initial_request, url, file_size) = first_cdn_response(&urls, |url| {
+            attempts += 1;
+            initial_stream(&session, &cancel, url, minimum_download_size)
+        }).await?;
+        if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            let winner = urls.iter().position(|value| *value == url).map_or(0, |i| i + 1);
+            librespot_core::disc_eprintln!(
+                "{{\"event\":\"disc_initial_range_v1\",\"edges\":{},\"attempts\":{},\"winner\":{}}}",
+                urls.len(), attempts, winner
+            );
         }
-
-        let Some((response, streamer, url, (upper_bound, file_size))) = response_streamer_url
-        else {
-            return Err(Error::unavailable(format!(
-                "{} URLs failed, none left to try",
-                urls.len()
-            )));
-        };
-
-        trace!("Streaming from {url}");
-
-        let initial_request = StreamingRequest {
-            streamer,
-            initial_response: Some(response),
-            offset: 0,
-            length: upper_bound + 1,
-        };
 
         cancel.check()?;
         let shared = Arc::new(AudioFileShared {
@@ -817,6 +781,88 @@ impl AudioFileStreaming {
             shared,
         })
     }
+}
+
+// The first valid headers win. A healthy edge is the only one contacted.
+// After the normal ping ceiling, keep the original request alive alongside
+// one alternative. No detached task, and no spool until a response wins.
+async fn first_cdn_response<'a, T, F>(
+    urls: &[&'a str],
+    mut request: impl FnMut(&'a str) -> F,
+) -> Result<T, Error>
+where
+    F: Future<Output = Result<Option<T>, Error>>,
+{
+    let mut edges = urls.iter().copied();
+    let grace = AudioFetchParams::get().maximum_assumed_ping_time;
+    while let Some(url) = edges.next() {
+        let primary = request(url);
+        tokio::pin!(primary);
+        let response = match tokio::time::timeout(grace, &mut primary).await {
+            Ok(result) => result?,
+            Err(_) => match edges.next() {
+                None => primary.await?,
+                Some(url) => {
+                    let alternative = request(url);
+                    tokio::pin!(alternative);
+                    tokio::select! {
+                        biased;
+                        result = &mut primary => match result? {
+                            Some(value) => Some(value),
+                            None => alternative.await?,
+                        },
+                        result = &mut alternative => match result? {
+                            Some(value) => Some(value),
+                            None => primary.await?,
+                        },
+                    }
+                }
+            },
+        };
+        if let Some(value) = response {
+            return Ok(value);
+        }
+    }
+    Err(Error::unavailable("no usable audio response"))
+}
+
+// Missing, malformed or failed responses are local to one edge. Cancellation
+// and explicit service throttling end the whole selection.
+async fn initial_stream<'a>(
+    session: &Session,
+    cancel: &LoadCancellation,
+    url: &'a str,
+    requested: usize,
+) -> Result<Option<(StreamingRequest, &'a str, usize)>, Error> {
+    cancel.check()?;
+    let mut streamer = match session.spclient().stream_from_cdn(url, 0, requested) {
+        Ok(streamer) => streamer,
+        Err(error) if error.kind == librespot_core::error::ErrorKind::ResourceExhausted => {
+            return Err(error);
+        }
+        Err(_) => return Ok(None),
+    };
+    let Ok(Some(Ok(response))) = tokio::time::timeout(Duration::from_secs(10), streamer.next()).await
+    else {
+        return Ok(None);
+    };
+    if response.status() == StatusCode::TOO_MANY_REQUESTS {
+        let uri: hyper::Uri = url.parse()?;
+        let retry_after = session.http_client().record_throttle(
+            uri.host().unwrap_or_default(), response.headers(),
+        );
+        return Err(librespot_core::http_client::HttpClientError::RateLimited { retry_after }.into());
+    }
+    let Ok((upper_bound, file_size)) = initial_cdn_range(&response, requested) else {
+        return Ok(None);
+    };
+    let request = StreamingRequest {
+        streamer,
+        initial_response: Some(response),
+        offset: 0,
+        length: upper_bound + 1,
+    };
+    Ok(Some((request, url, file_size)))
 }
 
 // Validate each edge before committing to its response body. Transport
