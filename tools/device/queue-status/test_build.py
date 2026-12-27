@@ -141,6 +141,7 @@ class BuildCheck(unittest.TestCase):
         result = trial.execute(self.args, self.device)
         self.assertTrue(result["success"])
         self.assertTrue(result["restored"])
+        self.assertNotIn("restore_step", result)
         self.assertEqual(self.device.calls, ["stage", "bind-ram", "qualify", "restore", "bind-base", "cleanup"])
         self.assertEqual(self.device.live["ui"], BASE["ui"])
         self.assertFalse((self.work / "original-ui").exists())
@@ -236,12 +237,47 @@ class BuildCheck(unittest.TestCase):
         self.device.fault = "lost_return"
         first = trial.execute(self.args, self.device)
         self.assertEqual(first["restore_error"], "lost_return")
+        self.assertEqual(first["restore_step"], "restore_ui")
         self.assertFalse(first["restored"])
         self.device.fault = None
         result = trial.execute(trial.parse(["restore", str(self.work)]), self.device)
         self.assertTrue(result["success"], result)
         self.assertEqual(len(set(self.device.stages)), 3)
         self.assertEqual(self.device.calls.count("qualify"), 1)
+
+    def test_diagnose_return_refusal_before_and_after_stage_cleanup(self):
+        for operation, step in [("snapshot", "verify_ui"), ("cleanup", "release_native"),
+                                ("observe", "verify_idle"), ("release_ui", "release_ui")]:
+            with self.subTest(step=step):
+                self.args.directory = self.root / operation
+                device = Device()
+                original = getattr(device, operation)
+
+                def refused_on_return(*args, **kwargs):
+                    if "bind-base" in device.calls:
+                        raise trial.Refused("device_refused")
+                    return original(*args, **kwargs)
+
+                with patch.object(device, operation, refused_on_return):
+                    result = trial.execute(self.args, device)
+                self.assertEqual(result["restore_error"], "device_refused")
+                self.assertEqual(result["restore_step"], step)
+                self.assertTrue(result["playback"]["stopped"])
+                self.assertFalse(result["success"] or result["restored"])
+                self.assertTrue((self.args.directory / "original-ui").is_file())
+                retry = trial.parse(["restore", str(self.args.directory)])
+                self.assertTrue(trial.execute(retry, device)["success"])
+                self.assertEqual(device.calls.count("qualify"), 1)
+
+    def test_inspection_failure_reports_only_a_fixed_reason(self):
+        device = trial.Device("test", "fixture")
+        for code, expected in [(4, "missing_process"), (5, "unexpected_owner"),
+                               (7, "unexpected_ui_binding"), (255, "ssh_failed"),
+                               (127, "device_refused")]:
+            response = subprocess.CompletedProcess([], code, stdout=b"PRIVATE", stderr=b"PRIVATE")
+            with self.subTest(code=code), patch.object(trial.subprocess, "run", return_value=response), \
+                    self.assertRaisesRegex(trial.Refused, "^" + expected + "$"):
+                device.snapshot("trial_" + "1" * 16)
 
     def test_failed_backup_cleanup_cannot_pass(self):
         unlink = Path.unlink
@@ -256,6 +292,7 @@ class BuildCheck(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertFalse(result["restored"])
         self.assertEqual(result["restore_error"], "operation_failed")
+        self.assertEqual(result["restore_step"], "release_backup")
 
     def test_return_and_rollback_need_space_too(self):
         device = trial.Device("root@fixture", "none")
@@ -407,6 +444,15 @@ class TrialShell(unittest.TestCase):
         result = self.script(trial.INSPECT)
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual(trial.parse_snapshot(result.stdout.encode())["source"], "base")
+        for name in ("native.owner", "native.watch"):
+            record = self.run / name
+            valid = record.read_bytes()
+            record.unlink()
+            self.assertEqual(self.script(trial.INSPECT).returncode, 5)
+            for incomplete in (b"", valid.rstrip()):
+                record.write_bytes(incomplete)
+                self.assertEqual(self.script(trial.INSPECT).returncode, 5)
+            record.write_bytes(valid)
         (self.run / "native.watch").write_text("410 999\n")
         self.assertNotEqual(self.script(trial.INSPECT).returncode, 0)
         (self.run / "native.watch").write_text("410 123\n")
