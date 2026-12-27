@@ -103,7 +103,7 @@ fn legacy_rows_stay_unchanged_and_private_images_are_never_serialized() {
         json!({"uri":"synthetic-uri","title":"Synthetic","artist":"Fixture"})
     );
     let mut s = state();
-    s.tracks.push(row);
+    s.tracks_mut().push(row);
     s.library_art = vec![pair()];
     s.context_art = pair();
     let serialized = serde_json::to_value(&s).unwrap();
@@ -125,7 +125,7 @@ fn manifest_uses_context_kind_and_clear_shutdown_retire_art() {
         librespot_core::config::SessionConfig::default(),
         None,
     ));
-    s.tracks.push(Row {
+    s.tracks_mut().push(Row {
         art: pair(),
         uri: String::new(),
         title: String::new(),
@@ -134,7 +134,7 @@ fn manifest_uses_context_kind_and_clear_shutdown_retire_art() {
     });
     let first = artwork_manifest(&mut s).unwrap();
     assert_eq!(first["rows"].as_array().unwrap().len(), 1);
-    s.library = Some(catalog::library_browser::View {
+    s.library = Some(Arc::new(catalog::library_browser::View {
         filter_root: None,
         view: "albums",
         title: "Albums".into(),
@@ -142,7 +142,7 @@ fn manifest_uses_context_kind_and_clear_shutdown_retire_art() {
         can_previous: false,
         can_back: false,
         scanning: false,
-    });
+    }));
     assert!(
         artwork_manifest(&mut s).unwrap()["rows"]
             .as_array()
@@ -170,7 +170,7 @@ fn manifest_uses_context_kind_and_clear_shutdown_retire_art() {
 async fn chunk_reads_only_use_advertised_handles_and_retire_hidden_rows() {
     let mut s = state();
     s.active_session = Some(librespot_core::Session::new(SessionConfig::default(), None));
-    s.tracks.push(Row {
+    s.tracks_mut().push(Row {
         art: pair(), uri: String::new(), title: String::new(), artist: String::new(), duration_ms: None,
     });
     s.artwork.seed_cover(bytes::Bytes::from(vec![7; 4000]));

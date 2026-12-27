@@ -569,7 +569,7 @@ fn fixture_checks() -> Result<u32> {
         s.busy = false;
         s.phase = "ready";
         s.work = WorkKind::None;
-        s.tracks.push(Row {
+        s.tracks_mut().push(Row {
                     art: Default::default(),
             uri: "spotify:track:14XWXWv5FoCbFzLksawpEe".into(),
             title: "Synthetic".into(),

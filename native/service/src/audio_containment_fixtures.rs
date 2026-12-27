@@ -5,11 +5,11 @@ fn ready() -> Shared {
     state.grant_present=true;state.authorization.phase="complete";
     state.busy=false;state.phase="ready";state.work=WorkKind::None;
     state.playback_enabled=true;state.playback.generation=12;
-    state.tracks.push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),
+    state.tracks_mut().push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),
         title:"Synthetic".into(),artist:"Fixture".into(),duration_ms:Some(1000)});
     state.query="synthetic query".into();state.paging_qualified=true;state.has_more=true;
-    state.library=Some(catalog::library_browser::View{filter_root:None,view:"playlist_tracks",title:"Synthetic playlist".into(),
-        entries:vec![],can_previous:true,can_back:true,scanning:false});
+    state.library=Some(Arc::new(catalog::library_browser::View{filter_root:None,view:"playlist_tracks",title:"Synthetic playlist".into(),
+        entries:vec![],can_previous:true,can_back:true,scanning:false}));
     Arc::new(Mutex::new(state))
 }
 fn channels() -> (mpsc::Sender<Job>,mpsc::Receiver<Job>,mpsc::Sender<Control>,mpsc::Receiver<Control>,watch::Sender<Option<u64>>) {

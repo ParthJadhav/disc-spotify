@@ -1400,16 +1400,16 @@ mod unplayable_tests {
     }
     #[tokio::test]
     async fn scratch_drain_waits_for_release_is_bounded_and_cancellable() {
-        use std::sync::atomic::{AtomicU64,Ordering};
+        use std::cell::Cell;
         let directory=std::env::temp_dir().join(format!("disc-scratch-notify-{}",std::process::id()));
         std::fs::create_dir(&directory).unwrap();
         let path=directory.join("unlinked");std::fs::write(&path,b"synthetic").unwrap();
         let held=std::fs::File::open(&path).unwrap();std::fs::remove_file(path).unwrap();
-        let reserved=AtomicU64::new(1);
-        let release=async {tokio::time::sleep(Duration::from_millis(30)).await;reserved.store(0,Ordering::Release);drop(held);};
+        let reserved=Cell::new(1);
+        let release=async {tokio::time::sleep(Duration::from_millis(30)).await;reserved.set(0);drop(held);};
         let mut cancel:Cancellation=Box::pin(std::future::pending());
         let start=Instant::now();
-        let (_,result)=tokio::join!(release,wait_scratch_idle_at(&directory,||reserved.load(Ordering::Acquire),&mut cancel));
+        let (_,result)=tokio::join!(release,wait_scratch_idle_at(&directory,||reserved.get(),&mut cancel));
         result.ok().unwrap();assert!(start.elapsed()<Duration::from_millis(500));
         let start=Instant::now();let mut calls=0;
         wait_scratch_idle_at(&directory,||{calls+=1;1},&mut cancel).await.ok().unwrap();
@@ -1420,14 +1420,14 @@ mod unplayable_tests {
     }
     #[tokio::test]
     async fn scratch_without_watcher_polls_release_and_cancellation() {
-        use std::sync::atomic::{AtomicU64,Ordering};
+        use std::cell::Cell;
         let missing=std::env::temp_dir().join(format!("disc-missing-scratch-{}",std::process::id()));
         assert!(!missing.exists());
-        let reserved=AtomicU64::new(1);
-        let release=async {tokio::time::sleep(Duration::from_millis(20)).await;reserved.store(0,Ordering::Release);};
+        let reserved=Cell::new(1);
+        let release=async {tokio::time::sleep(Duration::from_millis(20)).await;reserved.set(0);};
         let mut cancel:Cancellation=Box::pin(std::future::pending());
         let start=Instant::now();
-        let (_,result)=tokio::join!(release,wait_scratch_idle_at(&missing,||reserved.load(Ordering::Acquire),&mut cancel));
+        let (_,result)=tokio::join!(release,wait_scratch_idle_at(&missing,||reserved.get(),&mut cancel));
         result.ok().unwrap();assert!(start.elapsed()<Duration::from_millis(400));
         let mut cancel:Cancellation=Box::pin(ready(Ok(())));
         assert_eq!(wait_scratch_idle_at(&missing,||1,&mut cancel).await.err().unwrap().kind,1);

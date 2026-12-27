@@ -3,7 +3,7 @@ fn state()->Shared {
     let mut s=State::new("a".repeat(32),20);s.queue.enabled=true;s.busy=false;s.work=WorkKind::None;
     s.grant_present=true;s.playback_enabled=true;s.paging_enabled=true;s.phase="ready";
     s.playback.generation=10;s.playback.phase="playing";s.playback.sink_running=true;
-    s.tracks.push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),
+    s.tracks_mut().push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),
         title:"Current playback".into(),artist:"Artist".into(),duration_ms:Some(1000)});
     queue_actor::seed(&mut s,0,None,None).ok().unwrap();Arc::new(Mutex::new(s))
 }
@@ -84,11 +84,11 @@ fn v8_full_window_serialization_bound_includes_escaping_art_and_utf8() {
     let shared=state();let mut s=shared.lock().unwrap();
     let row=s.tracks[0].clone();
     for text in ["\\".repeat(128),"\"".repeat(128),"中".repeat(42),"🙂".repeat(32)] {
-        s.tracks=(0..catalog::ROWS).map(|_|Row{title:text.clone(),artist:"\\".repeat(96),..row.clone()}).collect();
+        *s.tracks_mut()=(0..catalog::ROWS).map(|_|Row{title:text.clone(),artist:"\\".repeat(96),..row.clone()}).collect();
         s.query="\\".repeat(96);s.generation=u64::MAX-1;s.offset=u32::MAX/20*20;
         s.playback.generation=u64::MAX;s.playback.pcm_samples=u64::MAX;s.playback.pcm_nonzero=u64::MAX;
         s.playback.position_ms=86_400_000;s.playback.duration_ms=Some(86_400_000);
-        s.library=Some(catalog::library_browser::View{filter_root:None,view:"playlist",title:"\\".repeat(128),entries:vec![],can_previous:false,can_back:false,scanning:false});
+        s.library=Some(Arc::new(catalog::library_browser::View{filter_root:None,view:"playlist",title:"\\".repeat(128),entries:vec![],can_previous:false,can_back:false,scanning:false}));
         let mut value=serde_json::to_value(&*s).unwrap();
         let reference=json!({"image_id":"a".repeat(32),"small":false,"default":true});
         let mut now=reference.clone();now["playback_generation"]=u64::MAX.into();

@@ -680,7 +680,7 @@ mod wifi_resume_tests {
         let mut s=State::new("a".repeat(32),20);
         s.queue.enabled=true;s.grant_present=true;s.playback_enabled=true;
         s.playback=PlaybackView{phase:if paused{"paused"}else{"playing"},generation:7,position_ms:12345,..Default::default()};
-        s.tracks.push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
+        s.tracks_mut().push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
         queue_actor::seed(&mut s,0,None,None).ok().unwrap();
         let session=librespot_core::Session::new(librespot_core::config::SessionConfig::default(),None);
         session.shutdown();s.active_session=Some(session);
@@ -945,8 +945,8 @@ mod wifi_resume_tests {
                 let mut state=s.lock().unwrap();state.busy=false;state.work=WorkKind::None;
                 state.active_session=Some(session.clone());state.playback_handle=Some(player.handle());
                 state.playback=player.handle().snapshot().ok().unwrap();
-                state.tracks[0].uri=crate::playback::TRACK.into();
-                state.tracks.push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000009".into(),title:"X".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
+                state.tracks_mut()[0].uri=crate::playback::TRACK.into();
+                state.tracks_mut().push(Row{art:Default::default(),uri:"spotify:track:0000000000000000000009".into(),title:"X".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
                 queue_actor::seed(&mut state,0,None,None).ok().unwrap();
                 state.refresh();assert!(state.last_active.is_some());
                 player.handle().latch_failure();state.refresh();
@@ -987,7 +987,7 @@ mod wifi_resume_tests {
             {
                 let mut state=s.lock().unwrap();state.active_session=Some(session.clone());state.playback_handle=Some(player.handle());
                 state.playback=player.handle().snapshot().ok().unwrap();
-                state.tracks[0].uri=crate::playback::TRACK.into();queue_actor::seed(&mut state,0,None,None).ok().unwrap();
+                state.tracks_mut()[0].uri=crate::playback::TRACK.into();queue_actor::seed(&mut state,0,None,None).ok().unwrap();
                 state.refresh();assert!(state.last_active.is_some());
                 player.handle().latch_failure();state.refresh();
                 assert!(state.first_failed.is_some());
@@ -1076,8 +1076,8 @@ mod wifi_resume_tests {
                 {
                     let mut s=initial.lock().unwrap();s.queue.enabled=true;
                     s.playback=PlaybackView{phase:if case=="paused" {"paused"}else{"playing"},generation:7,position_ms:if case.starts_with("unpause_") {1200}else{12345},..Default::default()};
-                    s.tracks.push(super::super::Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
-                    if case.starts_with("ended") {s.tracks.push(super::super::Row{art:Default::default(),uri:NEXT.into(),title:"Next".into(),artist:"Synthetic".into(),duration_ms:Some(31000)});}
+                    s.tracks_mut().push(super::super::Row{art:Default::default(),uri:"spotify:track:0000000000000000000001".into(),title:"Synthetic".into(),artist:"Synthetic".into(),duration_ms:Some(30000)});
+                    if case.starts_with("ended") {s.tracks_mut().push(super::super::Row{art:Default::default(),uri:NEXT.into(),title:"Next".into(),artist:"Synthetic".into(),duration_ms:Some(31000)});}
                     assert!(queue_actor::seed(&mut s,0,None,None).is_ok());
                     if case.starts_with("ended") {
                         // Track 1 ends from the RAM spool inside the outage; its natural step is admitted before the AP loss is seen.
@@ -1275,8 +1275,8 @@ mod wifi_resume_tests {
     fn ended_in_outage(tracks:u32,query:&str)->(Shared,Context,watch::Sender<bool>) {
         let(s,c,g)=fixture(false);
         {let mut st=s.lock().unwrap();
-            st.tracks.clear();st.query=query.into();
-            for i in 1..=tracks {st.tracks.push(Row{art:Default::default(),uri:format!("spotify:track:{i:022}"),title:format!("Synthetic {i}"),artist:"Synthetic".into(),duration_ms:Some(200_000+i)});}
+            st.tracks_mut().clear();st.query=query.into();
+            for i in 1..=tracks {st.tracks_mut().push(Row{art:Default::default(),uri:format!("spotify:track:{i:022}"),title:format!("Synthetic {i}"),artist:"Synthetic".into(),duration_ms:Some(200_000+i)});}
             queue_actor::seed(&mut st,0,None,None).ok().unwrap();
             st.playback=PlaybackView{phase:"stopped",generation:7,position_ms:200_000,..Default::default()};
             assert!(queue_actor::reserve_natural(&mut st,completed(7)).is_some());assert!(st.queue.has_boundary());
