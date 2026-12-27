@@ -32,7 +32,7 @@ ROWS = [
 
 
 class MipsReports(unittest.TestCase):
-    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek"):
+    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek", inventory=()):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "runner").write_bytes(RUNNER.read_bytes())
@@ -46,11 +46,8 @@ DISC_SKIP_FETCH=1
 DISC_HOST=root@fixture.invalid
 DISC_CONTROL=unused
 run_mips_builder() {
-    if [[ $1 == helper ]]; then
-        printf fixture > "$2/disc-receiver-fixtures"
-    else
-        printf fixture > "$2/disc-seek-fixtures"
-    fi
+    [[ $1 != helper || $suite == receiver ]] || return 3
+    printf fixture > "$2/disc-$suite-fixtures"
 }
 docker() {
     while [[ $# -gt 0 && $1 != sh ]]; do shift; done
@@ -65,18 +62,24 @@ ssh() {
     cat remote
 }
 """)
-            # Run the actual inner shell. Stand in for the two QEMU commands.
+            # Run the actual inner shell. Stand in for its QEMU commands.
             timer = root / "timeout"
             timer.write_text("""#!/bin/sh
 printf '%s' "$*" > emulator
 case " $* " in
+  *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
+  *" --exact scratch::"*) echo scratch >> order; grep '^test scratch::' local || : ;;
+  *" --skip scratch::"*) echo checks >> order; grep '^test fetch::' local || : ;;
   *" --ignored "*) echo measurements >> order; grep '^seek_fixture ' local ;;
   *) echo checks >> order; grep '^test ' local ;;
 esac
 """)
             timer.chmod(0o700)
             (root / "local").write_text("\n".join(local) + "\n")
-            args = ["bash", "runner", "--" + mode]
+            (root / "inventory").write_text("\n".join(inventory) + "\n")
+            args = ["bash", "runner"]
+            if mode != "audio":
+                args.append("--" + mode)
             if remote is not None:
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
@@ -84,6 +87,8 @@ esac
             expected = ["checks"]
             if mode == "seek":
                 expected.append("measurements")
+            elif mode == "audio":
+                expected = ["list", "checks", "scratch"]
             if expect_upload:
                 expected.append("upload")
             self.assertTrue((root / "order").exists(), result.stderr)
@@ -99,6 +104,26 @@ esac
                     self.assertIn("set -- --exact $receiver_tests", command)
                     self.assertCountEqual(re.findall(r"performance_tests::(\w+)", command), names)
             return result
+
+    def test_compiled_transfers_must_match_both_runs_by_name(self):
+        names = [f"fetch::receive::tests::interrupted_audio_case_{i}" for i in range(12)]
+        tests = [f"test {name} ... ok" for name in names]
+        scratch = ["test scratch::tests::recovery_epochs_reuse_scratch ... ok"]
+        inventory = [f"{name}: test" for name in names]
+        local = tests + scratch
+
+        def check(before, after, *, upload=False, listed=inventory):
+            return self.run_check(before, after, expect_upload=upload, mode="audio", inventory=listed)
+
+        self.assertEqual(check(local, None).returncode, 0)
+        self.assertEqual(check(local, tests[::-1], upload=True).returncode, 0)
+        for bad in [tests[:8], tests[1:] + [tests[-1]], tests + [tests[0]],
+                    tests[1:] + [tests[0].replace("case_0", "another_case")]]:
+            self.assertEqual(check(bad + scratch, tests).returncode, 1)
+            self.assertEqual(check(local, bad, upload=True).returncode, 1)
+        self.assertEqual(check(tests, tests).returncode, 1)
+        self.assertEqual(check(local, tests, listed=[]).returncode, 1)
+        self.assertEqual(check(tests[:7] + scratch, tests[:7], listed=inventory[:7]).returncode, 1)
 
     def test_receiver_requires_each_selected_case_and_both_real_refusals(self):
         names = receiver_names()
