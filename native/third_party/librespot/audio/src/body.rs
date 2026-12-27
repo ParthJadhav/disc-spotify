@@ -69,3 +69,33 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http_body_util::StreamBody;
+    use hyper::body::Frame;
+    use std::convert::Infallible;
+
+    #[tokio::test]
+    async fn priming_skips_empty_frames_and_counts_the_first_chunk_only_once() {
+        let chunks = [b"".as_slice(), b"abc", b"", b"de", b"fgh"];
+        for length in [7, 8, 9] {
+            let frames = chunks.map(|chunk| Ok::<_, Infallible>(Frame::data(Bytes::from_static(chunk))));
+            let body = StreamBody::new(futures_util::stream::iter(frames));
+            let mut reader = AudioBodyReader::new(body, length, Duration::from_secs(1)).prime().await.unwrap();
+            assert_eq!(reader.next_chunk().await.unwrap().unwrap(), "abc");
+            assert_eq!(reader.next_chunk().await.unwrap().unwrap(), "de");
+            if length == 7 {
+                assert!(reader.next_chunk().await.is_err());
+                continue;
+            }
+            assert_eq!(reader.next_chunk().await.unwrap().unwrap(), "fgh");
+            if length == 8 {
+                assert!(reader.next_chunk().await.unwrap().is_none());
+            } else {
+                assert!(reader.next_chunk().await.is_err());
+            }
+        }
+    }
+}
