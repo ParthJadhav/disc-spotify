@@ -116,8 +116,10 @@ def restore(device, directory, record, report):
         current = device.snapshot(label)
         verify(record, current)
     require(current["source"] == "base", "restore_incomplete")
+    # A failed activation can leave the original UI bound and the newly
+    # restarted supervisor still reopening the session.
+    device.quiet(None)
     if not matched(record, current, "base"):
-        device.quiet(None)
         rebind(device, directory, record, original)
     require(matched(record, device.snapshot(label), "base"), "restore_incomplete")
     device.cleanup(label, record["boot"])
@@ -159,7 +161,9 @@ def run(device, args, work, report):
         current = device.snapshot(label)
         verify(record, current)
         require(current["source"] == "ram", "unexpected_owner")
+        started = time.monotonic()
         device.quiet(None)
+        report["startup_wait_ms"] = int((time.monotonic() - started) * 1000)
         rebind(device, directory, record, files["ui"])
         require(matched(record, device.snapshot(label), "ram"), "unexpected_owner")
         report["candidate"] = device.observe("idle")
@@ -490,17 +494,21 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16
                     reply["error"] is None, "catalog_refused")
             return reply
 
-        # Permit the installed supervisor a short interval to reopen the
-        # saved session. Never wait out someone else's active playback.
-        deadline = time.monotonic() + 35
+        # On a cold session a single recovery sequence can exceed 70 s.
+        # Budget from the first read, even if phases keep alternating.
+        started = time.monotonic()
         while True:
             state = read("status")["state"]
             pb = state["playback"]
             require(pb["phase"] in ("idle", "paused", "stopped"), "unowned_playback")
             if not (state["busy"] or state["load_queued"] or state.get("reconnecting")):
                 break
-            require(time.monotonic() < deadline, "service_not_ready")
-            time.sleep(0.4)
+            reopening = (state["phase"] == "recovering" and not state["grant_present"]
+                         and not state["load_queued"] and not state.get("reconnecting")
+                         and pb["phase"] == "idle" and pb["generation"] == 0
+                         and not any(pb[k] for k in ("load_pending", "control_pending", "sink_running")))
+            require(time.monotonic() - started < (120 if reopening else 35), "service_not_ready")
+            time.sleep(1 if reopening else 0.4)
         queue = read("queue_status")["queue"]
         require(not queue["pending"], "queue_changed")
         require_quiet(pb, queue, ticket)

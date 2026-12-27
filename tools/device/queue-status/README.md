@@ -95,6 +95,11 @@ UI. The final report separates playback results from restoration. It can
 also include first PCM timing, slow input reads and per-window sender
 gaps when the build provides them.
 
+During startup the runner can wait up to two minutes for an empty,
+idle player to recover its session. Other busy states keep the 35 s
+limit. The report's `startup_wait_ms` measures the readiness check
+after the RAM service starts, excluding upload and UI handoff.
+
 If SSH breaks, reconnect to the same DISC. Once the first command has
 exited and playback has settled, use the **same** directory to finish
 restoration without repeating Search or starting more audio.

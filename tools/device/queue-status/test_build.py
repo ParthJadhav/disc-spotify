@@ -265,6 +265,49 @@ class BuildCheck(unittest.TestCase):
             device.check_space(4201520, 4201520)
 
 
+class StartupCheck(unittest.TestCase):
+    def settle(self, *states):
+        now = [0]
+        reads = iter(states)
+        self.commands = []
+
+        def probe(*_, args, **kwargs):
+            command = json.loads(args[0])["command"]
+            self.commands.append(command)
+            if command == "status":
+                now[0], phase, playback = next(reads)
+                live = phase == "signed_in"
+                data = dict(state=dict(phase=phase, busy=not live, grant_present=live,
+                                       load_queued=False, playback=dict(
+                                           phase=playback, generation=int(playback != "idle"),
+                                           load_pending=False, control_pending=False,
+                                           sink_running=playback == "playing")))
+            else:
+                self.assertEqual(command, "queue_status")
+                data = dict(queue=dict(kind="none", pending=False))
+            return json.dumps(dict(ok=True, accepted=False, error=None, **data)).encode()
+
+        with patch.object(trial.player, "run_probe", probe), \
+                patch.object(trial.time, "monotonic", lambda: now[0]), \
+                patch.object(trial.time, "sleep"):
+            trial.Device("test", "fixture").quiet(None)
+
+    def test_empty_startup_can_finish_a_slow_session_recovery(self):
+        self.settle((1, "restoring", "idle"), (39, "recovering", "idle"),
+                    (71, "recovering", "idle"), (82, "signed_in", "idle"))
+        self.assertEqual(self.commands, ["status"] * 4 + ["queue_status"])
+
+    def test_wait_is_bounded_and_never_waits_out_playback(self):
+        for phase, playback, seconds in (("recovering", "idle", 121), ("searching", "idle", 36),
+                                         ("recovering", "paused", 36)):
+            with self.subTest(phase=phase, playback=playback), \
+                    self.assertRaisesRegex(trial.Refused, "service_not_ready"):
+                self.settle((seconds, phase, playback))
+        with self.assertRaisesRegex(trial.Refused, "unowned_playback"):
+            self.settle((1, "recovering", "idle"), (2, "recovering", "playing"))
+        self.assertEqual(self.commands, ["status", "status"])
+
+
 class TrialShell(unittest.TestCase):
     label = "trial_1111111111111111"
     pin = digest(b"fixture")
