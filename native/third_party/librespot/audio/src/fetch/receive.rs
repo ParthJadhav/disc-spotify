@@ -10,7 +10,7 @@ use futures_util::StreamExt;
 use hyper::StatusCode;
 use tokio::sync::{mpsc, oneshot};
 
-use librespot_core::{Error, http_client::HttpClient, session::Session};
+use librespot_core::{Error, error::ErrorKind, session::Session};
 
 use crate::body::{AUDIO_DATA_QUEUE_CAPACITY, AudioBodyReader};
 use crate::range_set::{Range, RangeSet};
@@ -50,15 +50,87 @@ impl super::AudioFileDownloadStatus {
     }
 }
 
+// One request owns its entire outstanding range until the worker releases it.
+// Only advance past data accepted by the bounded writer queue. Those bytes may
+// not yet be visible to readers, but must never be downloaded or queued twice.
+async fn receive_range(
+    session: &Session,
+    shared: &AudioFileShared,
+    file_data_tx: &mpsc::Sender<ReceivedData>,
+    request: &mut StreamingRequest,
+) -> AudioFileResult {
+    let initial = request.initial_response.is_some();
+    let start = Instant::now();
+    let response = match request.initial_response.take() {
+        Some(response) => response,
+        None => {
+            // Build after acquiring the slot so queued requests also see any
+            // cooldown recorded by the previous response.
+            let mut stream = session.spclient().stream_from_cdn(
+                shared.cdn_url.as_str(),
+                request.offset,
+                request.length,
+            )?;
+            tokio::time::timeout(Duration::from_secs(10), stream.next())
+                .await
+                .map_err(|_| Error::deadline_exceeded("audio response headers stalled"))?
+                .ok_or(AudioFileError::NoData)?
+                .map_err(Error::unavailable)?
+        }
+    };
+    let code = response.status();
+    if code != StatusCode::PARTIAL_CONTENT {
+        if code == StatusCode::TOO_MANY_REQUESTS {
+            let uri: hyper::Uri = shared.cdn_url.parse()?;
+            session
+                .http_client()
+                .record_throttle(uri.host().unwrap_or_default(), response.headers());
+        }
+        return Err(AudioFileError::StatusCode(code).into());
+    }
+    let expected_end = request.offset.checked_add(request.length);
+    let range = response
+        .headers()
+        .get(hyper::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| super::parse_audio_range(v).ok());
+    if !matches!(range, Some((start, end, size))
+        if start == request.offset && end.checked_add(1) == expected_end && size == shared.file_size)
+    {
+        return Err(Error::data_loss(
+            "audio response range does not match request",
+        ));
+    }
+    let elapsed = start.elapsed();
+    if !initial && elapsed.as_millis() > 0 {
+        file_data_tx
+            .send(ReceivedData::ResponseTime(elapsed))
+            .await?;
+    }
+    let mut reader = AudioBodyReader::new(
+        response.into_body(),
+        request.length,
+        AudioFetchParams::get().download_timeout,
+    );
+    while let Some(data) = reader.next_chunk().await? {
+        let size = data.len();
+        let offset = request.offset;
+        file_data_tx
+            .send(ReceivedData::Data(PartialFileData { offset, data }))
+            .await?;
+        request.offset += size;
+        request.length -= size;
+    }
+    Ok(())
+}
+
 async fn receive_data(
+    session: Session,
     shared: Arc<AudioFileShared>,
     file_data_tx: mpsc::Sender<ReceivedData>,
     mut request: StreamingRequest,
 ) -> AudioFileResult {
     shared.cancellation.check()?;
-    let mut offset = request.offset;
-    let mut actual_length = 0;
-
     let permit = tokio::select! {
         biased;
         _ = shared.cancellation.cancelled() => return Err(AudioFileError::Cancelled.into()),
@@ -66,145 +138,54 @@ async fn receive_data(
         permit = shared.download_slots.acquire() => permit?,
     };
 
-    let request_time = Instant::now();
-    let mut measure_ping_time = true;
-    let mut measure_throughput = true;
-
-    let result: Result<_, Error> = 'responses: loop {
-        let response = match request.initial_response.take() {
-            Some(data) => {
-                // the request was already made outside of this function
-                measure_ping_time = false;
-                measure_throughput = false;
-
-                data
-            }
-            None => match tokio::select! {
-                biased;
-                _ = shared.cancellation.cancelled() => break Err(AudioFileError::Cancelled.into()),
-                _ = file_data_tx.closed() => break Err(AudioFileError::Channel.into()),
-                result = tokio::time::timeout(Duration::from_secs(10), request.streamer.next()) =>
-                    match result { Ok(response) => response, Err(_) => break Err(Error::deadline_exceeded("audio response headers stalled")) },
-            } {
-                Some(Ok(response)) => response,
-                Some(Err(e)) => break Err(e.into()),
-                None => {
-                    if actual_length != request.length {
-                        let msg = format!("did not expect body to contain {actual_length} bytes");
-                        break Err(Error::data_loss(msg));
-                    }
-
-                    break Ok(());
-                }
-            },
+    let start = Instant::now();
+    let length = request.length;
+    let initial = request.initial_response.is_some();
+    let mut retried = false;
+    let result = loop {
+        let result = tokio::select! {
+            biased;
+            _ = shared.cancellation.cancelled() => Err(AudioFileError::Cancelled.into()),
+            _ = file_data_tx.closed() => Err(AudioFileError::Channel.into()),
+            result = receive_range(&session, &shared, &file_data_tx, &mut request) => result,
         };
-
-        if measure_ping_time {
-            let duration = Instant::now().duration_since(request_time);
-            // may be zero if we are handling an initial response
-            if duration.as_millis() > 0 {
-                file_data_tx
-                    .send(ReceivedData::ResponseTime(duration))
-                    .await?;
-                measure_ping_time = false;
-            }
-        }
-
-        let code = response.status();
-        if code != StatusCode::PARTIAL_CONTENT {
-            if code == StatusCode::TOO_MANY_REQUESTS {
-                let duration = HttpClient::get_retry_after(response.headers())
-                    .unwrap_or(ONE_SECOND)
-                    .max(ONE_SECOND);
-                drop(response);
-                warn!("Rate limited for {} seconds", duration.as_secs());
-                // Keep the slot occupied, but release the HTTP body immediately.
-                tokio::select! {
-                    biased;
-                    _ = shared.cancellation.cancelled() => break Err(AudioFileError::Cancelled.into()),
-                    _ = file_data_tx.closed() => break Err(AudioFileError::Channel.into()),
-                    _ = tokio::time::sleep(duration) => (),
-                }
-            }
-
-            break Err(AudioFileError::StatusCode(code).into());
-        }
-
-        let expected_end = request.offset.checked_add(request.length);
-        let range = response
-            .headers()
-            .get(hyper::header::CONTENT_RANGE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| super::parse_audio_range(v).ok());
-        if !matches!(range, Some((start, end, size))
-            if start == request.offset && end.checked_add(1) == expected_end && size == shared.file_size)
+        // Reconnect once after a transport failure or premature EOF. A bad
+        // range, timeout, cancellation or HTTP refusal is never retried here.
+        if retried
+            || request.length == 0
+            || !matches!(&result, Err(error) if error.kind == ErrorKind::Unavailable)
         {
-            break Err(Error::data_loss(
-                "audio response range does not match request",
-            ));
+            break result;
         }
-        let mut reader = AudioBodyReader::new(
-            response.into_body(),
-            request.length - actual_length,
-            AudioFetchParams::get().download_timeout,
-        );
-        loop {
-            let data = tokio::select! {
-                biased;
-                _ = shared.cancellation.cancelled() => break 'responses Err(AudioFileError::Cancelled.into()),
-                _ = file_data_tx.closed() => break 'responses Err(AudioFileError::Channel.into()),
-                data = reader.next_chunk() => match data {
-                    Ok(data) => data,
-                    Err(error) => break 'responses Err(error),
-                },
-            };
-            let Some(data) = data else {
-                break;
-            };
-            let data_size = data.len();
-            file_data_tx
-                .send(ReceivedData::Data(PartialFileData { offset, data }))
-                .await?;
-            actual_length += data_size;
-            offset += data_size;
-        }
+        retried = true;
     };
-
-    drop(request.streamer);
-
-    if measure_throughput {
-        let duration = Instant::now().duration_since(request_time).as_millis();
-        if actual_length > 0 && duration > 0 {
-            let throughput = bytes_per_second(actual_length, duration);
-            file_data_tx
-                .send(ReceivedData::Throughput(throughput))
-                .await?;
-        }
+    if request.length > 0 {
+        let missing = Range::new(request.offset, request.length);
+        let mut status = shared
+            .download_status
+            .lock()
+            .expect(DOWNLOAD_STATUS_POISON_MSG);
+        status.requested.subtract_range(&missing);
+        shared.cond.notify_all();
     }
-
-    let bytes_remaining = request.length - actual_length;
-    if bytes_remaining > 0 {
-        {
-            let missing_range = Range::new(offset, bytes_remaining);
-            let mut download_status = shared
-                .download_status
-                .lock()
-                .expect(DOWNLOAD_STATUS_POISON_MSG);
-            download_status.requested.subtract_range(&missing_range);
-            shared.cond.notify_all();
-        }
-    }
-
     drop(permit);
-
-    if let Err(e) = result {
-        error!(
-            "Streamer error requesting range {} +{}: {:?}",
-            request.offset, request.length, e
+    if retried
+        && std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()
+            == Some(std::ffi::OsStr::new("1"))
+    {
+        librespot_core::disc_eprintln!(
+            "{{\"event\":\"disc_audio_range_retry_v1\",\"success\":{}}}",
+            result.is_ok()
         );
-        return Err(e);
     }
-
+    result?;
+    let elapsed = start.elapsed().as_millis();
+    if !initial && elapsed > 0 {
+        let throughput = bytes_per_second(length, elapsed);
+        file_data_tx
+            .send(ReceivedData::Throughput(throughput))
+            .await?;
+    }
     Ok(())
 }
 
@@ -268,22 +249,16 @@ impl AudioFileFetch {
         // TODO : refresh cdn_url when the token expired
 
         for range in ranges_to_request.iter() {
-            let streamer = self.session.spclient().stream_from_cdn(
-                &self.shared.cdn_url,
-                range.start,
-                range.length,
-            )?;
-
             download_status.requested.add_range(range);
 
             let streaming_request = StreamingRequest {
-                streamer,
                 initial_response: None,
                 offset: range.start,
                 length: range.length,
             };
 
             self.session.spawn(receive_data(
+                self.session.clone(),
                 self.shared.clone(),
                 self.file_data_tx.clone(),
                 streaming_request,
@@ -499,6 +474,7 @@ pub(super) async fn audio_file_fetch(
     }
 
     session.spawn(receive_data(
+        session.clone(),
         shared.clone(),
         file_data_tx.clone(),
         initial_request,
@@ -585,7 +561,9 @@ mod tests {
         let mut lines = BufReader::new(&mut socket).lines();
         let mut range = None;
         while let Some(line) = lines.next_line().await.unwrap() {
-            if line.is_empty() { break; }
+            if line.is_empty() {
+                break;
+            }
             if let Some((name, value)) = line.split_once(':') {
                 if name.eq_ignore_ascii_case("range") {
                     range = Some(value.trim().to_owned());
@@ -612,9 +590,14 @@ mod tests {
             let session = Session::new(Default::default(), None);
             let (mut reader, writer, rx) = super::super::tests::stream_from(8, url.clone());
             let (tx, complete) = oneshot::channel();
-            let (request, _, _) = super::super::initial_stream(&session, &reader.shared.cancellation, &url, 8)
-                .await.unwrap().unwrap();
-            audio_file_fetch(session, reader.shared.clone(), request, writer, rx, tx).await.unwrap();
+            let (request, _, _) =
+                super::super::initial_stream(&session, &reader.shared.cancellation, &url, 8)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            audio_file_fetch(session, reader.shared.clone(), request, writer, rx, tx)
+                .await
+                .unwrap();
             let mut bytes = [0; 8];
             complete.await.unwrap().read_exact(&mut bytes).unwrap();
             assert_eq!(&bytes, b"abcdefgh");
@@ -622,7 +605,9 @@ mod tests {
             reader.read_exact(&mut bytes).unwrap();
             assert_eq!(&bytes, b"abcdefgh");
         };
-        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(respond, run) }).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(respond, run) })
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -635,6 +620,110 @@ mod tests {
         );
         assert_eq!(bytes_per_second(1023, 300), 3410);
         assert_eq!(bytes_per_second(4096, usize::MAX as u128 + 1), 0);
+    }
+
+    #[tokio::test]
+    async fn interrupted_audio_releases_only_the_missing_suffix_and_stops_after_one_retry() {
+        const SHORT: &[u8] = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/8\r\nContent-Length: 2\r\n\r\nde";
+        const WRONG_SIZE: &[u8] = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 3-7/9\r\nContent-Length: 5\r\n\r\ndefgh";
+        const REFUSED: &[u8] = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+        const LIMITED: &[u8] =
+            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 20\r\nContent-Length: 0\r\n\r\n";
+        for (first, retry, expected, kind) in [
+            (CUT, Some(SHORT), "abcde", ErrorKind::Unavailable),
+            (CUT, Some(WRONG_SIZE), "abc", ErrorKind::DataLoss),
+            (REFUSED, None, "", ErrorKind::FailedPrecondition),
+            (LIMITED, None, "", ErrorKind::FailedPrecondition),
+        ] {
+            let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/fixture", server.local_addr().unwrap());
+            let session = Session::new(Default::default(), None);
+            let (reader, _writer, _rx) = super::super::tests::stream_from(8, url.clone());
+            let shared = reader.shared;
+            shared
+                .download_status
+                .lock()
+                .unwrap()
+                .requested
+                .add_range(&Range::new(0, 8));
+            let (tx, mut rx) = mpsc::channel(12);
+            let serve = async {
+                reply(&server, 0, first).await;
+                if let Some(data) = retry {
+                    reply(&server, 3, data).await;
+                }
+            };
+            let request = StreamingRequest {
+                initial_response: None,
+                offset: 0,
+                length: 8,
+            };
+            let task = receive_data(session.clone(), shared.clone(), tx, request);
+            let (_, result) =
+                tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(serve, task) })
+                    .await
+                    .unwrap();
+            assert_eq!(result.unwrap_err().kind, kind);
+            assert_eq!(shared.download_slots.available_permits(), 1);
+            let mut bytes = Vec::new();
+            while let Some(data) = rx.recv().await {
+                if let ReceivedData::Data(chunk) = data {
+                    assert_eq!(chunk.offset, bytes.len());
+                    bytes.extend_from_slice(&chunk.data);
+                }
+            }
+            assert_eq!(bytes, expected.as_bytes());
+            let status = shared.download_status.lock().unwrap();
+            assert_eq!(
+                status.requested.contained_length_from_value(0),
+                expected.len()
+            );
+            assert_eq!(status.pending_bytes(), expected.len());
+            if first == LIMITED {
+                let next = session.spclient().stream_from_cdn(url.as_str(), 0, 8);
+                assert!(matches!(next, Err(error) if error.kind == ErrorKind::ResourceExhausted));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_audio_cancellation_releases_the_slot_during_retry() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fixture", server.local_addr().unwrap());
+        let (reader, _writer, _rx) = super::super::tests::stream_from(8, url);
+        let shared = reader.shared;
+        shared
+            .download_status
+            .lock()
+            .unwrap()
+            .requested
+            .add_range(&Range::new(0, 8));
+        let (tx, _data) = mpsc::channel(AUDIO_DATA_QUEUE_CAPACITY);
+        let serve = async {
+            reply(&server, 0, CUT).await;
+            let (socket, _) = server.accept().await.unwrap();
+            assert_eq!(shared.download_slots.available_permits(), 0);
+            shared.cancellation.cancel();
+            socket
+        };
+        let request = StreamingRequest {
+            initial_response: None,
+            offset: 0,
+            length: 8,
+        };
+        let task = receive_data(
+            Session::new(Default::default(), None),
+            shared.clone(),
+            tx,
+            request,
+        );
+        let (_open_socket, result) =
+            tokio::time::timeout(Duration::from_secs(3), async { tokio::join!(serve, task) })
+                .await
+                .unwrap();
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Aborted);
+        assert_eq!(shared.download_slots.available_permits(), 1);
+        assert_eq!(shared.download_status.lock().unwrap().pending_bytes(), 3);
     }
 
     #[tokio::test]
