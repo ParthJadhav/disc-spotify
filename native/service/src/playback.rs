@@ -554,7 +554,9 @@ pub(crate) async fn preflight_timed(session:&Session,uri:&str,retry_key_timeout:
     let measured=Mutex::new(PrepareTiming::default());
     // Includes all metadata/key/exact spool attempts, not a timeout per alternative.
     let spool = Mutex::new(None);
-    let prepared = bounded("track_prepare", 30, prepare_audio_admitted(uri,
+    // The storage, key and stream futures are large. Keep them out of each
+    // nested retry / recovery frame on the resident thread's limited stack.
+    let attempt = Box::pin(prepare_audio_admitted(uri,
         |id| {let measured=&measured; async move {
             let start=Instant::now();
             let result=AudioItem::get_file(session,id).await;
@@ -581,7 +583,8 @@ pub(crate) async fn preflight_timed(session:&Session,uri:&str,retry_key_timeout:
                 *spool.lock().unwrap() = Some(opened);
                 Ok(key)
             }
-        }, advisory_admit), cancellation).await?;
+        }, advisory_admit));
+    let prepared = bounded("track_prepare", 30, attempt, cancellation).await?;
     let measured=measured.into_inner().unwrap();
     timing.metadata_ms=measured.metadata_ms;
     timing.resolve_ms=measured.resolve_ms;
@@ -1292,6 +1295,24 @@ mod unplayable_tests {
             must_not_open,
         ).await;
         assert!(matches!(result,Err(CandidateError::File(_))));
+    }
+    #[tokio::test(start_paused=true)]
+    async fn cancelled_after_authorization_drops_pending_location_without_opening() {
+        let (tx,rx)=tokio::sync::oneshot::channel::<()>();
+        let candidate=prepare_candidate(
+            ready(Ok(AudioKey([7;16]))),
+            async {rx.await.unwrap(); Ok(())},
+            must_not_open,
+        );
+        let mut cancel:Cancellation=Box::pin(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Ok(())
+        });
+        let result=bounded("track_prepare",30,async {
+            candidate.await.map_err(|_|Failure::new("unexpected",1))
+        },&mut cancel).await;
+        assert_eq!(result.err().unwrap().kind,1);
+        assert!(tx.is_closed());
     }
     #[tokio::test(start_paused=true)]
     async fn overlap_location_and_key_but_open_only_after_both() {
