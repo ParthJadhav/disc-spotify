@@ -191,3 +191,29 @@ The native suite checks the exact shuffle order, duplicate removal, divergent
 radio cursors, eviction with an older snapshot still alive, and recovery at
 track boundaries. Run the tests matching `queue_` in the host build described
 above, or run `scripts/test-native.sh` for the full suite.
+
+## Preparing status replies on the DISC
+
+The UI polls while the current page usually stays the same. The native
+service now holds a shared reference to the published track list and library
+view while preparing each response. Navigation can replace the page while an
+earlier reply is being serialized. That reply still has its original rows.
+
+On 27 December 2026 the same DISC ran three batches per build. Each batch
+parsed and encoded 5,000 v8 STATUS requests for each synthetic page. These
+are median times per request. Both builds returned the same byte counts.
+
+| Page | Previous (µs) | Shared (µs) | Response bytes |
+|---|---:|---:|---:|
+| Empty | 55.9 | 54.3 | 592 |
+| 20 tracks | 258.6 | 166.3 | 2,661 |
+| 20 albums | 238.6 | 158.9 | 2,173 |
+
+The test includes parsing the request, taking a snapshot and serializing
+the reply. It excludes socket I/O, live artwork, rendering and network time.
+The extra reference count and page allocation happen when publishing a page.
+The test executables were `0dcf739e` and `c42a95c4` respectively, both built
+for release with the hard-float MIPS SDK. The test filter is
+`enrollment::performance_tests::status_poll_cost` with
+`--exact --ignored --nocapture`. On the host, use the service test build
+from `scripts/test-native.sh`. Timing varies by architecture and build mode.
