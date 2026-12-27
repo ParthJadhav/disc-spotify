@@ -326,7 +326,7 @@ identity, decoder and sink failures are not classified as skippable. A decoder
 failure after a key was accepted remains a real playback failure.
 
 Before returning unavailable, the native preflight tries each distinct
-metadata-listed Ogg Vorbis file in **160, 96, 320 kbit/s** order. It then tries
+metadata-listed Ogg Vorbis file in **320, 160, 96 kbit/s** order as of v8.9. It then tries
 up to **three distinct direct alternative track IDs** from Spotify's original
 metadata `alternative` field, in provider order, each with the same three Ogg
 choices. There is no recursive traversal or guessed ID/file. Each source must
@@ -1089,3 +1089,17 @@ the 30 s update health trial: a user restarting a hung trial must not create a
 fresh chance to mark that trial healthy. Boot's existing first-owner trial and
 its identity fencing remain unchanged. The current parallel UI branch will adopt
 this verb and environment flag later; its old stop/start sequence remains valid.
+
+## v8.9 source quality (N-13 / #33)
+
+The native player prefers a provider-listed 320 kbit/s Ogg Vorbis source,
+then 160 and 96 kbit/s. This changes the v8.1 preference (160, 96, 320).
+The same restrictions, identity limits and preparation deadline apply.
+An explicit key refusal or insufficient RAM for an eligible source can
+go to the next distinct file. Admission checks estimated size when duration
+is credible, then checks the exact file before playback. If RAM is the
+reason no file fits, the row remains retryable. A transport failure still
+aborts the attempt. The player receives only the admitted file.
+
+This is a source-selection policy. Requests, responses, capabilities, error
+codes, and the PCM output format are unchanged.

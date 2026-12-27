@@ -1229,6 +1229,26 @@ mod unplayable_tests {
         }
     }
     #[tokio::test]
+    async fn prefer_high_quality_and_bind_only_the_exact_admitted_source() {
+        use AudioFileFormat::{OGG_VORBIS_320 as High, OGG_VORBIS_160 as Normal, OGG_VORBIS_96 as Low};
+        let source = item(1, &[(Normal, 2), (Low, 3), (High, 1)]);
+        assert_eq!(select_file(&source), Some(FileId([1;20])));
+        for (accepted, format) in [(1, High), (2, Normal), (3, Low)] {
+            let requests = RefCell::new(Vec::new());
+            let prepared = prepare_audio(&source.uri, |_| ready(Ok(source.clone())), |_, file| {
+                requests.borrow_mut().push(file);
+                ready(if file == FileId([accepted;20]) { Ok(AudioKey([7;16])) }
+                      else { Err(AudioKeyError::Refused(1).into()) })
+            }).await.ok().unwrap();
+            assert_eq!(*requests.borrow(), (1..=accepted).map(|id| FileId([id;20])).collect::<Vec<_>>());
+            assert_eq!(prepared.format, format);
+            assert_eq!(prepared.file, FileId([accepted;20]));
+            assert_eq!(prepared.item.files.len(), 1);
+            assert_eq!(select_file(&prepared.item), Some(prepared.file));
+        }
+    }
+
+    #[tokio::test]
     async fn scratch_refusal_never_becomes_track_unavailable_and_checks_are_lazy() {
         let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,2),
             (AudioFileFormat::OGG_VORBIS_320,3)]);
@@ -1243,9 +1263,10 @@ mod unplayable_tests {
         let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
             |_,file,_| {keys.borrow_mut().push(file);ready(Ok(AudioKey([7;16])))},
             |_,format| {checks.borrow_mut().push(format);
-                if format==AudioFileFormat::OGG_VORBIS_160 {Err(std::io::Error::from_raw_os_error(libc::ENOMEM))}else{Ok(())}}).await.ok().unwrap();
-        assert_eq!(result.format,AudioFileFormat::OGG_VORBIS_96);
-        assert_eq!(*checks.borrow(),OGG_FORMATS[..2]);assert_eq!(*keys.borrow(),vec![FileId([2;20])]);
+                if format==AudioFileFormat::OGG_VORBIS_320 {Err(std::io::Error::from_raw_os_error(libc::ENOMEM))}else{Ok(())}}).await.ok().unwrap();
+        assert_eq!(result.format,AudioFileFormat::OGG_VORBIS_160);
+        assert_eq!(*checks.borrow(),[AudioFileFormat::OGG_VORBIS_320,AudioFileFormat::OGG_VORBIS_160]);
+        assert_eq!(*keys.borrow(),vec![FileId([1;20])]);
     }
     #[tokio::test]
     async fn exact_creation_refusal_falls_back_before_binding_file() {
@@ -1516,7 +1537,7 @@ mod unplayable_tests {
     #[test]
     fn same_file_id_is_not_retried_as_another_bitrate() {
         let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,1),(AudioFileFormat::OGG_VORBIS_320,2)]);
-        assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_160,FileId([1;20])),(AudioFileFormat::OGG_VORBIS_320,FileId([2;20]))]);
+        assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_320,FileId([2;20])),(AudioFileFormat::OGG_VORBIS_160,FileId([1;20]))]);
     }
 }
 
