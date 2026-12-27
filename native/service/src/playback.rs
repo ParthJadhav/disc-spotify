@@ -1308,8 +1308,9 @@ mod unplayable_tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
             Ok(())
         });
-        let result=bounded("track_prepare",30,async {
-            candidate.await.map_err(|_|Failure::new("unexpected",1))
+        let result: Result<()> = bounded("track_prepare",30,async {
+            let _=candidate.await;
+            panic!("pending location completed before cancellation")
         },&mut cancel).await;
         assert_eq!(result.err().unwrap().kind,1);
         assert!(tx.is_closed());
