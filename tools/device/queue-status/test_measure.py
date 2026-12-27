@@ -139,6 +139,11 @@ class PlayerWindow(unittest.TestCase):
 
     def test_cycle_needs_explicit_opt_in_and_a_short_window(self):
         for args in (["advance", "3"], ["advance", "11", "--resume-paused"],
+                     ["start", "3"], ["start", "3", "--search", "test"],
+                     ["start", "3", "--select-row", "1"],
+                     ["start", "11", "--search", "test", "--select-row", "1"],
+                     ["start", "3", "--search", "test", "--select-row", "0"],
+                     ["paused", "3", "--search", "test", "--select-row", "1"],
                      ["cycle", "3"], ["cycle", "61", "--resume-paused"],
                      ["paused", "5", "--resume-paused"], ["cycle", "3", "--resume"]):
             with self.subTest(args=args), mock.patch("sys.argv", ["measure", *args]), \
@@ -146,6 +151,69 @@ class PlayerWindow(unittest.TestCase):
                     self.assertRaises(SystemExit):
                 measure.main()
             run.assert_not_called()
+
+    def test_start_resolves_a_search_row_and_leaves_selection_to_the_guard(self):
+        identity = "c" * 32
+        for case in ("ok", "short", "stale", "changed", "unknown", "missing", "paused", "mismatch"):
+            commands = []
+
+            def remote(host, control, seconds, *, mode, args):
+                if mode == "start":
+                    commands.append(mode)
+                    self.assertEqual(args, (identity, 8, 9, 1, 180000))
+                    return b"ok 3050 269010\n"
+                self.assertEqual(mode, "catalog")
+                req = json.loads(args[0])
+                cmd = req["command"]
+                commands.append(cmd)
+                response = dict(ok=True, error=None, accepted=False)
+                if cmd == "info":
+                    response["info"] = dict(instance_id=identity)
+                elif cmd == "status":
+                    search = "search_categories" in commands
+                    tracks = "library_open" in commands
+                    state = dict(phase="ready", busy=False, grant_present=True, error=None,
+                                 load_queued=False, offset=0, generation=6 + search + tracks,
+                                 authorization=dict(phase="complete"),
+                                 playback=dict(phase="paused" if case == "paused" else "idle", generation=9,
+                                               control_pending=False, load_pending=False, failed=False,
+                                               sink_running=False))
+                    if search:
+                        state["library"] = dict(view="tracks" if tracks else "search", scanning=False,
+                                                title="other" if case == "mismatch" else "test",
+                                                entries=[] if tracks else [dict(kind="tracks")])
+                    if tracks:
+                        state["tracks"] = [dict(title="PRIVATE")] * 2
+                        if case == "changed":
+                            state["generation"] += 1
+                    response["state"] = state
+                elif cmd in ("library_open", "search_categories"):
+                    self.assertEqual(req["instance_id"], identity)
+                    self.assertEqual(req["generation"], 6 if cmd == "search_categories" else 7)
+                    response["accepted"] = True
+                elif cmd == "track_durations":
+                    self.assertEqual(req["generation"], 8)
+                    duration = 21000 if case == "short" else None if case == "unknown" else 180000
+                    rows = [dict(index=0, duration_ms=180000), dict(index=1, duration_ms=duration)]
+                    response["track_durations"] = dict(schema_version=1, generation=7 if case == "stale" else 8,
+                                                       offset=0, rows=[] if case == "missing" else rows)
+                else:
+                    self.fail(cmd)
+                return json.dumps(response).encode()
+
+            out = io.StringIO()
+            with self.subTest(case=case), mock.patch("sys.argv", [
+                    "measure", "start", "3", "--search", "test", "--select-row", "2"]), \
+                    mock.patch.dict(os.environ, DISC_HOST="root@test", DISC_CONTROL="/socket"), \
+                    mock.patch.object(measure, "run_probe", side_effect=remote), \
+                    mock.patch("time.sleep"), contextlib.redirect_stdout(out):
+                self.assertEqual(measure.main(), int(case != "ok"))
+                self.assertEqual("start" in commands, case == "ok")
+                self.assertNotIn("PRIVATE", out.getvalue())
+                self.assertNotIn(identity, out.getvalue())
+                if case == "ok":
+                    self.assertEqual(json.loads(out.getvalue()), dict(event="disc_player_start_v1",
+                                     expect="start", success=True, seconds=3.05, pcm_delta=269010, paused=True))
 
     def test_advance_uses_a_distinct_guard_and_reports_successor_progress(self):
         out = io.StringIO()

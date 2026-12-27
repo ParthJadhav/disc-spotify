@@ -2,6 +2,7 @@
 /* Opt-in development probe. Own both controls on the DISC so loss of the SSH
  * connection cannot strand a healthy test track between host commands. */
 #include "catalog_ipc.h"
+#include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stdio.h>
@@ -209,36 +210,119 @@ static bool observe(unsigned window, uint64_t *elapsed, uint64_t *delta) {
            *delta <= expected * 11 / 10 && player->pcm_nonzero > nonzero && same_queue();
 }
 
+static bool number(const char *text, uint64_t *out) {
+    if (!*text || strspn(text, "0123456789") != strlen(text)) return false;
+    errno = 0;
+    *out = strtoull(text, NULL, 10);
+    return !errno;
+}
+
+/* The host has resolved this search row's duration at the same catalog
+ * generation. Recheck both identities and the quiet state immediately before
+ * sending SELECT. Only the device sends commands that can start audio. */
+static bool selectable(uint64_t catalog, uint64_t before, unsigned index) {
+    const cat_state *s = &client.state;
+    return request(CAT_STATUS) && s->generation == catalog && !s->offset &&
+           !strcmp(s->phase, "ready") && s->library.present &&
+           !strcmp(s->library.view, "tracks") && !s->library.scanning && index < s->count &&
+           s->grant_present && !s->busy && !s->load_queued && !s->reconnecting &&
+           !strcmp(s->authorization.phase, "complete") && !s->error[0] &&
+           player->generation == before && (settled("idle") || settled("stopped"));
+}
+
+/* A retained player counts one load. A freshly created player also reserves
+ * a generation at construction. In either case wait for the corresponding
+ * new queue, even on hangup or a lost SELECT reply. Never follow a later
+ * queue or take ownership of a different row. */
+static bool selected(const cat_track *row, uint64_t duration, bool *clean) {
+    uint64_t deadline = now_ms() + 90000;
+    do {
+        delay_ms(150);
+        if ((!client.native_pinned && !request(CAT_INFO)) || !request(CAT_STATUS)) {
+            *clean = false;
+            continue;
+        }
+        if (strcmp(instance, client.native_instance) || player->generation < generation ||
+            player->generation - generation > 2 || player->failed) return false;
+        if (client.state.busy || player->load_pending) continue;
+        if (player->generation == generation) return false;
+        if (!request(CAT_QUEUE_STATUS)) {
+            *clean = false;
+            continue;
+        }
+        const cat_queue *q = &client.queue;
+        if (!q->enabled || q->pending || !q->has_current || !q->epoch ||
+            (epoch && q->epoch != epoch + 1) || q->generation != player->generation ||
+            strcmp(q->kind, "radio") || !q->has_duration || q->duration_ms != duration ||
+            strcmp(q->title, row->title) || strcmp(q->artist, row->artist)) return false;
+        generation = player->generation;
+        epoch = q->epoch;
+        if (q->error[0] || !player->has_duration || !player->has_position ||
+            player->duration_ms < player->position_ms ||
+            player->duration_ms - player->position_ms < 30000) *clean = false;
+        return true;
+    } while (now_ms() < deadline);
+    return false;
+}
+
+static int select_row(char **args, unsigned window, bool *clean) {
+    uint64_t catalog, index, duration;
+    if (!number(args[1], &catalog) || !catalog || !number(args[2], &generation) ||
+        !number(args[3], &index) || index >= CAT_PAGE_MAX ||
+        !number(args[4], &duration) || duration < window + 30000 ||
+        !request(CAT_INFO) || !client.native_pinned || !client.position_capable ||
+        !client.queue_capable || strcmp(client.native_instance, args[0])) return 0;
+    memcpy(instance, client.native_instance, sizeof instance);
+    if (!request(CAT_QUEUE_STATUS) || !client.queue.enabled || client.queue.pending ||
+        !selectable(catalog, generation, (unsigned)index) || interrupted) return 0;
+    epoch = client.queue.epoch;
+    cat_track row = client.state.tracks[index];
+    int rc = cat_begin(&client, PLAYER_SOCKET, CAT_SELECT, NULL, 0, catalog, (unsigned)index, now_ms());
+    bool replied = completed(rc);
+    if (rc < 0 || client.sent != client.request_len || (replied && !client.accepted)) return 0;
+    *clean = replied;
+    return selected(&row, duration, clean) ? 1 : -1;
+}
+
 int main(int argc, char **argv) {
-    if (argc != 3 || strlen(argv[2]) > 2 ||
+    bool select = argc == 8 && !strcmp(argv[1], "--select-row");
+    if ((!select && argc != 3) || strlen(argv[2]) > 2 ||
         strspn(argv[2], "0123456789") != strlen(argv[2])) return 2;
     bool advance = !strcmp(argv[1], "--advance-paused");
-    if (!advance && strcmp(argv[1], "--resume-paused")) return 2;
+    if (!select && !advance && strcmp(argv[1], "--resume-paused")) return 2;
     unsigned seconds = (unsigned)atoi(argv[2]);
-    if (seconds < 3 || seconds > (advance ? 10u : 60u)) return 2;
+    if (seconds < 3 || seconds > (advance || select ? 10u : 60u)) return 2;
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, interrupt);
     signal(SIGHUP, interrupt);
     signal(SIGTERM, interrupt);
     cat_init(&client);
     unsigned window = seconds * 1000;
-    if (!ready(window, advance) || interrupted) {
-        puts("refused");
-        return 1;
-    }
-
-    /* A different controller can resume between ready() and admission. Never
-     * pause on a definite refusal. A lost reply after sending the complete
-     * request, including its newline, can still mean we started playback. */
-    int rc = cat_begin_playback(&client, PLAYER_SOCKET, CAT_RESUME, instance,
-                                generation, now_ms());
-    bool replied = completed(rc);
-    if (rc < 0 || client.sent != client.request_len || (replied && !client.accepted)) {
-        puts("refused");
-        return 1;
+    bool clean;
+    if (select) {
+        int result = select_row(argv + 3, window, &clean);
+        if (result != 1) {
+            puts(result ? "unconfirmed" : "refused");
+            return 1;
+        }
+    } else {
+        if (!ready(window, advance) || interrupted) {
+            puts("refused");
+            return 1;
+        }
+        /* A different controller can resume between ready() and admission. Never
+         * pause on a definite refusal. A lost reply after sending the complete
+         * request, including its newline, can still mean we started playback. */
+        int rc = cat_begin_playback(&client, PLAYER_SOCKET, CAT_RESUME, instance,
+                                    generation, now_ms());
+        clean = completed(rc);
+        if (rc < 0 || client.sent != client.request_len || (clean && !client.accepted)) {
+            puts("refused");
+            return 1;
+        }
     }
     uint64_t elapsed = 0, delta = 0;
-    bool clean = replied && (!advance || advance_track(window)) && observe(window, &elapsed, &delta);
+    clean = clean && !interrupted && (!advance || advance_track(window)) && observe(window, &elapsed, &delta);
     bool paused = restore_pause(&clean);
     if (!paused || !clean || interrupted || !same_queue()) {
         puts(paused ? "paused" : "unconfirmed");
