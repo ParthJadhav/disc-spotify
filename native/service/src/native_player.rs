@@ -48,7 +48,7 @@ pub fn eos_synthetic_frames_fixture()->crate::Result<u64> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Interruption { Quiesce, Seek }
+enum Interruption { Quiesce, Seek, Pause }
 
 #[derive(Default, PartialEq, Eq)]
 enum Replacement {
@@ -91,6 +91,25 @@ struct Shared {
 }
 #[derive(Clone)]
 pub struct PcmState(Arc<Shared>);
+
+// A cancelled or dropped Pause wait must end the grace period too. The
+// interrupt epoch prevents a stale guard from cancelling a later exchange.
+pub(crate) struct PausedStart<'a> {
+    shared: &'a Shared,
+    interrupt: u64,
+}
+impl Drop for PausedStart<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.output.lock() {
+            if state.interrupt_epoch == self.interrupt && state.interruption == Some(Interruption::Pause)
+                && state.replacement == Replacement::Starting {
+                state.interruption = Some(Interruption::Quiesce);
+                self.shared.io.cancel();
+            }
+        }
+    }
+}
+
 impl PcmState {
     pub fn new() -> Self {
         Self(Arc::new(Shared {
@@ -151,6 +170,16 @@ impl PcmState {
     }
     pub(crate) fn interrupt_for_seek(&self) -> Result<(), ()> {
         self.interrupt_for(Interruption::Seek)
+    }
+    pub(crate) fn interrupt_for_pause(&self) -> Result<(), ()> {
+        self.interrupt_for(Interruption::Pause)
+    }
+    pub(crate) fn pausing_start(&self) -> Option<PausedStart<'_>> {
+        let state = self.0.output.lock().ok()?;
+        if state.interruption != Some(Interruption::Pause) || state.replacement != Replacement::Starting {
+            return None;
+        }
+        Some(PausedStart { shared: &self.0, interrupt: state.interrupt_epoch })
     }
     fn interrupt_for(&self, reason: Interruption) -> Result<(), ()> {
         {
@@ -315,7 +344,8 @@ impl PacedSink {
         // A queued seek also discards the old chunk, but still needs a
         // connected sink to acknowledge FLUSH before it can publish the seek.
         let quiescing = |s: &Output| {
-            s.closing || s.interruption == Some(Interruption::Quiesce) || s.epoch != epoch || !s.running
+            s.closing || matches!(s.interruption, Some(Interruption::Quiesce | Interruption::Pause))
+                || s.epoch != epoch || !s.running
         };
         let mut state = shared.output.lock().map_err(|_| ())?;
         if state.failed || state.notify_pcm || !state.helper_started || state.replacement != Replacement::Unused {
@@ -345,6 +375,13 @@ impl PacedSink {
         let mut state = shared.output.lock().map_err(|_| ())?;
         state.replacement = Replacement::Spent;
         if quiescing(&state) {
+            // Pause already fenced PCM. Give an acknowledged replacement
+            // to the normal STOP path so the receiver can release SETUP.
+            if state.interruption == Some(Interruption::Pause) && started.is_ok()
+                && !state.closing && state.running && state.epoch == epoch && !state.failed {
+                state.helper_started = true;
+                return Ok(false);
+            }
             // An ACK may have raced the interrupt. No media belongs to this
             // new connection and it cannot be reused after cancellation.
             transport.abandon();
