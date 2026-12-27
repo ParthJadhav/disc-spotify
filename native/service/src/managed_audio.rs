@@ -657,6 +657,23 @@ server.close();os.unlink(path);report(6,True)
 #[cfg(test)]
 mod playback_diagnostic_tests {
     #[test]
+    fn packet_timing_exports_only_the_sender_summary_on_flush_or_stop() {
+        let mut report: super::Report = serde_json::from_str(r#"{"state":4,"kind":0,"entropy_ready":true,"cleanup_confirmed":false,"private":"no","sender":{"packets":43,"span_us":500000,"max_gap_us":100005,"under_1_ms":12,"over_30_ms":2,"over_100_ms":1,"private":"no"}}"#).unwrap();
+        let line = super::packet_timing_line(&report).unwrap();
+        assert!(line.len() <= 512 && !line.contains("private"));
+        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(json["event"], "disc_sender_timing_v1");
+        assert_eq!(json["sender"]["packets"], 43);
+        assert_eq!(json["sender"]["over_100_ms"], 1);
+        report.state = 3;
+        assert!(super::packet_timing_line(&report).is_some());
+        report.state = 6;
+        assert!(super::packet_timing_line(&report).is_none());
+        report.state = 4;
+        report.sender = None;
+        assert!(super::packet_timing_line(&report).is_none());
+    }
+    #[test]
     fn start_budget_report_diagnostic_selects_only_public_fields() {
         let report: super::Report = serde_json::from_str(r#"{"state":5,"kind":9,"entropy_ready":true,"cleanup_confirmed":false,"private_track":"not_for_output"}"#).unwrap();
         let line = super::helper_report_line(&report);
