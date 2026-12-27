@@ -255,6 +255,30 @@ async fn invalid_alternative_does_not_cancel_a_slow_valid_primary() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn throttled_alternative_does_not_discard_authorized_work_or_probe_a_third_host() {
+    for success in [true, false] {
+        let mut calls = Vec::new();
+        let result = first_cdn_response(&["slow", "cooldown", "unused"], |name| {
+            calls.push(name);
+            async move {
+                if name == "slow" {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    Ok(success.then_some(name))
+                } else {
+                    Err(Error::resource_exhausted("cooldown"))
+                }
+            }
+        }).await;
+        assert_eq!(calls, ["slow", "cooldown"]);
+        if success {
+            assert_eq!(result.unwrap(), "slow");
+        } else {
+            assert_eq!(result.unwrap_err().kind, librespot_core::error::ErrorKind::ResourceExhausted);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelling_selection_drops_both_requests() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Guard<'a>(&'a AtomicUsize);

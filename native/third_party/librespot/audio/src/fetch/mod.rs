@@ -811,9 +811,15 @@ where
                             Some(value) => Some(value),
                             None => alternative.await?,
                         },
-                        result = &mut alternative => match result? {
-                            Some(value) => Some(value),
-                            None => primary.await?,
+                        result = &mut alternative => match result {
+                            Ok(Some(value)) => Some(value),
+                            Ok(None) => primary.await?,
+                            // An alternative's cooldown prevents new requests.
+                            // The original request was already in flight.
+                            Err(error) if error.kind == librespot_core::error::ErrorKind::ResourceExhausted => {
+                                return primary.await?.ok_or(error);
+                            }
+                            Err(error) => return Err(error),
                         },
                     }
                 }
