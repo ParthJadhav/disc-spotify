@@ -206,6 +206,7 @@ def run_probe(host, control, seconds, *, mode=None, args=()):
     if proc.returncode:
         if mode and proc.returncode == 1:
             reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
+                       b"resume_refused\n": "resume_refused",
                        b"unconfirmed\n": "pause_unconfirmed", b"seek_unconfirmed\n": "seek_unconfirmed",
                        b"stop_unconfirmed\n": "stop_unconfirmed"}
             raise CheckFailed(reasons.get(proc.stdout, "remote_failure"))

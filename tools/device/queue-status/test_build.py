@@ -98,8 +98,10 @@ class Device:
             self.phase = "playing"
         if self.fault == "later":
             self.generation += 1
-        if self.fault == "paused":
+        if self.fault in ("paused", "resume_refused"):
             self.phase = "paused"
+            if self.fault == "resume_refused":
+                raise trial.Refused("resume_refused")
         if self.fault == "refused":
             self.phase = "paused"
             raise trial.Refused("refused")
@@ -210,7 +212,7 @@ class BuildCheck(unittest.TestCase):
                 self.assertEqual((self.args.directory / "original-ui").read_bytes(), OLD)
 
     def test_failed_check_restores_without_marking_pass(self):
-        for mode in ("paused", "binding", "after_stage"):
+        for mode in ("paused", "resume_refused", "binding", "after_stage"):
             with self.subTest(mode=mode):
                 self.args.directory = self.root / mode
                 self.device = Device()
