@@ -51,8 +51,10 @@ def seconds(value):
 def segment(window):
     elapsed = seconds(window["seconds"])
     require(3 <= elapsed < 12 and elapsed == round(elapsed, 3))
-    require(0.90 <= integer(window["pcm_delta"]) / (88200 * elapsed) <= 1.10, "pcm_rate")
-    return round(1000 * elapsed)
+    ms = round(1000 * elapsed)
+    # Match the controller's arithmetic at the inclusive 90% and 110% limits.
+    require(0.90 <= integer(window["pcm_delta"]) / (88200 * ms / 1000) <= 1.10, "pcm_rate")
+    return ms
 
 
 def measurements(report):
@@ -137,8 +139,8 @@ def compare(before, after):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--before", type=Path, nargs="+", required=True)
-    parser.add_argument("--after", type=Path, nargs="+", required=True)
+    parser.add_argument("--before", type=Path, nargs="+", action="extend", required=True)
+    parser.add_argument("--after", type=Path, nargs="+", action="extend", required=True)
     args = parser.parse_args(argv)
     result = dict(event="disc_build_compare_v1", success=False)
     try:

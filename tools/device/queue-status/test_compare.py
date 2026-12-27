@@ -100,6 +100,20 @@ class Compare(unittest.TestCase):
         self.assertEqual(self.run_compare([self.before], [self.save("long", long)])["reason"],
                          "incompatible_windows")
 
+    def test_rate_boundary_uses_the_controllers_millisecond_clock(self):
+        data = fixture("d")
+        data["playback"]["start"].update(seconds=4.4, pcm_delta=349272)
+        result = self.run_compare([self.before], [self.save("edge", data)], True)
+        self.assertEqual(result["metrics"]["start_window_ms"]["after"]["median"], 4400)
+
+    def test_repeated_flags_keep_every_trial(self):
+        slow = self.save("slow", fixture(ready=3100))
+        extra = self.save("extra", fixture("d", 490))
+        result = self.run_compare([slow, "--before", self.before], [extra, "--after", self.after], True)
+        self.assertEqual(result["before_runs"], 2)
+        self.assertEqual(result["after_runs"], 2)
+        self.assertEqual(result["metrics"]["start_ready_ms"]["before"]["max"], 3100)
+
     def test_reports_are_bounded_and_bad_input_is_not_echoed(self):
         data = json.dumps(fixture("d"))
         for invalid in ["PRIVATE", data + " " * 65536, data[:-1] + ', "restored":true}']:
