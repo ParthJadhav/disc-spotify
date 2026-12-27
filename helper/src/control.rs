@@ -431,6 +431,10 @@ impl ControlSession {
         Ok(b)
     }
     fn exchange(&mut self, method: Method, extra: &[u8], body: &[u8], budget: &mut Budget<'_>) -> Result<Reply, Error> {
+        self.exchange_observed(method, extra, body, budget, &mut false)
+    }
+    fn exchange_observed(&mut self, method: Method, extra: &[u8], body: &[u8],
+                         budget: &mut Budget<'_>, saw_reply: &mut bool) -> Result<Reply, Error> {
         budget.check()?;
         // v2 DJ02: a session-bound method is never sent without the SETUP token.
         if method.session_bound() {
@@ -485,7 +489,8 @@ impl ControlSession {
             let result = stream.read(&mut reply.bytes[reply.len..end]);
             budget.check()?;
             match result {
-                Ok(0) => return Err(Error::Eof), Ok(n) => reply.len += n,
+                Ok(0) => return Err(Error::Eof),
+                Ok(n) => { *saw_reply = true; reply.len += n; }
                 Err(e) if transient(&e) => (), Err(_) => return Err(Error::Io),
             }
         }

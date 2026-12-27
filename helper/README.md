@@ -34,8 +34,11 @@ RTSP OPTIONS. Only a refused connection permits one mode 10 request on the
 existing POSIX `/player` queue within that check. A replacement helper can
 therefore use a running receiver without resetting it. An invalid response
 after connection fails the check without switching modes or retrying.
-The receiver may still be closing the previous stream. One readiness reply
-can use up to 1.5 seconds within the original launch or START deadline.
+The receiver may still be closing the previous stream. A disconnect or I/O
+failure before the first reply byte allows one more readiness OPTIONS on
+a fresh connection. Both attempts share 1.5 seconds within the original
+launch or START deadline. A partial reply ends the check. No media request
+or mode switch is repeated.
 If launch fails here, the helper reports phase 7 and the elapsed time.
 The 750 ms control deadline during playback is unchanged.
 

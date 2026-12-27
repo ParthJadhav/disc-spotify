@@ -65,7 +65,7 @@ mod control {
                 Ok(stream) => return Ok(stream),
                 Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
                     // Only connection refusal, before any RTSP request, permits
-                    // one mode10 submission. No reactivation/retry after connect.
+                    // one mode10 submission. No reactivation after connect.
                     if !submitted {
                         reacquire()?;
                         submitted = true;
@@ -82,6 +82,25 @@ mod control {
     ) -> Result<(), Error> {
         let destination = SocketAddr::V4(SocketAddrV4::new(LOOPBACK, port));
         let stream = receiver_ready_connect(destination, cancel, end, stop, reacquire)?;
+        // Readiness can overlap the stock receiver's previous teardown.
+        // One shared budget, including the reconnect. No media, mode change
+        // or partial/invalid reply is ever retried.
+        let mut budget = Budget::until(end.min(Instant::now() + crate::ACTIVATION_CAP), cancel);
+        budget.stop = stop;
+        let mut saw_reply = false;
+        match readiness_options(stream, destination, &mut budget, &mut saw_reply) {
+            Err(Error::Eof | Error::Io) if !saw_reply => {
+                std::thread::sleep(budget.slice()?);
+                let second = TcpStream::connect_timeout(&destination, budget.slice()?);
+                budget.check()?;
+                readiness_options(second.map_err(|_| Error::Io)?, destination, &mut budget, &mut saw_reply)
+            }
+            result => result,
+        }
+    }
+    fn readiness_options(stream: TcpStream, destination: SocketAddr, budget: &mut Budget<'_>,
+                         saw_reply: &mut bool) -> Result<(), Error> {
+        budget.check()?;
         if stream.peer_addr().map_err(|_| Error::Io)? != destination {
             return Err(Error::Destination);
         }
@@ -96,17 +115,11 @@ mod control {
             cancel: Arc::new(AtomicBool::new(false)),
             #[cfg(test)] write_chunk: usize::MAX,
         };
-        // Readiness can overlap the stock receiver's previous teardown.
-        // Wait on this one OPTIONS request, within the original activation
-        // or START deadline. Media control still uses OPERATION.
-        let mut transaction = Budget::until(end.min(Instant::now() + crate::ACTIVATION_CAP), cancel);
-        transaction.stop = stop;
-        let reply = session.exchange(Method::Options, &[], &[], &mut transaction)?;
+        let reply = session.exchange_observed(Method::Options, &[], &[], budget, saw_reply)?;
         if session.cseq != 1 || reply.frame.body_length != 0 {
             return Err(Error::Framing);
         }
-        transaction.check()
-        // Drop closes the one TCP connection locally, without TEARDOWN/retry.
+        budget.check()
     }
     #[cfg(test)]
     pub(crate) fn synthetic_idle() -> (ControlSession,TcpStream,UdpSocket) {
