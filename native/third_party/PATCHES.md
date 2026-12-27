@@ -101,11 +101,13 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
 
 ## Symphonia Ogg (MPL-2.0)
 
-`src/{strict,demuxer,lib}.rs` are the final native-envelope overlay: bounded strict
-Ogg reader, page/CRC/sequence/continuation/granule/EOS checks and structural witness
-exports, alongside the existing tolerant demuxer. A forward seek in the same
-native streaming spool continues the contiguous strict reader when the
-target is past all acquired packets. Other seeks still replay from BOS.
+`src/{strict,demuxer,lib,logical,page}.rs` implement bounded strict
+Ogg reading, page/CRC/sequence/continuation/granule/EOS checks and structural
+witness exports alongside the existing tolerant demuxer. Inside the same
+immutable native streaming spool, the reader can continue forward or resume
+from an indexed, previously verified page boundary. The changes to
+`src/mappings/{mod,vorbis}.rs` let it retain and restore the preceding
+Vorbis block size. The exact profile still replays every seek from BOS.
 These modified MPL files and the license remain available in this source tree.
 
 ## disc-trust and public CA roots

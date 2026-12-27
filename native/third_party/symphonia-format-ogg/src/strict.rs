@@ -793,6 +793,62 @@ mod native_envelope_tests {
     }
 
     #[test]
+    fn checkpoint_skips_split_packets_and_resumes_before_another_split() {
+        // Audio pages 2 and 4 of this fixture end inside packets.
+        let mut r = make(RAW.to_vec(), RAW.len() as u64, None, StrictEnvelope::SpotifyZeroAlign4V1);
+        let mut replay = make(RAW.to_vec(), RAW.len() as u64, None, StrictEnvelope::Exact);
+        let track_id = r.witness.selected_serial;
+        let target = |ts| SeekTo::TimeStamp { ts, track_id };
+        r.seek(SeekMode::Accurate, target(110000), 2).unwrap();
+        assert_eq!(r.checkpoints.iter().map(|p| p.pages).collect::<Vec<_>>(), [4]);
+        r.seek(SeekMode::Accurate, target(90000), 3).unwrap();
+        replay.seek(SeekMode::Accurate, target(90000), 3).unwrap();
+        while let Some(a) = r.next_packet().unwrap() {
+            let b = replay.next_packet().unwrap().unwrap();
+            assert_eq!((a.ts, a.dur, a.data), (b.ts, b.dur, b.data));
+        }
+        assert!(replay.next_packet().unwrap().is_none());
+        assert!(r.witness.source_span_complete() && !r.witness.structurally_complete);
+    }
+
+    #[test]
+    fn checkpoint_restores_the_previous_short_vorbis_block() {
+        use symphonia_core::{checksum::Crc32, io::Monitor};
+        fn seal(page: &mut [u8]) {
+            page[22..26].fill(0);
+            let mut crc = Crc32::new(0);
+            crc.process_buf_bytes(page);
+            page[22..26].copy_from_slice(&crc.crc().to_le_bytes());
+        }
+        // Retain just the two header pages. These one-byte mode markers
+        // exercise demux timing only, not the decoder.
+        let mut bytes = include_bytes!("../../fixtures/seek-160k.ogg")[..3407].to_vec();
+        bytes[56] = 0xb8; // Block sizes 256 and 2048.
+        seal(&mut bytes[..58]);
+        let granules = [0u64, 1024, 1600, 2176, 3200, 4224];
+        for (i, gp) in granules.iter().enumerate() {
+            let mut page = bytes[..29].to_vec();
+            page[5] = if i + 1 == granules.len() { 4 } else { 0 };
+            page[6..14].copy_from_slice(&gp.to_le_bytes());
+            page[18..22].copy_from_slice(&(i as u32 + 2).to_le_bytes());
+            page[27] = 1;
+            page[28] = if i == 2 { 0 } else { 14 };
+            seal(&mut page);
+            bytes.extend(page);
+        }
+        let len = bytes.len() as u64;
+        let mut r = make(bytes, len, None, StrictEnvelope::SpotifyZeroAlign4V1);
+        let track_id = r.witness.selected_serial;
+        let target = |ts| SeekTo::TimeStamp { ts, track_id };
+        r.seek(SeekMode::Accurate, target(3000), 2).unwrap();
+        assert!(r.checkpoints.iter().any(|p| p.through == 1600));
+        r.seek(SeekMode::Accurate, target(1601), 3).unwrap();
+        let packet = r.next_packet().unwrap().unwrap();
+        assert_eq!((packet.ts, packet.dur), (1600, 576));
+        drain(&mut r).unwrap();
+    }
+
+    #[test]
     fn reverse_seek_preserves_limits_and_checks_the_unseen_suffix() {
         let (mut bytes, end) = long_track(include_bytes!("../../fixtures/seek-160k.ogg"), 24);
         *bytes.last_mut().unwrap() ^= 1;

@@ -674,20 +674,18 @@ Natural completion after an explicit acknowledged seek still requires genuine
 decoder exhaustion, the current request/proof epoch, positive admitted PCM,
 legal EOS, drained actual decoder packet queue, full declared-source span and
 EOF proof, plus matching sink/helper STOP ACKs. The strict reader accounts for
-every page from BOS. It can consume the next pages of the same uninterrupted
-native stream on a forward seek (see v8.10). Other seeks replay from BOS.
-Both paths validate pages without decoding skipped packets.
+every page from BOS. On the same immutable native stream it can continue from
+the live parser or a previously verified page boundary (see v8.10). Otherwise
+it replays from BOS. All paths validate pages without decoding skipped packets.
 Replay retains the strict source limits (32 MiB, 8192 pages, 1,000,000 acquired
 packets) and a 60-second cooperative decoder guard, including initial restore.
 Resident in-stream seeks apply the earlier watchdog described above.
 Cancellation wakes streaming-source condition-variable waits and is checked
 between cached/source reads; it cannot preempt a filesystem syscall or an
-individual decoder CPU operation. A verified page
-index is deferred: restarting requires retained Vorbis header, continuation and
-overlap state, plus separate suffix-span evidence, not just granule offsets.
-Its `prefix_verified:false` / `complete_for():false` negative evidence remains
-intact: the suffix-exhaustion predicate is separate, gated by the real Seeked
-acknowledgement. It never claims continuous-prefix decoding or codec integrity.
+individual decoder CPU operation. Nonzero seeks keep `prefix_verified:false`
+and `complete_for():false`. The separate suffix-exhaustion predicate requires
+the real Seeked acknowledgement. It never claims continuous-prefix decoding
+or codec integrity.
 Initial nonzero loads and failed/unacknowledged seeks do not gain this predicate.
 Queue completion is still consumed once per playback generation.
 
@@ -1106,14 +1104,23 @@ aborts the attempt. The player receives only the admitted file.
 This is a source-selection policy. Requests, responses, capabilities, error
 codes, and the PCM output format are unchanged.
 
-## v8.10 forward seek on a live stream (#65)
+## v8.10 seeking on a live stream (#65)
 
 The native streaming reader can keep its current Ogg parser, buffered
 packets and contiguous verified byte range when the target falls strictly
-past every packet already acquired. It never jumps to a byte offset or
-fills a hole in the evidence. Published ranges of the current private
-spool stay fixed. Page, packet and byte limits still cover the entire file.
-Zero, backward, boundary and post-EOS seeks start again from the beginning.
+past every packet already acquired. Published ranges of the private spool
+stay fixed. The reader can also return to one of at most 128 verified page
+boundaries in this stream. Each follows a complete audio page with no
+partial or queued packet. It preserves the Vorbis setup and start bound,
+restores the previous block size and granule, and accounts for every byte,
+page and packet through that point. The next page must still pass sequence,
+CRC, continuation and timing checks.
+
+Every packet before the chosen boundary must end strictly before the
+target, so seeking to a packet end still selects that packet. A seek to
+zero, a fresh reader, a failed or finished stream, and a backward seek
+without an eligible boundary all start from BOS. The exact profile always
+replays from BOS.
 
 A new proof epoch still invalidates the old completion snapshot. The
 reader must process the remaining pages and verify the actual suffix
