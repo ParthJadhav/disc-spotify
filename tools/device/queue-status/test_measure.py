@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import os
 import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_catalog_status import fixture, queued, wire
-import measure
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_player as measure
 
 
 def resources(tick, boot="a" * 32):
@@ -22,6 +24,8 @@ def resources(tick, boot="a" * 32):
 def observation(phase="playing"):
     q = queued()
     q["queue"].update(generation=3, shuffle=False, repeat="off", saved=None, skipped=0)
+    if phase == "stopped":
+        q["queue"]["auto_enabled"] = False
     if phase == "idle":
         q["queue"].update(epoch=0, generation=0, kind="none", current=None, can_next=False, auto_enabled=False)
     lines = [resources(10), wire(q)]
@@ -43,7 +47,7 @@ class PlayerWindow(unittest.TestCase):
             measure.evaluate(raw.replace(b"publisher 180", b"publisher 181", 1), "playing", 3)
 
     def test_healthy_window(self):
-        for phase in ("playing", "paused", "idle"):
+        for phase in ("playing", "paused", "idle", "stopped"):
             with self.subTest(phase=phase):
                 stats = measure.evaluate(observation(phase), phase, 3)
                 self.assertEqual(stats["samples"], 4)
@@ -54,6 +58,12 @@ class PlayerWindow(unittest.TestCase):
                 self.assertNotIn("PRIVATE", json.dumps(stats))
                 self.assertNotIn("instance_id", json.dumps(stats))
 
+    def test_stopped_needs_a_disarmed_or_empty_queue(self):
+        empty = observation("idle").replace(b'"phase": "idle"', b'"phase": "stopped"')
+        self.assertEqual(measure.evaluate(empty, "stopped", 3)["pcm_delta"], 0)
+        with self.assertRaises(ValueError):
+            measure.evaluate(observation("stopped").replace(b'"auto_enabled": false', b'"auto_enabled": true'), "stopped", 3)
+
     def test_rejects_unhealthy_or_incomparable_samples(self):
         for old, new in [(b'"grant_present": true', b'"grant_present": false'),
                          (b'"phase": "ready"', b'"phase": "recovering"'),
@@ -63,6 +73,10 @@ class PlayerWindow(unittest.TestCase):
                          (b'"sink_running": true', b'"sink_running": false'),
                          (b'"generation": 3', b'"generation": 4'),
                          (b'"epoch": 2', b'"epoch": 3'),
+                         (b'"shuffle": false', b'"shuffle": true'),
+                         (b'"repeat": "off"', b'"repeat": "track"'),
+                         (b'"saved": null', b'"saved": true'),
+                         (b"0123456789abcdef", b"1123456789abcdef"),
                          (b'"pending": false', b'"pending": true'),
                          (b'"pcm_samples": 88200', b'"pcm_samples": 0'),
                          (b'"pcm_samples": 264600', b'"pcm_samples": 180000'),
@@ -83,20 +97,37 @@ class PlayerWindow(unittest.TestCase):
                 b'"pcm_samples": 88200', b'"pcm_samples": 0'), "playing", 3)
         with self.assertRaises(ValueError):
             measure.evaluate(observation() + b"PRIVATE\n", "playing", 3)
+        with self.assertRaises(ValueError):
+            measure.evaluate(observation()[:-4], "playing", 3)
 
-    def test_does_not_print_raw_stdout_stderr_or_exceptions(self):
-        argv = ["measure", "--host", "root@device", "--control", "/private/tmp/ctl", "--seconds", "3",
-                "--helper", "/tmp/check/catalog-status", "--expect", "playing"]
-        for response in [subprocess.CompletedProcess([], 0, b"PRIVATE\n", b"PRIVATE"),
-                         subprocess.CompletedProcess([], 1, observation(), b"PRIVATE"),
-                         subprocess.TimeoutExpired(["PRIVATE"], 5, output=b"PRIVATE")]:
+    def test_bounded_ssh_and_cleanup_without_private_output(self):
+        def ok(raw=b""):
+            return subprocess.CompletedProcess([], 0, raw, b"PRIVATE")
+
+        for fail in (None, 0, 1, 2, 3, 4, "malformed", "exit"):
+            responses = [ok(), ok(b"/tmp/disc-check.abc123\n"), ok(), ok(observation()), ok()]
+            if isinstance(fail, int):
+                responses[fail] = subprocess.TimeoutExpired(["PRIVATE"], 5, output=b"PRIVATE")
+                if fail == 2:
+                    del responses[3]
+            if fail == "malformed":
+                responses[3] = ok(b"PRIVATE\n")
+            if fail == "exit":
+                responses[3] = subprocess.CompletedProcess([], 1, observation(), b"PRIVATE")
             out = io.StringIO()
-            with mock.patch("sys.argv", argv), contextlib.redirect_stdout(out), \
-                    mock.patch.object(subprocess, "run", side_effect=[response]) as run:
-                self.assertEqual(measure.main(), 1)
-                self.assertIn("ProxyCommand=false", run.call_args.args[0])
-            self.assertFalse(json.loads(out.getvalue())["success"])
-            self.assertNotIn("PRIVATE", out.getvalue())
+            with self.subTest(fail=fail), mock.patch("sys.argv", ["measure", "playing", "3"]), \
+                    mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
+                    mock.patch.object(Path, "read_bytes", return_value=b"probe"), contextlib.redirect_stdout(out), \
+                    mock.patch.object(subprocess, "run", side_effect=responses) as run:
+                self.assertEqual(measure.main(), int(fail is not None))
+                for call in run.call_args_list:
+                    self.assertIn("ProxyCommand=false", call.args[0])
+                    self.assertLessEqual(call.kwargs["timeout"], 18)
+                    self.assertTrue(call.kwargs["capture_output"])
+                if fail not in (0, 1):
+                    self.assertIn("rmdir /tmp/disc-check.abc123", run.call_args.args[0][-1])
+                self.assertEqual(json.loads(out.getvalue())["success"], fail is None)
+                self.assertNotIn("PRIVATE", out.getvalue())
 
 
 if __name__ == "__main__":

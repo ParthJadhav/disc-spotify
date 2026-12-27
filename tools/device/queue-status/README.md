@@ -30,14 +30,14 @@ the same explicit `root@host` in `DISC_HOST`. No stored password is needed.
 ```sh
 python3 -I -B -m unittest discover -s tools/device/queue-status
 scripts/build-device-tools.sh
-tools/device/check-player.sh idle 5
+python3 -I -B tools/device/check_player.py idle 5
 # Start a test track on the DISC and let it settle.
-tools/device/check-player.sh playing 20
+python3 -I -B tools/device/check_player.py playing 20
 # Pause it on the DISC.
-tools/device/check-player.sh paused 5
+python3 -I -B tools/device/check_player.py paused 5
 ```
 
-`check-player.sh` verifies the SSH master, uploads just the read-only collector
+`check_player.py` verifies the SSH master, uploads just the read-only collector
 into a private temporary RAM directory, verifies its SHA-256, and removes it
 on exit. Use the exit status of the whole command. Loss of SSH can prevent
 cleanup. Inspect the failed run's stage after reconnecting.

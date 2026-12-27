@@ -1,5 +1,7 @@
 """Check a stable DISC playback window over an authenticated SSH master. Read only."""
 import argparse
+import hashlib
+import os
 import json
 import math
 from pathlib import Path
@@ -8,7 +10,8 @@ import shlex
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE / "queue-status"))
 from catalog_status import project
 
 ROLES = ("ui", "native", "audio", "player")
@@ -75,6 +78,8 @@ def resources(lines):
         if role not in (*ROLES, "publisher") or role in processes or min(pid, start, rss) <= 0 or cpu < 0:
             raise CheckFailed("invalid_process_sample")
         processes[role] = (pid, start, cpu, rss)
+    else:
+        raise CheckFailed("incomplete_sample")
     if not all(role in processes for role in ROLES):
         raise CheckFailed("missing_process")
     return boot, ticks, cores, available, processes
@@ -83,10 +88,13 @@ def resources(lines):
 def evaluate(raw, expected, seconds):
     lines = iter(raw.splitlines(keepends=True))
     boot, ticks, cores, _, before = resources(lines)
-    queue = project(next(lines), queue_status=True)["queue"]
+    first = next(lines)
+    queue = project(first, queue_status=True)["queue"]
     active = expected in ("playing", "paused")
-    if (not queue["enabled"] or queue["pending"] or queue["error"] or queue["current_present"] != active
-            or (active and not queue["generation"])):
+    if (not queue["enabled"] or queue["pending"] or queue["error"] or
+            (active and not queue["current_present"]) or (expected == "idle" and queue["current_present"]) or
+            (expected == "stopped" and queue["auto_enabled"]) or
+            (queue["current_present"] and not queue["generation"])):
         raise CheckFailed("queue_not_ready")
     samples = []
     for _ in range(seconds + 1):
@@ -98,7 +106,7 @@ def evaluate(raw, expected, seconds):
         if (player["phase"] != expected or player["failed"] or player["control_pending"]
                 or player["load_pending"] or player["sink_running"] != (expected == "playing")):
             raise CheckFailed("unexpected_playback")
-        if active and player["generation"] != queue["generation"]:
+        if queue["current_present"] and player["generation"] != queue["generation"]:
             raise CheckFailed("queue_playback_mismatch")
         if not math.isfinite(now) or now < 0:
             raise CheckFailed("invalid_uptime")
@@ -113,7 +121,11 @@ def evaluate(raw, expected, seconds):
             elif current[1:3] != old[1:3]:
                 raise CheckFailed("unexpected_pcm")
         samples.append(current)
-    if project(next(lines), queue_status=True)["queue"] != queue:
+    # Compare the full validated replies privately. Settings and instance
+    # changes do not necessarily advance either generation or epoch.
+    last = next(lines)
+    project(last, queue_status=True)
+    if json.loads(first) != json.loads(last):
         raise CheckFailed("queue_changed")
     end_boot, end_ticks, end_cores, available, after = resources(lines)
     if next(lines, None) is not None or boot != end_boot or cores != end_cores or end_ticks <= ticks:
@@ -134,28 +146,51 @@ def evaluate(raw, expected, seconds):
             "rss_kib": {role: after[role][3] for role in after}, "available_kib": available}
 
 
+def observe(host, control, expected, seconds):
+    probe = (HERE.parents[1] / "build/device/catalog-status").read_bytes()
+    digest = hashlib.sha256(probe).hexdigest()
+    ssh = ["ssh", "-T", "-S", control, "-o", "BatchMode=yes", "-o", "ProxyCommand=false",
+           "-o", "ConnectTimeout=5"]
+
+    def run(*args, data=b"", timeout=8):
+        proc = subprocess.run([*ssh, *args], input=data, capture_output=True, timeout=timeout)
+        if proc.returncode:
+            raise CheckFailed("remote_failure")
+        return proc.stdout
+
+    run("-O", "check", host)
+    stage = run(host, 'set -e; umask 077; [ ! -L /tmp ]; grep -q " /tmp tmpfs " /proc/mounts; '
+                       'mktemp -d /tmp/disc-check.XXXXXX').strip().decode("ascii")
+    if not re.fullmatch(r"/tmp/disc-check\.[A-Za-z0-9]{6}", stage):
+        raise CheckFailed("invalid_stage")
+    helper = stage + "/catalog-status"
+    try:
+        run(host, f"set -e; umask 077; cd {stage}; cat > catalog-status; "
+                  f"test \"$(sha256sum catalog-status | cut -d' ' -f1)\" = {digest}; chmod 500 catalog-status",
+            data=probe)
+        raw = run(host, shlex.join(["sh", "-s", "--", helper, str(seconds)]),
+                  data=SAMPLE, timeout=2 * seconds + 12)
+        return evaluate(raw, expected, seconds)
+    finally:
+        try:
+            run(host, f"rm -f {helper} && rmdir {stage}")
+        except (CheckFailed, OSError, subprocess.SubprocessError):
+            raise CheckFailed("cleanup_failed") from None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--host", required=True)
-    p.add_argument("--control", required=True)
-    p.add_argument("--helper", required=True)
-    p.add_argument("--expect", choices=("idle", "playing", "paused", "stopped"), required=True)
-    p.add_argument("--seconds", type=int, default=10)
+    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped"))
+    p.add_argument("seconds", type=int, nargs="?", default=10)
     a = p.parse_args()
     if not 3 <= a.seconds <= 120:
         p.error("expected 3 to 120 seconds")
-    if not re.fullmatch(r"root@[a-zA-Z0-9.-]+", a.host):
-        p.error("expected root@host")
-    if not re.fullmatch(r"/tmp/[a-zA-Z0-9_./-]+", a.helper) or ".." in a.helper:
-        p.error("expected temporary helper path")
-    ssh = ["ssh", "-T", "-S", a.control, "-o", "BatchMode=yes", "-o", "ProxyCommand=false",
-           "-o", "ConnectTimeout=5", a.host, shlex.join(["sh", "-s", "--", a.helper, str(a.seconds)])]
-    result = {"event": "disc_player_window_v1", "expect": a.expect, "success": False, "read_only": True}
+    host, control = os.environ.get("DISC_HOST", ""), os.environ.get("DISC_CONTROL", "")
+    if not re.fullmatch(r"root@[a-zA-Z0-9.-]+", host) or not control:
+        p.error("set DISC_HOST to root@host and DISC_CONTROL to the matching SSH master")
+    result = {"event": "disc_player_window_v1", "expect": a.expect, "success": False}
     try:
-        proc = subprocess.run(ssh, input=SAMPLE, capture_output=True, timeout=2 * a.seconds + 12)
-        if proc.returncode or proc.stderr:
-            raise CheckFailed("remote_failure")
-        result.update(evaluate(proc.stdout, a.expect, a.seconds))
+        result.update(observe(host, control, a.expect, a.seconds))
         result["success"] = True
     except CheckFailed as exc:
         result["reason"] = str(exc)
