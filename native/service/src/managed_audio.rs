@@ -364,6 +364,11 @@ impl Owner {
                             } else {
                                 if self.line.len() == 2048 {
                                     self.late_fault_lines = 0;
+                                    if !parse {
+                                        // Diagnostics never truncate the actual pipe drain.
+                                        self.line.clear();
+                                        break;
+                                    }
                                     return Err(fault());
                                 }
                                 self.line.push(byte);
@@ -636,7 +641,10 @@ server.close();os.unlink(path);report(6,True)
         out_writer.write_all(&[b'x';24576]).unwrap();err_writer.write_all(&[b'x';24576]).unwrap();
         let output=std::mem::replace(&mut owner.output,ChildStdout::from(OwnedFd::from(out)));
         let errors=std::mem::replace(&mut owner.errors,ChildStderr::from(OwnedFd::from(err)));
+        owner.late_fault_lines = 4; // Simulate diagnostic-only retirement with an oversized record.
         owner.drain(false).unwrap();
+        assert_eq!(owner.late_fault_lines, 0);
+        assert!(owner.line.is_empty());
         let mut byte=[0];
         assert_eq!(owner.output.read(&mut byte).unwrap_err().kind(),io::ErrorKind::WouldBlock);
         assert_eq!(owner.errors.read(&mut byte).unwrap_err().kind(),io::ErrorKind::WouldBlock);
