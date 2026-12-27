@@ -146,9 +146,13 @@ mod performance_tests {
             assert_eq!(trace.error == 0, status == 200);
         }
         let listener = bound_receiver();
-        let refused = activate_stock_with(listener.local_addr().unwrap().port(),
-            &mut control::StartupTrace::default(), |_| Err(Fault::Ownership));
-        assert!(matches!(refused, Err(Fault::Ownership)));
+        let port = listener.local_addr().unwrap().port();
+        for (fault, error) in [(Fault::Ownership, 6), (Fault::Deadline, 4), (Fault::Cancelled, 3)] {
+            let mut trace = control::StartupTrace::default();
+            let result = activate_stock_with(port, &mut trace, |_| Err(fault));
+            assert!(matches!(result, Err(actual) if actual.code() == fault.code()));
+            assert_eq!((trace.phase, trace.error), (7, error));
+        }
     }
 
     #[test]

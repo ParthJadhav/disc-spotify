@@ -427,7 +427,11 @@ fn wait_for_stock(port: u16, first: Instant, end: Instant, stop: &dyn Fn() -> bo
     let result = control::sender_receiver_options(port, &CANCEL, end, Some(stop), || {
         activate(end).map_err(|fault| {
             activation_fault = Some(fault);
-            control::Error::Io
+            match fault {
+                Fault::Cancelled => control::Error::Cancelled,
+                Fault::Deadline => control::Error::Deadline,
+                _ => control::Error::Io,
+            }
         })
     });
     start.elapsed_ms = first.elapsed().as_millis().min(u64::MAX as u128) as u64;
