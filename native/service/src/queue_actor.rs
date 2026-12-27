@@ -325,6 +325,21 @@ fn committed(state:&mut State,ticket:model::Ticket,next:model::Queue,context:Que
 
 pub fn finish(state:&Shared,result:&Result<Operation<()>>) {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.load_queued=false;
+    // Session loss can win while the helper starts, before the next Load.
+    // Leave any natural step for the recovery monitor. Latching a local
+    // output fault here would prevent a clean invalidated-player handoff.
+    if let Err(failure) = result {
+        // If the monitor went first, its local stop wins the outer
+        // select_with_lookup race and reports resident_playback instead.
+        let handoff = state.recovery_context.as_ref().is_some_and(|c| c.invalidating());
+        if failure.kind == 1 && match failure.phase {
+            "session_invalidated" => handoff || state.active_session.as_ref().is_some_and(|s| s.is_invalid()),
+            "resident_playback" => handoff,
+            _ => false,
+        } {
+            return;
+        }
+    }
     // Only a network-class failure (the outage itself) keeps the boundary for session recovery.
     let outage=matches!(result,Err(f) if super::epoch_recovery::restore_retryable(f)||(matches!(f.kind,4|14)&&f.phase!="track_unavailable"));
     if !outage {state.queue.boundary=None;}

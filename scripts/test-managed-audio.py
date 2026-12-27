@@ -1,4 +1,4 @@
-"""Run both shipping MIPS processes in an isolated container with synthetic stock services."""
+"""Exercise helper startup in private Linux and MIPS test containers."""
 from contextlib import contextmanager
 import json
 import os
@@ -9,6 +9,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -175,18 +176,34 @@ def handshake(client, receiver, helper, cancel_at):
     assert helper.wait(timeout=5) == 0
 
 
-def exercise_start(audio, receiver, cancel_at):
+def exercise_start(audio, receiver, cancel_at, *, host_helper=None):
     # Take the native end of DSCP in the helper's actual parent process.
-    pem = Path("/receiver.pem").read_bytes()
+    if host_helper is None:
+        command = ["qemu-mipsel", "-cpu", "P5600", "/helper"]
+        pem = Path("/receiver.pem").read_bytes()
+    else:
+        command = [host_helper]
+        pem = Path("/source/native/service/src/receiver-public.pem").read_bytes()
     config = b"DABR\x01\0\0\0" + struct.pack(
         ">IIQIIIHxx", os.getpid(), os.geteuid(), 1, 5000, 5000, len(pem), len(bytes(audio))
     )
     start = b"DSCP\x02\x01\0\0" + struct.pack("<IIHH", 8, 44100, 2, 1)
-    with subprocess.Popen(["qemu-mipsel", "-cpu", "P5600", "/helper"],
+    with subprocess.Popen(command,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as helper:
         try:
             helper.stdin.write(config + pem + bytes(audio))
             helper.stdin.close()
+            if host_helper is not None:
+                # The port was reserved without listening. Only the first
+                # mode switch starts the synthetic stock receiver.
+                try:
+                    subprocess.run(["/tmp/launch", "mode10"], check=True, timeout=3)
+                except subprocess.TimeoutExpired:
+                    if helper.poll() is not None:
+                        failed = json.loads(helper.stdout.readline())
+                        raise AssertionError(("cold activation failed", failed["kind"], failed["stream_epoch"]))
+                    raise
+                receiver.listen()
             with receiver.accept()[0] as connection:
                 read_options(connection)
                 connection.sendall(OPTIONS_OK)
@@ -198,7 +215,7 @@ def exercise_start(audio, receiver, cancel_at):
                 handshake(client, receiver, helper, cancel_at)
             assert not audio.exists()
             assert not select.select([receiver], [], [], 0)[0]
-            subprocess.run(["/tmp/launch", "check"], check=True)
+            subprocess.run(["/tmp/launch", "empty"], check=True)
         finally:
             if helper.poll() is None:
                 helper.kill()
@@ -234,7 +251,7 @@ def exercise(root):
                     assert instance and instance not in seen
                     seen.add(instance)
                     pid = run_case(case, process, receiver, child, catalog, audio, modes, launched)
-                    subprocess.run(["/tmp/launch", "check"], check=True)
+                    subprocess.run(["/tmp/launch", "empty"], check=True)
                     if case in ("activating", "listening"):
                         assert catalog.is_socket()  # The next service must reclaim it.
                     else:
@@ -251,6 +268,18 @@ def exercise(root):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable assertions")
+    if len(sys.argv) == 3 and sys.argv[1] == "--cold":
+        # QEMU user mode can return the host SO_ERROR for a refused
+        # connection. Test the real mode switch with native errno values.
+        subprocess.run(["/tmp/launch", "init"], check=True)
+        with tempfile.TemporaryDirectory(dir="/emu") as directory, socket.socket() as receiver:
+            receiver.bind(("127.0.0.1", 5000))
+            receiver.settimeout(8)
+            exercise_start(Path(directory) / "audio.sock", receiver, None, host_helper=sys.argv[2])
+        print("Linux helper cold launch, one mode switch and warm START passed")
+        sys.exit(0)
+    if len(sys.argv) != 1:
+        raise SystemExit("usage: test-managed-audio.py [--cold HOST_HELPER]")
     # Hold half of the 128 MiB container for the duration of all five
     # launches. The remainder includes QEMU and this driver.
     reserve = bytearray(64 * 1024 * 1024)

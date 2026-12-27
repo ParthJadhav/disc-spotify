@@ -170,3 +170,23 @@ The slowest selection spent 585 ms before media preparation. There was
 one 30.491 ms gap early in the successor and a 160.541 ms final padded
 STOP interval on its predecessor. These measurements do not identify
 the cause of earlier slow starts or establish an audible difference.
+
+## Paused playback after helper exit, 27 December 2026
+
+The player retained its decoder and queue while paused. With the original
+test build, removing the helper during that pause left Resume and Next
+unable to start output. Restarting only the helper still left a race on
+the DISC. Its mode switch could reset a responsive receiver between the
+initial readiness check and the next playback request. The second OPTIONS
+exchange failed in 9–14 ms on three consecutive trials.
+
+The service now rechecks the child before it admits a new load or resume.
+The helper tries the receiver first and sends one mode switch only after
+connection refusal. On the DISC, two Resumes kept the original generation,
+Next and Previous preserved the radio queue, and Resume after a seek near
+the end advanced naturally. Each action followed a separate confirmed
+exit of the paused test helper. The eight stream starts took 263–445 ms
+from START through receiver setup. See the [device log](../DEVICE-LOG.md).
+
+This test covers outages while paused. It provides no evidence about
+sound at the headphone jack or an exit during a DATA request.
