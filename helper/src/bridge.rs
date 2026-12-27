@@ -982,6 +982,10 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
             }
         }
     })();
+    // No further DATA can be handled here. Close the input before joining
+    // the optional publisher, which can take longer than a PCM block. A
+    // write accepted during that join would have no possible ACK.
+    drop(stream);
     drop(dacp); // Includes errors/cancellation; unwinding also drops the guard.
     if result.is_err(){
         wire.cancel.store(true,Ordering::Release);
