@@ -17,9 +17,9 @@ the same explicit `root@host` in `DISC_HOST`. No stored password is needed.
    resulting screen. A successful input write alone cannot prove navigation.
    The glass is physically circular, 360×360. Allow at least 8 px around touch
    targets, 6 px around text and 36 px per target.
-4. Once the state settles, check a stable window. The example below expects
-   idle, playing, then paused. Start and pause playback yourself between
-   checks. These commands never start, select, save or stop a track.
+4. Once the state settles, check a stable window. The read-only example below
+   expects idle, playing, then paused. Drive the transitions with verified
+   taps. For a repeatable pass from a paused track, use the opt-in cycle below.
 5. If a check fails, inspect the cause, add a failing fixture, and test the
    smallest change. Rebuild for MIPS, verify the running hashes and repeat the
    same action on the DISC. Check adjacent cases such as Next and Back. End
@@ -31,13 +31,13 @@ the same explicit `root@host` in `DISC_HOST`. No stored password is needed.
 python3 -I -B -m unittest discover -s tools/device/queue-status
 scripts/build-device-tools.sh
 python3 -I -B tools/device/check_player.py idle 5
-# Start a test track on the DISC and let it settle.
+# Select a test track and let it settle.
 python3 -I -B tools/device/check_player.py playing 20
 # Pause it on the DISC.
 python3 -I -B tools/device/check_player.py paused 5
 ```
 
-`check_player.py` verifies the SSH master, uploads just the read-only collector
+`check_player.py` verifies the SSH master, uploads just the requested collector
 into a private temporary RAM directory, verifies its SHA-256, and removes it
 on exit. Use the exit status of the whole command. Loss of SSH can prevent
 cleanup. Inspect the failed run's stage after reconnecting.
@@ -56,6 +56,35 @@ The JSON reports CPU as a percentage of one core over the window and RSS and
 available RAM in KiB at its end. The DACP publisher is a separate process
 while playing. RSS can include shared pages. No raw response, track name,
 account setting, boot ID or process ID goes in the report.
+
+## Resume and pause without a person at the controls
+
+Use an already paused test track with permission to play through the current
+output at its current volume. Confirm the screen and builds before each pass.
+The default checks above stay read-only. This command advances playback.
+
+```sh
+python3 -I -B tools/device/check_player.py cycle 10 --resume-paused
+python3 -I -B tools/device/check_player.py paused 5
+```
+
+The first command runs a small program on the DISC. It uses the same socket
+client as the UI and requires a stable paused track, an enabled queue and
+more than the requested 3–60 seconds plus 20 seconds left on the track. It
+resumes once, checks PCM every half second, pauses, and verifies one second
+without further PCM. A pass requires progress within 10% of the expected rate
+over the playing window, nonzero PCM growth and the same queue epoch. It
+prints only the elapsed time and sample count. It never selects a track,
+seeks, changes volume, or writes to the library.
+
+The program attempts to pause even after a dropped resume reply, hangup or
+termination signal. Controls stay bound to the original service and track.
+`refused` means the preconditions failed or resume was declined. `failed_paused`
+means the original generation was observed paused after a failed check.
+A service failure, track change, forced kill or lost connection can prevent
+confirmation. For `pause_unconfirmed` or any transport or cleanup error,
+inspect playback and the temporary stage before another pass. Do not send a
+control to a replacement track. Stop the test track after the final pass.
 
 ## Interrupted transfers
 

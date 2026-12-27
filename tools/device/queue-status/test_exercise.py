@@ -1,0 +1,142 @@
+"""Run the real resume guard and catalog client against a private synthetic socket."""
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+INSTANCE = "a" * 32
+GENERATION = 2**42 + 9
+
+
+class Exercise(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        cls.addClassCleanup(tmp.cleanup)
+        cls.path = tmp.name + "/catalog.sock"
+        cls.binary = tmp.name + "/exercise"
+        subprocess.run(["cc", "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
+                        "-Os", "-Iui", f'-DPLAYER_SOCKET="{cls.path}"',
+                        "tools/device/exercise_player.c", "ui/catalog_ipc.c", "-o", cls.binary],
+                       cwd=ROOT, check=True)
+
+    def run_case(self, case):
+        with ExitStack() as cleanup, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+            server.bind(self.path)
+            cleanup.callback(Path(self.path).unlink)
+            Path(self.path).chmod(0o600)
+            server.listen()
+            server.settimeout(0.04)
+            with subprocess.Popen([self.binary, "--resume-paused", "3"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                try:
+                    actions = self.serve(server, child, case)
+                    out, err = child.communicate(timeout=1)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+        self.assertNotIn(b"PRIVATE", out + err)
+        self.assertNotIn(INSTANCE.encode(), out + err)
+        return child.returncode, out, actions
+
+    def serve(self, server, child, case):
+        actions = []
+        playing = case == "already playing"
+        gen = GENERATION
+        elapsed = 0
+        start = time.monotonic()
+        while child.poll() is None:
+            self.assertLess(time.monotonic() - start, 14, (case, actions))
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                continue
+            with conn:
+                conn.settimeout(1)
+                with conn.makefile("rb") as stream:
+                    request = json.loads(stream.readline(1024))
+                cmd = request["command"]
+                result = dict(v=request["v"], ok=True, error=None, accepted=False)
+                if cmd == "info":
+                    instance = "b" * 32 if actions and case == "restart" else INSTANCE
+                    result["info"] = dict(client_id="65b708073fc0480ea92a077233ca87bd", instance_id=instance, backend="native",
+                                          pairing_url="https://accounts.spotify.com/pair",
+                                          capabilities=dict(page=20, position=1, queue=1))
+                elif cmd == "queue_status":
+                    result["queue"] = dict(schema=1, instance_id=INSTANCE, epoch=3, generation=gen,
+                                           enabled=True, kind="album", error=None,
+                                           pending=case == "queue pending", auto_enabled=True,
+                                           can_next=True, can_previous=False,
+                                           current=dict(title="PRIVATE", artist="PRIVATE", duration_ms=180000))
+                else:
+                    if cmd != "status":
+                        self.assertIn(cmd, ("resume", "pause"))
+                        self.assertEqual(request["instance_id"], INSTANCE)
+                        self.assertEqual(request["generation"], GENERATION)
+                        actions.append(cmd)
+                        result["accepted"] = True
+                        if cmd == "resume":
+                            playing = True
+                            start = time.monotonic()
+                            if case == "concurrent resume":
+                                result.update(accepted=False, ok=False, error="playback_state")
+                            if case == "signal":
+                                child.send_signal(signal.SIGHUP)
+                            if case in ("lost resume", "restart"):
+                                continue
+                        else:
+                            playing = False
+                            if case == "lost pause":
+                                continue
+                    if playing:
+                        if case == "replacement" and cmd == "status":
+                            gen += 1
+                        if case != "frozen":
+                            elapsed = int(1000 * (time.monotonic() - start))
+                    samples = 88200 + elapsed * 88
+                    player = dict(phase="playing" if playing else "paused", generation=gen,
+                                  pcm_samples=samples, pcm_nonzero=samples - 1, failed=False,
+                                  sink_running=playing, control_pending=False, load_pending=False,
+                                  join_complete=False, position_ms=1000 + elapsed,
+                                  duration_ms=3000 if case == "short" else 180000)
+                    result["state"] = dict(phase="signed_in", generation=5, grant_present=True, busy=False,
+                                           query="", tracks=[], offset=0, error=None, has_more=False,
+                                           paging_qualified=False, native_next_link_body_validated=False,
+                                           load_queued=False, playback=player, authorization=dict(
+                                               phase="complete", phone_url="", id=0, remaining_ms=0,
+                                               cancelable=False, step="playback"))
+                conn.sendall((json.dumps(result) + "\n").encode())
+        return actions
+
+    def test_play_then_pause(self):
+        code, out, actions = self.run_case("normal")
+        self.assertEqual((code, actions), (0, ["resume", "pause"]), out)
+        self.assertGreaterEqual(int(out.split()[1]), 3000)
+
+    def test_reject_unsafe_initial_state(self):
+        for case in ("already playing", "short", "queue pending"):
+            with self.subTest(case=case):
+                code, _, actions = self.run_case(case)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(actions, [])
+
+    def test_no_cleanup_after_definite_resume_refusal(self):
+        code, out, actions = self.run_case("concurrent resume")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(actions, ["resume"])
+        self.assertEqual(out.strip(), b"refused")
+
+    def test_interrupt_or_error_pauses_original_only(self):
+        for case in ("lost resume", "signal", "frozen", "replacement", "restart", "lost pause"):
+            with self.subTest(case=case):
+                code, out, actions = self.run_case(case)
+                self.assertNotEqual(code, 0)
+                changed = case in ("replacement", "restart")
+                self.assertEqual(actions, ["resume"] if changed else ["resume", "pause"], out)
+                self.assertEqual(out.strip(), b"unconfirmed" if changed else b"paused")
