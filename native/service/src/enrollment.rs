@@ -292,18 +292,6 @@ impl State {
         self.playback_failed();
         if self.playback.failure.is_none(){self.playback.failure=Some(reason);}
     }
-    /// A terminal STOP failure cannot produce a later Stopped callback.
-    /// Logout will join the owner before erasing the grant. Only that join
-    /// can clear the pending control without an acknowledgement.
-    fn logout_can_join_failed_stop(&self) -> bool {
-        self.work == WorkKind::None && self.playback.failed && !self.playback.sink_running
-            && !self.playback.load_pending && self.playback_handle.as_ref().is_some_and(|handle| {
-                handle.completion_snapshot().is_ok_and(|end| {
-                    end.generation == self.playback.generation && end.terminal_observed && end.failed
-                        && end.reason == "sink_stop_failure" && !end.sink_stop_ack && !end.helper_stop_ack
-                })
-            })
-    }
     fn playback_failed(&mut self) {
         self.queue.failed("playback_failed");
         if let Some(handle)=&self.playback_handle {
@@ -1078,8 +1066,7 @@ fn dispatch(
                 WorkKind::Restore | WorkKind::Auth | WorkKind::Vault | WorkKind::Logout
             ) || state.control_queued
                 || (state.playback.control_pending
-                     && !(state.work==WorkKind::Seek && matches!(request.command,Command::Stop|Command::Logout))
-                     && !(request.command == Command::Logout && state.logout_can_join_failed_stop()))
+                     && !(state.work==WorkKind::Seek && matches!(request.command,Command::Stop|Command::Logout)))
             {
                 return Err("busy");
             }
@@ -2058,6 +2045,21 @@ fn contain_publication_invariant(status:&mut State,job:&Job,library_ready:bool,w
     true
 }
 
+/// A failed terminal cannot send the Stopped callback a pending Stop
+/// expects. Poll the join from the worker's existing playback wakeups.
+/// Retain the failed view, including its generation, for an explicit retry.
+fn poll_failed_stop(player: &mut Option<ResidentPlayer>, state: &Shared) -> Result<()> {
+    let Some(retained) = player.as_mut() else { return Ok(()); };
+    if retained.poll_failed_stop()? {
+        let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
+        status.refresh();
+        status.playback_handle = None;
+        drop(status);
+        player.take();
+    }
+    Ok(())
+}
+
 async fn worker_cycle(
     fixture: bool,
     scenario: Scenario,
@@ -2421,6 +2423,7 @@ async fn worker_cycle(
             }
         }
         let mut stop_wait = stopping.clone();
+        poll_failed_stop(&mut player, &state)?;
         let mut playback_changed=player.as_ref().map(|p|p.handle().subscribe());
         let job = tokio::select! {biased;
             _=stop_wait.wait_for(|v|*v)=>break,
