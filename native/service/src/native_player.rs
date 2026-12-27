@@ -51,6 +51,7 @@ pub fn eos_synthetic_frames_fixture()->crate::Result<u64> {
 struct Output {
     pacer: Pacer,
     epoch: u64,
+    replacement_attempted: bool,
     running: bool,
     closing: bool,
     failed: bool,
@@ -109,6 +110,7 @@ impl PcmState {
             return Err(());
         }
         state.epoch = epoch;
+        state.replacement_attempted = false;
         state.samples = 0;
         state.nonzero = 0;
         Ok(())
@@ -278,6 +280,50 @@ impl Sink for PacedSink {
 }
 
 impl PacedSink {
+    /// Only called for an established managed stream, after a broken
+    /// connection accepted zero bytes of the current DATA frame. Keep the
+    /// decoder and its reservation in place. Never restart a second time
+    /// on this track, including across pause/resume.
+    fn replace_output(
+        &self, transport: &mut Transport, epoch: u64, interrupt: u64, io_epoch: u64,
+    ) -> Result<bool, ()> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let shared = &self.state.0;
+        let interrupted = |s: &Output| {
+            s.closing || s.admission_interrupted || s.interrupt_epoch != interrupt
+                || s.epoch != epoch || !s.running
+        };
+        let mut state = shared.output.lock().map_err(|_| ())?;
+        if state.failed || state.notify_pcm || !state.helper_started || state.replacement_attempted {
+            return Err(());
+        }
+        state.helper_started = false;
+        if interrupted(&state) { return Ok(false); }
+        state.replacement_attempted = true;
+        let mut reply = crate::managed_audio::request_replacement().ok_or(())?;
+        let helper = loop {
+            if state.failed { return Err(()); }
+            if interrupted(&state) { return Ok(false); }
+            let left = deadline.checked_duration_since(Instant::now()).ok_or(())?;
+            match reply.try_recv() {
+                Ok(true) => break crate::managed_audio::ready_helper().ok_or(())?,
+                Err(TryRecvError::Empty) => (),
+                _ => return Err(()),
+            }
+            // A normal Pause or Stop wakes this wait immediately. No timer
+            // runs during healthy playback or while the player is idle.
+            state = shared.wake.wait_timeout(state, left.min(Duration::from_millis(10)))
+                .map_err(|_| ())?.0;
+        };
+        drop(state);
+        transport.start_until(Some(helper), io_epoch, deadline).map_err(|_| ())?;
+        let mut state = shared.output.lock().map_err(|_| ())?;
+        state.helper_started = true;
+        if state.failed { return Err(()); }
+        Ok(!interrupted(&state))
+    }
+
     fn first_pcm(state:&mut Output)->Option<String> {
         state.timing.take().map(|(start,before,timing,load)|format!(
             "{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"resolve_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
@@ -373,10 +419,19 @@ impl PacedSink {
                     chunk_nonzero+=u64::from(value!=0);
                     encoded.copy_from_slice(&value.to_le_bytes());
                 }
-                if transport
-                    .send_epoch(audio_transport::DATA, &bytes[..chunk.len() * 2], io_epoch)
-                    .is_err()
-                {
+                let payload = &bytes[..chunk.len() * 2];
+                let sent = match transport.send_media(payload, io_epoch) {
+                    Ok(()) => true,
+                    Err(audio_transport::DataFailure::ManagedPeerGoneBeforeWrite) => {
+                        match self.replace_output(transport, epoch, interrupt_epoch, io_epoch) {
+                            Ok(false) => return Ok(()),
+                            Ok(true) => transport.send_epoch(audio_transport::DATA, payload, io_epoch).is_ok(),
+                            Err(()) => false,
+                        }
+                    }
+                    Err(audio_transport::DataFailure::Fatal) => false,
+                };
+                if !sent {
                     if self
                         .state
                         .0

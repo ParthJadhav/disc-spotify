@@ -122,7 +122,10 @@ fn wait(stream: &UnixStream, events: i16, deadline: Instant, active: &Active) ->
     }
 }
 // sendmsg is writev with per-call DONTWAIT/NOSIGNAL, including partial-vector writes.
-fn write_frame(stream: &UnixStream, head: &[u8], payload: &[u8], deadline: Instant, active: &Active) -> io::Result<()> {
+fn write_frame(
+    stream: &UnixStream, head: &[u8], payload: &[u8], deadline: Instant, active: &Active,
+    sent: &mut bool,
+) -> io::Result<()> {
     let mut parts = [head, payload];
     while !parts.iter().all(|p| p.is_empty()) {
         wait(stream, libc::POLLOUT, deadline, active)?;
@@ -132,6 +135,7 @@ fn write_frame(stream: &UnixStream, head: &[u8], payload: &[u8], deadline: Insta
         message.msg_iovlen = vectors.len() as _;
         let n = unsafe { libc::sendmsg(stream.as_raw_fd(), &message, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
         if n > 0 {
+            *sent = true;
             let mut consumed = n as usize;
             for part in &mut parts {
                 let take = consumed.min(part.len());
@@ -184,11 +188,12 @@ fn exchange(
     payload: &[u8],
     deadline: Instant,
     active: &Active,
+    sent: &mut bool,
 ) -> io::Result<()> {
     if payload.len() > PCM_BYTES {
         return Err(error(io::ErrorKind::InvalidInput));
     }
-    write_frame(stream, &header(op, payload.len()), payload, deadline, active)?;
+    write_frame(stream, &header(op, payload.len()), payload, deadline, active, sent)?;
     let mut ack = [0; HEADER];
     read(stream, &mut ack, deadline, active)?;
     if Instant::now() >= deadline { return Err(error(io::ErrorKind::TimedOut)); }
@@ -402,6 +407,11 @@ fn connect(
     drop(active);
     Ok(connection)
 }
+pub(crate) enum DataFailure {
+    ManagedPeerGoneBeforeWrite,
+    Fatal,
+}
+
 pub struct Transport {
     path: std::path::PathBuf,
     connection: Option<Connection>,
@@ -420,11 +430,14 @@ impl Transport {
         self.start_for(None)
     }
     pub fn start_for(&mut self, helper: Option<Arc<ReadyHelper>>) -> io::Result<()> {
+        self.start_until(helper, self.token.epoch(), Instant::now() + START_TIMEOUT)
+    }
+    pub(crate) fn start_until(
+        &mut self, helper: Option<Arc<ReadyHelper>>, epoch: u64, deadline: Instant,
+    ) -> io::Result<()> {
         if self.connection.is_some() {
             return Err(error(io::ErrorKind::AlreadyExists));
         }
-        let epoch = self.token.epoch();
-        let deadline = Instant::now() + START_TIMEOUT;
         let connection = connect(&self.path, &self.token, deadline, epoch, helper)?;
         let active = self.token.begin(&connection.stream, epoch)?;
         exchange(
@@ -433,6 +446,7 @@ impl Transport {
             &[0x44, 0xac, 0, 0, 2, 0, 1, 0],
             deadline,
             &active,
+            &mut false,
         )?;
         drop(active);
         self.connection = Some(connection);
@@ -445,6 +459,25 @@ impl Transport {
         self.send_epoch(op, payload, self.token.epoch())
     }
     pub fn send_epoch(&mut self, op: u8, payload: &[u8], epoch: u64) -> io::Result<()> {
+        self.send_frame(op, payload, epoch, &mut false)
+    }
+    /// Only ordinary, paced media can continue on a replacement. The first
+    /// positive sendmsg, even of part of a header, makes this frame ineligible.
+    pub(crate) fn send_media(&mut self, payload: &[u8], epoch: u64) -> Result<(), DataFailure> {
+        let managed = self.connection.as_ref().is_some_and(|c| c.helper.is_some());
+        let mut sent = false;
+        self.send_frame(DATA, payload, epoch, &mut sent).map_err(|e| {
+            if managed && !sent && epoch == self.token.epoch() && matches!(
+                e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset |
+                          io::ErrorKind::NotConnected | io::ErrorKind::ConnectionAborted
+            ) {
+                DataFailure::ManagedPeerGoneBeforeWrite
+            } else {
+                DataFailure::Fatal
+            }
+        })
+    }
+    fn send_frame(&mut self, op: u8, payload: &[u8], epoch: u64, sent: &mut bool) -> io::Result<()> {
         if !matches!(op, DATA | FLUSH | STOP)
             || (op == DATA && (payload.is_empty() || payload.len() % 4 != 0))
             || (op != DATA && !payload.is_empty())
@@ -454,7 +487,7 @@ impl Transport {
         let result = (|| {
             let connection = self.connection.as_ref().ok_or_else(|| error(io::ErrorKind::NotConnected))?;
             let active = self.token.begin(&connection.stream, epoch)?;
-            exchange(&connection.stream, op, payload, Instant::now() + TIMEOUT, &active)
+            exchange(&connection.stream, op, payload, Instant::now() + TIMEOUT, &active, sent)
         })();
         if result.is_err() {
             self.abandon();

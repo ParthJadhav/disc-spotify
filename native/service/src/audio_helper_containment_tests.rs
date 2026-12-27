@@ -148,17 +148,18 @@ async fn interrupted_bind_next_play_can_start_a_healthy_helper() {
 static SUPERVISOR_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test(flavor = "current_thread")]
-async fn resume_after_paused_helper_exit_keeps_the_player() {
+async fn helper_exit_during_playback_or_pause() {
     use crate::{resident_player::ResidentPlayer, service_config};
     use std::os::unix::fs::DirBuilderExt;
 
     // The managed-helper setting is process-wide. Exercise the real player,
     // socket authentication and child supervisor in their own test process.
-    let Ok(scenario) = std::env::var("DISC_PAUSED_HELPER_CHILD") else {
-        for scenario in ["resume", "invalidated", "invalidated-failed", "cancel"] {
+    let Ok(scenario) = std::env::var("DISC_PLAYBACK_HELPER_CHILD") else {
+        for scenario in ["between-data", "before-ack", "twice", "stop-wait",
+                         "resume", "invalidated", "invalidated-failed", "cancel"] {
             let result = Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "managed_audio::tests::resume_after_paused_helper_exit_keeps_the_player", "--nocapture"])
-                .env("DISC_PAUSED_HELPER_CHILD", scenario).output().unwrap();
+                .args(["--exact", "managed_audio::tests::helper_exit_during_playback_or_pause", "--nocapture"])
+                .env("DISC_PLAYBACK_HELPER_CHILD", scenario).output().unwrap();
             assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
                     "{scenario}: {}", String::from_utf8_lossy(&result.stderr));
         }
@@ -180,8 +181,19 @@ async fn resume_after_paused_helper_exit_keeps_the_player() {
     let mut launches = 0;
     let session = librespot_core::Session::new(Default::default(), None);
     let (canceller, mut cancelled) = watch::channel(false);
+    let (launching, mut replacement) = watch::channel(false);
+    let streaming = matches!(scenario.as_str(), "between-data" | "before-ack" | "twice" | "stop-wait");
     let supervisor = supervise_helper(stopped, || {
         launches += 1;
+        if streaming {
+            if launches == 2 { launching.send_replace(true); }
+            return spawn_fixture(&dir, match (scenario.as_str(), launches) {
+                ("before-ack", 1) => "before-ack",
+                ("stop-wait", 2) => "silent",
+                (_, 1) | ("twice", 2) => "between-data",
+                _ => "pcm",
+            });
+        }
         if launches == 2 && scenario.starts_with("invalidated") {
             session.shutdown();
             if scenario == "invalidated-failed" { return Err(fault()); }
@@ -203,6 +215,37 @@ async fn resume_after_paused_helper_exit_keeps_the_player() {
         while view().pcm_samples < 8192 {
             assert!(!view().failed);
             tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        if streaming {
+            let playing = view();
+            assert_eq!(playing.phase, "playing");
+            if scenario == "stop-wait" {
+                replacement.changed().await.unwrap();
+                let samples = view().pcm_samples;
+                tokio::time::timeout(Duration::from_secs(1), player.stop(&mut cancel))
+                    .await.unwrap().ok().unwrap();
+                assert_eq!(view().phase, "stopped");
+                assert_eq!(view().pcm_samples, samples);
+            } else {
+                while !view().failed && view().phase != "stopped" {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                if scenario == "between-data" {
+                    assert_eq!(view().phase, "stopped");
+                    let end = player.handle().completion_snapshot().ok().unwrap();
+                    assert!(end.sink_stop_ack && end.helper_stop_ack && !end.failed);
+                    assert_eq!(end.reason, "decoder_exhausted");
+                    assert_eq!(view().pcm_samples, crate::strict_ogg_fixtures::RAW_FRAMES * 2);
+                    assert_eq!(view().generation, playing.generation);
+                    assert!(available() && !session.is_invalid());
+                } else {
+                    assert!(view().failed);
+                    assert_eq!(view().failure, Some("helper"));
+                }
+            }
+            let _ = player.close().await;
+            stop.send_replace(true);
+            return;
         }
         player.pause(&mut cancel).await.ok().unwrap();
         let paused = view();
@@ -248,7 +291,7 @@ async fn resume_after_paused_helper_exit_keeps_the_player() {
         tokio::join!(biased; supervisor, drive)
     }).await.unwrap();
     assert!(result.is_err(), "the initial helper failure remains visible at shutdown");
-    assert_eq!(launches, 2);
+    assert_eq!(launches, if scenario == "before-ack" { 1 } else { 2 });
     assert!(!socket.exists());
     fs::remove_dir_all(dir).unwrap();
 }

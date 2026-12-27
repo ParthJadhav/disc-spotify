@@ -493,7 +493,8 @@ def report(state,clean):
 # TERM can arrive while print is still flushing the readiness report.
 # Consume it synchronously so the final report cannot re-enter stdout.
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-if sys.argv[1] in ('reject-start','streams','pcm','exit-on-pause'): server.listen(1)
+plays=sys.argv[1] in ('pcm','exit-on-pause','between-data','before-ack')
+if plays or sys.argv[1] in ('reject-start','streams'): server.listen(1)
 if sys.argv[1]=='bad': print('{}',flush=True)
 elif sys.argv[1]!='silent': report(1,False)
 if sys.argv[1]=='reject-start':
@@ -502,7 +503,7 @@ if sys.argv[1]=='reject-start':
   # Simulate an earlier queued LISTENING report and delayed process exit.
   report(1,False)
   conn.sendall(b'?'*12)
-if sys.argv[1] in ('pcm','exit-on-pause'):
+if plays:
  with server.accept()[0] as conn:
   conn.settimeout(5)
   frames=0
@@ -514,7 +515,11 @@ if sys.argv[1] in ('pcm','exit-on-pause'):
    assert op in (1,2,4) and size<=4096
    assert len(conn.recv(size,socket.MSG_WAITALL))==size
    if op==2: frames+=1
+   if frames==8:
+    if sys.argv[1]=='before-ack': os._exit(1)
+    if sys.argv[1]=='between-data': conn.shutdown(socket.SHUT_RD)
    conn.sendall(b'DSCP\x02'+bytes([op|128])+bytes(6))
+   if frames==8 and sys.argv[1]=='between-data': os._exit(1)
    if op==4: break
   assert frames>0
  if sys.argv[1]=='exit-on-pause': os._exit(1)
