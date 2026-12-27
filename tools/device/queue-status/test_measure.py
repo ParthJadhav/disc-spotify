@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import os
+import signal
 import unittest
 from unittest import mock
 
@@ -99,6 +100,21 @@ class PlayerWindow(unittest.TestCase):
             measure.evaluate(observation() + b"PRIVATE\n", "playing", 3)
         with self.assertRaises(ValueError):
             measure.evaluate(observation()[:-4], "playing", 3)
+
+    def test_termination_while_sampling_still_removes_stage(self):
+        calls = []
+
+        def run(argv, **options):
+            calls.append(argv[-1])
+            if "sh -s --" in argv[-1]:
+                signal.raise_signal(signal.SIGTERM)
+            return subprocess.CompletedProcess(argv, 0, b"/tmp/disc-check.abc123", b"")
+
+        with mock.patch.object(subprocess, "run", side_effect=run), \
+                mock.patch.object(Path, "read_bytes", return_value=b"probe"), \
+                self.assertRaisesRegex(measure.CheckFailed, "interrupted"):
+            measure.observe("root@device", "/private/tmp/ctl", "playing", 3)
+        self.assertIn("rmdir /tmp/disc-check.abc123", calls[-1])
 
     def test_bounded_ssh_and_cleanup_without_private_output(self):
         def ok(raw=b""):

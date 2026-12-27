@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import shlex
+import signal
 import subprocess
 import sys
 
@@ -164,6 +165,11 @@ def observe(host, control, expected, seconds):
     if not re.fullmatch(r"/tmp/disc-check\.[A-Za-z0-9]{6}", stage):
         raise CheckFailed("invalid_stage")
     helper = stage + "/catalog-status"
+
+    def interrupt(signum, frame):
+        raise CheckFailed("interrupted")
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
     try:
         run(host, f"set -e; umask 077; cd {stage}; cat > catalog-status; "
                   f"test \"$(sha256sum catalog-status | cut -d' ' -f1)\" = {digest}; chmod 500 catalog-status",
@@ -172,6 +178,7 @@ def observe(host, control, expected, seconds):
                   data=SAMPLE, timeout=2 * seconds + 12)
         return evaluate(raw, expected, seconds)
     finally:
+        signal.signal(signal.SIGTERM, previous)
         try:
             run(host, f"rm -f {helper} && rmdir {stage}")
         except (CheckFailed, OSError, subprocess.SubprocessError):
