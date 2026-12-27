@@ -71,22 +71,67 @@ mod performance_tests {
         assert_eq!(&buf, b"queued");
     }
 
+    fn bound_receiver() -> std::net::TcpListener {
+        use std::os::fd::FromRawFd;
+        // Reserve a loopback port without listening so refusal is deterministic.
+        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+        assert!(fd >= 0);
+        let listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+        let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        addr.sin_family = libc::AF_INET as _;
+        addr.sin_addr.s_addr = u32::from_ne_bytes(std::net::Ipv4Addr::LOCALHOST.octets());
+        assert_eq!(unsafe {
+            libc::bind(fd, std::ptr::addr_of!(addr).cast(), std::mem::size_of_val(&addr) as _)
+        }, 0);
+        listener
+    }
+
+    #[test]
+    fn replacement_helper_switches_modes_only_for_a_refused_connection() {
+        use std::io::{Read, Write};
+        for (listening, status) in [(true, 200), (true, 503), (false, 200)] {
+            let listener = bound_receiver();
+            let port = listener.local_addr().unwrap().port();
+            let start = || {
+                assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+                let receiver = listener.try_clone().unwrap();
+                std::thread::spawn(move || {
+                    let mut ready = libc::pollfd { fd: receiver.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                    assert_eq!(unsafe { libc::poll(&mut ready, 1, 2000) }, 1);
+                    let (mut stream, _) = receiver.accept().unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut request = Vec::new();
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let mut byte = [0];
+                        stream.read_exact(&mut byte).unwrap();
+                        request.push(byte[0]);
+                        assert!(request.len() < 4096);
+                    }
+                    assert!(request.starts_with(b"OPTIONS * RTSP/1.0\r\n"));
+                    write!(stream, "RTSP/1.0 {status} Test\r\nCSeq: 1\r\n\r\n").unwrap();
+                })
+            };
+            let mut peer = listening.then(start);
+            let mut switches = 0;
+            let result = activate_stock_with(port, |_| {
+                switches += 1;
+                if peer.is_none() { peer = Some(start()); }
+                Ok(())
+            });
+            peer.unwrap().join().unwrap();
+            assert_eq!(switches, i32::from(!listening));
+            assert_eq!(result.is_ok(), status == 200);
+        }
+        let listener = bound_receiver();
+        let refused = activate_stock_with(listener.local_addr().unwrap().port(), |_| Err(Fault::Ownership));
+        assert!(matches!(refused, Err(Fault::Ownership)));
+    }
+
     #[test]
     fn receiver_refusal_retries_once_activated_only_for_a_live_start() {
-        use std::net::{Ipv4Addr, Shutdown, TcpListener};
-        use std::os::fd::FromRawFd;
+        use std::net::Shutdown;
         for abandoned in [false, true] {
-            // Reserve a private ephemeral port without listening. The first
-            // connect must be refused, with no race against another binder.
-            let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
-            assert!(fd >= 0);
-            let listener = unsafe { TcpListener::from_raw_fd(fd) };
-            let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-            addr.sin_family = libc::AF_INET as _;
-            addr.sin_addr.s_addr = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
-            assert_eq!(unsafe {
-                libc::bind(fd, std::ptr::addr_of!(addr).cast(), std::mem::size_of_val(&addr) as _)
-            }, 0);
+            let listener = bound_receiver();
             let (stream, client) = UnixStream::pair().unwrap();
             let mut activations = 0;
             let cancel = AtomicBool::new(false);
@@ -95,7 +140,7 @@ mod performance_tests {
                 Some(&|| start_cancelled(&stream)), || {
                     activations += 1;
                     if abandoned { client.shutdown(Shutdown::Both).unwrap(); }
-                    assert_eq!(unsafe { libc::listen(fd, 1) }, 0);
+                    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
                     Ok(())
                 },
             );

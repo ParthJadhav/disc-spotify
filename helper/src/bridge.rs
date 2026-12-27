@@ -51,10 +51,6 @@ mod control {
     include!("control.rs");
     // Startup-only readiness. Uses the retained request builder, C parser and
     // bounded exchange; never opens ANNOUNCE/SETUP/RECORD or a media session.
-    pub(crate) fn sender_activation_options(cancel: &AtomicBool, end: Instant) -> Result<(), Error> {
-        // Initial activation already submitted mode10 before entering here.
-        sender_receiver_options(cancel, end, None, || Ok(()))
-    }
     pub(super) fn receiver_ready_connect<F: FnMut() -> Result<(), Error>>(
         destination: SocketAddr, cancel: &AtomicBool, end: Instant, stop: Option<&dyn Fn() -> bool>, mut reacquire: F,
     ) -> Result<TcpStream, Error> {
@@ -81,10 +77,10 @@ mod control {
             }
         }
     }
-    pub(crate) fn sender_receiver_options<F: FnMut() -> Result<(), Error>>(
-        cancel: &AtomicBool, end: Instant, stop: Option<&dyn Fn() -> bool>, reacquire: F,
+    pub(super) fn sender_receiver_options<F: FnMut() -> Result<(), Error>>(
+        port: u16, cancel: &AtomicBool, end: Instant, stop: Option<&dyn Fn() -> bool>, reacquire: F,
     ) -> Result<(), Error> {
-        let destination = SocketAddr::V4(SocketAddrV4::new(LOOPBACK, 5000));
+        let destination = SocketAddr::V4(SocketAddrV4::new(LOOPBACK, port));
         let stream = receiver_ready_connect(destination, cancel, end, stop, reacquire)?;
         if stream.peer_addr().map_err(|_| Error::Io)? != destination {
             return Err(Error::Destination);
@@ -410,21 +406,24 @@ fn send_mode10(end: Instant, stop: &dyn Fn() -> bool) -> Result<()> {
     operation?; closed
 }
 fn activate_stock() -> Result<()> {
-    let end = Instant::now() + ACTIVATION_CAP;
-    send_mode10(end, &|| false)?;
-    control::sender_activation_options(&CANCEL, end).map_err(|error| match error {
-        control::Error::Cancelled => Fault::Cancelled,
-        control::Error::Deadline => Fault::Deadline,
-        _ => Fault::Control,
-    })
+    activate_stock_with(5000, |end| send_mode10(end, &|| false))
+}
+fn activate_stock_with(port: u16, activate: impl FnMut(Instant) -> Result<()>) -> Result<()> {
+    // A replacement can start with a live receiver. Switching modes here
+    // could reset that listener between the readiness check and START.
+    let first = Instant::now();
+    wait_for_stock(port, first, first + ACTIVATION_CAP, &|| false,
+                   &mut control::StartupTrace::default(), activate)
 }
 fn reacquire_stock(first: Instant, end: Instant, stop: &dyn Fn() -> bool, start: &mut control::StartupTrace) -> Result<()> {
-    // Only a validated idle START reaches this. Reuse the same 4s deadline;
-    // a live responsive receiver receives OPTIONS only, never an async reset.
+    wait_for_stock(5000, first, end, stop, start, |deadline| send_mode10(deadline, stop))
+}
+fn wait_for_stock(port: u16, first: Instant, end: Instant, stop: &dyn Fn() -> bool,
+                  start: &mut control::StartupTrace, mut activate: impl FnMut(Instant) -> Result<()>) -> Result<()> {
     start.phase = 7; // Receiver readiness before the one media handshake.
     let mut activation_fault = None;
-    let result = control::sender_receiver_options(&CANCEL, end, Some(stop), || {
-        send_mode10(end, stop).map_err(|fault| {
+    let result = control::sender_receiver_options(port, &CANCEL, end, Some(stop), || {
+        activate(end).map_err(|fault| {
             activation_fault = Some(fault);
             control::Error::Io
         })
@@ -1062,7 +1061,7 @@ fn run(state:&mut Runtime)->Result<()> {
     let mut cfg=config()?;
     let receiver=public_key(&cfg.pem)?;cfg.pem.fill(0);
     state.epoch=cfg.generation;
-    activate_stock()?; // Once before first LISTENING; never per stream/retry.
+    activate_stock()?; // Require a responsive receiver before first LISTENING.
     let(owned,listener)=OwnedSocket::bind(&cfg.path)?;
     let served=match catch_unwind(AssertUnwindSafe(||->Result<()>{
         loop {

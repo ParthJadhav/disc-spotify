@@ -29,8 +29,13 @@ The original import adjusted include/module paths and the host-only wrapper cfg;
 the current helper also includes the OPTIONS keepalive and DACP controls below.
 See `IMPORT.json` and [build comparison](../native/REPRODUCIBILITY.md) for import provenance.
 
-The sender activates the stock owner through existing POSIX `/player` mqueue
-mode 10, performs RTSP setup, RSA-OAEP(SHA-1) wrapping of a fresh AES-128 key,
+At launch and before a stream, the sender checks the stock receiver with
+RTSP OPTIONS. Only a refused connection permits one mode 10 request on the
+existing POSIX `/player` queue within that check. A replacement helper can
+therefore use a running receiver without resetting it. An invalid response
+after connection fails the check without switching modes or retrying.
+
+The sender performs RTSP setup, RSA-OAEP(SHA-1) wrapping of a fresh AES-128 key,
 and packet-scoped AES-CBC encryption of ALAC-framed 44.1 kHz/16-bit/stereo PCM.
 After RECORD it sends **`SET_PARAMETER volume: -24.000000`** and requires a
 correlated acknowledgment before readiness/data admission. It retains bounded
