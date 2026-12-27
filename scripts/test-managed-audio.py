@@ -147,6 +147,11 @@ def abandon(client, receiver, helper, phase):
 
 
 def handshake(client, receiver, helper, cancel_at):
+    if cancel_at == "stream":
+        # The previous session closes the first readiness connection
+        # without replying. No SETUP or media has been sent on it.
+        with receiver.accept()[0] as stale:
+            read_options(stale)
     with receiver.accept()[0] as connection:
         read_options(connection)
         if cancel_at == 7:

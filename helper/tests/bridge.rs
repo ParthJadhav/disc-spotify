@@ -106,9 +106,26 @@ mod performance_tests {
         listener
     }
 
+    fn read_options(listener: &std::net::TcpListener) -> std::net::TcpStream {
+        use std::io::Read;
+        let mut ready = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 2000) }, 1);
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+            assert!(request.len() < 4096);
+        }
+        assert!(request.starts_with(b"OPTIONS * RTSP/1.0\r\n"));
+        assert!(request.windows(11).any(|part| part == b"\r\nCSeq: 1\r\n"));
+        stream
+    }
     #[test]
     fn replacement_helper_switches_modes_only_for_a_refused_connection() {
-        use std::io::{Read, Write};
+        use std::io::Write;
         for (listening, status) in [(true, 200), (true, 503), (false, 200)] {
             let listener = bound_receiver();
             let port = listener.local_addr().unwrap().port();
@@ -116,18 +133,7 @@ mod performance_tests {
                 assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
                 let receiver = listener.try_clone().unwrap();
                 std::thread::spawn(move || {
-                    let mut ready = libc::pollfd { fd: receiver.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                    assert_eq!(unsafe { libc::poll(&mut ready, 1, 2000) }, 1);
-                    let (mut stream, _) = receiver.accept().unwrap();
-                    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-                    let mut request = Vec::new();
-                    while !request.ends_with(b"\r\n\r\n") {
-                        let mut byte = [0];
-                        stream.read_exact(&mut byte).unwrap();
-                        request.push(byte[0]);
-                        assert!(request.len() < 4096);
-                    }
-                    assert!(request.starts_with(b"OPTIONS * RTSP/1.0\r\n"));
+                    let mut stream = read_options(&receiver);
                     write!(stream, "RTSP/1.0 {status} Test\r\nCSeq: 1\r\n\r\n").unwrap();
                 })
             };
@@ -152,6 +158,46 @@ mod performance_tests {
             let result = activate_stock_with(port, &mut trace, |_| Err(fault));
             assert!(matches!(result, Err(actual) if actual.code() == fault.code()));
             assert_eq!((trace.phase, trace.error), (7, error));
+        }
+    }
+
+    #[test]
+    fn readiness_reconnects_only_once_before_the_first_reply_byte() {
+        use std::io::Write;
+        for case in ["empty", "reset", "twice", "partial", "cancel"] {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let receiver = listener.try_clone().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let peer_stop = stop.clone();
+            let server = std::thread::spawn(move || {
+                let mut first = read_options(&receiver);
+                match case {
+                    "partial" => first.write_all(b"RTSP/1.0 200").unwrap(),
+                    "cancel" => peer_stop.store(true, Ordering::Release),
+                    "reset" => {
+                        let how = libc::linger { l_onoff: 1, l_linger: 0 };
+                        assert_eq!(unsafe { libc::setsockopt(first.as_raw_fd(), libc::SOL_SOCKET,
+                            libc::SO_LINGER, (&how as *const libc::linger).cast(),
+                            std::mem::size_of_val(&how) as _) }, 0);
+                    }
+                    _ => {}
+                }
+                drop(first);
+                if !matches!(case, "partial" | "cancel") {
+                    let mut second = read_options(&receiver);
+                    if case != "twice" {
+                        second.write_all(b"RTSP/1.0 200 OK\r\nCSeq: 1\r\n\r\n").unwrap();
+                    }
+                }
+            });
+            let result = control::sender_receiver_options(listener.local_addr().unwrap().port(),
+                &CANCEL, Instant::now() + ACTIVATION_CAP, Some(&|| stop.load(Ordering::Acquire)),
+                || panic!("never switch modes after connect"));
+            server.join().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            if case == "cancel" { assert!(matches!(result, Err(control::Error::Cancelled))); }
+            assert_eq!(result.is_ok(), matches!(case, "empty" | "reset"), "{case}");
         }
     }
 
