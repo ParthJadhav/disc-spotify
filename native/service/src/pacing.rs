@@ -380,6 +380,57 @@ pub fn clock_fixture_checks() -> Result<u32, Error> {
 #[cfg(test)]
 mod immediate_tests {
     use super::*;
+
+    #[test]
+    fn mixed_blocks_recover_from_recurring_decoder_delays() {
+        let mut p = Pacer::persistent_immediate();
+        p.start(1, Duration::ZERO).unwrap();
+        let first = p.reserve(1, 1024, Duration::ZERO).unwrap();
+        p.commit(first, Duration::ZERO).unwrap();
+        let mut now = Duration::ZERO;
+        let mut worst = Duration::ZERO;
+        let mut frames = 0;
+        for i in 0..1024 {
+            let block = if i % 8 < 2 { 128 } else { 1024 };
+            let previous = now;
+            now += if i % 64 == 21 {
+                Duration::from_millis(35)
+            } else {
+                Duration::from_micros(550)
+            };
+            let plan = p.reserve(1, block, now).unwrap();
+            assert!(plan.deadline() >= now);
+            now = plan.deadline();
+            worst = worst.max(now - previous);
+            p.commit(plan, now).unwrap();
+            frames += block;
+        }
+        assert_eq!(p.admitted_frames(), frames + 1024);
+        assert_eq!(now, Duration::from_nanos(frames * 1_000_000_000 / SAMPLE_RATE));
+        assert_eq!(worst, Duration::from_millis(35));
+    }
+
+    #[test]
+    fn a_late_ack_keeps_at_most_100_ms_of_media_time() {
+        let ms = Duration::from_millis;
+        for (late_ack, following) in [(120, 120), (121, 131), (4000, 4010)] {
+            let mut p = Pacer::persistent_immediate();
+            p.start(1, ms(0)).unwrap();
+            let first = p.reserve(1, 441, ms(0)).unwrap();
+            p.commit(first, ms(0)).unwrap();
+            let on_time = p.reserve(1, 441, ms(1)).unwrap();
+            assert_eq!(on_time.deadline(), ms(10));
+            p.commit(on_time, ms(late_ack)).unwrap();
+            let cancelled = p.reserve(1, 441, ms(late_ack)).unwrap();
+            p.cancel(cancelled).unwrap();
+            assert_eq!(p.admitted_frames(), 882);
+            let late = p.reserve(1, 441, ms(late_ack)).unwrap();
+            assert_eq!(late.deadline(), ms(late_ack));
+            p.commit(late, ms(late_ack)).unwrap();
+            let next = p.reserve(1, 441, ms(late_ack)).unwrap();
+            assert_eq!(next.deadline(), ms(following));
+        }
+    }
     #[test]
     fn first_packet_primes_once_then_tracks_audio_time_and_resume() {
         let mut p=Pacer::persistent_immediate();p.start(1,Duration::ZERO).unwrap();
