@@ -156,7 +156,7 @@ async fn helper_exit_during_playback_or_pause() {
     // socket authentication and child supervisor in their own test process.
     let Ok(scenario) = std::env::var("DISC_PLAYBACK_HELPER_CHILD") else {
         for scenario in [
-            "no-stop", "pause-start", "stop-start", "seek-wait", "between-data", "before-ack",
+            "stop-lost", "no-stop", "pause-start", "stop-start", "seek-wait", "between-data", "before-ack",
             "twice", "stop-wait", "resume", "invalidated", "invalidated-failed", "cancel",
         ] {
             let result = Command::new(std::env::current_exe().unwrap())
@@ -185,7 +185,7 @@ async fn helper_exit_during_playback_or_pause() {
     let (canceller, mut cancelled) = watch::channel(false);
     let (launching, mut replacement) = watch::channel(false);
     let streaming = matches!(scenario.as_str(), "between-data" | "before-ack" | "twice"
-        | "stop-wait" | "seek-wait" | "pause-start" | "stop-start" | "no-stop");
+        | "stop-wait" | "seek-wait" | "pause-start" | "stop-start" | "no-stop" | "stop-lost");
     let supervisor = supervise_helper(stopped, || {
         launches += 1;
         if streaming {
@@ -194,7 +194,7 @@ async fn helper_exit_during_playback_or_pause() {
                 ("before-ack", 1) => "before-ack",
                 ("stop-wait", 2) => "silent",
                 ("seek-wait", 2) => "seek-wait",
-                ("no-stop", 2) => "no-stop",
+                ("no-stop" | "stop-lost", 2) => "no-stop",
                 ("pause-start" | "stop-start", 2) => "start-wait",
                 (_, 1) | ("twice", 2) => "between-data",
                 _ => "pcm",
@@ -225,7 +225,7 @@ async fn helper_exit_during_playback_or_pause() {
         if streaming {
             let playing = view();
             assert_eq!(playing.phase, "playing");
-            if scenario == "no-stop" {
+            if matches!(scenario.as_str(), "no-stop" | "stop-lost") {
                 replacement.changed().await.unwrap();
                 let samples = view().pcm_samples;
                 while view().pcm_samples == samples {
@@ -234,10 +234,23 @@ async fn helper_exit_during_playback_or_pause() {
                 }
                 // The replacement started, then closed before its STOP ACK.
                 // This must fail the request without terminating the service.
-                assert!(player.pause(&mut cancel).await.is_err());
+                if scenario == "stop-lost" {
+                    assert!(player.stop(&mut cancel).await.is_err());
+                } else {
+                    assert!(player.pause(&mut cancel).await.is_err());
+                }
                 assert!(view().failed && !session.is_invalid());
-                let end = player.handle().completion_snapshot().ok().unwrap();
+                let end = loop {
+                    let end = player.handle().completion_snapshot().ok().unwrap();
+                    if end.terminal_observed { break end; }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                };
+                assert!(end.failed && end.generation == playing.generation);
+                assert_eq!(end.reason, "sink_stop_failure");
                 assert!(!end.helper_stop_ack && !end.sink_stop_ack);
+                if scenario == "stop-lost" {
+                    crate::enrollment::audio_containment::verify_failed_stop_logout(player.handle());
+                }
             } else if scenario == "seek-wait" {
                 replacement.changed().await.unwrap();
                 let samples = view().pcm_samples;
@@ -292,7 +305,12 @@ async fn helper_exit_during_playback_or_pause() {
                     assert_eq!(view().failure, Some("helper"));
                 }
             }
-            let _ = player.close().await;
+            let closed = player.close().await;
+            if scenario == "stop-lost" {
+                let joined = player.handle().snapshot().ok().unwrap();
+                assert!(closed.is_ok() && joined.join_complete);
+                assert!(!joined.control_pending && !joined.sink_running);
+            }
             stop.send_replace(true);
             return;
         }

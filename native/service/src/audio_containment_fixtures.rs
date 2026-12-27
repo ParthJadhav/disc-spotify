@@ -21,6 +21,24 @@ fn req(command:&str,generation:u64)->Request {
     if command=="select"{value.as_object_mut().unwrap().remove("instance_id");value["index"]=json!(0);}
     serde_json::from_value(value).unwrap()
 }
+
+pub(crate) fn verify_failed_stop_logout(handle: PlaybackHandle) {
+    let playback = handle.snapshot().ok().unwrap();
+    assert!(playback.failed && playback.control_pending && !playback.sink_running);
+    let state = ready();
+    state.lock().unwrap().playback_handle = Some(handle);
+    let (jobs, mut queued, controls, mut pending, cancel) = channels();
+    let counts = Arc::new(Mutex::new(Stats::default()));
+    let send = |request| dispatch(request, &state, &jobs, &controls, &cancel, &counts);
+    assert_eq!(send(req("resume", playback.generation))["accepted"], false);
+    assert_eq!(send(req("logout", playback.generation + 1))["accepted"], false);
+    assert!(pending.try_recv().is_err());
+    assert_eq!(send(req("logout", playback.generation))["accepted"], true);
+    assert!(matches!(pending.try_recv().unwrap().kind, ControlKind::Logout));
+    assert!(queued.try_recv().is_err());
+    // Admission is not proof that the failed Stop completed.
+    assert!(state.lock().unwrap().playback.control_pending);
+}
 #[test]
 fn failure_keeps_auth_catalog_library_and_generation() {
     let state=ready();let mut s=state.lock().unwrap();

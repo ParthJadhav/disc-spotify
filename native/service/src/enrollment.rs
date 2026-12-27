@@ -292,6 +292,18 @@ impl State {
         self.playback_failed();
         if self.playback.failure.is_none(){self.playback.failure=Some(reason);}
     }
+    /// A terminal STOP failure cannot produce a later Stopped callback.
+    /// Logout will join the owner before erasing the grant. Only that join
+    /// can clear the pending control without an acknowledgement.
+    fn logout_can_join_failed_stop(&self) -> bool {
+        self.work == WorkKind::None && self.playback.failed && !self.playback.sink_running
+            && !self.playback.load_pending && self.playback_handle.as_ref().is_some_and(|handle| {
+                handle.completion_snapshot().is_ok_and(|end| {
+                    end.generation == self.playback.generation && end.terminal_observed && end.failed
+                        && end.reason == "sink_stop_failure" && !end.sink_stop_ack && !end.helper_stop_ack
+                })
+            })
+    }
     fn playback_failed(&mut self) {
         self.queue.failed("playback_failed");
         if let Some(handle)=&self.playback_handle {
@@ -1066,7 +1078,8 @@ fn dispatch(
                 WorkKind::Restore | WorkKind::Auth | WorkKind::Vault | WorkKind::Logout
             ) || state.control_queued
                 || (state.playback.control_pending
-                    && !(state.work==WorkKind::Seek && matches!(request.command,Command::Stop|Command::Logout)))
+                     && !(state.work==WorkKind::Seek && matches!(request.command,Command::Stop|Command::Logout))
+                     && !(request.command == Command::Logout && state.logout_can_join_failed_stop()))
             {
                 return Err("busy");
             }
@@ -3608,7 +3621,7 @@ mod artwork_fixtures;
 
 #[cfg(test)]
 #[path="audio_containment_fixtures.rs"]
-mod audio_containment;
+pub(crate) mod audio_containment;
 
 #[cfg(test)]
 #[path="v8_fixtures.rs"]

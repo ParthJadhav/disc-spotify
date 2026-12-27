@@ -574,6 +574,32 @@ pub fn fixture_checks() -> io::Result<u32> {
 mod start_budget_tests {
     use super::*;
     use std::{fs, io::{Read, Write}, os::unix::{fs::{DirBuilderExt, PermissionsExt}, net::UnixListener}, sync::mpsc, thread};
+
+    #[test]
+    fn short_write_marks_even_an_incomplete_first_vector_as_sent() {
+        // Exercise write_frame directly with oversized synthetic vectors.
+        // A production DATA frame normally fits in a single kernel write.
+        let oversized = vec![0; 256 * 1024];
+        for first in [HEADER, oversized.len()] {
+            let (stream, mut peer) = UnixStream::pair().unwrap();
+            let size: libc::c_int = 4096;
+            assert_eq!(unsafe {
+                libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_SNDBUF,
+                    (&size as *const libc::c_int).cast(), std::mem::size_of_val(&size) as _)
+            }, 0);
+            let token = IoCancellation::default();
+            let active = token.begin(&stream, token.epoch()).unwrap();
+            let mut sent = false;
+            let (head, payload) = oversized.split_at(first);
+            let result = write_frame(&stream, head, payload, Instant::now() + Duration::from_millis(100),
+                &active, &mut sent);
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut received = Vec::new();
+            peer.read_to_end(&mut received).unwrap();
+            assert!(result.is_err() && sent);
+            assert!(received.len() > HEADER && received.len() < oversized.len());
+        }
+    }
     struct Directory(std::path::PathBuf);
     impl Drop for Directory { fn drop(&mut self) { let _=fs::remove_file(self.0.join("audio.sock")); let _=fs::remove_dir(&self.0); } }
     #[test]
