@@ -165,10 +165,12 @@ played with about 8 MB in `/run` and 33.8 MB MemAvailable, implying roughly
 42 MB idle available (MB here are approximate device observations, not MiB).
 The 20 MiB reserve is an engineering margin for stock/UI/helper bursts and
 kernel work, not a measured peak guarantee. This leaves roughly 21 MB for a
-single spool: about 17–18 minutes at 160 kbps before container overhead.
-A 20-minute track is about 24,000,000 bytes at 160 kbps or 14,400,000 bytes
-at 96 kbps. Preparation checks duration × bitrate plus 10% allowance immediately
-before attempting each format, trying 96 kbps after 160. Unknown or implausible
+single spool, about 8–9 minutes at 320 kbps before container overhead.
+Playback prefers Ogg Vorbis at 320 kbps when available. That uses roughly
+twice the data and RAM of a 160 kbps file. A 20-minute track is about
+48,000,000 bytes at 320 kbps, 24,000,000 at 160 or 14,400,000 at 96.
+Preparation checks duration × bitrate plus 10% allowance immediately
+before attempting each format, in descending order. Unknown or implausible
 durations bypass that estimate. Preflight opens and admits the exact provider
 file size before binding playback; ENOMEM/ENOSPC/EFBIG at creation tries the next
 format, and the player consumes that same open spool. Preparation waits up to

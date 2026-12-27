@@ -2,12 +2,13 @@
 use crate::{Cancellation, Failure, Result, bounded};
 use librespot_core::{FileId, Session, SpotifyId, SpotifyUri};
 use librespot_metadata::audio::{AudioFileFormat, AudioItem};
+use librespot_playback::config::Bitrate;
 #[cfg(any(test, feature = "qualification"))]
 use librespot_metadata::audio::{AudioFiles, UniqueFields};
 #[cfg(any(test, feature = "qualification"))]
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
-    config::{Bitrate, PlayerConfig},
+    config::PlayerConfig,
     convert::Converter,
     decoder::AudioPacket,
     mixer::NoOpVolume,
@@ -268,16 +269,23 @@ impl Sink for CountSink {
     }
 }
 
+pub(super) const PREFERRED_BITRATE: Bitrate = Bitrate::Bitrate320;
+const OGG_FORMATS: [AudioFileFormat; 3] = [
+    AudioFileFormat::OGG_VORBIS_320, AudioFileFormat::OGG_VORBIS_160, AudioFileFormat::OGG_VORBIS_96,
+];
+
 pub(super) fn select_file(item: &AudioItem) -> Option<FileId> {
-    // Exactly the frozen Player's Bitrate160 ordering; reject regional relinking below.
+    // Match the frozen Player's Bitrate320 ordering, including MP3 for the
+    // qualification probe. Live preflight only admits the Ogg formats.
+    let [high, normal, low] = OGG_FORMATS;
     [
-        AudioFileFormat::OGG_VORBIS_160,
-        AudioFileFormat::MP3_160,
-        AudioFileFormat::OGG_VORBIS_96,
-        AudioFileFormat::MP3_96,
-        AudioFileFormat::MP3_256,
-        AudioFileFormat::OGG_VORBIS_320,
+        high,
         AudioFileFormat::MP3_320,
+        AudioFileFormat::MP3_256,
+        normal,
+        AudioFileFormat::MP3_160,
+        low,
+        AudioFileFormat::MP3_96,
     ]
     .iter()
     .find_map(|format| item.files.get(format).copied())
@@ -341,9 +349,6 @@ pub(super) async fn probe_resident(
 
 // Three Ogg bitrates per identity; only direct provider-declared alternatives, no recursion.
 const MAX_ALTERNATIVES: usize = 3;
-const OGG_FORMATS: [AudioFileFormat; 3] = [
-    AudioFileFormat::OGG_VORBIS_160, AudioFileFormat::OGG_VORBIS_96, AudioFileFormat::OGG_VORBIS_320,
-];
 fn ogg_files(item: &AudioItem) -> Vec<(AudioFileFormat, FileId)> {
     let mut files = Vec::new();
     for format in OGG_FORMATS {
@@ -479,7 +484,7 @@ where
                 Err(CandidateError::File(_)) => "file_error",
             };
             librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
-                "format":match format { AudioFileFormat::OGG_VORBIS_160=>160, AudioFileFormat::OGG_VORBIS_96=>96, _=>320 },
+                "format":bitrate(format),
                 "outcome":outcome}));
             match result {
                 Ok(key) => {
@@ -691,7 +696,7 @@ async fn probe_track(
     let sink_state = state.clone();
     let player = Player::new(
         PlayerConfig {
-            bitrate: Bitrate::Bitrate160,
+            bitrate: PREFERRED_BITRATE,
             gapless: false,
             normalisation: false,
             passthrough: false,
