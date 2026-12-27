@@ -108,7 +108,7 @@ def restore(device, directory, record, report):
     require(not original.is_symlink() and sha(original.read_bytes()) == record["base"]["ui"],
             "invalid_backup")
     device.reconcile(label, record["boot"], record["base"])
-    current = device.snapshot(label)
+    current = device.snapshot(label, recovering=True)
     verify(record, current)
     if current["source"] == "ram":
         device.quiet(record["ticket"])
@@ -257,7 +257,7 @@ for p in /proc/[0-9]*; do
       /usr/data/mq_ui) [ -z "$u" ] || exit 3; u=$p;;
     esac
 done
-[ -n "$n" ] && [ -n "$h" ] && [ -n "$u" ] || exit 4
+[ -n "$n" ] && [ -n "$u" ] || exit 4
 case "$(readlink "$n/exe")" in
   "$base/disc-resident-service")
     source=base
@@ -285,8 +285,17 @@ case "$(readlink "$n/exe")" in
     [ "$n" = "/proc/$(cat "$d/native.pid")" ] || exit 5;;
   *) exit 5;;
 esac
-[ "$n/exe" -ef "$root/disc-resident-service" ] &&
-[ "$h/exe" -ef "$root/disc-audio" ] && [ "$u/exe" -ef /usr/data/mq_ui ] || exit 6
+[ "$n/exe" -ef "$root/disc-resident-service" ] && [ "$u/exe" -ef /usr/data/mq_ui ] || exit 6
+if [ -n "$h" ]; then
+    helper=$h/exe
+    [ "$helper" -ef "$root/disc-audio" ] || exit 6
+else
+    # A managed helper may fail before accepting its first request.
+    # Only retirement can use the private staged file as identity proof.
+    [ "$source" = ram ] && [ "${2:-}" = recover ] || exit 4
+    helper=$root/disc-audio
+    [ -f "$helper" ] && [ ! -L "$helper" ] || exit 6
+fi
 value() { tr '\000' '\n' < "$u/environ" | sed -n "s/^$1=//p"; }
 case "$(value DISC_AUDIO_HELPER_PATH)" in
   "$alias/disc-audio") binding=base;;
@@ -295,7 +304,7 @@ case "$(value DISC_AUDIO_HELPER_PATH)" in
 esac
 [ "$(value DISC_SPOTIFY_ARTDEC_PATH)" = "$alias/diskos-artdec" ] || exit 7
 echo "$source $binding"
-for file in /proc/sys/kernel/random/boot_id "$n/exe" "$h/exe" "$u/exe" "$base/diskos-artdec"; do
+for file in /proc/sys/kernel/random/boot_id "$n/exe" "$helper" "$u/exe" "$base/diskos-artdec"; do
     sha256sum "$file" | cut -d' ' -f1
 done
 """
@@ -421,9 +430,9 @@ class Device:
         require(not proc.returncode, "device_refused")
         return proc.stdout
 
-    def snapshot(self, label):
+    def snapshot(self, label, *, recovering=False):
         require(LABEL.fullmatch(label), "invalid_label")
-        return parse_snapshot(self.shell(INSPECT, label))
+        return parse_snapshot(self.shell(INSPECT, label, "recover" if recovering else "verify"))
 
     def reconcile(self, label, boot, base):
         require(LABEL.fullmatch(label) and all(DIGEST.fullmatch(v) for v in

@@ -34,7 +34,7 @@ class Device:
         self.fault = None
         self.stages = []
 
-    def snapshot(self, label):
+    def snapshot(self, label, *, recovering=False):
         return self.live.copy()
 
     def original(self):
@@ -369,6 +369,26 @@ class TrialShell(unittest.TestCase):
         (self.run / "native.watch").write_text("410 123\n")
         (child / "stat").write_text("411 (sh) S 1\n")
         self.assertNotEqual(self.script(trial.INSPECT).returncode, 0)
+
+    def test_missing_helper_only_allows_retirement_of_a_verified_trial(self):
+        live = self.root / "usr/data/mq_ui"
+        live.write_bytes(b"fixture")
+        ui = self.process(400, 1, "mq_ui", live)
+        alias = self.root / "tmp/disc-spotify-app"
+        (ui / "environ").write_bytes((f"DISC_AUDIO_HELPER_PATH={self.stage}/disc-audio\0"
+                                      f"DISC_SPOTIFY_ARTDEC_PATH={alias}/diskos-artdec\0").encode())
+        (self.stage / "disc-resident-service").write_bytes(b"fixture")
+        (self.stage / "disc-audio").write_bytes(b"helper")
+        (self.stage / "native.pid").write_text("420\n")
+        self.process(420, 1, "resident", self.stage / "disc-resident-service")
+        self.assertNotEqual(self.script(trial.INSPECT, "verify").returncode, 0)
+        result = self.script(trial.INSPECT, "recover")
+        self.assertEqual(result.returncode, 0, result)
+        actual = trial.parse_snapshot(result.stdout.encode())
+        self.assertEqual((actual["source"], actual["helper"]), ("ram", digest(b"helper")))
+        foreign = self.process(430, 420, "disc-audio", self.base / "disc-audio")
+        (foreign / "cmdline").write_bytes(b"disc-audio\0")
+        self.assertNotEqual(self.script(trial.INSPECT, "recover").returncode, 0)
 
 
 class Retirement(unittest.TestCase):

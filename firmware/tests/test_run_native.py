@@ -109,6 +109,22 @@ case "$*" in *"check_player.py idle 3") echo idle >>calls;; *) exit 9;; esac
         self.assertEqual(self.invoke('trial'), sent + ['run', 'unlock'])
         self.assertEqual(self.invoke('active'), sent + ['discard', 'unlock'])
 
+    def test_trial_needs_both_decompressed_capacity_and_memory_headroom(self):
+        check = SCRIPT.read_text().split("<<'SPACE'\n", 1)[1].split("\nSPACE\n", 1)[0]
+        check = check.replace("/proc/mounts", "mounts").replace("/proc/meminfo", "memory")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'mounts').write_text("tmpfs /tmp tmpfs rw 0 0\n")
+            (root/'foreign').write_bytes(b"other stage")
+            for available, space, allowed in [(32000, 26000, False), (40000, 14000, False),
+                                               (40000, 26000, True)]:
+                (root/'memory').write_text(f"MemAvailable: {available} kB\n")
+                setup = 'need=12500\ndf() { echo fs; echo tmpfs size used ' + str(space) + '; }\n'
+                result = subprocess.run(["sh"], text=True, input=setup + check,
+                                        cwd=root, capture_output=True, timeout=2)
+                self.assertEqual(result.returncode == 0, allowed, result)
+                self.assertEqual((root/'foreign').read_bytes(), b"other stage")
+
 
 class NativeSwap(unittest.TestCase):
     def invoke(self, mode, *, watching=True, installed=True, restore=None, inherited=False, expected="-"):

@@ -72,6 +72,16 @@ if [[ $MODE = run ]]; then
   if [[ $TRIAL != - ]]; then
     # Do not prune unrelated runs for an automatic trial. A private marker
     # survives retirement until the controller verifies the original owner.
+    need=$(( ($(wc -c < "$NATIVE") + $(wc -c < "$HELPER") + 1023) / 1024 ))
+    ssh_ "need=$need sh -s" <<'SPACE'
+set -eu
+# /tmp shares physical memory. Budget the decompressed pair and leave
+# 20 MiB for the player and 4 MiB in tmpfs for probes and staging.
+grep -q ' /tmp tmpfs ' /proc/mounts &&
+  [ "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge "$((need + 20480))" ] &&
+  [ "$(df -k /tmp | awk 'NR==2{print $4}')" -ge "$((need + 4096))" ] ||
+  { echo insufficient_staging_space; exit 3; }
+SPACE
     ssh_ "${guard}umask 077; mkdir $D; echo '$TRIAL' >$D/trial"
   else
   # /tmp is RAM (tmpfs) on a 128 MiB player with no swap: staging another ~15 MB pair next to old ones while
