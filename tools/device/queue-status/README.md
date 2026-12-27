@@ -133,7 +133,9 @@ verifies the test executable in a private directory under `/tmp`.
 Only the interrupted-transfer tests run on the player. The HTTP responses
 come from the DISC's own loopback interface. The checks cover exact byte
 reassembly after a disconnect, repeat failure and bad ranges, cancellation,
-and a queued seek during a cooldown. No player restart, account or playback
+a queued seek during a cooldown, a server that sends only headers, a lone
+server disconnecting before byte zero, and cancellation before the first
+data frame. No player restart, account or playback
 is involved. The runner limits the test to 45 seconds and removes the stage
 on exit. Record the printed hash and result. If SSH fails, check for a
 leftover `/tmp/disc-fetch.*` directory after reconnecting before staging more

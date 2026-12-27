@@ -331,7 +331,7 @@ async fn initial_range_obeys_a_throttled_hosts_retry_after() {
         let mut calls = 0;
         let result = first_cdn_response(&[url.as_str(), "unused"], |name| {
             calls += 1;
-            initial_stream(&session, &cancel, name, 10)
+            initial_stream(&session, &cancel, name, 10, true)
         }).await;
         assert_eq!(calls, 1);
         assert!(matches!(result, Err(error) if error.kind == librespot_core::error::ErrorKind::ResourceExhausted));

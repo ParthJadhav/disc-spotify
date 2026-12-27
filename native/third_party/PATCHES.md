@@ -20,7 +20,11 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
 - **audio**: `body.rs`, `fetch/mod.rs`, `fetch/receive.rs` implement bounded body
   streaming/queues, cooperative load cancellation and timeouts. `scratch.rs`
   implements the private bounded spool, source/vault separation and startup
-  cleanup (the final shipping-startup overlay); `lib.rs` exports it.
+  cleanup (the final shipping-startup overlay). When several media servers
+  are available, a valid range and one bounded nonempty data frame are
+  required before choosing one. The normal receiver consumes that frame
+  once. A single server retains the original reconnect at byte zero.
+  `lib.rs` exports scratch management.
 - **core authentication**: `authentication.rs` bounds pairing input and identifies
   reusable credentials. `cache.rs` adds clone-shared memory-only credentials,
   allowing the service's own vault to persist secrets. `diffie_hellman.rs`
