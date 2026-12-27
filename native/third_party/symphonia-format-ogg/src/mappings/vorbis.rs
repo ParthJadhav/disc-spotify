@@ -145,6 +145,10 @@ struct VorbisMapper {
 }
 
 impl Mapper for VorbisMapper {
+    fn previous_vorbis_block_exp(&mut self) -> Option<&mut u8> {
+        self.parser.as_mut()?.prev_bs_exp.as_mut()
+    }
+
     fn name(&self) -> &'static str {
         "vorbis"
     }

@@ -4,6 +4,7 @@
 // Opt-in bounded, finite, single-Vorbis-stream structural validation prototype.
 
 use super::*;
+use crate::logical::AudioBoundary;
 use std::convert::TryFrom;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -113,13 +114,6 @@ impl StrictWitness {
     }
 }
 
-/// Strict pages and the actual upstream Vorbis mapper/packet queue. The tolerant reader APIs are
-/// untouched. Only finite single-serial Vorbis streams beginning at byte zero are supported.
-/// A complete witness requires legal Ogg EOS, every packet returned, and positive full-source
-/// span/EOF proof under its explicit profile. Exact requires Ogg EOS at the declared source end.
-/// Reads may block in the source; cancel() is cooperative between calls, not an I/O interrupt.
-// Keep the contiguous reader or replay from BOS. Never jump into a page
-// without its Vorbis continuation, overlap state and preceding page checks.
 #[derive(Clone, Copy)]
 struct SeekBudget {
     started: std::time::Instant,
@@ -127,14 +121,30 @@ struct SeekBudget {
 impl SeekBudget {
     fn new() -> Self {Self {started:std::time::Instant::now()}}
     fn exhausted(self)->bool {
-        // Replay starts at BOS, so byte/page/packet quotas penalize legitimate long
-        // tracks. The finite source retains StrictLimits; only stalled/pathological
-        // acquisition gets an additional cooperative deadline (including source waits).
+        // The finite source retains StrictLimits, including on a resumed page.
+        // Bound stalled acquisition separately (including source waits).
         self.started.elapsed()>=std::time::Duration::from_secs(60)
     }
 }
 
+const MAX_CHECKPOINTS: usize = 128;
+
+#[derive(Clone, Copy)]
+struct Checkpoint {
+    offset: u64,
+    pages: u64,
+    packets: u64,
+    through: u64,
+    boundary: AudioBoundary,
+}
+
+/// Strict pages and the actual upstream Vorbis mapper/packet queue. The tolerant reader APIs are
+/// untouched. Only finite single-serial Vorbis streams beginning at byte zero are supported.
+/// A complete witness requires legal Ogg EOS, every packet returned, and positive full-source
+/// span/EOF proof under its explicit profile. Exact requires Ogg EOS at the declared source end.
+/// Reads may block in the source; cancel() is cooperative between calls, not an I/O interrupt.
 pub struct StrictOggReader {
+    checkpoints: Vec<Checkpoint>,
     seek_budget: Option<SeekBudget>,
     inner: Option<OggReader>,
     limits: StrictLimits,
@@ -154,8 +164,8 @@ impl StrictOggReader {
         generation: u64, limits: StrictLimits) -> std::result::Result<Self, StrictFailure> {
         Self::try_new_profile(source, options, generation, limits, StrictEnvelope::Exact)
     }
-    /// The private streaming spool publishes immutable ranges. Forward seeks
-    /// on this profile may continue from the current verified prefix.
+    /// The private streaming spool publishes immutable ranges. This profile
+    /// can reuse page boundaries already verified on this same reader.
     pub fn try_new_spotify_zero_align4_v1(source: MediaSourceStream, options: &FormatOptions,
         generation: u64, limits: StrictLimits) -> std::result::Result<Self, StrictFailure> {
         Self::try_new_profile(source, options, generation, limits, StrictEnvelope::SpotifyZeroAlign4V1)
@@ -195,7 +205,7 @@ impl StrictOggReader {
         let inner = OggReader { reader: source, pages, options: *options,
             streams, tracks: Vec::new(), cues: Vec::new(), metadata: Default::default(),
             phys_byte_range_start: 0, phys_byte_range_end: Some(length) };
-        let mut reader = Self { seek_budget, inner: Some(inner), limits, length, next_sequence: 1,
+        let mut reader = Self { checkpoints: Vec::new(), seek_budget, inner: Some(inner), limits, length, next_sequence: 1,
             witness: StrictWitness { envelope_profile: profile, source_span_length: length,
                 envelope_tail: 0, envelope_tail_verified: false, source_eof_verified: false,
                 generation, bytes_verified: position, pages_verified: 1,
@@ -367,8 +377,53 @@ impl StrictOggReader {
                 self.witness.structurally_complete = self.witness.prefix_verified && self.witness.source_span_complete();
                 return Ok(None);
             }
+            self.remember_boundary();
             if let Err(failure) = self.read_page() { return Err(self.latch(failure)); }
         }
+    }
+
+    fn remember_boundary(&mut self) {
+        if self.witness.envelope_profile != StrictEnvelope::SpotifyZeroAlign4V1 ||
+            self.checkpoints.len() >= MAX_CHECKPOINTS { return; }
+        // One ascending index per reader. Revisiting a page cannot grow it.
+        let offset = self.witness.bytes_verified;
+        let previous = self.checkpoints.last().map_or(0, |point| point.offset);
+        if offset < previous + self.length.div_ceil(MAX_CHECKPOINTS as u64) { return; }
+        let inner = self.inner.as_mut().unwrap();
+        let stream = inner.streams.get_mut(&self.witness.selected_serial).unwrap();
+        if let Some(boundary) = stream.audio_boundary() {
+            self.checkpoints.push(Checkpoint {
+                offset, boundary, pages: self.witness.pages_verified,
+                packets: self.packets_acquired, through: self.acquired_through,
+            });
+        }
+    }
+
+    fn reuse_prefix(&mut self, target: u64) -> std::result::Result<bool, StrictFailure> {
+        if self.witness.envelope_profile != StrictEnvelope::SpotifyZeroAlign4V1 ||
+            self.witness.failure.is_some() || self.witness.eos_observed { return Ok(false); }
+
+        // Replay stops at the first packet whose end is >= target. Equality
+        // must therefore choose an earlier boundary, even for a queued packet.
+        let forward = target > self.acquired_through;
+        let point = match self.checkpoints.iter().rev().find(|p| p.through < target) {
+            Some(p) if !forward || p.through > self.acquired_through => *p,
+            _ => return Ok(forward),
+        };
+        let inner = self.inner.as_mut().unwrap();
+        if inner.reader.seek(SeekFrom::Start(point.offset)).ok() != Some(point.offset) ||
+            inner.streams.get_mut(&self.witness.selected_serial).unwrap()
+                .restore_boundary(point.boundary).is_none() {
+            return Err(self.latch(StrictFailure::Seek));
+        }
+        self.pending_packet = None;
+        self.packets_acquired = point.packets;
+        self.acquired_through = point.through;
+        self.witness.bytes_verified = point.offset;
+        self.witness.pages_verified = point.pages;
+        // Single serial, BOS sequence 0, no gaps and at most 8192 pages.
+        self.next_sequence = point.pages as u32;
+        Ok(true)
     }
     pub fn tracks(&self) -> &[Track] {
         self.inner.as_ref().map_or(&[], |inner| inner.tracks.as_slice())
@@ -411,12 +466,7 @@ impl StrictOggReader {
             _ => return Err(StrictFailure::Seek),
         };
         if required_ts < params.start_ts { return Err(StrictFailure::Seek); }
-        // A replay stops at the first packet whose end is >= the target.
-        // Only continue when no acquired packet could be that packet. Keep
-        // all page/packet limits and the original mapper and unread queue.
-        if self.witness.envelope_profile == StrictEnvelope::SpotifyZeroAlign4V1 &&
-            self.witness.failure.is_none() && !self.witness.eos_observed &&
-            required_ts > self.acquired_through {
+        if self.reuse_prefix(required_ts)? {
             self.witness.generation = generation;
             self.witness.packets_returned = 0;
             self.seek_budget = Some(budget);
@@ -708,6 +758,67 @@ mod native_envelope_tests {
             }
             assert_eq!(drain(&mut reader), drain(&mut replay));
             assert!(reader.witness.source_span_complete() && !reader.witness.structurally_complete);
+        }
+    }
+
+    #[test]
+    fn checkpoint_boundary_is_exclusive_and_zero_starts_over() {
+        let (bytes, end) = long_track(include_bytes!("../../fixtures/seek-320k.ogg"), 60);
+        let len = bytes.len() as u64;
+        let mut reader = make(bytes.clone(), len, None, StrictEnvelope::SpotifyZeroAlign4V1);
+        let mut exact = make(bytes, len, None, StrictEnvelope::Exact);
+        let track_id = reader.witness.selected_serial;
+        let target = |ts| SeekTo::TimeStamp { ts, track_id };
+        for r in [&mut reader, &mut exact] {
+            r.seek(SeekMode::Accurate, target(end * 9 / 10), 2).unwrap();
+        }
+        assert!(exact.checkpoints.is_empty());
+        let count = reader.checkpoints.len();
+        assert!(count > 2 && count <= MAX_CHECKPOINTS);
+        assert!(reader.checkpoints.capacity() * std::mem::size_of::<Checkpoint>() <= 8192);
+        let boundary = reader.checkpoints[count / 2].through;
+        for (i, &ts) in [boundary, boundary + 1, boundary - 1].iter().enumerate() {
+            for r in [&mut reader, &mut exact] {
+                r.seek(SeekMode::Accurate, target(ts), 3 + i as u64).unwrap();
+            }
+            let a = reader.next_packet().unwrap().unwrap();
+            let b = exact.next_packet().unwrap().unwrap();
+            assert_eq!((a.ts, a.dur, a.data), (b.ts, b.dur, b.data));
+            assert_eq!(reader.checkpoints.len(), count);
+        }
+        reader.seek(SeekMode::Accurate, target(0), 6).unwrap();
+        assert!(reader.checkpoints.is_empty() && reader.witness.prefix_verified);
+        drain(&mut reader).unwrap();
+        assert!(reader.witness.structurally_complete && reader.witness.source_span_complete());
+    }
+
+    #[test]
+    fn reverse_seek_preserves_limits_and_checks_the_unseen_suffix() {
+        let (mut bytes, end) = long_track(include_bytes!("../../fixtures/seek-160k.ogg"), 24);
+        *bytes.last_mut().unwrap() ^= 1;
+        let profile = StrictEnvelope::SpotifyZeroAlign4V1;
+        for fault in ["pages", "packets", "deadline", "crc"] {
+            let mut r = make(bytes.clone(), bytes.len() as u64, None, profile);
+            let track_id = r.witness.selected_serial;
+            let target = |ts| SeekTo::TimeStamp { ts, track_id };
+            r.seek(SeekMode::Accurate, target(end * 9 / 10), 2).unwrap();
+            let point = *r.checkpoints.iter().rev().find(|p| p.through < end/2).unwrap();
+            let mut budget = SeekBudget::new();
+            match fault {
+                "pages" => r.limits.max_pages = point.pages,
+                "packets" => r.limits.max_packets = point.packets,
+                "deadline" => budget.started -= std::time::Duration::from_secs(61),
+                _ => (),
+            }
+            let seek = r.seek_with_budget(target(end/2), 3, budget);
+            if fault == "crc" {
+                seek.unwrap();
+                assert_eq!(drain(&mut r).unwrap_err(), StrictFailure::Crc);
+            } else {
+                assert_eq!(seek.unwrap_err(), StrictFailure::ResourceLimit);
+            }
+            assert!(!r.witness.source_span_complete() && !r.witness.structurally_complete);
+            assert!(r.next_packet().is_err());
         }
     }
 

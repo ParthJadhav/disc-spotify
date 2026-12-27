@@ -44,6 +44,9 @@ pub trait PacketParser: Send + Sync {
 
 /// A `Mapper` implements packet-handling for a specific `Codec`.
 pub trait Mapper: Send + Sync {
+    // Only the strict Vorbis reader restores already validated audio pages.
+    fn previous_vorbis_block_exp(&mut self) -> Option<&mut u8> { None }
+
     /// Gets the name of the mapper.
     fn name(&self) -> &'static str;
 
