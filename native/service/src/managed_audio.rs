@@ -162,6 +162,7 @@ struct Owner {
     frame: Vec<u8>,
     sent: usize,
     line: Vec<u8>,
+    late_fault_lines: u8,
     nonblocking: bool,
     eof: [bool; 2],
     drain_again: bool,
@@ -261,6 +262,7 @@ impl Owner {
             frame,
             sent: 0,
             line: Vec::new(),
+            late_fault_lines: if crate::helper_timing::enabled() { 4 } else { 0 },
             nonblocking,
             eof: [false; 2],
             drain_again: false,
@@ -309,6 +311,19 @@ impl Owner {
         Ok(())
     }
 
+    // The helper closes its PCM socket before publishing the failure. The
+    // owner may already be retiring it. Look past a few queued reports for
+    // one final diagnostic, without accepting ANY lifecycle transitions.
+    fn observe_late_fault(&mut self) {
+        self.late_fault_lines -= 1;
+        if let Ok(report) = serde_json::from_slice::<Report>(&self.line) {
+            if report.state == 5 && report.kind != 0 {
+                self.late_fault_lines = 0;
+                helper_report_diagnostic(&report);
+            }
+        }
+    }
+
     fn drain(&mut self, parse: bool) -> io::Result<()> {
         if !self.nonblocking {
             return Err(fault());
@@ -333,13 +348,22 @@ impl Owner {
                         self.eof[stream] = true;
                         break;
                     }
-                    Ok(n) if stream == 0 && parse => {
+                    Ok(n) if stream == 0 && (parse || self.late_fault_lines != 0) => {
                         for &byte in &block[..n] {
                             if byte == b'\n' {
-                                self.report()?;
+                                if parse {
+                                    if let Err(error) = self.report() {
+                                        self.late_fault_lines = 0;
+                                        return Err(error);
+                                    }
+                                } else {
+                                    self.observe_late_fault();
+                                }
                                 self.line.clear();
+                                if !parse && self.late_fault_lines == 0 { break; }
                             } else {
                                 if self.line.len() == 2048 {
+                                    self.late_fault_lines = 0;
                                     return Err(fault());
                                 }
                                 self.line.push(byte);
@@ -495,7 +519,7 @@ def report(state,clean):
 # Consume it synchronously so the final report cannot re-enter stdout.
 signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
 plays=sys.argv[1] in ('pcm','exit-on-pause','between-data','before-ack','seek-wait','no-stop','start-wait','start-drain')
-if plays or sys.argv[1] in ('reject-start','streams'): server.listen(1)
+if plays or sys.argv[1] in ('reject-start','streams','late-fault'): server.listen(1)
 if sys.argv[1]=='seek-wait':
  import time
  for _ in range(200):
@@ -504,6 +528,8 @@ if sys.argv[1]=='seek-wait':
  else: raise AssertionError('seek not admitted')
 if sys.argv[1]=='bad': print('{}',flush=True)
 elif sys.argv[1]!='silent': report(1,False)
+if sys.argv[1]=='late-fault':
+ with server.accept()[0]: pass
 if sys.argv[1]=='reject-start':
  with server.accept()[0] as conn:
   assert conn.recv(20,socket.MSG_WAITALL)[:6]==b'DSCP\x02\x01'
@@ -568,6 +594,10 @@ if sys.argv[1]=='early': sys.exit(0)
 if sys.argv[1]=='uncooperative':
  while True: signal.pause()
 signal.sigwait({signal.SIGTERM})
+if sys.argv[1]=='late-fault':
+ report(1,False)
+ for _ in range(2):
+  print('{"state":5,"kind":9,"entropy_ready":true,"cleanup_confirmed":true,"sender":{"packets":0,"span_us":0,"max_gap_us":0,"under_1_ms":0,"over_30_ms":0,"over_100_ms":0,"keepalives":1,"keepalive_error":10,"private":"omit-this"}}',flush=True)
 if sys.argv[1]=='burst':
  sys.stderr.buffer.write(b'x'*262144);sys.stderr.buffer.flush()
  for _ in range(1600): report(2,False)
@@ -680,6 +710,38 @@ server.close();os.unlink(path);report(6,True)
             drop(owner);
             fs::remove_dir(directory).unwrap();
         }
+    }
+    #[tokio::test(flavor = "current_thread")]
+    async fn late_helper_fault_is_observed_once_without_readmission() {
+        // Isolate both the diagnostic flag and the process-wide readiness slot.
+        if std::env::var_os("DISC_TEST_LATE_FAULT").is_none() {
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "managed_audio::tests::late_helper_fault_is_observed_once_without_readmission", "--nocapture"])
+                .env("DISC_TEST_LATE_FAULT", "1").env("DISC_PLAYBACK_DIAGNOSTIC", "1")
+                .output().unwrap();
+            let lines = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{lines}");
+            assert_eq!(lines.matches("disc_sender_fault_v1").count(), 1, "{lines}");
+            assert_eq!(lines.matches("disc_managed_helper_report_v1").count(), 2);
+            assert!(lines.contains("\"keepalive_error\":10"));
+            assert!(!lines.contains("omit-this"));
+            return;
+        }
+        let (directory, mut owner) = fixture("late-fault");
+        while !owner.ready {
+            owner.poll().unwrap();
+            tokio::time::sleep(TICK).await;
+        }
+        let mut client = std::os::unix::net::UnixStream::connect(&owner.path).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(client.read(&mut [0u8; 1]).unwrap(), 0);
+        readiness().take();
+        owner.failed = true;
+        assert!(owner.shutdown().await.is_err());
+        assert!(!available() && !owner.shutdown_seen);
+        assert!(owner.exit.is_some() && !owner.forced);
+        drop(owner);
+        fs::remove_dir(directory).unwrap();
     }
     #[tokio::test(flavor = "current_thread")]
     async fn fake_helper_faults_fence_and_reap_without_restart() {
