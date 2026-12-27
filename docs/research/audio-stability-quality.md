@@ -39,6 +39,15 @@ across a seek, network receipt and speaker output. They contain no media
 bytes or identifiers. The helper omits the optional summary if it would
 exceed the existing report size limit.
 
+To locate a long interval, compare `max_gap_packet` (one-based index of
+the packet ending the first largest gap in microseconds) with `packets`.
+`padded_stop_gap_us` is the interval before the zero-padded final partial
+packet, when STOP had one to submit. Older summaries lack these fields.
+Zero means there is no measured value to attribute. A single >100 ms gap
+on the final padded packet after end-of-stream silence has a different
+cause from an equally long gap in the middle of playback. Always keep
+the full counters, including that last interval.
+
 ## 160 kbps baseline, 27 December 2026
 
 RAM service `e02a4e3e`, helper `cbcc5945`, UI `6850cb21`. The first minute
@@ -94,3 +103,12 @@ allows 160 ms of playout, then sends STOP. A partially filled final packet
 is padded and submitted on STOP. That sequence could explain the observed
 gap. This summary has no packet index, so it cannot establish where the
 gap occurred. Keep end-of-track measurements separate from steady playback.
+
+With packet position reporting, a repeat of that 160 kbps near-end test
+on the DISC produced one gap over 30 ms. The 160.359 ms interval was
+on packet 738 of 738 and matched the padded STOP interval exactly.
+The following track reached 4,387 packets with a peak gap of 24.857 ms.
+SSH disconnected during that track, so the laptop's final pause needed
+a reconnect. The on-device timing summaries survived. This identifies
+the long interval in the repeat run only. It leaves the question of
+intermittent audible stutter open.
