@@ -328,7 +328,9 @@ impl State {
                 self.playback.phase="failed";self.playback.failed=true;
                 // Keep observed output/pending ownership. Auth and catalog survive.
             }
-        } else if !self.playback.failed {
+        } else if !self.playback.failed || self.playback.join_complete {
+            // A detached, joined player has no remaining command callbacks.
+            // Only a newly queued control can make it pending again.
             self.playback.control_pending = false;
         }
         if queue_actor::resumable(self,self.playback).is_some() {
@@ -2047,14 +2049,12 @@ fn contain_publication_invariant(status:&mut State,job:&Job,library_ready:bool,w
 
 /// A failed terminal cannot send the Stopped callback a pending Stop
 /// expects. Poll the join from the worker's existing playback wakeups.
-/// Retain the failed view, including its generation, for an explicit retry.
+/// Retain the read-only handle in State for STATUS and terminal evidence
+/// until an explicit retry or logout replaces it.
 fn poll_failed_stop(player: &mut Option<ResidentPlayer>, state: &Shared) -> Result<()> {
     let Some(retained) = player.as_mut() else { return Ok(()); };
     if retained.poll_failed_stop()? {
-        let mut status = state.lock().unwrap_or_else(|e| e.into_inner());
-        status.refresh();
-        status.playback_handle = None;
-        drop(status);
+        state.lock().unwrap_or_else(|e| e.into_inner()).refresh();
         player.take();
     }
     Ok(())

@@ -43,10 +43,35 @@ pub(crate) async fn verify_failed_stop_logout(player: ResidentPlayer) {
     assert!(retired.failed && retired.join_complete);
     assert!(!retired.control_pending && !retired.sink_running);
     assert_eq!(retired.generation, playback.generation);
-    let end = handle.completion_snapshot().ok().unwrap();
-    assert!(end.failed && !end.sink_stop_ack && !end.helper_stop_ack);
+    let end = send(serde_json::from_value(json!({"v":7,"command":"completion"})).unwrap());
+    let end = &end["completion"];
+    assert_eq!(end["terminal_observed"], true);
+    assert_eq!(end["failed"], true);
+    assert_eq!(end["reason"], "sink_stop_failure");
+    assert_eq!(end["generation"], playback.generation);
+    assert_eq!(end["pcm_samples"], playback.pcm_samples);
+    assert_eq!(end["sink_stop_ack"], false);
+    assert_eq!(end["helper_stop_ack"], false);
     assert_eq!(send(req("logout", playback.generation + 1))["accepted"], false);
     assert!(pending.try_recv().is_err());
+    assert_eq!(send(req("logout", playback.generation))["accepted"], true);
+    assert!(matches!(pending.try_recv().unwrap().kind, ControlKind::Logout));
+    {
+        // The worker took Logout. An erase failure removes the playback
+        // handle before the next poll and enables a same-generation retry.
+        let mut s = state.lock().unwrap();
+        s.clear();
+        s.auth_phase("error", false);
+        s.phase = "signed_out";
+        s.grant_present = false;
+        s.enrollment_allowed = true;
+        s.refused_grant = true;
+        s.error = Some("logout_failed");
+        s.playback_handle = None;
+        s.control_queued = false;
+        s.refresh();
+        assert!(!s.playback.control_pending && s.playback.join_complete);
+    }
     assert_eq!(send(req("logout", playback.generation))["accepted"], true);
     assert!(matches!(pending.try_recv().unwrap().kind, ControlKind::Logout));
     assert!(queued.try_recv().is_err());
