@@ -131,9 +131,9 @@ class Exercise(unittest.TestCase):
                                 result.update(accepted=False, ok=False, error="playback_state")
                             if case == "signal":
                                 child.send_signal(signal.SIGHUP)
-                            if case == "qualify signal":
+                            if case in ("qualify signal", "delayed signal"):
                                 child.send_signal(signal.SIGHUP)
-                            if case in ("lost resume", "restart", "qualify lost resume"):
+                            if case in ("lost resume", "restart", "qualify lost resume", "delayed lost resume"):
                                 continue
                         elif cmd == "seek":
                             self.assertFalse(playing)
@@ -178,6 +178,9 @@ class Exercise(unittest.TestCase):
                                   duration_ms=3000 if case == "short" else 180000)
                     if stopped:
                         player["phase"] = "stopped"
+                    if case.startswith("delayed ") and playing and elapsed < 9000:
+                        player.update(phase="paused", control_pending=True, sink_running=False,
+                                      pcm_samples=sample_base, pcm_nonzero=sample_base - 1)
                     result["state"] = dict(phase="signed_in", generation=5, grant_present=True, busy=False,
                                            query="", tracks=[], offset=0, error=None, has_more=False,
                                            paging_qualified=False, native_next_link_body_validated=False,
@@ -200,10 +203,16 @@ class Exercise(unittest.TestCase):
                 conn.sendall((json.dumps(result) + "\n").encode())
         return actions
 
+    def test_delayed_resume_is_paused_even_if_the_host_lost_the_reply(self):
+        for case in ("delayed lost resume", "delayed signal"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case(case), (1, b"paused\n", ["resume", "pause"]))
+
     def test_qualify_complete_playback_and_disarm(self):
         code, out, actions = self.run_case("qualify normal")
         self.assertEqual((code, actions), (0, ["select", "pause", "seek", "resume", "pause", "stop"]), out)
-        self.assertRegex(out, rb"^qualified \d+ \d+ \d+ \d+ 7 \d+ \d+ \d+ \d+\n$")
+        self.assertRegex(out, rb"^qualified \d+ \d+ \d+ \d+ 7 \d+ \d+ \d+ \d+ \d+ 4\n$")
+        self.assertEqual(int(out.split()[-2]), GENERATION + 1)
 
     def test_qualify_refuses_unsafe_row_before_select(self):
         for case in ("qualify unsupported", "qualify short"):

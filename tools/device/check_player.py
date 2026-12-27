@@ -1,4 +1,4 @@
-"""Observe a DISC over SSH. Only start, cycle and advance can play audio."""
+"""Observe a DISC over SSH. Start, qualify, cycle and advance play audio."""
 import argparse
 import hashlib
 import os
@@ -87,11 +87,14 @@ def resources(lines):
     return boot, ticks, cores, available, processes
 
 
-def evaluate(raw, expected, seconds):
+def evaluate(raw, expected, seconds, *, selection=None):
     lines = iter(raw.splitlines(keepends=True))
     boot, ticks, cores, _, before = resources(lines)
     first = next(lines)
     queue = project(first, queue_status=True)["queue"]
+    if selection is not None and (queue["kind"] != "radio" or
+            (json.loads(first)["queue"]["instance_id"], queue["generation"], queue["epoch"]) != selection):
+        raise CheckFailed("selection_changed")
     active = expected in ("playing", "paused")
     if (not queue["enabled"] or queue["pending"] or queue["error"] or
             (active and not queue["current_present"]) or (expected == "idle" and queue["current_present"]) or
@@ -210,8 +213,8 @@ def run_probe(host, control, seconds, *, mode=None, args=()):
     return proc.stdout
 
 
-def observe(host, control, expected, seconds):
-    return evaluate(run_probe(host, control, seconds), expected, seconds)
+def observe(host, control, expected, seconds, *, selection=None):
+    return evaluate(run_probe(host, control, seconds), expected, seconds, selection=selection)
 
 
 def search_row(host, control, query, index, seconds):
@@ -276,8 +279,6 @@ def search_row(host, control, query, index, seconds):
 
 def exercise(host, control, seconds, mode, args=()):
     raw = run_probe(host, control, seconds, mode=mode, args=args)
-    if mode == "qualify":
-        return qualification(raw, seconds)
     match = re.fullmatch(rb"ok ([0-9]{1,5}) ([0-9]{1,8})\n", raw)
     if not match:
         raise CheckFailed("invalid_" + mode)
@@ -288,13 +289,15 @@ def exercise(host, control, seconds, mode, args=()):
     return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
 
 
-def qualification(raw, seconds):
+def qualification(raw, seconds, before):
     """Accept only the numeric receipt from the single device-side control process."""
-    if not re.fullmatch(rb"qualified(?: [0-9]{1,8}){9}\n", raw):
+    if not re.fullmatch(rb"qualified(?: [0-9]{1,8}){9}(?: [0-9]{1,20}){2}\n", raw):
         raise CheckFailed("invalid_qualify")
-    start, first_ms, first_pcm, seek, error, resume, second_ms, second_pcm, stop = map(int, raw.split()[1:])
+    fields = list(map(int, raw.split()[1:]))
+    start, first_ms, first_pcm, seek, error, resume, second_ms, second_pcm, stop, generation, epoch = fields
     if not (0 < start <= 130000 and 0 < seek <= 12000 and error <= 250 and
-            0 < resume <= 20000 and 0 < stop <= 5000):
+            0 < resume <= 20000 and 0 < stop <= 5000 and
+            0 < generation - before <= 2 and generation < 2**64 and 0 < epoch < 2**64):
         raise CheckFailed("invalid_qualify")
 
     def segment(ready, elapsed, delta):
@@ -303,8 +306,9 @@ def qualification(raw, seconds):
             raise CheckFailed("invalid_qualify")
         return dict(ready_ms=ready, seconds=elapsed / 1000, pcm_delta=delta)
 
-    return dict(start=segment(start, first_ms, first_pcm), seek_ms=seek, seek_error_ms=error,
-                resume=segment(resume, second_ms, second_pcm), stop_ms=stop, stopped=True)
+    public = dict(start=segment(start, first_ms, first_pcm), seek_ms=seek, seek_error_ms=error,
+                  resume=segment(resume, second_ms, second_pcm), stop_ms=stop, stopped=True)
+    return public, generation, epoch
 
 
 def main():
@@ -340,9 +344,14 @@ def main():
             result["event"] = f"disc_player_{a.expect}_v1"
             duration = 2 * a.seconds + 10 if a.expect == "qualify" else a.seconds
             args = search_row(host, control, a.search, a.select_row - 1, duration) if selecting else ()
-            result.update(exercise(host, control, a.seconds, a.expect, args))
             if a.expect == "qualify":
-                result["post_stop"] = observe(host, control, "stopped", 3)
+                raw = run_probe(host, control, a.seconds, mode=a.expect, args=args)
+                public, generation, epoch = qualification(raw, a.seconds, args[2])
+                result.update(public)
+                result["post_stop"] = observe(host, control, "stopped", 3,
+                                              selection=(args[0], generation, epoch))
+            else:
+                result.update(exercise(host, control, a.seconds, a.expect, args))
         else:
             result.update(observe(host, control, a.expect, a.seconds))
         result["success"] = True

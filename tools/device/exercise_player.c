@@ -119,6 +119,10 @@ static enum transition follow_successor(void) {
  * original service, and never follow a selection or a second transition. */
 static bool restore_pause(bool *clean) {
     uint64_t deadline = now_ms() + 8000;
+    /* A lost RESUME acknowledgement can precede 6 s of helper recovery
+     * and 5 s of startup. As long as that control is still pending, leave
+     * time for a full pause and quiet check after it settles. */
+    uint64_t resume_limit = now_ms() + 12000;
     /* The provider has 30 s, then up to five attempts can each wait 1 s
      * on scratch and 30 s on preflight. The admitted load gets 45 s. Only
      * an observed step in the original queue earns this extra time. */
@@ -141,6 +145,10 @@ static bool restore_pause(bool *clean) {
             }
             deadline = now_ms() + 8000;
             attempts = 0;
+        }
+        if (!attempts && player->control_pending && now_ms() < resume_limit) {
+            deadline = now_ms() + 8000;
+            continue;
         }
         if (settled("paused")) {
             if (!attempts) *clean = false;
@@ -381,9 +389,9 @@ static int qualify_rest(unsigned window, const struct window_result *first) {
         return 1;
     }
     printf("qualified %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64
-           " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+           " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
            first->ready_ms, first->elapsed, first->delta, seek_ms, error_ms,
-           second.ready_ms, second.elapsed, second.delta, stop_ms);
+           second.ready_ms, second.elapsed, second.delta, stop_ms, generation, epoch);
     return 0;
 }
 

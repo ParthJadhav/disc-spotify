@@ -23,9 +23,11 @@ def resources(tick, boot="a" * 32):
                     for i, role in enumerate(("ui", "native", "audio", "player"), 100)) + "end\n").encode()
 
 
-def observation(phase="playing"):
+def observation(phase="playing", *, generation=3, queue=None):
     q = queued()
-    q["queue"].update(generation=3, shuffle=False, repeat="off", saved=None, skipped=0)
+    q["queue"].update(generation=generation, shuffle=False, repeat="off", saved=None, skipped=0)
+    if queue is not None:
+        q["queue"].update(queue)
     if phase == "stopped":
         q["queue"]["auto_enabled"] = False
     if phase == "idle":
@@ -36,7 +38,7 @@ def observation(phase="playing"):
         state.update(phase="ready", error=None)
         pcm = i * 88200 if phase == "playing" else 0
         state["playback"].update(phase=phase, pcm_samples=pcm, pcm_nonzero=pcm // 2,
-                                 sink_running=phase == "playing", generation=0 if phase == "idle" else 3)
+                                 sink_running=phase == "playing", generation=0 if phase == "idle" else generation)
         lines.extend([f"{20 + i}.00\n".encode(), wire(dict(fixture(), state=state))])
     return b"".join([*lines, wire(q), resources(13)])
 
@@ -218,17 +220,30 @@ class PlayerWindow(unittest.TestCase):
     def test_qualify_uses_one_control_process_and_checks_stopped_resources(self):
         identity = "c" * 32
         args = (identity, 8, 9, 1, 180000)
-        receipt = b"qualified 1350 3050 269010 142 12 390 3100 273420 71\n"
+        receipt = b"qualified 1350 3050 269010 142 12 390 3100 273420 71 10 3\n"
         for case, raw in [
             ("ok", receipt),
             ("bad_first", receipt.replace(b"269010", b"100")),
             ("bad_second", receipt.replace(b"3100", b"1999")),
             ("bad_seek", receipt.replace(b" 12 ", b" 251 ")),
-            ("late_stop", receipt.replace(b" 71\n", b" 5001\n")),
+            ("late_stop", receipt.replace(b" 71 ", b" 5001 ")),
+            ("bad_generation", receipt.replace(b" 10 3\n", b" 40 3\n")),
+            ("bad_epoch", receipt.replace(b" 10 3\n", b" 10 0\n")),
             ("extra", receipt + b"PRIVATE\n"),
             ("wrong_end", receipt),
+            ("changed_instance", receipt),
+            ("changed_generation", receipt),
+            ("changed_epoch", receipt),
+            ("wrong_kind", receipt),
+            ("empty", receipt),
         ]:
-            responses = [raw, observation("paused" if case == "wrong_end" else "stopped")]
+            queue = dict(instance_id="a" * 32 if case == "changed_instance" else identity,
+                         epoch=4 if case == "changed_epoch" else 3,
+                         kind="playlist" if case == "wrong_kind" else "radio")
+            if case == "empty":
+                queue.update(epoch=0, generation=0, kind="none", current=None, can_next=False)
+            responses = [raw, observation("paused" if case == "wrong_end" else "stopped",
+                                         generation=11 if case == "changed_generation" else 10, queue=queue)]
             out = io.StringIO()
             with self.subTest(case=case), mock.patch("sys.argv", [
                     "measure", "qualify", "3", "--search", "test", "--select-row", "2"]), \
@@ -251,9 +266,11 @@ class PlayerWindow(unittest.TestCase):
                     self.assertEqual(data["stop_ms"], 71)
                     self.assertTrue(data["stopped"])
                     self.assertEqual(data["post_stop"]["pcm_delta"], 0)
-                elif case != "wrong_end":
+                elif raw != receipt:
                     self.assertEqual(data["reason"], "invalid_qualify")
                     self.assertEqual(run.call_count, 1)
+                elif case != "wrong_end":
+                    self.assertEqual(data["reason"], "selection_changed")
         command = measure.remote_command(b"probe", 3, "qualify", args)
         self.assertIn('--qualify-row "$2" "$3" "$4" "$5" "$6" "$7"', command)
 
