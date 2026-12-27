@@ -12,9 +12,8 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{StreamExt, TryFutureExt, future::IntoStream};
+use futures_util::{StreamExt, TryFutureExt};
 use hyper::{Response, StatusCode, body::Incoming, header::CONTENT_RANGE};
-use hyper_util::client::legacy::ResponseFuture;
 
 use thiserror::Error;
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
@@ -265,7 +264,6 @@ pub enum AudioFile {
 
 #[derive(Debug)]
 pub struct StreamingRequest {
-    streamer: IntoStream<ResponseFuture>,
     initial_response: Option<Response<Incoming>>,
     offset: usize,
     length: usize,
@@ -863,7 +861,6 @@ async fn initial_stream<'a>(
         return Ok(None);
     };
     let request = StreamingRequest {
-        streamer,
         initial_response: Some(response),
         offset: 0,
         length: upper_bound + 1,

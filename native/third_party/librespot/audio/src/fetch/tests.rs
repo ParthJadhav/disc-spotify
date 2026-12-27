@@ -30,12 +30,23 @@ pub(super) fn stream(
     ScratchFile,
     mpsc::UnboundedReceiver<StreamLoaderCommand>,
 ) {
+    stream_from(size, String::new())
+}
+
+pub(super) fn stream_from(
+    size: usize,
+    cdn_url: String,
+) -> (
+    AudioFileStreaming,
+    ScratchFile,
+    mpsc::UnboundedReceiver<StreamLoaderCommand>,
+) {
     let directory = tempfile::tempdir().unwrap();
     let (writer, read_file) = create_audio_spool(size as u64, directory.path()).unwrap();
     let cancellation = LoadCancellation::new();
     let shared = Arc::new(AudioFileShared {
         cancellation: cancellation.clone(),
-        cdn_url: String::new(),
+        cdn_url,
         file_size: size,
         bytes_per_second: 1,
         cond: Condvar::new(),

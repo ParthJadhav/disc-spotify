@@ -36,7 +36,7 @@ where
                 return if self.remaining == 0 {
                     Ok(None)
                 } else {
-                    Err(Error::data_loss(
+                    Err(Error::unavailable(
                         "audio response ended before requested length",
                     ))
                 };
