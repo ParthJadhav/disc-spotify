@@ -54,6 +54,7 @@ scripts/test-native.sh [OUT]     # default build/native-tests/tests.log
 scripts/test-native-audio-mips.sh # MIPS audio tests under QEMU, no DISC required
 scripts/test-native-audio-mips.sh --seek # Compare buffered seeks on a synthetic 12-minute track
 scripts/test-native-audio-mips.sh --player # Queue, controls and recovery with the MIPS service tests
+scripts/test-native-audio-mips.sh --receiver # Audio helper with synthetic loopback peers
 ```
 
 The build commands first run `cargo fetch --locked` with network access, including
@@ -70,6 +71,20 @@ emulator process because the MIPS program cannot start another copy of
 itself on a different host architecture. The optional
 [device pass](../tools/device/queue-status/README.md#interrupted-transfers)
 uses the same executable for synthetic transfers on a real DISC.
+
+The `--receiver` pass checks 18 helper cases, including delayed receiver
+replies, packet timing, partial frames and backpressure. The helper must
+use its own release profile with unwinding. Two more refusal checks run
+in the native Linux suite and on an optional `--receiver --device` pass.
+With QEMU 7.2.22 a refused nonblocking connection returned host error 111
+via `SO_ERROR`, while blocking connect returned MIPS error 146. The
+MIPS SDK defines `ECONNREFUSED` as 146. The production error check stays
+unchanged.
+
+The coordinating session can run the device pass with the same idle
+and SSH prerequisites as the [transfer checks](../tools/device/queue-status/README.md#interrupted-transfers).
+All 20 tests use synthetic sockets, with receiver activation replaced
+by a test callback. They neither change the output mode nor play music.
 
 The `--player` pass runs only in QEMU and rejects `--device`. It builds
 the service test harness with the default features and runs the collection,
