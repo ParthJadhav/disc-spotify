@@ -50,6 +50,9 @@ fn spawn_configured() -> io::Result<Owner> {
     let file = executable(&settings.audio_helper)?;
     let mut command = Command::new(format!("/proc/self/fd/{}", file.as_raw_fd()));
     command.env_clear().env("PATH","/nonexistent").env("LANG","C").env("LC_ALL","C");
+    if crate::helper_timing::enabled() {
+        command.env("DISC_PLAYBACK_DIAGNOSTIC", "1");
+    }
     Owner::spawn(command,settings.audio_socket.clone(),Some(file))
 }
 

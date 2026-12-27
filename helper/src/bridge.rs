@@ -8,6 +8,8 @@ compile_error!("The confined sender profile requires Linux.");
 mod airplay_crypto;
 #[path = "../../native/service/src/dscp_wire.rs"]
 mod dscp_wire;
+#[path = "../../native/service/src/helper_timing.rs"]
+mod helper_timing;
 #[path = "dacp.rs"]
 mod dacp;
 
@@ -641,12 +643,55 @@ impl OwnedSocket {
     }
 }
 #[derive(Clone, Default)]
+struct PacketTiming {
+    last: Option<Instant>,
+    span: Duration,
+    summary: helper_timing::SenderTiming,
+}
+
+impl PacketTiming {
+    fn record(&mut self, now: Instant) {
+        let s = &mut self.summary;
+        s.packets = s.packets.saturating_add(1);
+        if let Some(last) = self.last.replace(now) {
+            let gap = now.saturating_duration_since(last);
+            self.span = self.span.saturating_add(gap);
+            s.span_us = self.span.as_micros().min(u64::MAX as u128) as u64;
+            s.max_gap_us = s.max_gap_us.max(gap.as_micros().min(u64::MAX as u128) as u64);
+            s.under_1_ms += u64::from(gap < Duration::from_millis(1));
+            s.over_30_ms += u64::from(gap > Duration::from_millis(30));
+            s.over_100_ms += u64::from(gap > Duration::from_millis(100));
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 struct Accounting {
     input:u64, wire:u64, padding:u64, flushed:u64, aborted:u64,
     packets:u64, requests:u64, data_acks:u64, flush_acks:u64, stop_acks:u64,
     begun:bool, active:bool,
+    timing: Option<PacketTiming>,
 }
 impl Accounting {
+    fn reset_timing(&mut self) {
+        if let Some(timing) = &mut self.timing {
+            *timing = PacketTiming::default();
+        }
+    }
+
+    fn append_timing(&self, line: &mut String, state: PublicState) {
+        if !matches!(state, PublicState::Flushed | PublicState::Stopped) { return; }
+        let Some(timing) = &self.timing else { return };
+        if timing.summary.packets == 0 { return; }
+        let Ok(summary) = serde_json::to_string(&timing.summary) else { return };
+        let field = format!(",\"sender\":{summary}");
+        if line.len() + field.len() <= 1024 {
+            if let Some(prefix) = line.strip_suffix("}\n") {
+                line.insert_str(prefix.len(), &field);
+            }
+        }
+    }
+
     fn begin(&mut self)->Result<()> {
         if self.begun {return Err(Fault::Dscp);}
         self.begun=true;self.active=true;Ok(())
@@ -712,11 +757,12 @@ fn pad_and_finish(raw:&mut ffi::Packetizer,emit:ffi::Emit,ctx:*mut c_void)->Resu
 enum PublicState { Initial=0, Listening=1, Started=2, Flushed=3, Stopped=4, Failed=5, Shutdown=6 }
 fn report(state:PublicState,kind:u8,epoch:u64,completed:u64,c:&Accounting,entropy_ready:bool,peer_matched:bool,cleanup_confirmed:bool,start:&control::StartupTrace)->Result<()> {
     let valid_wire=c.wire.checked_sub(c.padding).ok_or(Fault::Bounds)?;
-    let text=format!("{{\"state\":{},\"kind\":{},\"valid_input_frames\":{},\"valid_wire_frames\":{},\"wire_frames\":{},\"padding_frames\":{},\"flush_discard_frames\":{},\"abort_discard_frames\":{},\"wire_packets\":{},\"requests\":{},\"data_acks\":{},\"flush_acks\":{},\"stop_acks\":{},\"entropy_ready\":{},\"peer_matched\":{},\"cleanup_confirmed\":{},\"stream_epoch\":{},\"streams_completed\":{},\"capture_qualified\":false,\"native_generation_qualified\":false,\"whole_health_qualified\":false,\"start_phase\":{},\"start_error\":{},\"start_elapsed_ms\":{},\"start_completed_ms\":[{},{},{},{},{}]}}\n",
+    let mut text=format!("{{\"state\":{},\"kind\":{},\"valid_input_frames\":{},\"valid_wire_frames\":{},\"wire_frames\":{},\"padding_frames\":{},\"flush_discard_frames\":{},\"abort_discard_frames\":{},\"wire_packets\":{},\"requests\":{},\"data_acks\":{},\"flush_acks\":{},\"stop_acks\":{},\"entropy_ready\":{},\"peer_matched\":{},\"cleanup_confirmed\":{},\"stream_epoch\":{},\"streams_completed\":{},\"capture_qualified\":false,\"native_generation_qualified\":false,\"whole_health_qualified\":false,\"start_phase\":{},\"start_error\":{},\"start_elapsed_ms\":{},\"start_completed_ms\":[{},{},{},{},{}]}}\n",
         state as u8,kind,c.input,valid_wire,c.wire,c.padding,c.flushed,c.aborted,c.packets,
         c.requests,c.data_acks,c.flush_acks,c.stop_acks,entropy_ready,peer_matched,cleanup_confirmed,epoch,completed,
         start.phase,start.error,start.elapsed_ms,start.completed_ms[0],start.completed_ms[1],start.completed_ms[2],start.completed_ms[3],start.completed_ms[4]);
     if text.len()>1024{return Err(Fault::Bounds);}
+    c.append_timing(&mut text, state);
     // Failure/signal reports have their own bounded output opportunity, never
     // a fresh network/request budget; they contain only fixed fields/counters.
     let output_cancel=AtomicBool::new(false);
@@ -742,6 +788,9 @@ impl Wire {
         self.control.sender_datagram(&packet[..n])?;
         // Account actual full submission even if its post-check then refuses.
         self.counts=next;self.padding_for_next=0;
+        if let Some(timing) = &mut self.counts.timing {
+            timing.record(Instant::now());
+        }
         self.seq=self.seq.wrapping_add(1);self.timestamp=self.timestamp.wrapping_add(352);
         self.marker=false;
         admitted(self.end,&CANCEL)
@@ -852,6 +901,9 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
     let mut wire=Wire{material,control:session,cancel,end,generation:cfg.generation,
         seq:FIXTURE_SEQ,timestamp:FIXTURE_TIMESTAMP,marker:true,padding_for_next:0,
         counts:counts.clone(),fault:None};
+    if helper_timing::enabled() {
+        wire.counts.timing = Some(PacketTiming::default());
+    }
     let mut raw=Box::new(ffi::Packetizer{carry:[0;1404],frames:0,state:0});
     // Optional controls must never hold up START/PCM or change audio admission.
     // Discovery/Avahi spawn run on the worker. Declare after wire so unwinding
@@ -899,6 +951,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                     helper_ack(&stream,FLUSH,end,&CANCEL)?;
                     wire.counts.flush_ack()?;
                     report(PublicState::Flushed,0,cfg.generation,completed,&wire.counts,true,true,false,start)?;
+                    wire.counts.reset_timing();
                 }
                 STOP=>{
                     if raw.state!=1||wire.counts.pending()?!=raw.frames as u64{return Err(Fault::Packetizer);}

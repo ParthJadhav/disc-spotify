@@ -124,6 +124,7 @@ struct Report {
     #[serde(default)] start_error: u8,
     #[serde(default)] start_elapsed_ms: u64,
     #[serde(default)] start_completed_ms: [u64; 5],
+    sender: Option<crate::helper_timing::SenderTiming>,
 }
 
 fn helper_report_line(report: &Report) -> String {
@@ -132,10 +133,21 @@ fn helper_report_line(report: &Report) -> String {
         report.start_phase, report.start_error, report.start_elapsed_ms,
         report.start_completed_ms[0], report.start_completed_ms[1], report.start_completed_ms[2], report.start_completed_ms[3], report.start_completed_ms[4])
 }
+fn packet_timing_line(report: &Report) -> Option<String> {
+    if report.kind != 0 || !matches!(report.state, 3 | 4) {
+        return None;
+    }
+    let sender = serde_json::to_string(&report.sender?).ok()?;
+    Some(format!("{{\"event\":\"disc_sender_timing_v1\",\"state\":{},\"sender\":{sender}}}", report.state))
+}
+
 fn helper_report_diagnostic(report: &Report) {
-    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() != Some(std::ffi::OsStr::new("1")) { return; }
+    if !crate::helper_timing::enabled() { return; }
     let line = helper_report_line(report);
     if line.len() <= 512 { librespot_core::disc_eprintln!("{}",line.trim_end_matches('\n')); }
+    if let Some(line) = packet_timing_line(report) {
+        if line.len() <= 512 { librespot_core::disc_eprintln!("{}", line); }
+    }
 }
 
 struct Owner {
