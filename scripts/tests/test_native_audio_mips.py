@@ -47,6 +47,7 @@ DISC_HOST=root@fixture.invalid
 DISC_CONTROL=unused
 run_mips_builder() {
     [[ $1 != helper || $suite == receiver ]] || return 3
+    [[ $suite != decoder || $package == librespot-playback ]] || return 3
     printf fixture > "$2/disc-$suite-fixtures"
 }
 docker() {
@@ -55,6 +56,7 @@ docker() {
     PATH="$ROOT:$PATH" "$@"
 }
 ssh() {
+    if [[ $suite == decoder ]]; then echo unexpected-ssh >> order; return 3; fi
     if [[ $* == *"-O check"* ]]; then return 0; fi
     echo upload >> order
     printf '%s' "${!#}" > command
@@ -68,6 +70,7 @@ ssh() {
 printf '%s' "$*" > emulator
 case " $* " in
   *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
+  *" --list "*) echo list >> order; cat inventory ;;
   *" --exact scratch::"*) echo scratch >> order; grep '^test scratch::' local || : ;;
   *" --skip scratch::"*) echo checks >> order; grep '^test fetch::' local || : ;;
   *" --ignored "*) echo measurements >> order; grep '^seek_fixture ' local ;;
@@ -84,9 +87,14 @@ esac
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
+            if mode == "decoder" and remote is not None:
+                self.assertFalse((root / "order").exists())
+                return result
             expected = ["checks"]
             if mode == "seek":
                 expected.append("measurements")
+            elif mode == "decoder":
+                expected = ["list", "checks"]
             elif mode == "audio":
                 expected = ["list", "checks", "scratch"]
             if expect_upload:
@@ -104,6 +112,26 @@ esac
                     self.assertIn("set -- --exact $receiver_tests", command)
                     self.assertCountEqual(re.findall(r"performance_tests::(\w+)", command), names)
             return result
+
+    def test_decoder_requires_pcm_comparison_and_every_listed_case_offline(self):
+        prefix = "decoder::symphonia_decoder::native_envelope_tests::"
+        names = [prefix + name for name in (
+            "native_forward_and_reverse_seeks_match_full_replay_pcm_and_evidence",
+            "long_track_seek_and_initial_position_restore_decode_at_ninety_percent",
+            "native_envelope_rejects_nonzero_or_oversized_suffix_and_exact_stays_exact",
+        )] + ["player::tests::another_case"]
+        tests = [f"test {name} ... ok" for name in names]
+        inventory = [f"{name}: test" for name in names]
+
+        def check(rows, listed=inventory):
+            return self.run_check(rows, inventory=listed, mode="decoder")
+
+        self.assertEqual(check(tests[::-1]).returncode, 0)
+        self.assertEqual(check(tests[:-1]).returncode, 1)
+        self.assertEqual(check(tests[:-1] + tests[:1]).returncode, 1)
+        self.assertEqual(check(tests[1:], inventory[1:]).returncode, 1)
+        self.assertEqual(check([], []).returncode, 1)
+        self.assertEqual(self.run_check(tests, tests, mode="decoder").returncode, 2)
 
     def test_compiled_transfers_must_match_both_runs_by_name(self):
         names = [f"fetch::receive::tests::interrupted_audio_case_{i}" for i in range(12)]
