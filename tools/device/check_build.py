@@ -284,13 +284,13 @@ case "$(readlink "$n/exe")" in
     source=base
     root=$base
     [ ! -e "$run/native.stop" ] && [ -f "$run/native.owner" ] || exit 5
-    read -r pid start inode < "$run/native.owner"
+    read -r pid start inode < "$run/native.owner" || exit 5
     [ "$n" = "/proc/$pid" ] && [ "$(cat "$run/native.pid")" = "$pid" ] &&
     [ "$(ls -diL "$n/exe" | awk '{print $1}')" = "$inode" ] &&
     [ "$(awk '{sub(/^.*\) /,"");print $20}' "$n/stat")" = "$start" ] || exit 5
-    read -r watcher since < "$run/native.watch"
+    [ -f "$run/native.watch" ] && read -r watcher since < "$run/native.watch" || exit 5
     case "$watcher:$since" in *[!0-9:]*|:*|*:) exit 5;; esac
-    parent=$(awk '{sub(/^.*\) /,"");print $2}' "$n/stat")
+    parent=$(awk '{sub(/^.*\) /,"");print $2}' "$n/stat") || exit 5
     # BusyBox can leave the supervisor's shell between the recorded
     # watch process and the resident child. Accept only the same init script.
     if [ "$parent" != "$watcher" ]; then

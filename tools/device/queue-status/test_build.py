@@ -444,6 +444,15 @@ class TrialShell(unittest.TestCase):
         result = self.script(trial.INSPECT)
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual(trial.parse_snapshot(result.stdout.encode())["source"], "base")
+        for name in ("native.owner", "native.watch"):
+            record = self.run / name
+            valid = record.read_bytes()
+            record.unlink()
+            self.assertEqual(self.script(trial.INSPECT).returncode, 5)
+            for incomplete in (b"", valid.rstrip()):
+                record.write_bytes(incomplete)
+                self.assertEqual(self.script(trial.INSPECT).returncode, 5)
+            record.write_bytes(valid)
         (self.run / "native.watch").write_text("410 999\n")
         self.assertNotEqual(self.script(trial.INSPECT).returncode, 0)
         (self.run / "native.watch").write_text("410 123\n")
