@@ -4,7 +4,7 @@ use crate::pacing::{self, Pacer};
 use librespot_core::Session;
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
-    config::{Bitrate, PlayerConfig},
+    config::PlayerConfig,
     convert::Converter,
     decoder::AudioPacket,
     mixer::NoOpVolume,
@@ -650,7 +650,7 @@ impl NativeOwner {
         let sink = output.clone();
         let Ok(player) = Player::new(
             PlayerConfig {
-                bitrate: Bitrate::Bitrate160,
+                bitrate: crate::playback::PREFERRED_BITRATE,
                 gapless: false,
                 normalisation: false,
                 passthrough: false,

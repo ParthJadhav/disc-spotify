@@ -2,12 +2,13 @@
 use crate::{Cancellation, Failure, Result, bounded};
 use librespot_core::{FileId, Session, SpotifyId, SpotifyUri};
 use librespot_metadata::audio::{AudioFileFormat, AudioItem};
+use librespot_playback::config::Bitrate;
 #[cfg(any(test, feature = "qualification"))]
 use librespot_metadata::audio::{AudioFiles, UniqueFields};
 #[cfg(any(test, feature = "qualification"))]
 use librespot_playback::{
     audio_backend::{Sink, SinkError, SinkResult},
-    config::{Bitrate, PlayerConfig},
+    config::PlayerConfig,
     convert::Converter,
     decoder::AudioPacket,
     mixer::NoOpVolume,
@@ -268,16 +269,23 @@ impl Sink for CountSink {
     }
 }
 
+pub(super) const PREFERRED_BITRATE: Bitrate = Bitrate::Bitrate320;
+const OGG_FORMATS: [AudioFileFormat; 3] = [
+    AudioFileFormat::OGG_VORBIS_320, AudioFileFormat::OGG_VORBIS_160, AudioFileFormat::OGG_VORBIS_96,
+];
+
 pub(super) fn select_file(item: &AudioItem) -> Option<FileId> {
-    // Exactly the frozen Player's Bitrate160 ordering; reject regional relinking below.
+    // Match the frozen Player's Bitrate320 ordering, including MP3 for the
+    // qualification probe. Live preflight only admits the Ogg formats.
+    let [high, normal, low] = OGG_FORMATS;
     [
-        AudioFileFormat::OGG_VORBIS_160,
-        AudioFileFormat::MP3_160,
-        AudioFileFormat::OGG_VORBIS_96,
-        AudioFileFormat::MP3_96,
-        AudioFileFormat::MP3_256,
-        AudioFileFormat::OGG_VORBIS_320,
+        high,
         AudioFileFormat::MP3_320,
+        AudioFileFormat::MP3_256,
+        normal,
+        AudioFileFormat::MP3_160,
+        low,
+        AudioFileFormat::MP3_96,
     ]
     .iter()
     .find_map(|format| item.files.get(format).copied())
@@ -341,9 +349,6 @@ pub(super) async fn probe_resident(
 
 // Three Ogg bitrates per identity; only direct provider-declared alternatives, no recursion.
 const MAX_ALTERNATIVES: usize = 3;
-const OGG_FORMATS: [AudioFileFormat; 3] = [
-    AudioFileFormat::OGG_VORBIS_160, AudioFileFormat::OGG_VORBIS_96, AudioFileFormat::OGG_VORBIS_320,
-];
 fn ogg_files(item: &AudioItem) -> Vec<(AudioFileFormat, FileId)> {
     let mut files = Vec::new();
     for format in OGG_FORMATS {
@@ -479,7 +484,7 @@ where
                 Err(CandidateError::File(_)) => "file_error",
             };
             librespot_core::disc_println!("{}", serde_json::json!({"event":"disc_audio_alternative_v1","identity":identity_index,
-                "format":match format { AudioFileFormat::OGG_VORBIS_160=>160, AudioFileFormat::OGG_VORBIS_96=>96, _=>320 },
+                "format":bitrate(format),
                 "outcome":outcome}));
             match result {
                 Ok(key) => {
@@ -691,7 +696,7 @@ async fn probe_track(
     let sink_state = state.clone();
     let player = Player::new(
         PlayerConfig {
-            bitrate: Bitrate::Bitrate160,
+            bitrate: PREFERRED_BITRATE,
             gapless: false,
             normalisation: false,
             passthrough: false,
@@ -1228,6 +1233,39 @@ mod unplayable_tests {
             let error=result.err().unwrap();assert_eq!(error.phase,"audio_key");assert_eq!(error.kind,10);
         }
     }
+    #[test]
+    fn qualification_matches_the_frozen_player_but_live_candidates_are_ogg_only() {
+        use AudioFileFormat::*;
+        assert_eq!(PREFERRED_BITRATE, Bitrate::Bitrate320);
+        let files = [(OGG_VORBIS_320, 1), (MP3_320, 2), (MP3_256, 3),
+            (OGG_VORBIS_160, 4), (MP3_160, 5), (OGG_VORBIS_96, 6), (MP3_96, 7)];
+        for (i, (_, id)) in files.iter().enumerate() {
+            assert_eq!(select_file(&item(1, &files[i..])), Some(FileId([*id; 20])));
+        }
+        assert_eq!(ogg_files(&item(1, &files)), vec![(OGG_VORBIS_320, FileId([1; 20])),
+            (OGG_VORBIS_160, FileId([4; 20])), (OGG_VORBIS_96, FileId([6; 20]))]);
+    }
+
+    #[tokio::test]
+    async fn prefer_high_quality_and_bind_only_the_exact_admitted_source() {
+        use AudioFileFormat::{OGG_VORBIS_320 as High, OGG_VORBIS_160 as Normal, OGG_VORBIS_96 as Low};
+        let source = item(1, &[(Normal, 2), (Low, 3), (High, 1)]);
+        assert_eq!(select_file(&source), Some(FileId([1;20])));
+        for (accepted, format) in [(1, High), (2, Normal), (3, Low)] {
+            let requests = RefCell::new(Vec::new());
+            let prepared = prepare_audio(&source.uri, |_| ready(Ok(source.clone())), |_, file| {
+                requests.borrow_mut().push(file);
+                ready(if file == FileId([accepted;20]) { Ok(AudioKey([7;16])) }
+                      else { Err(AudioKeyError::Refused(1).into()) })
+            }).await.ok().unwrap();
+            assert_eq!(*requests.borrow(), (1..=accepted).map(|id| FileId([id;20])).collect::<Vec<_>>());
+            assert_eq!(prepared.format, format);
+            assert_eq!(prepared.file, FileId([accepted;20]));
+            assert_eq!(prepared.item.files.len(), 1);
+            assert_eq!(select_file(&prepared.item), Some(prepared.file));
+        }
+    }
+
     #[tokio::test]
     async fn scratch_refusal_never_becomes_track_unavailable_and_checks_are_lazy() {
         let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,2),
@@ -1243,9 +1281,10 @@ mod unplayable_tests {
         let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),
             |_,file,_| {keys.borrow_mut().push(file);ready(Ok(AudioKey([7;16])))},
             |_,format| {checks.borrow_mut().push(format);
-                if format==AudioFileFormat::OGG_VORBIS_160 {Err(std::io::Error::from_raw_os_error(libc::ENOMEM))}else{Ok(())}}).await.ok().unwrap();
-        assert_eq!(result.format,AudioFileFormat::OGG_VORBIS_96);
-        assert_eq!(*checks.borrow(),OGG_FORMATS[..2]);assert_eq!(*keys.borrow(),vec![FileId([2;20])]);
+                if format==AudioFileFormat::OGG_VORBIS_320 {Err(std::io::Error::from_raw_os_error(libc::ENOMEM))}else{Ok(())}}).await.ok().unwrap();
+        assert_eq!(result.format,AudioFileFormat::OGG_VORBIS_160);
+        assert_eq!(*checks.borrow(),[AudioFileFormat::OGG_VORBIS_320,AudioFileFormat::OGG_VORBIS_160]);
+        assert_eq!(*keys.borrow(),vec![FileId([1;20])]);
     }
     #[tokio::test]
     async fn exact_creation_refusal_falls_back_before_binding_file() {
@@ -1516,7 +1555,7 @@ mod unplayable_tests {
     #[test]
     fn same_file_id_is_not_retried_as_another_bitrate() {
         let a=item(1,&[(AudioFileFormat::OGG_VORBIS_160,1),(AudioFileFormat::OGG_VORBIS_96,1),(AudioFileFormat::OGG_VORBIS_320,2)]);
-        assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_160,FileId([1;20])),(AudioFileFormat::OGG_VORBIS_320,FileId([2;20]))]);
+        assert_eq!(ogg_files(&a),vec![(AudioFileFormat::OGG_VORBIS_320,FileId([2;20])),(AudioFileFormat::OGG_VORBIS_160,FileId([1;20]))]);
     }
 }
 
