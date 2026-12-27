@@ -96,7 +96,9 @@ def inspect_install(device, record, report):
             "build_changed")
     device.quiet(None)
     idle = device.observe("idle")
-    require(device.snapshot(label) == before, "base_changed")
+    after = device.snapshot(label)
+    report["same_boot"] = before["boot"] == after["boot"] == record["boot"]
+    require(after == before, "base_changed")
     report["installed"] = idle
     report["success"] = True
 
@@ -243,7 +245,7 @@ def execute(args, device):
         st = directory.stat()
         require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
                 "private_directory_required")
-        with (directory / "lock").open("a") as lock:
+        with (directory / "lock").open("rb" if args.action == "inspect" else "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.action == "inspect":
                 inspect_install(device, json.loads((directory / "receipt.json").read_bytes()), report)

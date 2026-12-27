@@ -218,12 +218,20 @@ class BuildCheck(unittest.TestCase):
     def test_inspection_catches_a_second_change_during_the_idle_window(self):
         args = self.interrupted()
         initial = self.device.live
+        initial["boot"] = json.loads((self.work / "receipt.json").read_bytes())["boot"]
         for change in [dict(boot="c" * 64), dict(ui="c" * 64), dict(binding="ram")]:
             with patch.object(self.device, "snapshot", side_effect=[initial, dict(initial, **change)]):
                 result = trial.execute(args, self.device)
                 self.assertFalse(result["success"])
+                self.assertEqual(result["same_boot"], "boot" not in change)
                 self.assertNotIn("installed", result)
         self.assertEqual(self.device.calls, [])
+
+    def test_inspection_leaves_an_unrelated_directory_empty(self):
+        self.work.mkdir(mode=0o700)
+        result = trial.execute(trial.parse(["inspect", str(self.work)]), self.device)
+        self.assertFalse(result["success"])
+        self.assertEqual(list(self.work.iterdir()), [])
 
     def test_other_queue_or_duration_is_not_the_trial(self):
         pb = dict(phase="paused", generation=2, load_pending=False, control_pending=False, sink_running=False)
