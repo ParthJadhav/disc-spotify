@@ -177,8 +177,9 @@ format, and the player consumes that same open spool. Preparation waits up to
 one second in 100 ms steps for old reservations to drain after stopping.
 If scratch pressure prevents preparation, `scratch_memory` surfaces as ordinary
 `playback_failed`, preserves the queue row without skipping, and is retryable
-during Wi-Fi resume. Long-track playback at 96 kbps is not yet device-verified;
-the 7:14 result is historical evidence for binary `080bc678` only.
+during Wi-Fi resume. A [device check](../docs/research/audio-stability-quality.md)
+verified the 320, 160 and 96 kbps choices, including a seek and short resumed
+playback at 90% on a 25-minute track at 96 kbps.
 
 Each admission checks tmpfs capacity and MemAvailable against the new file plus
 only the unallocated remainder (`size - st_blocks*512`) of existing live spools.

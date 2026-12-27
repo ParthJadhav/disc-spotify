@@ -112,3 +112,43 @@ SSH disconnected during that track, so the laptop's final pause needed
 a reconnect. The on-device timing summaries survived. This identifies
 the long interval in the repeat run only. It leaves the question of
 intermittent audible stutter open.
+
+## Higher source quality on the DISC, 27 December 2026
+
+Native `fa00a3c4` prefers an eligible 320 kbps Ogg Vorbis source. It retains
+the RAM-only scratch limits and 20 MiB reserve. The same 179.368 s test track
+used 8,262,117 bytes instead of 3,330,599 bytes. These are variable-rate
+files, so the actual ratio varies by track. The helper and UI were unchanged
+from the packet position check.
+
+| 320 kbps segment | Packets | Span (s) | Maximum gap (ms) | Under 1 ms | Over 30 ms | Over 100 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| First resume | 7,564 | 60.356 | 25.919 | 2,635 | 0 | 0 |
+| Second resume | 7,564 | 60.349 | 26.140 | 1,867 | 0 | 0 |
+| Before a live seek | 347 | 2.763 | 23.388 | 81 | 0 | 0 |
+| After the seek | 1,098 | 8.749 | 23.899 | 247 | 0 | 0 |
+
+Each resume contained a 50.52 s resource observation. Native CPU was
+6.30% and 6.74% of one core with 12,404 and 12,400 KiB RSS. Helper CPU
+was 2.73% and 2.99% with 3,104 KiB RSS. The UI used 1.49% and 1.46%
+with 8,772 KiB RSS. Stock player CPU was 7.97% and 7.95% with 20,176
+and 21,496 KiB RSS. Available RAM ended at 34,628 and 33,352 KiB.
+These samples show the extra cost on this track. They cannot establish
+a change in what someone hears.
+
+A live seek to 45 s reached 44.995 s, advanced 630,784 samples over 19
+observations and paused. After seeking near the end, the next track also
+used 320 kbps and played through a four-second guarded check. The single
+long interval in the outgoing stream ended on its padded final packet.
+
+| Duration (s) | Accepted kbps | Exact bytes | Why higher rates were skipped | First observed 90% seek (s) |
+|---|---:|---:|---|---:|
+| 434.720 | 320 | 17,725,235 | None | 6.289 |
+| 743.760 | 160 | 13,798,457 | 320 estimate would cross the RAM reserve | 7.676 |
+| 1,525.826 | 96 | 15,948,626 | Both estimates exceed 32 MiB | 7.481 |
+
+These paused seeks started shortly after selection and include SSH polling.
+All three finished within 23 ms of target. For the longest track, the initial
+range started two requests and first PCM took 5.395 s. Lower source quality
+does not guarantee a quick start. The two lower rates both passed short
+resume and pause checks. Stop released the last scratch file.
