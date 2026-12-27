@@ -87,9 +87,14 @@ def measurements(report):
         for field in ("metadata_ms", "key_ms", "resolve_ms", "stream_ms", "load_first_pcm_ms"):
             values[field] = integer(pcm[0][field])
     if len(sender) == 2:
-        for event in sender:
-            require(integer(event["over_30_ms"]) <= integer(event["packets"], 1))
-        values["max_sender_gap_us"] = max(integer(e["max_gap_us"]) for e in sender)
+        for event, window in zip(sender, (start, resume)):
+            # 352 stereo frames per packet. Allow one trailing fragment.
+            packets = integer(event["packets"], window["pcm_delta"] // 704)
+            gaps = integer(event["over_30_ms"], 0, packets - 1)
+            gap = integer(event["max_gap_us"])
+            # Gap samples truncate to whole microseconds after counting.
+            require(gap >= 30000 if gaps else gap <= 30000)
+        values["max_sender_gap_us"] = max(e["max_gap_us"] for e in sender)
         values["sender_gaps_over_30_ms"] = sum(e["over_30_ms"] for e in sender)
         values["sender_packets"] = sum(e["packets"] for e in sender)
     return {k: build[k] for k in ROLES}, values

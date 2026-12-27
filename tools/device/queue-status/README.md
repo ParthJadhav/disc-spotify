@@ -159,9 +159,10 @@ Use repeated trials to judge a change.
 
 Each metric shows sample count, minimum, median and maximum. The delta
 is the new median minus the old one. A missing diagnostic leaves the
-delta null. Sender summaries need two recorded windows. Gaps measure
-packet timing, and first PCM measures decoded samples. Neither measures
-sound at the headphones. Keep the reports private.
+delta null. Sender summaries need two windows covering the observed
+samples. Gaps measure packet timing. First PCM ends when the helper
+acknowledges the first audio data. Neither measures sound at the
+headphones. Keep the reports private.
 
 ## Run a complete playback check
 

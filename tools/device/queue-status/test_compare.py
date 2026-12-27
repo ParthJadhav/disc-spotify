@@ -15,7 +15,7 @@ def fixture(build="a", ready=800):
     def segment(ms):
         return dict(ready_ms=ms, seconds=3, pcm_delta=264600)
 
-    sender = dict(event="disc_sender_timing_v1", packets=100, max_gap_us=22000, over_30_ms=0)
+    sender = dict(event="disc_sender_timing_v1", packets=410, max_gap_us=22000, over_30_ms=0)
     return dict(event="disc_build_check_v1", success=True, restored=True,
                 before=quiet.copy(), candidate=quiet.copy(), installed=quiet.copy(),
                 build=dict(native=build * 12, helper="b" * 12, ui="c" * 12),
@@ -71,7 +71,7 @@ class Compare(unittest.TestCase):
         self.assertEqual(gap["after"]["n"], 1)
         self.assertIsNone(gap["median_delta"])
         self.assertEqual(trial["metrics"]["sender_gaps_over_30_ms"]["before"]["median"], 1)
-        self.assertEqual(trial["metrics"]["sender_packets"]["before"]["median"], 200)
+        self.assertEqual(trial["metrics"]["sender_packets"]["before"]["median"], 820)
 
     def test_failed_unsafe_or_non_playback_reports_cannot_contribute(self):
         for location, key, value in [
@@ -97,12 +97,14 @@ class Compare(unittest.TestCase):
         self.assertEqual(self.run_compare([self.before, other], [self.after])["reason"], "mixed_builds")
         long = fixture("d")
         long["playback"]["start"].update(seconds=6, pcm_delta=529200)
+        long["timings"][1]["packets"] = 781
         self.assertEqual(self.run_compare([self.before], [self.save("long", long)])["reason"],
                          "incompatible_windows")
 
     def test_rate_boundary_uses_the_controllers_millisecond_clock(self):
         data = fixture("d")
         data["playback"]["start"].update(seconds=4.4, pcm_delta=349272)
+        data["timings"][1]["packets"] = 510
         result = self.run_compare([self.before], [self.save("edge", data)], True)
         self.assertEqual(result["metrics"]["start_window_ms"]["after"]["median"], 4400)
 
@@ -113,6 +115,16 @@ class Compare(unittest.TestCase):
         self.assertEqual(result["before_runs"], 2)
         self.assertEqual(result["after_runs"], 2)
         self.assertEqual(result["metrics"]["start_ready_ms"]["before"]["max"], 3100)
+
+    def test_sender_events_need_enough_frames_and_consistent_gap_counts(self):
+        for invalid in [dict(packets=374), dict(over_30_ms=410), dict(max_gap_us=29000),
+                        dict(over_30_ms=0)]:
+            data = fixture("d")
+            data["timings"][2].update(invalid)
+            self.run_compare([self.before], [self.save("invalid", data)])
+        edge = fixture("d")
+        edge["timings"][2].update(packets=375, max_gap_us=30000)
+        self.run_compare([self.before], [self.save("valid", edge)], True)
 
     def test_reports_are_bounded_and_bad_input_is_not_echoed(self):
         data = json.dumps(fixture("d"))
