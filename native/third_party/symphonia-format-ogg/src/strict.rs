@@ -118,8 +118,8 @@ impl StrictWitness {
 /// A complete witness requires legal Ogg EOS, every packet returned, and positive full-source
 /// span/EOF proof under its explicit profile. Exact requires Ogg EOS at the declared source end.
 /// Reads may block in the source; cancel() is cooperative between calls, not an I/O interrupt.
-// ponytail: bounded BOS replay, not an index. Page restarts need Vorbis packet
-// continuation/overlap state and must preserve full-span negative evidence.
+// Keep the contiguous reader or replay from BOS. Never jump into a page
+// without its Vorbis continuation, overlap state and preceding page checks.
 #[derive(Clone, Copy)]
 struct SeekBudget {
     started: std::time::Instant,
@@ -143,6 +143,7 @@ pub struct StrictOggReader {
     witness: StrictWitness,
     pending_packet: Option<Packet>,
     packets_acquired: u64,
+    acquired_through: u64,
     // Unqualified refusal data: site, BOS, EOS, serial-match, logical end, declared length.
     // Kept separate from StrictWitness and every completion/admission predicate.
     layout_diagnostic: Option<(u8, bool, bool, bool, u64, u64)>,
@@ -153,6 +154,8 @@ impl StrictOggReader {
         generation: u64, limits: StrictLimits) -> std::result::Result<Self, StrictFailure> {
         Self::try_new_profile(source, options, generation, limits, StrictEnvelope::Exact)
     }
+    /// The private streaming spool publishes immutable ranges. Forward seeks
+    /// on this profile may continue from the current verified prefix.
     pub fn try_new_spotify_zero_align4_v1(source: MediaSourceStream, options: &FormatOptions,
         generation: u64, limits: StrictLimits) -> std::result::Result<Self, StrictFailure> {
         Self::try_new_profile(source, options, generation, limits, StrictEnvelope::SpotifyZeroAlign4V1)
@@ -199,7 +202,8 @@ impl StrictOggReader {
                 packets_returned: 0, selected_serial: serial, eos_granule: None,
                 eos_observed: false, packet_queue_drained: false, prefix_verified: true,
                 structurally_complete: false, decoder_integrity_verified: false, failure: None },
-            pending_packet: None, packets_acquired: 0, layout_diagnostic: None, tail_diagnostic: None };
+            pending_packet: None, packets_acquired: 0, acquired_through: 0,
+            layout_diagnostic: None, tail_diagnostic: None };
         // Acquire headers without the tolerant physical probing/resynchronization path.
         while !reader.inner.as_ref().unwrap().streams[&serial].is_ready() {
             if let Err(e) = reader.read_page() { return Err(reader.latch(e)); }
@@ -355,6 +359,7 @@ impl StrictOggReader {
                     return Err(self.latch(StrictFailure::ResourceLimit));
                 }
                 self.packets_acquired += 1;
+                self.acquired_through = self.acquired_through.max(packet.ts.saturating_add(packet.dur));
                 return Ok(Some(packet));
             }
             if self.witness.eos_observed {
@@ -380,9 +385,8 @@ impl StrictOggReader {
     }
     pub fn cancel(&mut self) { self.latch(StrictFailure::Cancelled); }
 
-    /// Bounded replay acquisition, not a bisection/resynchronizing seek. Nonzero seeks invalidate
-    /// continuous-prefix certification even when replay verifies the skipped pages. A fresh zero
-    /// seek is a new generation from BOS. Unsupported/out-of-range seeks fail closed.
+    /// Nonzero seeks invalidate continuous-prefix certification even when
+    /// every skipped page is verified. Zero always starts over at BOS.
     pub fn seek(&mut self, _mode: SeekMode, to: SeekTo, generation: u64)
         -> std::result::Result<SeekedTo, StrictFailure> {
         self.seek_with_budget(to,generation,SeekBudget::new())
@@ -407,19 +411,27 @@ impl StrictOggReader {
             _ => return Err(StrictFailure::Seek),
         };
         if required_ts < params.start_ts { return Err(StrictFailure::Seek); }
-        let mut inner = self.inner.take().unwrap();
-        let options = inner.options;
-        if inner.reader.seek(SeekFrom::Start(0)).is_err() {
-            self.inner = Some(inner);
-            return Err(self.latch(StrictFailure::Seek));
-        }
-        // Keep a valid holder if reinitialization fails; no further successful reads are allowed.
-        // The new reader owns the source once passed into try_new, so this operation consumes the
-        // old demuxer. A failed acquisition leaves inner absent and the witness latched.
-        let fresh = Self::try_new_budget(inner.reader, &options, generation, self.limits, self.witness.envelope_profile,Some(budget));
-        match fresh {
-            Ok(reader) => *self = reader,
-            Err(failure) => { self.witness.generation = generation; return Err(self.latch(failure)); }
+        // A replay stops at the first packet whose end is >= the target.
+        // Only continue when no acquired packet could be that packet. Keep
+        // all page/packet limits and the original mapper and unread queue.
+        if self.witness.envelope_profile == StrictEnvelope::SpotifyZeroAlign4V1 &&
+            self.witness.failure.is_none() && !self.witness.eos_observed &&
+            required_ts > self.acquired_through {
+            self.witness.generation = generation;
+            self.witness.packets_returned = 0;
+            self.seek_budget = Some(budget);
+        } else {
+            let mut inner = self.inner.take().unwrap();
+            if inner.reader.seek(SeekFrom::Start(0)).is_err() {
+                self.inner = Some(inner);
+                return Err(self.latch(StrictFailure::Seek));
+            }
+            let fresh = Self::try_new_budget(inner.reader, &inner.options, generation,
+                self.limits, self.witness.envelope_profile, Some(budget));
+            match fresh {
+                Ok(reader) => *self = reader,
+                Err(failure) => { self.witness.generation = generation; return Err(self.latch(failure)); }
+            }
         }
         if self.witness.selected_serial != serial { return Err(self.latch(StrictFailure::Seek)); }
         if required_ts != 0 { self.witness.prefix_verified = false; }

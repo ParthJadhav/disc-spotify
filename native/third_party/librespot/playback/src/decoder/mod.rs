@@ -200,7 +200,7 @@ pub struct DecoderStructuralEvidence {
 impl DecoderStructuralEvidence {
     /// Natural exhaustion of a seeked suffix, not continuous-prefix decoding proof.
     /// Callers must additionally bind an actually successful explicit seek to this request.
-    /// Strict seek replays/validates every page from BOS, including skipped packets;
+    /// Strict seek accounts for every page from BOS, including skipped packets;
     /// full declared span/EOF, legal EOS and actual packet queue drain remain mandatory.
     pub fn exhausted_after_seek_for(&self, play_request_id:u64)->bool {
         let w=&self.witness;

@@ -99,7 +99,9 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
 
 `src/{strict,demuxer,lib}.rs` are the final native-envelope overlay: bounded strict
 Ogg reader, page/CRC/sequence/continuation/granule/EOS checks and structural witness
-exports, alongside the existing tolerant demuxer. Other sources are unchanged.
+exports, alongside the existing tolerant demuxer. A forward seek in the same
+native streaming spool continues the contiguous strict reader when the
+target is past all acquired packets. Other seeks still replay from BOS.
 These modified MPL files and the license remain available in this source tree.
 
 ## disc-trust and public CA roots
