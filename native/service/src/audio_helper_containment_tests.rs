@@ -147,6 +147,83 @@ async fn interrupted_bind_next_play_can_start_a_healthy_helper() {
 // Only one supervisor may register the process-wide retry sender.
 static SUPERVISOR_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[tokio::test(flavor = "current_thread")]
+async fn resume_after_paused_helper_exit_keeps_the_player() {
+    use crate::{resident_player::ResidentPlayer, service_config};
+    use std::os::unix::fs::DirBuilderExt;
+
+    // The managed-helper setting is process-wide. Exercise the real player,
+    // socket authentication and child supervisor in their own test process.
+    if std::env::var_os("DISC_PAUSED_HELPER_CHILD").is_none() {
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "managed_audio::tests::resume_after_paused_helper_exit_keeps_the_player", "--nocapture"])
+            .env("DISC_PAUSED_HELPER_CHILD", "1").output().unwrap();
+        assert!(result.status.success() && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}", String::from_utf8_lossy(&result.stderr));
+        return;
+    }
+
+    let dir = PathBuf::from(format!("/dev/shm/disc-paused-helper-{}", std::process::id()));
+    for p in [&dir, &dir.join("vault"), &dir.join("scratch")] {
+        fs::DirBuilder::new().mode(0o700).create(p).unwrap();
+    }
+    let socket = dir.join("audio.sock");
+    service_config::install(service_config::Settings {
+        state_dir: dir.clone(), vault_dir: dir.join("vault"), scratch_dir: dir.join("scratch"),
+        audio_socket: socket.clone(), catalog_socket: dir.join("catalog.sock"),
+        audio_helper: dir.join("helper"), manage_audio_helper: true,
+        discard_audio: false, persistent: true,
+    }).ok().unwrap();
+    let (stop, stopped) = watch::channel(false);
+    let mut launches = 0;
+    let supervisor = supervise_helper(stopped, || {
+        launches += 1;
+        spawn_fixture(&dir, if launches == 1 { "exit-on-pause" } else { "pcm" })
+    });
+    let drive = async {
+        let session = librespot_core::Session::new(Default::default(), None);
+        let mut cancel: crate::Cancellation = Box::pin(std::future::pending());
+        ensure_available().await.ok().unwrap();
+        let mut player = ResidentPlayer::new_helper_fixture(session.clone(), socket.clone()).ok().unwrap();
+        player.enqueue_strict_ogg_fixture(crate::strict_ogg_fixtures::raw_encoded(), None)
+            .ok().unwrap().await.unwrap().unwrap();
+        let view = || player.handle().snapshot().ok().unwrap();
+        while view().pcm_samples < 8192 {
+            assert!(!view().failed);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        player.pause(&mut cancel).await.ok().unwrap();
+        let paused = view();
+        assert_eq!(paused.phase, "paused");
+        while available() || socket.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut cancelled: crate::Cancellation = Box::pin(std::future::ready(Ok(())));
+        assert_eq!(player.resume(&mut cancelled).await.err().unwrap().phase, "audio_retry");
+        assert_eq!(view().phase, "paused");
+        assert!(!view().control_pending && !available());
+        assert!(player.resume(&mut cancel).await.is_ok(), "resume lost the retired helper");
+        let resumed = view();
+        assert_eq!(resumed.generation, paused.generation);
+        assert_eq!(resumed.phase, "playing");
+        while view().pcm_samples <= paused.pcm_samples {
+            assert!(!view().failed);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(available() && !session.is_invalid());
+        player.pause(&mut cancel).await.ok().unwrap();
+        assert!(player.close().await.is_ok());
+        stop.send_replace(true);
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(biased; supervisor, drive)
+    }).await.unwrap();
+    assert!(result.is_err(), "the initial helper failure remains visible at shutdown");
+    assert_eq!(launches, 2);
+    assert!(!socket.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn cancelled_play_does_not_restart_helper_after_backoff() {
     check_cancelled_retry(false).await;

@@ -893,6 +893,17 @@ impl ResidentPlayer {
         self.handle.wait_for("paused", 5, cancellation).await
     }
     pub async fn resume(&self, cancellation: &mut Cancellation) -> Result<()> {
+        // Pause has already closed the output stream. The helper can retire
+        // while the decoder and its position remain valid. Reacquire it
+        // before queuing Play, never replay an unacknowledged audio block.
+        let view = self.handle.snapshot()?;
+        if view.phase != "paused" || view.failed || view.control_pending || view.load_pending {
+            return Err(failure());
+        }
+        tokio::select! { biased;
+            _ = cancellation.as_mut() => return Err(Failure::new("audio_retry", 1)),
+            ready = crate::managed_audio::ensure_available() => ready?,
+        }
         self.enqueue_control("resume")?;
         self.handle.wait_for("playing", 5, cancellation).await
     }

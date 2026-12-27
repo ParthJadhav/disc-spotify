@@ -1,4 +1,4 @@
-// Included within managed_audio. One supervisor; requests come from Select and automatic restore.
+// Included within managed_audio. One supervisor for Select, Resume and automatic restore.
 type RetryReply = tokio::sync::oneshot::Sender<bool>;
 static RETRY: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<RetryReply>>> =
     std::sync::Mutex::new(None);
