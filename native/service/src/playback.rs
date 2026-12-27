@@ -397,18 +397,21 @@ enum CandidateError {
     File(librespot_core::Error),
 }
 
-async fn prepare_candidate<K, KF, S, SF, T>(key: K, open: S)
+async fn prepare_candidate<R, T, SF>(
+    key: impl Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
+    resolve: impl Future<Output=std::result::Result<R, librespot_core::Error>>,
+    open: impl FnOnce(R) -> SF,
+)
     -> std::result::Result<(librespot_core::audio_key::AudioKey, T), CandidateError>
 where
-    K: FnOnce() -> KF,
-    KF: std::future::Future<Output=std::result::Result<librespot_core::audio_key::AudioKey, librespot_core::Error>>,
-    S: FnOnce() -> SF,
-    SF: std::future::Future<Output=std::result::Result<T, librespot_core::Error>>,
+    SF: Future<Output=std::result::Result<T, librespot_core::Error>>,
 {
-    // A rejected key must never start a fetch: its writer may retain a RAM
-    // reservation until cancellation is polled, blocking the next bitrate.
-    let key = key().await.map_err(CandidateError::Key)?;
-    let spool = open().await.map_err(CandidateError::File)?;
+    // A lookup needs no media request or scratch reservation. Only a key
+    // failure short-circuits the join, so a faster lookup error cannot hide
+    // a refusal and prevent the next bitrate from being tried.
+    let (key, source) = tokio::try_join!(biased; key, async { Ok(resolve.await) })
+        .map_err(CandidateError::Key)?;
+    let spool = open(source.map_err(CandidateError::File)?).await.map_err(CandidateError::File)?;
     Ok((key, spool))
 }
 fn advisory_admit(bytes: u64, format: AudioFileFormat) -> std::io::Result<()> {
@@ -534,6 +537,7 @@ pub(crate) async fn select_with_lookup(
 #[derive(Default)]
 pub(crate) struct PrepareTiming {
     pub stop_ms:u64, pub scratch_ms:u64, pub metadata_ms:u64, pub stream_ms:u64, pub key_ms:u64,
+    pub resolve_ms:u64,
 }
 fn millis(start:Instant)->u64 {start.elapsed().as_millis().min(u64::MAX as u128)as u64}
 pub(super) async fn preflight_resident(
@@ -563,9 +567,15 @@ pub(crate) async fn preflight_timed(session:&Session,uri:&str,retry_key_timeout:
             async move {
                 let rate = (bitrate(format) * 1024 / 8) as usize;
                 let (key, opened) = prepare_candidate(
-                    || async {let start=Instant::now();let result=request_audio_key(||session.audio_key().request(id,file),retry_key_timeout).await;
+                    async {let start=Instant::now();let result=request_audio_key(||session.audio_key().request(id,file),retry_key_timeout).await;
                         measured.lock().unwrap().key_ms+=millis(start);result},
-                    || async {let start=Instant::now();let result=librespot_playback::player::PreparedSpool::open(session,file,rate).await;
+                    async {
+                        let start=Instant::now();
+                        let result=librespot_audio::AudioFile::resolve(session,file).await;
+                        measured.lock().unwrap().resolve_ms+=millis(start);
+                        result
+                    },
+                    |source| async move {let start=Instant::now();let result=librespot_playback::player::PreparedSpool::open(source,rate).await;
                         measured.lock().unwrap().stream_ms+=millis(start);result},
                 ).await?;
                 *spool.lock().unwrap() = Some(opened);
@@ -573,7 +583,10 @@ pub(crate) async fn preflight_timed(session:&Session,uri:&str,retry_key_timeout:
             }
         }, advisory_admit), cancellation).await?;
     let measured=measured.into_inner().unwrap();
-    timing.metadata_ms=measured.metadata_ms;timing.stream_ms+=measured.stream_ms;timing.key_ms=measured.key_ms;
+    timing.metadata_ms=measured.metadata_ms;
+    timing.resolve_ms=measured.resolve_ms;
+    timing.stream_ms+=measured.resolve_ms+measured.stream_ms;
+    timing.key_ms=measured.key_ms;
     Ok(librespot_playback::player::PreparedAudio { spool: spool.into_inner().unwrap(), ..prepared })
 }
 
@@ -1247,6 +1260,51 @@ mod unplayable_tests {
             assert_eq!(result.err().unwrap().phase,"scratch_memory");
         }
     }
+    async fn must_not_open(_: ()) -> std::result::Result<(),librespot_core::Error> {
+        panic!("stream opened before the key and location were both accepted")
+    }
+
+    #[tokio::test(start_paused=true)]
+    async fn refusal_cancels_the_pending_location_and_takes_precedence_over_an_error() {
+        use std::cell::Cell;
+        let resolving=Cell::new(false);
+        let (tx, rx)=tokio::sync::oneshot::channel::<()>();
+        let result=prepare_candidate(
+            async {tokio::task::yield_now().await; Err(AudioKeyError::Refused(1).into())},
+            async {
+                resolving.set(true);
+                tokio::time::timeout(Duration::from_secs(1),rx).await.unwrap().unwrap();
+                Ok(())
+            },
+            must_not_open,
+        ).await;
+        assert!(resolving.get() && tx.is_closed());
+        assert!(matches!(result,Err(CandidateError::Key(_))));
+        let result=prepare_candidate(
+            async {tokio::task::yield_now().await; Err(AudioKeyError::Refused(1).into())},
+            ready(Err(librespot_core::Error::unavailable("location"))),
+            must_not_open,
+        ).await;
+        assert!(matches!(result,Err(CandidateError::Key(_))));
+        let result=prepare_candidate(
+            ready(Ok(AudioKey([7;16]))),
+            ready(Err(librespot_core::Error::unavailable("location"))),
+            must_not_open,
+        ).await;
+        assert!(matches!(result,Err(CandidateError::File(_))));
+    }
+    #[tokio::test(start_paused=true)]
+    async fn overlap_location_and_key_but_open_only_after_both() {
+        use tokio::time::{sleep,Instant};
+        let start=Instant::now();
+        let result=prepare_candidate(
+            async {sleep(Duration::from_millis(160)).await; Ok(AudioKey([7;16]))},
+            async {sleep(Duration::from_millis(110)).await; Ok(42)},
+            |location| async move {assert_eq!(location,42); Ok(start.elapsed())},
+        ).await;
+        let (_,elapsed)=result.ok().unwrap();
+        assert_eq!(elapsed,Duration::from_millis(160));
+    }
     #[tokio::test]
     async fn refused_key_does_not_reserve_spool_before_bitrate_fallback() {
         use std::cell::Cell;
@@ -1258,8 +1316,9 @@ mod unplayable_tests {
             let reserved=&reserved;let opened=&opened;
             async move {
                 let (key,())=prepare_candidate(
-                    || ready(if file==FileId([1;20]) {Err(AudioKeyError::Refused(2).into())} else {Ok(AudioKey([7;16]))}),
-                    || { opened.borrow_mut().push(file);
+                    ready(if file==FileId([1;20]) {Err(AudioKeyError::Refused(2).into())} else {Ok(AudioKey([7;16]))}),
+                    ready(Ok(file)),
+                    |file| { opened.borrow_mut().push(file);
                         // Models a fetch writer retaining its reservation until cancellation is polled.
                         reserved.set(estimated_spool_bytes(12*60*1000,bitrate(format)));
                         ready(Ok(())) },
@@ -1276,15 +1335,15 @@ mod unplayable_tests {
         use std::cell::Cell;
         for error in [AudioKeyError::Timeout,AudioKeyError::Channel,AudioKeyError::Sequence(3)] {
             let opened=Cell::new(false);
-            let result=prepare_candidate(||ready(Err(error.into())),
-                ||{opened.set(true);ready(Ok(()))}).await;
+            let result=prepare_candidate(ready(Err(error.into())),ready(Ok(())),
+                |()|{opened.set(true);ready(Ok(()))}).await;
             assert!(matches!(result,Err(CandidateError::Key(_))));
             assert!(!opened.get());
         }
         let opened=Cell::new(false);
         let candidate=prepare_candidate(
-            ||std::future::pending::<std::result::Result<AudioKey,librespot_core::Error>>(),
-            ||{opened.set(true);ready(Ok(()))});
+            std::future::pending::<std::result::Result<AudioKey,librespot_core::Error>>(),ready(Ok(())),
+            |()|{opened.set(true);ready(Ok(()))});
         tokio::pin!(candidate);
         tokio::select! {biased;
             _=&mut candidate=>panic!("pending key unexpectedly completed"),
@@ -1299,8 +1358,8 @@ mod unplayable_tests {
         let result=prepare_audio_admitted(&a.uri,|_|ready(Ok(a.clone())),|_,file,_|{
             calls.borrow_mut().push(file);
             async {
-                prepare_candidate(||ready(Ok(AudioKey([7;16]))),
-                    ||ready(Err::<(),_>(librespot_core::Error::aborted("SYNTHETIC-SECRET-NOT-FOR-OUTPUT"))))
+                prepare_candidate(ready(Ok(AudioKey([7;16]))),ready(Ok(())),
+                    |()|ready(Err::<(),_>(librespot_core::Error::aborted("SYNTHETIC-SECRET-NOT-FOR-OUTPUT"))))
                     .await.map(|(key,())|key)
             }
         },|_,_|Ok(())).await;

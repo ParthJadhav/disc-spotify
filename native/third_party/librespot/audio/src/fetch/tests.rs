@@ -1,6 +1,28 @@
 use super::*;
 use std::{io::Write, thread, time::Instant};
 
+#[tokio::test]
+async fn resolved_cache_hit_keeps_the_file_and_respects_cancellation() {
+    let directory = tempfile::tempdir().unwrap();
+    let id = FileId([4; 20]);
+    let cache = librespot_core::cache::Cache::new(None, None, Some(directory.path()), None).unwrap();
+    let path = cache.save_file(id, &mut &b"test"[..]).unwrap();
+    let session = Session::new(Default::default(), Some(cache));
+    let resolved = AudioFile::resolve(&session, id).await.unwrap();
+    assert_eq!(resolved.file_id(), id);
+    let cancelled = AudioFile::resolve(&session, id).await.unwrap();
+    fs::remove_file(path).unwrap();
+    let token = LoadCancellation::new();
+    let mut file = resolved.open(1024, token.clone()).await.unwrap();
+    assert!(file.is_cached());
+    let mut bytes = [0; 4];
+    file.read_exact(&mut bytes).unwrap();
+    assert_eq!(&bytes, b"test");
+    token.cancel();
+    assert!(file.get_stream_loader_controller().is_err());
+    assert!(cancelled.open(1024, token).await.is_err());
+}
+
 pub(super) fn stream(
     size: usize,
 ) -> (

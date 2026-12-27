@@ -280,8 +280,8 @@ impl Sink for PacedSink {
 impl PacedSink {
     fn first_pcm(state:&mut Output)->Option<String> {
         state.timing.take().map(|(start,before,timing,load)|format!(
-            "{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
-            start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.key_ms,load.elapsed().as_millis(),state.decoded_ms))
+            "{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"resolve_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
+            start.elapsed().as_millis(),before,timing.stop_ms,state.pacer_ms,timing.scratch_ms,timing.metadata_ms,timing.stream_ms,timing.resolve_ms,timing.key_ms,load.elapsed().as_millis(),state.decoded_ms))
     }
     fn report_first_pcm(line:Option<String>) {
         if let Some(line)=line {librespot_core::disc_eprintln!("{line}");}
