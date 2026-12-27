@@ -665,9 +665,18 @@ struct PacketTiming {
     last: Option<Instant>,
     span: Duration,
     summary: helper_timing::SenderTiming,
+    after_keepalive: bool,
 }
 
 impl PacketTiming {
+    fn keepalive(&mut self, elapsed: Duration, error: Option<control::Error>) {
+        let s = &mut self.summary;
+        s.keepalives = s.keepalives.saturating_add(1);
+        s.max_keepalive_us = s.max_keepalive_us.max(elapsed.as_micros().min(u64::MAX as u128) as u64);
+        s.keepalive_error = error.map(control::startup_error_code).unwrap_or(0);
+        self.after_keepalive = error.is_none() && self.last.is_some();
+    }
+
     fn record(&mut self, now: Instant, padded_stop: bool) {
         let s = &mut self.summary;
         s.packets = s.packets.saturating_add(1);
@@ -676,6 +685,9 @@ impl PacketTiming {
             self.span = self.span.saturating_add(gap);
             s.span_us = self.span.as_micros().min(u64::MAX as u128) as u64;
             let gap_us = gap.as_micros().min(u64::MAX as u128) as u64;
+            if std::mem::take(&mut self.after_keepalive) {
+                s.max_after_keepalive_us = s.max_after_keepalive_us.max(gap_us);
+            }
             if s.max_gap_packet == 0 || gap_us > s.max_gap_us {
                 s.max_gap_packet = s.packets;
                 s.max_gap_us = gap_us;
@@ -703,9 +715,9 @@ impl Accounting {
     }
 
     fn append_timing(&self, line: &mut String, state: PublicState) {
-        if !matches!(state, PublicState::Flushed | PublicState::Stopped) { return; }
+        if !matches!(state, PublicState::Flushed | PublicState::Stopped | PublicState::Failed) { return; }
         let Some(timing) = &self.timing else { return };
-        if timing.summary.packets == 0 { return; }
+        if timing.summary.packets == 0 && timing.summary.keepalives == 0 { return; }
         let Ok(summary) = serde_json::to_string(&timing.summary) else { return };
         let field = format!(",\"sender\":{summary}");
         if line.len() + field.len() <= 1024 {
@@ -957,8 +969,13 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
                     wire.counts.data_acks=wire.counts.data_acks.checked_add(1).ok_or(Fault::Bounds)?;
                     // after the ACK, so native's pacing never waits on it (issue #28)
                     if keepalive.elapsed()>=KEEPALIVE_EVERY {
-                        wire.control.keepalive_until(end).map_err(|_|Fault::Control)?;
+                        let started = wire.counts.timing.as_ref().map(|_| Instant::now());
+                        let result = wire.control.keepalive_until(end);
                         keepalive=Instant::now();
+                        if let (Some(first), Some(timing)) = (started, wire.counts.timing.as_mut()) {
+                            timing.keepalive(keepalive.saturating_duration_since(first), result.err());
+                        }
+                        result.map_err(|_|Fault::Control)?;
                     }
                 }
                 FLUSH=>{

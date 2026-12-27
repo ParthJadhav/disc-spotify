@@ -23,12 +23,25 @@ python3 -I -B tools/device/check_player.py cycle 60 --resume-paused
 python3 -I -B tools/device/check_player.py playing 50
 ```
 
-Look only for `disc_sender_timing_v1` in the RAM service's private standard
+Look for `disc_sender_timing_v1` in the RAM service's private standard
 error log. Match the last report to the correct action. A seek ends one
 interval with FLUSH (state 3). Pause and Stop close the stream (state 4).
 The next DATA starts a fresh timing interval. Compare the selected
 `format` of the matching accepted `disc_audio_alternative_v1` event in
 standard output. A preference alone does not identify the actual file.
+
+A failed stream can emit a separate `disc_sender_fault_v1` summary
+(state 5). Keep it out of the successful windows. Both summaries count
+periodic receiver OPTIONS requests in `keepalives` and record the longest
+exchange in `max_keepalive_us`. A nonzero `keepalive_error` identifies a
+failed keepalive using the control error codes in `helper/src/control.rs`.
+A general control fault (kind 9) alone cannot identify the failed operation.
+
+`max_after_keepalive_us` measures the largest packet gap ending at the
+first submission after a successful keepalive in the same interval. The
+gap includes pacing and may include the final padded STOP packet. Use it
+to locate a delay, without assuming the request caused the entire gap.
+Older reports omit these fields and are read as zero.
 
 The helper samples a monotonic clock after each successful audio datagram
 submission. It reports the packet count, span from first to last packet in

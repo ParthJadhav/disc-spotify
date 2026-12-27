@@ -13,6 +13,16 @@ pub(crate) struct SenderTiming {
     pub under_1_ms: u64,
     pub over_30_ms: u64,
     pub over_100_ms: u64,
+    #[serde(default)]
+    pub keepalives: u32,
+    #[serde(default)]
+    pub max_keepalive_us: u64,
+    /// Numeric control error of the failed keepalive, if any.
+    #[serde(default)]
+    pub keepalive_error: u8,
+    /// Gap ending at the first submitted packet after a keepalive.
+    #[serde(default)]
+    pub max_after_keepalive_us: u64,
 }
 
 pub(crate) fn enabled() -> bool {

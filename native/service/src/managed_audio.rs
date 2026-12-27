@@ -134,11 +134,12 @@ fn helper_report_line(report: &Report) -> String {
         report.start_completed_ms[0], report.start_completed_ms[1], report.start_completed_ms[2], report.start_completed_ms[3], report.start_completed_ms[4])
 }
 fn packet_timing_line(report: &Report) -> Option<String> {
-    if report.kind != 0 || !matches!(report.state, 3 | 4) {
-        return None;
-    }
     let sender = serde_json::to_string(&report.sender?).ok()?;
-    Some(format!("{{\"event\":\"disc_sender_timing_v1\",\"state\":{},\"sender\":{sender}}}", report.state))
+    match (report.state, report.kind) {
+        (3 | 4, 0) => Some(format!("{{\"event\":\"disc_sender_timing_v1\",\"state\":{},\"sender\":{sender}}}", report.state)),
+        (5, kind) if kind != 0 => Some(format!("{{\"event\":\"disc_sender_fault_v1\",\"state\":5,\"kind\":{kind},\"sender\":{sender}}}")),
+        _ => None,
+    }
 }
 
 fn helper_report_diagnostic(report: &Report) {
@@ -720,7 +721,7 @@ server.close();os.unlink(path);report(6,True)
 #[cfg(test)]
 mod playback_diagnostic_tests {
     #[test]
-    fn packet_timing_exports_only_the_sender_summary_on_flush_or_stop() {
+    fn packet_timing_keeps_failed_output_separate_from_flush_or_stop() {
         let mut report: super::Report = serde_json::from_str(r#"{"state":4,"kind":0,"entropy_ready":true,"cleanup_confirmed":false,"private":"no","sender":{"packets":43,"span_us":500000,"max_gap_us":100005,"under_1_ms":12,"over_30_ms":2,"over_100_ms":1,"private":"no"}}"#).unwrap();
         let line = super::packet_timing_line(&report).unwrap();
         assert!(line.len() <= 512 && !line.contains("private"));
@@ -731,6 +732,18 @@ mod playback_diagnostic_tests {
         // The original timing helper has no gap position or padding interval.
         assert_eq!(json["sender"]["max_gap_packet"], 0);
         assert_eq!(json["sender"]["padded_stop_gap_us"], 0);
+        assert_eq!(json["sender"]["keepalives"], 0);
+        report.state = 5;
+        assert!(super::packet_timing_line(&report).is_none());
+        report.kind = 9;
+        report.sender.as_mut().unwrap().keepalive_error = 10;
+        let fault = super::packet_timing_line(&report).unwrap();
+        assert!(fault.len() <= 512 && !fault.contains("private"));
+        let parsed: serde_json::Value = serde_json::from_str(&fault).unwrap();
+        assert_eq!(parsed["event"], "disc_sender_fault_v1");
+        assert_eq!(parsed["kind"], 9);
+        assert_eq!(parsed["sender"]["keepalive_error"], 10);
+        report.kind = 0;
         report.state = 3;
         assert!(super::packet_timing_line(&report).is_some());
         report.state = 6;
