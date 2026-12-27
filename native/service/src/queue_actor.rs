@@ -325,6 +325,14 @@ fn committed(state:&mut State,ticket:model::Ticket,next:model::Queue,context:Que
 
 pub fn finish(state:&Shared,result:&Result<Operation<()>>) {
     let mut state=state.lock().unwrap_or_else(|e|e.into_inner());state.load_queued=false;
+    // Session loss can win while the helper starts, before the next Load.
+    // Leave any natural step for the recovery monitor. Latching a local
+    // output fault here would prevent a clean invalidated-player handoff.
+    if matches!(result, Err(f) if f.phase == "session_invalidated" && f.kind == 1)
+        && (state.active_session.as_ref().is_some_and(|s| s.is_invalid())
+            || state.recovery_context.as_ref().is_some_and(|c| c.invalidating())) {
+        return;
+    }
     // Only a network-class failure (the outage itself) keeps the boundary for session recovery.
     let outage=matches!(result,Err(f) if super::epoch_recovery::restore_retryable(f)||(matches!(f.kind,4|14)&&f.phase!="track_unavailable"));
     if !outage {state.queue.boundary=None;}

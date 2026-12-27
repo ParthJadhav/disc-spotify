@@ -1286,6 +1286,32 @@ mod wifi_resume_tests {
     fn network_failure(s:&Shared,phase:&'static str,kind:i32) {
         let failed:Result<super::super::Operation<()>>=Err(Failure::new(phase,kind));queue_actor::finish(s,&failed);
     }
+    #[tokio::test(flavor="current_thread")]
+    async fn wifi_loss_while_waiting_for_output_preserves_the_natural_step() {
+        for observed_first in [false,true] {
+            let (state,context,_global)=ended_in_outage(3,"");
+            let context=Arc::new(context);
+            let session=librespot_core::Session::new(Default::default(),None);
+            let mut player=super::super::ResidentPlayer::new_after(session.clone(),6).ok().unwrap();
+            {
+                let mut s=state.lock().unwrap();
+                s.active_session=Some(session.clone());
+                s.playback_handle=Some(player.handle());
+                s.recovery_context=Some(context.clone());
+            }
+            // The successor was prepared, but session loss won before Load.
+            session.shutdown();
+            if observed_first {assert!(context.observe_invalid(&state));}
+            network_failure(&state,"session_invalidated",1);
+            assert!(!player.output_failed().ok().unwrap());
+            assert!(context.observe_invalid(&state));
+            assert!(player.close_invalidated().await.is_ok());
+            let resume=context.resume.lock().unwrap();
+            let saved=resume.saved.as_ref().unwrap();
+            assert_eq!(queue_actor::resume_uri(&saved.queue),Some(NEXT));
+            assert_eq!(saved.view.position_ms,0);
+        }
+    }
     #[tokio::test(flavor="current_thread",start_paused=true)]
     async fn wifi_track_ended_in_outage_restores_the_next_track() {
         // short outage: playing from the start of track 2; past the Play window: paused at its start
@@ -1309,11 +1335,12 @@ mod wifi_resume_tests {
     }
     #[tokio::test(flavor="current_thread")]
     async fn wifi_track_end_boundary_is_dropped_by_user_intent_and_non_network_failures() {
-        for drop in ["track_unavailable","queue_context","disarm","stop","select"] {
+        for drop in ["track_unavailable","queue_context","cancel","disarm","stop","select"] {
             let(s,c,_g)=ended_in_outage(3,"");
             match drop {
                 "track_unavailable"=>network_failure(&s,"track_unavailable",14),
                 "queue_context"=>network_failure(&s,"queue_context",9),
+                "cancel"=>network_failure(&s,"audio_retry",1),
                 "disarm"=>s.lock().unwrap().queue.disarm(),
                 "stop"=>c.request_stop(),
                 _=>s.lock().unwrap().queue.select_admitted(),
