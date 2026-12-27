@@ -1,8 +1,10 @@
 """ROOT-only, current-boot UI handoff over an existing SSH master; no passwords.
 
 Render first (the default), then use --execute after reviewing fresh identities.
-The private userdata stage retains previous UI bytes. Normal failure/signal traps
-restore them before CONT; SIGKILL, power loss and SSH loss cannot promise cleanup.
+For a new binary the private userdata stage retains previous UI bytes. For
+identical bytes the live inode stays in place and only a launch receipt goes
+in RAM. Normal failure/signal traps restore the previous bindings before CONT.
+SIGKILL, power loss and SSH loss cannot promise cleanup.
 Process survival is not visual/application acceptance. No player/state/boot writes.
 --ui-exe binds the freshly observed initial executable label. Retirement and
 rollback bind the old PID/start/inode/bytes instead of guessing a renamed label.
@@ -14,6 +16,7 @@ are nonempty in the old UI. Rollback restores only these verified old bindings.
 candidate and rollback launches still require the single argument mq_ui.
 """
 import argparse
+import gzip
 import hashlib
 import os
 from pathlib import Path
@@ -31,7 +34,7 @@ export PATH
 LD_LIBRARY_PATH=/usr/lib:/usr/lib/pulseaudio/:/usr/data/lib:/usr/data/lib/ffmpeg
 export LD_LIBRARY_PATH
 live=/usr/data/mq_ui
-stopped=0 swapped=0 launched=0 success=0 abort=0
+stopped=0 swapped=0 launched=0 success=0 abort=0 ram_stage=0
 new_pid=0 new_start=0 new_inode=0
 ui_screen=${ui_screen:-}
 fail() { echo "ui_hotreplace failure=$1"; exit 1; }
@@ -86,6 +89,10 @@ regular() {
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
     set -- $(ls -ldn "$1")
     [ "$1" = -rwxr-xr-x ] && [ "$2" = 1 ] && [ "$3" = 0 ] && [ "$4" = 0 ]
+}
+same_live() {
+    [ "$new_sha" = "$old_sha" ] && regular "$live" &&
+    [ "$(inode "$live")" = "$old_inode" ] && [ "$(sha "$live")" = "$old_sha" ]
 }
 temporary_ready() {
     [ -n "$1" ] || return 0
@@ -159,8 +166,13 @@ launch() {
         [ "$launch_kind" = candidate ] && [ "$launch_helper" = "${audio_helper:-}" ] &&
         [ "$launch_decoder" = "${art_decoder:-}" ] && audio_helper_ready && art_decoder_ready || return 1
     fi
-    [ "$(sha "$live")" = "$launch_sha" ] || return 1
-    new_inode=$(inode "$live") || return 1
+    if [ "$reuse" = 1 ]; then
+        same_live || return 1
+        new_inode=$old_inode
+    else
+        [ "$(sha "$live")" = "$launch_sha" ] || return 1
+        new_inode=$(inode "$live") || return 1
+    fi
     rm -f "$stage/launch"
     # PID/start come from the detached shell before exec: setsid may fork.
     setsid sh -c '
@@ -199,6 +211,14 @@ launch() {
     done
     return 1
 }
+restore_bytes() {
+    if [ "$reuse" = 1 ]; then same_live; return; fi
+    [ "$(sha "$stage/previous")" = "$old_sha" ] &&
+    cp "$stage/previous" "$stage/restore" && chmod 755 "$stage/restore" &&
+    [ "$(sha "$stage/restore")" = "$old_sha" ] &&
+    mv -f "$stage/restore" "$live" &&
+    [ "$(sha "$live")" = "$old_sha" ]
+}
 finish() {
     result=$?
     trap - 0
@@ -208,18 +228,12 @@ finish() {
         if [ "$launched" = 1 ] && alive "$new_pid" "$new_start"; then
             retire "$new_pid" "$new_start" "$new_inode" "$new_sha" 1 || rollback=0
         fi
-        if [ "$rollback" = 1 ] && [ "$(sha "$stage/previous")" = "$old_sha" ]; then
-            cp "$stage/previous" "$stage/restore" && chmod 755 "$stage/restore" &&
-            [ "$(sha "$stage/restore")" = "$old_sha" ] &&
-            mv -f "$stage/restore" "$live" &&
-            [ "$(sha "$live")" = "$old_sha" ] || rollback=0
-            if [ "$rollback" = 1 ]; then
-                if alive "$ui_pid" "$ui_start"; then
-                    # Old executable may still run after a failed retirement.
-                    old_ui || rollback=0
-                else
-                    launch "$old_sha" "${old_audio_helper:-}" "${old_art_decoder:-}" rollback || rollback=0
-                fi
+        if [ "$rollback" = 1 ] && restore_bytes; then
+            if alive "$ui_pid" "$ui_start"; then
+                # Old executable may still run after a failed retirement.
+                old_ui || rollback=0
+            else
+                launch "$old_sha" "${old_audio_helper:-}" "${old_art_decoder:-}" rollback || rollback=0
             fi
         else rollback=0
         fi
@@ -232,6 +246,9 @@ finish() {
         else echo 'ui_hotreplace watcher_resumed=0'; result=1
         fi
     fi
+    if [ "$ram_stage" = 1 ]; then
+        rm -f "$stage/launch" && rmdir "$stage" || result=1
+    fi
     exit "$result"
 }
 trap finish 0
@@ -241,12 +258,19 @@ trap 'abort=1' HUP INT TERM
 [ "$(id -u)" = 0 ] || fail uid
 [ "$(command -v mq_ui)" = "$live" ] || fail path
 [ -d /usr/data ] && [ ! -L /usr/data ] && [ ! -L /usr ] || fail userdata
+if [ "$reuse" = 1 ]; then
+    [ -d /tmp ] && [ ! -L /tmp ] && mkdir "$stage" || fail ram_stage
+    ram_stage=1
+fi
 [ -d "$stage" ] && [ ! -L "$stage" ] || fail stage
 set -- $(ls -ldn "$stage")
 [ "$1" = drwx------ ] && [ "$3" = 0 ] && [ "$4" = 0 ] || fail stage_owner
-regular "$live" && regular "$stage/candidate" || fail files
+regular "$live" || fail files
 [ "$(sha "$live")" = "$old_sha" ] || fail old_sha
-[ "$(sha "$stage/candidate")" = "$new_sha" ] || fail new_sha
+if [ "$reuse" = 0 ]; then
+    regular "$stage/candidate" || fail files
+    [ "$(sha "$stage/candidate")" = "$new_sha" ] || fail new_sha
+fi
 audio_helper_ready || fail audio_helper
 art_decoder_ready || fail art_decoder
 old_bindings_ready || fail old_bindings
@@ -257,9 +281,13 @@ old_environment || fail old_environment
 [ "$(cat /proc/$ui_pid/comm)" = "$ui_comm" ] || fail old_comm
 watcher || fail watcher_owner
 case "$(proc_state "$watch_pid")" in S|R) ;; *) fail watcher_state;; esac
-[ ! -e "$stage/previous" ] && [ ! -L "$stage/previous" ] || fail previous_exists
-cp "$live" "$stage/previous" && chmod 755 "$stage/previous" || fail backup
-regular "$stage/previous" && [ "$(sha "$stage/previous")" = "$old_sha" ] || fail backup_sha
+if [ "$reuse" = 1 ]; then
+    same_live || fail old_live
+else
+    [ ! -e "$stage/previous" ] && [ ! -L "$stage/previous" ] || fail previous_exists
+    cp "$live" "$stage/previous" && chmod 755 "$stage/previous" || fail backup
+    regular "$stage/previous" && [ "$(sha "$stage/previous")" = "$old_sha" ] || fail backup_sha
+fi
 [ "$abort" = 0 ] || fail interrupted
 # Set the flag before STOP so a normally delivered signal cannot strand it.
 stopped=1
@@ -272,22 +300,33 @@ done
 old_ui || fail old_owner_changed
 old_environment && old_bindings_ready || fail old_bindings_changed
 audio_helper_ready && art_decoder_ready || fail candidate_bindings_changed
-[ "$(sha "$live")" = "$old_sha" ] || fail old_live_changed
-# Mark intent before rename so a normal signal in the following gap rolls back.
+if [ "$reuse" = 1 ]; then
+    same_live || fail old_live_changed
+else
+    [ "$(sha "$live")" = "$old_sha" ] || fail old_live_changed
+fi
+# Mark intent before activation or retirement. Both paths need binding rollback.
+[ "$abort" = 0 ] || fail interrupted
 swapped=1
-mv -f "$stage/candidate" "$live" || fail activate
+if [ "$reuse" = 0 ]; then mv -f "$stage/candidate" "$live" || fail activate; fi
 retire "$ui_pid" "$ui_start" "$old_inode" "$old_sha" old || fail retire_old
 launch "$new_sha" "${audio_helper:-}" "${art_decoder:-}" || fail launch
 [ "$abort" = 0 ] || fail interrupted
 [ "$(sha "$live")" = "$new_sha" ] || fail active_sha
 ui_live "$new_pid" "$new_start" "$new_inode" "$new_sha" || fail active_owner
 success=1
-echo "ui_hotreplace activated=1 pid=$new_pid start=$new_start sha=$new_sha"
+echo "ui_hotreplace activated=1 pid=$new_pid start=$new_start sha=$new_sha reused=$reuse"
 '''
 
 
+def reuse_live(a):
+    return a.old_sha == a.sha256 and a.ui_exe == "/usr/data/mq_ui"
+
+
 def render(a):
-    fields = {"stage": a.stage, "old_sha": a.old_sha, "new_sha": a.sha256,
+    reuse = reuse_live(a)
+    stage = "/tmp/" + Path(a.stage).name if reuse else a.stage
+    fields = {"stage": stage, "reuse": str(int(reuse)), "old_sha": a.old_sha, "new_sha": a.sha256,
               "ui_pid": str(a.ui_pid), "ui_start": str(a.ui_start), "ui_comm": a.ui_comm,
               "ui_exe": a.ui_exe, "ui_screen": a.ui_screen,
               "watch_pid": str(a.watcher_pid), "watch_start": str(a.watcher_start)}
@@ -296,6 +335,33 @@ def render(a):
             fields[name] = getattr(a, name)
             fields[name + "_sha"] = getattr(a, name + "_sha256")
     return "\n".join(f"{k}={shlex.quote(v)}" for k, v in fields.items()) + "\n" + REMOTE
+
+
+def upload(ssh, stage, digest, data):
+    capability = subprocess.run(ssh + ["command -v gunzip >/dev/null"], check=False,
+                                timeout=8, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if capability.returncode not in (0, 1, 127):
+        return False
+    reader = "cat"
+    if capability.returncode == 0:
+        data = gzip.compress(data, compresslevel=1, mtime=0)
+        reader = "gunzip -c"
+    # Only a stage created by this call is ours to discard on a partial upload.
+    prepare = f'''set -eu
+umask 077
+[ -d /usr/data ] && [ ! -L /usr/data ] && [ ! -L /usr ] || exit 1
+d={shlex.quote(stage)}
+mkdir "$d"
+trap 'rm -f "$d/candidate"; rmdir "$d"' 0
+trap 'exit 1' HUP INT TERM
+{reader} > "$d/candidate"
+[ "$(sha256sum "$d/candidate" | cut -d' ' -f1)" = {digest} ]
+chmod 755 "$d/candidate"
+trap - 0
+'''
+    return subprocess.run(ssh + [prepare], input=data, check=False, timeout=45,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
 def main():
@@ -359,12 +425,14 @@ def main():
            "-o", "ConnectTimeout=5", a.host]
     subprocess.run(ssh[:-1] + ["-O", "check", a.host], check=True, timeout=8,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    stage = shlex.quote(a.stage)
-    prepare = (f"umask 077; [ -d /usr/data ] && [ ! -L /usr/data ] && [ ! -L /usr ] && "
-               f"mkdir {stage} && cat > {stage}/candidate && chmod 755 {stage}/candidate && "
-               f"[ \"$(sha256sum {stage}/candidate | cut -d' ' -f1)\" = {a.sha256} ]")
-    subprocess.run(ssh + [prepare], input=data, check=True, timeout=45,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if not reuse_live(a):
+        try:
+            if not upload(ssh, a.stage, a.sha256, data):
+                print("ui_hotreplace failure=upload")
+                return 1
+        except subprocess.TimeoutExpired:
+            print("ui_hotreplace failure=upload_timeout")
+            return 1
     try:
         result = subprocess.run(ssh + ["sh -s"], input=script.encode(), timeout=45, check=False,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
