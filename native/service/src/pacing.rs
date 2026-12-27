@@ -419,7 +419,7 @@ mod immediate_tests {
     #[test]
     fn a_late_ack_keeps_at_most_100_ms_of_media_time() {
         let ms = Duration::from_millis;
-        for (late_ack, following) in [(120, 120), (121, 131), (4000, 4010)] {
+        for (late_ack, catch_up_blocks) in [(120, 10), (121, 0), (4000, 0)] {
             let mut p = Pacer::persistent_immediate();
             p.start(1, ms(0)).unwrap();
             let first = p.reserve(1, 441, ms(0)).unwrap();
@@ -433,8 +433,13 @@ mod immediate_tests {
             let late = p.reserve(1, 441, ms(late_ack)).unwrap();
             assert_eq!(late.deadline(), ms(late_ack));
             p.commit(late, ms(late_ack)).unwrap();
+            for _ in 0..catch_up_blocks {
+                let catch_up = p.reserve(1, 441, ms(late_ack)).unwrap();
+                assert_eq!(catch_up.deadline(), ms(late_ack));
+                p.commit(catch_up, ms(late_ack)).unwrap();
+            }
             let next = p.reserve(1, 441, ms(late_ack)).unwrap();
-            assert_eq!(next.deadline(), ms(following));
+            assert_eq!(next.deadline(), ms(late_ack + 10));
         }
     }
     #[test]
