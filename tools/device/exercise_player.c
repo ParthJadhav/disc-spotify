@@ -184,7 +184,8 @@ static bool advance_track(unsigned window) {
         if (player->load_pending || strcmp(player->phase, "playing")) continue;
         enum transition step = follow_successor();
         if (step == PENDING) continue;
-        return step == ADOPTED && progressed && now_ms() - start + 1000 >= remaining &&
+        uint64_t elapsed = now_ms() - start;
+        return step == ADOPTED && progressed && elapsed < 30000 && elapsed + 1000 >= remaining &&
                !client.queue.skipped && !client.queue.error[0] && player->has_duration &&
                player->has_position && player->duration_ms > player->position_ms &&
                player->duration_ms - player->position_ms > window + 20000;
