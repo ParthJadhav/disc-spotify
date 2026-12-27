@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""Compare saved check_build.py run reports offline. No device connection is used."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+from statistics import median
+import sys
+
+ROLES = ("native", "helper", "ui")
+MAX_BYTES = 64 * 1024
+
+
+class InvalidRun(ValueError):
+    pass
+
+
+def require(ok, reason="invalid_report"):
+    if not ok:
+        raise InvalidRun(reason)
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    require(len(result) == len(pairs))
+    return result
+
+
+def load(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, "rb") as stream:
+        require(stat.S_ISREG(os.fstat(fd).st_mode))
+        data = stream.read(MAX_BYTES + 1)
+    require(len(data) <= MAX_BYTES)
+    return json.loads(data.decode("utf-8"), object_pairs_hook=unique_object)
+
+
+def integer(value, low=0, high=2**32 - 1):
+    require(type(value) is int and low <= value <= high)
+    return value
+
+
+def seconds(value):
+    require(type(value) in (int, float) and math.isfinite(value))
+    return value
+
+
+def segment(window):
+    elapsed = seconds(window["seconds"])
+    require(3 <= elapsed < 12 and elapsed == round(elapsed, 3))
+    ms = round(1000 * elapsed)
+    # Match the controller's arithmetic at the inclusive 90% and 110% limits.
+    require(0.90 <= integer(window["pcm_delta"]) / (88200 * ms / 1000) <= 1.10, "pcm_rate")
+    return ms
+
+
+def measurements(report):
+    require(type(report) is dict and report.get("event") == "disc_build_check_v1")
+    require(report.get("success") is True and report.get("restored") is True and
+            not {"restore_error", "restore_step", "reason"}.intersection(report), "incomplete_trial")
+    build = report["build"]
+    require(set(build) == set(ROLES) and all(re.fullmatch("[0-9a-f]{12}", build[k]) for k in ROLES))
+    playback = report["playback"]
+    require(playback["stopped"] is True, "incomplete_trial")
+    for quiet in (report["before"], report["candidate"], playback["post_stop"], report["installed"]):
+        require(integer(quiet["samples"]) == 4 and 2.85 <= seconds(quiet["seconds"]) <= 6 and
+                integer(quiet["pcm_delta"]) == integer(quiet["nonzero_delta"]) == 0, "unverified_idle")
+    start, resume = playback["start"], playback["resume"]
+    values = dict(start_ready_ms=integer(start["ready_ms"], 1, 130000),
+                  start_window_ms=segment(start), seek_ms=integer(playback["seek_ms"], 1, 12000),
+                  seek_error_ms=integer(playback["seek_error_ms"], 0, 250),
+                  resume_ready_ms=integer(resume["ready_ms"], 1, 20000),
+                  resume_window_ms=segment(resume), stop_ms=integer(playback["stop_ms"], 1, 5000))
+    if "startup_wait_ms" in report:
+        values["startup_wait_ms"] = integer(report["startup_wait_ms"])
+    events = report["timings"]
+    require(type(events) is list and len(events) <= 16)
+    pcm = [e for e in events if e["event"] == "disc_select_first_pcm_v1"]
+    sender = [e for e in events if e["event"] == "disc_sender_timing_v1"]
+    # Diagnostics are optional and the controller only retains a bounded tail.
+    # Do not compare a partial sender trace with two complete playing windows.
+    if len(pcm) == 1:
+        values["select_to_pcm_ms"] = integer(pcm[0]["select_ms"])
+        for field in ("metadata_ms", "key_ms", "resolve_ms", "stream_ms", "load_first_pcm_ms"):
+            values[field] = integer(pcm[0][field])
+    if len(sender) == 2:
+        for event, window in zip(sender, (start, resume)):
+            # 352 stereo frames per packet. Allow one trailing fragment.
+            packets = integer(event["packets"], window["pcm_delta"] // 704)
+            gaps = integer(event["over_30_ms"], 0, packets - 1)
+            gap = integer(event["max_gap_us"])
+            # Gap samples truncate to whole microseconds after counting.
+            require(gap >= 30000 if gaps else gap <= 30000)
+        values["max_sender_gap_us"] = max(e["max_gap_us"] for e in sender)
+        values["sender_gaps_over_30_ms"] = sum(e["over_30_ms"] for e in sender)
+        values["sender_packets"] = sum(e["packets"] for e in sender)
+    return {k: build[k] for k in ROLES}, values
+
+
+def compare(before, after):
+    seen = set()
+
+    def group(paths):
+        require(paths)
+        runs = []
+        build = None
+        for path in paths:
+            report = load(path)
+            current, values = measurements(report)
+            require(not build or build == current, "mixed_builds")
+            build = current
+            key = json.dumps(report, sort_keys=True, allow_nan=False)
+            require(key not in seen, "duplicate_report")
+            seen.add(key)
+            runs.append(values)
+        return build, runs
+
+    old, a = group(before)
+    new, b = group(after)
+    windows = [row[key] for row in a + b for key in ("start_window_ms", "resume_window_ms")]
+    # The controller allows up to two seconds of overrun. Reject runs that
+    # cannot all have come from one integer workload between 3 and 10 seconds.
+    require(any(1000 * s <= min(windows) and max(windows) < 1000 * (s + 2)
+                for s in range(3, 11)), "incompatible_windows")
+    metrics = {}
+    for field in sorted(set().union(*(row.keys() for row in a + b))):
+        def stats(runs):
+            sample = [row[field] for row in runs if field in row]
+            if not sample:
+                return dict(n=0)
+            return dict(n=len(sample), min=min(sample), median=median(sample), max=max(sample))
+
+        left, right = stats(a), stats(b)
+        delta = None
+        if left["n"] == len(a) and right["n"] == len(b):
+            delta = right["median"] - left["median"]
+        metrics[field] = dict(before=left, after=right, median_delta=delta)
+    return dict(before=old, after=new, changed=[k for k in ROLES if old[k] != new[k]],
+                before_runs=len(a), after_runs=len(b), workload_verified=False, metrics=metrics)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--before", type=Path, nargs="+", action="extend", required=True)
+    parser.add_argument("--after", type=Path, nargs="+", action="extend", required=True)
+    args = parser.parse_args(argv)
+    result = dict(event="disc_build_compare_v1", success=False)
+    try:
+        result.update(compare(args.before, args.after))
+        result["success"] = True
+    except InvalidRun as exc:
+        result["reason"] = str(exc)
+    except (OSError, KeyError, ValueError, TypeError, OverflowError, RecursionError):
+        result["reason"] = "invalid_report"
+    print(json.dumps(result, separators=(",", ":")))
+    return 0 if result["success"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

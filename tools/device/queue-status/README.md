@@ -137,6 +137,33 @@ Never commit the directory or include its contents in a bug report.
 Record only sanitized measurements and build hashes in the device log.
 Inspect the UI visually and check audible output separately.
 
+### Compare completed trials offline
+
+Redirect stdout from each `check_build.py run` to a separate JSON file
+in a private directory outside the checkout. Use the same DISC, public
+test track, row, duration and network conditions. Alternate builds to
+reduce the effect of warming up. Retain the failed trials separately
+and include their count in any reliability assessment.
+
+```sh
+python3 -I -B tools/device/compare_builds.py \
+    --before "$results"/before-*.json --after "$results"/after-*.json
+```
+
+The comparison makes no connection. It requires successful playback,
+idle checks and restoration, with one build per group. It rejects
+duplicate reports and playback windows that cannot share a requested
+duration. Reports omit track identity and the requested duration, so
+`workload_verified` stays false. A single pair can show variation.
+Use repeated trials to judge a change.
+
+Each metric shows sample count, minimum, median and maximum. The delta
+is the new median minus the old one. A missing diagnostic leaves the
+delta null. Sender summaries need two windows covering the observed
+samples. Gaps measure packet timing. First PCM ends when the helper
+acknowledges the first audio data. Neither measures sound at the
+headphones. Keep the reports private.
+
 ## Run a complete playback check
 
 Use a dedicated, signed-in test DISC at a suitable listening level with
