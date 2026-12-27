@@ -96,7 +96,10 @@ mod control {
             cancel: Arc::new(AtomicBool::new(false)),
             #[cfg(test)] write_chunk: usize::MAX,
         };
-        let mut transaction = Budget::until(end.min(Instant::now() + OPERATION), cancel);
+        // Readiness can overlap the stock receiver's previous teardown.
+        // Wait on this one OPTIONS request, within the original activation
+        // or START deadline. Media control still uses OPERATION.
+        let mut transaction = Budget::until(end.min(Instant::now() + crate::ACTIVATION_CAP), cancel);
         transaction.stop = stop;
         let reply = session.exchange(Method::Options, &[], &[], &mut transaction)?;
         if session.cseq != 1 || reply.frame.body_length != 0 {
@@ -405,15 +408,14 @@ fn send_mode10(end: Instant, stop: &dyn Fn() -> bool) -> Result<()> {
     let closed = queue.close();
     operation?; closed
 }
-fn activate_stock() -> Result<()> {
-    activate_stock_with(5000, |end| send_mode10(end, &|| false))
+fn activate_stock(start: &mut control::StartupTrace) -> Result<()> {
+    activate_stock_with(5000, start, |end| send_mode10(end, &|| false))
 }
-fn activate_stock_with(port: u16, activate: impl FnMut(Instant) -> Result<()>) -> Result<()> {
+fn activate_stock_with(port: u16, start: &mut control::StartupTrace, activate: impl FnMut(Instant) -> Result<()>) -> Result<()> {
     // A replacement can start with a live receiver. Switching modes here
     // could reset that listener between the readiness check and START.
     let first = Instant::now();
-    wait_for_stock(port, first, first + ACTIVATION_CAP, &|| false,
-                   &mut control::StartupTrace::default(), activate)
+    wait_for_stock(port, first, first + ACTIVATION_CAP, &|| false, start, activate)
 }
 fn reacquire_stock(first: Instant, end: Instant, stop: &dyn Fn() -> bool, start: &mut control::StartupTrace) -> Result<()> {
     wait_for_stock(5000, first, end, stop, start, |deadline| send_mode10(deadline, stop))
@@ -425,7 +427,11 @@ fn wait_for_stock(port: u16, first: Instant, end: Instant, stop: &dyn Fn() -> bo
     let result = control::sender_receiver_options(port, &CANCEL, end, Some(stop), || {
         activate(end).map_err(|fault| {
             activation_fault = Some(fault);
-            control::Error::Io
+            match fault {
+                Fault::Cancelled => control::Error::Cancelled,
+                Fault::Deadline => control::Error::Deadline,
+                _ => control::Error::Io,
+            }
         })
     });
     start.elapsed_ms = first.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -1069,7 +1075,7 @@ fn run(state:&mut Runtime)->Result<()> {
     let mut cfg=config()?;
     let receiver=public_key(&cfg.pem)?;cfg.pem.fill(0);
     state.epoch=cfg.generation;
-    activate_stock()?; // Require a responsive receiver before first LISTENING.
+    activate_stock(&mut state.start)?; // Keep failure timing until first LISTENING.
     let(owned,listener)=OwnedSocket::bind(&cfg.path)?;
     let served=match catch_unwind(AssertUnwindSafe(||->Result<()>{
         loop {

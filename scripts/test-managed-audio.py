@@ -221,6 +221,21 @@ def exercise_start(audio, receiver, cancel_at, *, host_helper=None):
                 receiver.listen()
             with receiver.accept()[0] as connection:
                 read_options(connection)
+                if cancel_at == "silent":
+                    # Missing readiness must still fail before any media
+                    # handshake, with no extra connection or mode change.
+                    assert helper.wait(timeout=2.5) == 1
+                    failed = json.loads(helper.stdout.readline())
+                    assert (failed["state"], failed["kind"]) == (5, 6)
+                    assert (failed["start_phase"], failed["start_error"]) == (7, 4)
+                    assert 1450 <= failed["start_elapsed_ms"] < 2400
+                    assert not audio.exists() and not select.select([receiver], [], [], 0)[0]
+                    subprocess.run(["/tmp/launch", "empty"], check=True)
+                    return
+                if cancel_at is None:
+                    # A receiver can still be unwinding a previous session.
+                    # One reply inside the original 1.5 s activation budget.
+                    time.sleep(0.9)
                 connection.sendall(OPTIONS_OK)
             assert json.loads(helper.stdout.readline())["state"] == 1
             with socket.socket(socket.AF_UNIX) as client:
@@ -253,7 +268,7 @@ def exercise(root):
         receiver.bind(("127.0.0.1", 5000))
         receiver.listen()
         receiver.settimeout(8)
-        for phase in (7, 2, 3, 4, 5, 8, "stream", None):
+        for phase in (7, 2, 3, 4, 5, 8, "stream", "silent", None):
             exercise_start(audio, receiver, phase)
         seen = set()
         for case in ("activating", "clean", "listening", "helper", "clean"):
