@@ -56,6 +56,7 @@ docker() {
     PATH="$ROOT:$PATH" "$@"
 }
 ssh() {
+    if [[ $suite == decoder ]]; then echo unexpected-ssh >> order; return 3; fi
     if [[ $* == *"-O check"* ]]; then return 0; fi
     echo upload >> order
     printf '%s' "${!#}" > command

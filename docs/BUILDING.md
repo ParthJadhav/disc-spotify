@@ -95,12 +95,13 @@ snapshot microbenchmark remains opt-in. These fixtures use temporary
 synthetic state inside a network-isolated container. No test harness
 is installed on the DISC or added to the shipping build.
 
-The offline `--decoder` pass checks the samples produced after forward and
+The `--decoder` pass checks the samples produced after forward and
 reverse seeks against full replay. It also checks opening at 90% of long
 160 and 320 kbps tracks and rejecting invalid trailing data. Every test
 listed by the MIPS playback library must pass once. The test uses generated
 tracks and a network-isolated QEMU process. It rejects `--device` and
-does not test the output hardware.
+does not test the output hardware. With dependencies already cached,
+set `DISC_SKIP_FETCH=1` to skip the initial network fetch as well.
 
 The `--seek` pass runs the Ogg tests under QEMU, including split packets,
 seek limits and replay equivalence. A separate process then compares full

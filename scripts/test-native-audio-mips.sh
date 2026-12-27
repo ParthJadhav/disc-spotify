@@ -9,7 +9,7 @@ crate=native
 out=$ROOT/build/mips-audio-check
 package=librespot-audio
 if [[ ${1:-} == --player || ${1:-} == --decoder ]]; then
-  [[ $# == 1 ]] || { echo "$1 runs offline with no additional arguments" >&2; exit 2; }
+  [[ $# == 1 ]] || { echo "$1 runs only in QEMU with no additional arguments" >&2; exit 2; }
   suite=${1#--}
   if [[ $suite == player ]]; then package=disc-resident-service; else package=librespot-playback; fi
   shift
