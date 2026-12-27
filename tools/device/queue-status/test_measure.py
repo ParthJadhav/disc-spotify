@@ -108,7 +108,7 @@ class PlayerWindow(unittest.TestCase):
             root = Path(tmp)
             payload = b'#!/bin/sh\nset -eu\ntest -z "$(ls -A .)"\nprintf "ran %s %s\\n" "$1" "$2"\n'
             # Only the test replaces the target's tmpfs check and directory.
-            command = measure.remote_command(payload, 3, True)
+            command = measure.remote_command(payload, 3, "cycle")
             command = command.replace('grep -q " /tmp tmpfs " /proc/mounts', ':')
             command = command.replace("/tmp/disc-check.", "./disc-check.")
             for data in (payload, payload[:-4]):
@@ -138,13 +138,28 @@ class PlayerWindow(unittest.TestCase):
         self.assertIn("/proc/self/fd/", calls[-1])
 
     def test_cycle_needs_explicit_opt_in_and_a_short_window(self):
-        for args in (["cycle", "3"], ["cycle", "61", "--resume-paused"],
+        for args in (["advance", "3"], ["advance", "11", "--resume-paused"],
+                     ["cycle", "3"], ["cycle", "61", "--resume-paused"],
                      ["paused", "5", "--resume-paused"], ["cycle", "3", "--resume"]):
             with self.subTest(args=args), mock.patch("sys.argv", ["measure", *args]), \
                     mock.patch.object(subprocess, "run") as run, contextlib.redirect_stderr(io.StringIO()), \
                     self.assertRaises(SystemExit):
                 measure.main()
             run.assert_not_called()
+
+    def test_advance_uses_a_distinct_guard_and_reports_successor_progress(self):
+        out = io.StringIO()
+        responses = [subprocess.CompletedProcess([], 0, raw, b"PRIVATE")
+                     for raw in (b"", b"ok 3050 269010\n")]
+        with mock.patch("sys.argv", ["measure", "advance", "3", "--resume-paused"]), \
+                mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
+                mock.patch.object(Path, "read_bytes", return_value=b"probe"), contextlib.redirect_stdout(out), \
+                mock.patch("subprocess.run", side_effect=responses) as run:
+            self.assertEqual(measure.main(), 0)
+            self.assertIn("--advance-paused", run.call_args.args[0][-1])
+            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 80)
+            self.assertEqual(json.loads(out.getvalue()), dict(event="disc_player_advance_v1",
+                             expect="advance", success=True, seconds=3.05, pcm_delta=269010, paused=True))
 
     def test_cycle_requires_exit_status_and_sanitized_progress(self):
         for code, raw, reason in ((0, b"ok 3050 269010\n", None),

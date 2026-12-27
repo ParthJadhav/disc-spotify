@@ -16,7 +16,7 @@
 static cat_client client;
 static cat_playback *const player = &client.state.playback;
 static char instance[33];
-static uint64_t generation, epoch;
+static uint64_t generation, epoch, successor;
 static volatile sig_atomic_t interrupted;
 
 static void interrupt(int sig) {
@@ -71,7 +71,7 @@ static bool settled(const char *phase) {
            !player->control_pending && !player->load_pending;
 }
 
-static bool ready(unsigned window) {
+static bool ready(unsigned window, bool advance) {
     cat_state *s = &client.state;
     if (!request(CAT_INFO) || !client.native_pinned || !client.position_capable ||
         !client.queue_capable || !request(CAT_STATUS)) return false;
@@ -81,17 +81,37 @@ static bool ready(unsigned window) {
     epoch = client.queue.epoch;
     uint64_t pcm = player->pcm_samples;
     delay_ms(250);
-    return same_queue() && request(CAT_STATUS) && settled("paused") &&
+    if (!(same_queue() && request(CAT_STATUS) && settled("paused") &&
            s->grant_present && !s->busy && !s->load_queued && !s->reconnecting &&
            !strcmp(s->authorization.phase, "complete") &&
            !s->error[0] && player->pcm_samples == pcm && player->has_position &&
-           player->has_duration && player->duration_ms > player->position_ms + window + 20000;
+           player->has_duration && player->duration_ms > player->position_ms)) return false;
+    uint64_t remaining = player->duration_ms - player->position_ms;
+    if (!advance) return remaining > window + 20000;
+    if (remaining < 4000 || remaining > 10000 || generation == UINT64_MAX ||
+        !client.queue.auto_enabled || !client.queue.can_next ||
+        client.queue.repeat != CAT_REPEAT_OFF) return false;
+    successor = generation + 1;
+    return true;
+}
+
+/* Only an explicit advance permits one further load in the original queue.
+ * Check both STATUS and QUEUE_STATUS before taking ownership of it. Selection
+ * changes the queue epoch, even if it happened to allocate this generation. */
+static bool follow_successor(void) {
+    if (!successor || player->generation != successor ||
+        !request(CAT_QUEUE_STATUS) || client.queue.epoch != epoch ||
+        client.queue.generation != successor || client.queue.pending ||
+        !client.queue.enabled || !client.queue.has_current) return false;
+    generation = successor;
+    successor = 0;
+    return true;
 }
 
 /* A failed exchange drops the client's socket pin. Rediscover only the
- * original service, and never send a control to a replacement generation. */
+ * original service, and never follow a selection or a second transition. */
 static bool restore_pause(bool *clean) {
-    uint64_t deadline = now_ms() + 8000;
+    uint64_t deadline = now_ms() + (successor ? 30000 : 8000);
     unsigned attempts = 0;
     while (now_ms() < deadline) {
         delay_ms(100);
@@ -99,8 +119,16 @@ static bool restore_pause(bool *clean) {
             *clean = false;
             continue;
         }
-        if (strcmp(instance, client.native_instance) || player->generation != generation)
-            return false;
+        if (strcmp(instance, client.native_instance)) return false;
+        if (player->generation != generation) {
+            if (!successor || player->generation != successor) return false;
+            *clean = false;
+            if (!follow_successor()) {
+                if (client.queue.epoch && client.queue.epoch != epoch) return false;
+                continue;
+            }
+            attempts = 0;
+        }
         if (settled("paused")) {
             if (!attempts) *clean = false;
             uint64_t pcm = player->pcm_samples, nonzero = player->pcm_nonzero;
@@ -117,14 +145,42 @@ static bool restore_pause(bool *clean) {
     return false;
 }
 
-static bool observe(unsigned window, uint64_t *elapsed, uint64_t *delta) {
+static bool await_playing(void) {
     uint64_t deadline = now_ms() + 4000;
     do {
         delay_ms(100);
         if (interrupted || !request(CAT_STATUS) || player->generation != generation ||
             player->failed || now_ms() >= deadline) return false;
     } while (!settled("playing"));
+    return true;
+}
 
+static bool advance_track(unsigned window) {
+    if (!await_playing() || !player->has_position || !player->has_duration ||
+        player->duration_ms <= player->position_ms) return false;
+    uint64_t remaining = player->duration_ms - player->position_ms;
+    uint64_t start = now_ms(), first = player->pcm_samples;
+    bool progressed = false;
+    while (!interrupted && now_ms() - start < 30000) {
+        delay_ms(150);
+        if (!request(CAT_STATUS) || player->failed) return false;
+        if (player->generation == generation) {
+            if (player->pcm_samples > first) progressed = true;
+            if (!strcmp(player->phase, "paused")) return false;
+            continue;
+        }
+        if (player->generation != successor) return false;
+        if (player->load_pending || strcmp(player->phase, "playing")) continue;
+        return follow_successor() && progressed && now_ms() - start + 1000 >= remaining &&
+               !client.queue.skipped && !client.queue.error[0] && player->has_duration &&
+               player->has_position && player->duration_ms > player->position_ms &&
+               player->duration_ms - player->position_ms > window + 20000;
+    }
+    return false;
+}
+
+static bool observe(unsigned window, uint64_t *elapsed, uint64_t *delta) {
+    if (!await_playing()) return false;
     uint64_t start = now_ms(), first = player->pcm_samples, nonzero = player->pcm_nonzero;
     do {
         uint64_t previous = player->pcm_samples;
@@ -140,17 +196,19 @@ static bool observe(unsigned window, uint64_t *elapsed, uint64_t *delta) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 3 || strcmp(argv[1], "--resume-paused") || strlen(argv[2]) > 2 ||
+    if (argc != 3 || strlen(argv[2]) > 2 ||
         strspn(argv[2], "0123456789") != strlen(argv[2])) return 2;
+    bool advance = !strcmp(argv[1], "--advance-paused");
+    if (!advance && strcmp(argv[1], "--resume-paused")) return 2;
     unsigned seconds = (unsigned)atoi(argv[2]);
-    if (seconds < 3 || seconds > 60) return 2;
+    if (seconds < 3 || seconds > (advance ? 10u : 60u)) return 2;
     signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, interrupt);
     signal(SIGHUP, interrupt);
     signal(SIGTERM, interrupt);
     cat_init(&client);
     unsigned window = seconds * 1000;
-    if (!ready(window) || interrupted) {
+    if (!ready(window, advance) || interrupted) {
         puts("refused");
         return 1;
     }
@@ -166,7 +224,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     uint64_t elapsed = 0, delta = 0;
-    bool clean = replied && observe(window, &elapsed, &delta);
+    bool clean = replied && (!advance || advance_track(window)) && observe(window, &elapsed, &delta);
     bool paused = restore_pause(&clean);
     if (!paused || !clean || interrupted || !same_queue()) {
         puts(paused ? "paused" : "unconfirmed");
