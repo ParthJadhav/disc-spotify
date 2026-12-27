@@ -206,9 +206,8 @@ pub struct AudioFetchParams {
     /// to avoid run-away block sizes and pre-fetching.
     pub maximum_assumed_ping_time: Duration,
 
-    /// Before playback starts, this many seconds of data must be present.
-    /// Note: the calculations are done using the nominal bitrate of the file. The actual amount
-    /// of audio data may be larger or smaller.
+    /// Extra nominal coverage in the first request for headers and decoder startup.
+    /// Bytes are published as they arrive. Playback need not wait for this whole window.
     pub read_ahead_before_playback: Duration,
 
     /// While playing back, this many seconds of data ahead of the current read position are
@@ -248,6 +247,15 @@ impl Default for AudioFetchParams {
 static AUDIO_FETCH_PARAMS: OnceLock<AudioFetchParams> = OnceLock::new();
 
 impl AudioFetchParams {
+    fn initial_size(&self, bytes_per_second: usize) -> usize {
+        // The first 64 KiB used to force a second network round trip after
+        // about 1.4 seconds of 320 kbps playback. Request the normal streaming
+        // window up front, bounded even for a bad rate or a cancelled load.
+        let window = self.read_ahead_before_playback.saturating_add(self.read_ahead_during_playback);
+        let bytes = (window.as_secs_f32() * bytes_per_second as f32) as usize;
+        bytes.max(self.minimum_download_size).min(256 * 1024)
+    }
+
     pub fn set(params: AudioFetchParams) -> Result<(), AudioFetchParams> {
         AUDIO_FETCH_PARAMS.set(params)
     }
@@ -441,7 +449,14 @@ impl StreamLoaderController {
     pub fn set_stream_mode(&self) {
         // optimise download strategy for streaming
         if let Some(ref shared) = self.stream_shared {
-            shared.set_download_streaming(true)
+            shared.set_download_streaming(true);
+            if diagnostics() {
+                let (offset, ready, requested) = shared.coverage();
+                librespot_core::disc_eprintln!(
+                    "{{\"event\":\"disc_audio_buffer_v1\",\"offset\":{},\"ready\":{},\"requested\":{},\"bytes_per_second\":{}}}",
+                    offset, ready, requested, shared.bytes_per_second
+                );
+            }
         }
     }
 
@@ -468,6 +483,7 @@ impl StreamLoaderController {
 }
 
 pub struct AudioFileStreaming {
+    wait_reports: u8,
     read_file: ScratchFile,
     position: u64,
     stream_loader_command_tx: mpsc::UnboundedSender<StreamLoaderCommand>,
@@ -494,6 +510,15 @@ struct AudioFileShared {
 }
 
 impl AudioFileShared {
+    // Bytes the decoder can read without crossing a hole. Total bytes in the
+    // scratch file can overstate this, especially after a random access read.
+    fn coverage(&self) -> (usize, usize, usize) {
+        let status = self.download_status.lock().expect(DOWNLOAD_STATUS_POISON_MSG);
+        let offset = self.read_position();
+        (offset, status.downloaded.contained_length_from_value(offset),
+         status.requested.contained_length_from_value(offset))
+    }
+
     fn is_download_streaming(&self) -> bool {
         self.download_streaming.load(Ordering::Acquire)
     }
@@ -711,12 +736,21 @@ impl AudioFileStreaming {
     ) -> Result<AudioFileStreaming, Error> {
         cancel.check()?;
 
-        let minimum_download_size = AudioFetchParams::get().minimum_download_size;
-
         let mut urls = cdn_url.try_get_urls()?;
         urls.dedup();
+        Self::open_urls(session, &urls, complete_tx, bytes_per_second, cancel).await
+    }
+
+    async fn open_urls(
+        session: Session,
+        urls: &[&str],
+        complete_tx: oneshot::Sender<ScratchFile>,
+        bytes_per_second: usize,
+        cancel: LoadCancellation,
+    ) -> Result<AudioFileStreaming, Error> {
+        let requested = AudioFetchParams::get().initial_size(bytes_per_second);
         let (initial_request, url, file_size) =
-            select_initial(&session, &cancel, &urls, minimum_download_size).await?;
+            select_initial(&session, &cancel, urls, requested).await?;
 
         cancel.check()?;
         let shared = Arc::new(AudioFileShared {
@@ -763,6 +797,7 @@ impl AudioFileStreaming {
 
         cancel.check()?;
         Ok(AudioFileStreaming {
+            wait_reports: if diagnostics() { 8 } else { 0 },
             read_file,
             position: 0,
             stream_loader_command_tx,
@@ -831,7 +866,7 @@ async fn select_initial<'a>(
         attempts += 1;
         initial_stream(session, cancel, url, requested, urls.len() > 1)
     }).await?;
-    if std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1")) {
+    if diagnostics() {
         let winner = urls.iter().position(|value| *value == url).map_or(0, |i| i + 1);
         let ms = body_wait.map_or_else(|| "null".to_owned(), |duration| duration.as_millis().to_string());
         librespot_core::disc_eprintln!(
@@ -959,6 +994,21 @@ pub fn parse_audio_range(value: &str) -> Result<(usize, usize, usize), Error> {
     }
 }
 
+fn diagnostics() -> bool {
+    std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
+fn wait_report(left: &mut u8, wait: Duration, offset: usize, ready: usize, streaming: bool) -> Option<String> {
+    if *left == 0 || wait < Duration::from_millis(20) {
+        return None;
+    }
+    *left -= 1;
+    Some(format!(
+        "{{\"event\":\"disc_audio_wait_v1\",\"streaming\":{streaming},\"offset\":{offset},\"ready\":{ready},\"wait_us\":{}}}",
+        wait.as_micros()
+    ))
+}
+
 impl Read for AudioFileStreaming {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         self.shared.cancellation.check_io()?;
@@ -1009,10 +1059,14 @@ impl Read for AudioFileStreaming {
             }
         }
 
+        let mut wait_started = None;
         if available == 0 {
             // All ranges share this condition variable. Only the requested
             // offset becoming readable can satisfy this wait. Other traffic
             // and spurious wakes must not renew the stall budget.
+            if self.wait_reports != 0 {
+                wait_started = Some(std::time::Instant::now());
+            }
             let (updated, wait) = self
                 .shared
                 .cond
@@ -1031,6 +1085,12 @@ impl Read for AudioFileStreaming {
             available = status.downloaded.contained_length_from_value(offset);
         }
         drop(status);
+        if let Some(start) = wait_started {
+            if let Some(line) = wait_report(&mut self.wait_reports, start.elapsed(), offset, available,
+                                            self.shared.is_download_streaming()) {
+                librespot_core::disc_eprintln!("{}", line);
+            }
+        }
         self.shared.cancellation.check_io()?;
         // ScratchFile reopens the reader independently of the writer.
         // Only our own Read and Seek operations move this cursor.
@@ -1144,6 +1204,7 @@ pub fn cancellation_fixture_checks() -> Result<u32, Error> {
         };
         Ok((
             AudioFileStreaming {
+                wait_reports: 0,
                 read_file,
                 position: 0,
                 stream_loader_command_tx: tx,

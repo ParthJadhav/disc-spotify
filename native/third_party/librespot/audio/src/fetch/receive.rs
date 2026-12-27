@@ -180,10 +180,7 @@ async fn receive_data(
         shared.cond.notify_all();
     }
     drop(permit);
-    if retried
-        && std::env::var_os("DISC_PLAYBACK_DIAGNOSTIC").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-    {
+    if retried && super::diagnostics() {
         librespot_core::disc_eprintln!(
             "{{\"event\":\"disc_audio_range_retry_v1\",\"success\":{}}}",
             result.is_ok()
@@ -566,8 +563,8 @@ pub(super) async fn audio_file_fetch(
 mod tests {
     use super::*;
 
-    async fn send(server: &tokio::net::TcpListener, range_header: &str, response: &[u8]) -> tokio::net::TcpStream {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    async fn accept_range(server: &tokio::net::TcpListener) -> (tokio::net::TcpStream, String) {
+        use tokio::io::{AsyncBufReadExt, BufReader};
         let (mut socket, _) = server.accept().await.unwrap();
         let mut lines = BufReader::new(&mut socket).lines();
         let mut range = None;
@@ -581,7 +578,13 @@ mod tests {
                 }
             }
         }
-        assert_eq!(range.unwrap(), range_header);
+        (socket, range.unwrap())
+    }
+
+    async fn send(server: &tokio::net::TcpListener, range_header: &str, response: &[u8]) -> tokio::net::TcpStream {
+        use tokio::io::AsyncWriteExt;
+        let (mut socket, range) = accept_range(server).await;
+        assert_eq!(range, range_header);
         socket.write_all(response).await.unwrap();
         socket
     }
@@ -592,6 +595,75 @@ mod tests {
     }
 
     const CUT: &[u8] = b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-7/8\r\nContent-Length: 8\r\nConnection: close\r\n\r\nabc";
+
+    #[tokio::test]
+    async fn interrupted_audio_first_range_covers_playback_while_next_request_stalls() {
+        use std::io::Read;
+        use tokio::io::AsyncWriteExt;
+        const RATE: usize = 320 * 1024 / 8;
+        const SIZE: usize = 512 * 1024;
+        const HEADER: usize = 8192;
+        let phase = std::cell::Cell::new("open");
+        let ready = std::cell::Cell::new(0);
+        let requested = AudioFetchParams::get().initial_size(RATE);
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/fixture", server.local_addr().unwrap());
+        let (seen, consumed) = oneshot::channel();
+        let serve = async {
+            let end = requested - 1;
+            let mut response = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{end}/{SIZE}\r\nContent-Length: {requested}\r\nConnection: close\r\n\r\n"
+            ).into_bytes();
+            response.extend_from_slice(&[0x5a; HEADER]);
+            let mut socket = send(&server, &format!("bytes=0-{end}"), &response).await;
+            // Data must be usable before the whole range arrives. No subsequent
+            // GET gets a response during this playback window.
+            consumed.await.unwrap();
+            socket.write_all(&vec![0x5a; requested - HEADER]).await.unwrap();
+            socket.shutdown().await.unwrap();
+        };
+        let run = async {
+            let session = Session::new(Default::default(), None);
+            let (tx, complete) = oneshot::channel();
+            let mut reader = super::super::AudioFileStreaming::open_urls(
+                session, &[&url], tx, RATE, super::super::LoadCancellation::new(),
+            ).await.unwrap();
+            assert_eq!(reader.shared.file_size, SIZE);
+            phase.set("first bytes");
+            while reader.shared.coverage().1 < HEADER { tokio::task::yield_now().await; }
+            let mut prefix = [0u8; HEADER];
+            reader.read_exact(&mut prefix).unwrap();
+            assert!(prefix.iter().all(|&byte| byte == 0x5a));
+            reader.shared.set_download_streaming(true);
+            seen.send(()).unwrap();
+            phase.set("rest of first response");
+            while reader.shared.coverage().1 < requested - HEADER {
+                ready.set(reader.shared.coverage().1);
+                tokio::task::yield_now().await;
+            }
+            phase.set("second request");
+            let (_, available, _) = reader.shared.coverage();
+            assert!(available >= RATE * 5, "only {available} bytes ahead of the decoder");
+            let mut window = vec![0; RATE * 5];
+            reader.read_exact(&mut window[..RATE]).unwrap();
+            // Verify that the next GET really is in flight. Hold its socket
+            // open without responding while the next four seconds are read.
+            let (_held, range) = accept_range(&server).await;
+            assert!(range.starts_with(&format!("bytes={requested}-")));
+            reader.read_exact(&mut window[RATE..]).unwrap();
+            assert!(window.iter().all(|&byte| byte == 0x5a));
+            reader.shared.cancellation.cancel();
+            // Wait for the fetch loop to drop its completion sender and the
+            // pending transfer to release the only slot before closing the
+            // server socket. Runtime teardown must not do the cleanup for us.
+            phase.set("fetch cleanup");
+            assert!(complete.await.is_err());
+            let _slot = reader.shared.download_slots.acquire().await.unwrap();
+        };
+        if tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(serve, run) }).await.is_err() {
+            panic!("timed out in {} with {} bytes ready", phase.get(), ready.get());
+        }
+    }
 
     #[tokio::test]
     async fn interrupted_audio_valid_headers_without_data_do_not_win() {
