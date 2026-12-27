@@ -34,6 +34,10 @@ RTSP OPTIONS. Only a refused connection permits one mode 10 request on the
 existing POSIX `/player` queue within that check. A replacement helper can
 therefore use a running receiver without resetting it. An invalid response
 after connection fails the check without switching modes or retrying.
+The receiver may still be closing the previous stream. One readiness reply
+can use up to 1.5 seconds within the original launch or START deadline.
+If launch fails here, the helper reports phase 7 and the elapsed time.
+The 750 ms control deadline during playback is unchanged.
 
 The sender performs RTSP setup, RSA-OAEP(SHA-1) wrapping of a fresh AES-128 key,
 and packet-scoped AES-CBC encryption of ALAC-framed 44.1 kHz/16-bit/stereo PCM.

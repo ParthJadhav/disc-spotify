@@ -133,7 +133,8 @@ mod performance_tests {
             };
             let mut peer = listening.then(start);
             let mut switches = 0;
-            let result = activate_stock_with(port, |_| {
+            let mut trace = control::StartupTrace::default();
+            let result = activate_stock_with(port, &mut trace, |_| {
                 switches += 1;
                 if peer.is_none() { peer = Some(start()); }
                 Ok(())
@@ -141,9 +142,12 @@ mod performance_tests {
             peer.unwrap().join().unwrap();
             assert_eq!(switches, i32::from(!listening));
             assert_eq!(result.is_ok(), status == 200);
+            assert_eq!(trace.phase, 7);
+            assert_eq!(trace.error == 0, status == 200);
         }
         let listener = bound_receiver();
-        let refused = activate_stock_with(listener.local_addr().unwrap().port(), |_| Err(Fault::Ownership));
+        let refused = activate_stock_with(listener.local_addr().unwrap().port(),
+            &mut control::StartupTrace::default(), |_| Err(Fault::Ownership));
         assert!(matches!(refused, Err(Fault::Ownership)));
     }
 
