@@ -165,12 +165,15 @@ def handshake(client, receiver, helper, cancel_at):
             if cancel_at == "stream":
                 # A cancelled helper must close the native end without a
                 # fabricated STOP acknowledgement or another DATA request.
+                client.sendall(b"DSCP\x02\x02\0\0" + struct.pack("<I", 4) + bytes(4))
+                assert acks.read(12) == b"DSCP\x02\x82" + bytes(6)
                 helper.terminate()
                 client.settimeout(0.35)
                 assert acks.read(1) == b""
                 assert helper.wait(timeout=1) == 1
                 failed = json.loads(helper.stdout.readline())
                 assert failed["state"] == 5 and failed["kind"] == 7
+                assert failed["data_acks"] == 1 and failed["abort_discard_frames"] == 1
                 assert failed["cleanup_confirmed"] and not failed["stop_acks"]
                 return
             # A live client must still reach STOP and a new idle epoch.

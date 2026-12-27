@@ -982,11 +982,7 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
             }
         }
     })();
-    // No further DATA can be handled here. Close the input before joining
-    // the optional publisher, which can take longer than a PCM block. A
-    // write accepted during that join would have no possible ACK.
-    drop(stream);
-    drop(dacp); // Includes errors/cancellation; unwinding also drops the guard.
+    disconnect_client(stream, dacp);
     if result.is_err(){
         wire.cancel.store(true,Ordering::Release);
         wire.control.shutdown_local();
@@ -1000,6 +996,14 @@ fn serve_one(stream:UnixStream,cfg:&Config,material:Session,counts:&mut Accounti
     }
     *counts=wire.counts;Ok(())
 }
+// No further DATA can be handled here. Close the input before joining
+// the optional publisher, which can take longer than a PCM block. A
+// write accepted during that join would have no possible ACK.
+fn disconnect_client<P>(stream: UnixStream, publisher: Option<P>) {
+    drop(stream);
+    drop(publisher);
+}
+
 // A transient error means poll again within the same budget. An actual
 // zero-byte transfer means the peer is gone and must never be retried.
 fn socket_progress(n: isize, end: Instant, cancel: &AtomicBool) -> Result<usize> {
