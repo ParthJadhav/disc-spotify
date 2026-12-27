@@ -35,9 +35,10 @@ class Exercise(unittest.TestCase):
             server.settimeout(0.04)
             mode = "--advance-paused" if advance else "--resume-paused"
             args = [mode, "3"]
-            if case.startswith("start "):
-                args = ["--select-row", "3", INSTANCE, "5", "0" if case == "start cold" else str(GENERATION), "0",
-                        "20000" if case == "start short" else "180000"]
+            if case.startswith(("start ", "qualify ")):
+                mode = "--qualify-row" if case.startswith("qualify ") else "--select-row"
+                length = {"start short": "20000", "qualify short": "45000"}.get(case, "180000")
+                args = [mode, "3", INSTANCE, "5", "0" if case == "start cold" else str(GENERATION), "0", length]
             with subprocess.Popen([self.binary, *args],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                 try:
@@ -52,7 +53,9 @@ class Exercise(unittest.TestCase):
 
     def serve(self, server, child, case):
         actions = []
-        selecting = case.startswith("start ")
+        selecting = case.startswith(("start ", "qualify "))
+        sample_base = 88200
+        stopped = False
         playing = case == "already playing"
         gen = 0 if case == "start cold" else GENERATION
         elapsed = 0
@@ -76,6 +79,8 @@ class Exercise(unittest.TestCase):
                     result["info"] = dict(client_id="65b708073fc0480ea92a077233ca87bd", instance_id=instance, backend="native",
                                           pairing_url="https://accounts.spotify.com/pair",
                                           capabilities=dict(page=20, position=1, queue=1))
+                    if case != "qualify unsupported":
+                        result["info"]["capabilities"]["seek"] = 1
                 elif cmd == "queue_status":
                     replacement = gen != GENERATION and case == "end new queue"
                     committing = gen != GENERATION and (
@@ -92,6 +97,10 @@ class Exercise(unittest.TestCase):
                                                kind="radio", can_previous=False)
                         if case == "start different":
                             result["queue"]["current"]["title"] = "OTHER"
+                        if case == "qualify changed queue" and "seek" in actions:
+                            result["queue"]["epoch"] += 1
+                        if stopped and case != "qualify armed":
+                            result["queue"]["auto_enabled"] = False
                     elif case == "start cold":
                         result["queue"].update(epoch=0, kind="none", can_next=False, auto_enabled=False,
                                                can_previous=False, current=None)
@@ -110,7 +119,7 @@ class Exercise(unittest.TestCase):
                             if case == "start lost":
                                 continue
                     elif cmd != "status":
-                        self.assertIn(cmd, ("resume", "pause"))
+                        self.assertIn(cmd, ("resume", "pause", "seek", "stop"))
                         self.assertEqual(request["instance_id"], INSTANCE)
                         self.assertEqual(request["generation"], gen)
                         actions.append(cmd)
@@ -122,7 +131,26 @@ class Exercise(unittest.TestCase):
                                 result.update(accepted=False, ok=False, error="playback_state")
                             if case == "signal":
                                 child.send_signal(signal.SIGHUP)
-                            if case in ("lost resume", "restart"):
+                            if case == "qualify signal":
+                                child.send_signal(signal.SIGHUP)
+                            if case in ("lost resume", "restart", "qualify lost resume"):
+                                continue
+                        elif cmd == "seek":
+                            self.assertFalse(playing)
+                            self.assertEqual(request["position_ms"], target + elapsed + 10000)
+                            target = request["position_ms"] + (1000 if case == "qualify inaccurate" else 7)
+                            sample_base += elapsed * 88
+                            elapsed = 0
+                            if case == "qualify changed track":
+                                gen += 1
+                            if case == "qualify seek signal":
+                                child.send_signal(signal.SIGHUP)
+                            if case == "qualify lost seek":
+                                continue
+                        elif cmd == "stop":
+                            self.assertFalse(playing)
+                            stopped = True
+                            if case == "qualify lost stop":
                                 continue
                         else:
                             if case == "end signal":
@@ -141,13 +169,15 @@ class Exercise(unittest.TestCase):
                             start = time.monotonic()
                             if case == "end signal":
                                 child.send_signal(signal.SIGHUP)
-                    samples = 88200 + elapsed * 88
+                    samples = sample_base + elapsed * 88
                     loading = gen != GENERATION and case == "end signal" and elapsed < 8800
                     player = dict(phase="loading" if loading else "playing" if playing else "paused", generation=gen,
                                   pcm_samples=samples, pcm_nonzero=samples - 1, failed=False,
                                   sink_running=playing and not loading, control_pending=False, load_pending=loading,
                                   join_complete=False, position_ms=target + elapsed,
                                   duration_ms=3000 if case == "short" else 180000)
+                    if stopped:
+                        player["phase"] = "stopped"
                     result["state"] = dict(phase="signed_in", generation=5, grant_present=True, busy=False,
                                            query="", tracks=[], offset=0, error=None, has_more=False,
                                            paging_qualified=False, native_next_link_body_validated=False,
@@ -169,6 +199,34 @@ class Exercise(unittest.TestCase):
                             result["state"]["busy"] = True
                 conn.sendall((json.dumps(result) + "\n").encode())
         return actions
+
+    def test_qualify_complete_playback_and_disarm(self):
+        code, out, actions = self.run_case("qualify normal")
+        self.assertEqual((code, actions), (0, ["select", "pause", "seek", "resume", "pause", "stop"]), out)
+        self.assertRegex(out, rb"^qualified \d+ \d+ \d+ \d+ 7 \d+ \d+ \d+ \d+\n$")
+
+    def test_qualify_refuses_unsafe_row_before_select(self):
+        for case in ("qualify unsupported", "qualify short"):
+            with self.subTest(case=case):
+                self.assertEqual(self.run_case(case), (1, b"refused\n", []))
+
+    def test_qualify_never_resumes_after_an_uncertain_seek(self):
+        for cause in ("lost seek", "seek signal", "changed track", "changed queue", "inaccurate"):
+            with self.subTest(cause=cause):
+                code, out, actions = self.run_case("qualify " + cause)
+                self.assertEqual((code, actions), (1, ["select", "pause", "seek"]), out)
+
+    def test_qualify_hangup_or_lost_resume_still_pauses(self):
+        for cause in ("signal", "lost resume"):
+            with self.subTest(cause=cause):
+                code, out, actions = self.run_case("qualify " + cause)
+                self.assertEqual((code, out, actions), (1, b"paused\n", ["select", "pause", "seek", "resume", "pause"]))
+
+    def test_qualify_requires_confirmed_stop_and_disarmed_queue(self):
+        for cause in ("armed", "lost stop"):
+            with self.subTest(cause=cause):
+                code, out, actions = self.run_case("qualify " + cause)
+                self.assertEqual((code, actions), (1, ["select", "pause", "seek", "resume", "pause", "stop"]), out)
 
     def test_start_pauses_only_the_selected_search_row(self):
         for case in ("start retained", "start cold"):

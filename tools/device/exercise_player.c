@@ -47,13 +47,14 @@ static bool completed(int rc) {
 static bool request(cat_command command) {
     int rc;
     uint64_t now = now_ms();
-    if (command == CAT_PAUSE)
+    bool control = command == CAT_PAUSE || command == CAT_STOP;
+    if (control)
         rc = cat_begin_playback(&client, PLAYER_SOCKET, command, instance, generation, now);
     else if (command == CAT_QUEUE_STATUS)
         rc = cat_begin_queue(&client, PLAYER_SOCKET, command, instance, 0, now);
     else
         rc = cat_begin(&client, PLAYER_SOCKET, command, NULL, 0, 0, 0, now);
-    return completed(rc) && client.ok && (client.accepted == (command == CAT_PAUSE));
+    return completed(rc) && client.ok && (client.accepted == control);
 }
 
 static bool read_queue(void) {
@@ -194,20 +195,25 @@ static bool advance_track(unsigned window) {
     return false;
 }
 
-static bool observe(unsigned window, uint64_t *elapsed, uint64_t *delta) {
+struct window_result {
+    uint64_t began, ready_ms, elapsed, delta;
+};
+
+static bool observe(unsigned window, struct window_result *result) {
     if (!await_playing()) return false;
     uint64_t start = now_ms(), first = player->pcm_samples, nonzero = player->pcm_nonzero;
+    result->ready_ms = start - result->began;
     do {
         uint64_t previous = player->pcm_samples;
         delay_ms(500);
         if (interrupted || !request(CAT_STATUS) || !settled("playing") ||
             player->pcm_samples <= previous) return false;
-        *elapsed = now_ms() - start;
-    } while (*elapsed < window);
-    *delta = player->pcm_samples - first;
-    uint64_t expected = 88200 * *elapsed / 1000;
-    return *elapsed < window + 2000 && *delta >= expected * 9 / 10 &&
-           *delta <= expected * 11 / 10 && player->pcm_nonzero > nonzero && same_queue();
+        result->elapsed = now_ms() - start;
+    } while (result->elapsed < window);
+    result->delta = player->pcm_samples - first;
+    uint64_t expected = 88200 * result->elapsed / 1000;
+    return result->elapsed < window + 2000 && result->delta >= expected * 9 / 10 &&
+           result->delta <= expected * 11 / 10 && player->pcm_nonzero > nonzero && same_queue();
 }
 
 static bool number(const char *text, uint64_t *out) {
@@ -265,12 +271,13 @@ static bool selected(const cat_track *row, uint64_t duration, bool *clean) {
     return false;
 }
 
-static int select_row(char **args, unsigned window, bool *clean) {
+static int select_row(char **args, unsigned window, bool qualify, bool *clean) {
     uint64_t catalog, index, duration;
     if (!number(args[1], &catalog) || !catalog || !number(args[2], &generation) ||
         !number(args[3], &index) || index >= CAT_PAGE_MAX ||
-        !number(args[4], &duration) || duration < window + 30000 ||
+        !number(args[4], &duration) || duration < (qualify ? 2 * window + 40000 : window + 30000) ||
         !request(CAT_INFO) || !client.native_pinned || !client.position_capable ||
+        (qualify && (!client.seek_capable || duration > UINT32_MAX)) ||
         !client.queue_capable || strcmp(client.native_instance, args[0])) return 0;
     memcpy(instance, client.native_instance, sizeof instance);
     if (!request(CAT_QUEUE_STATUS) || !client.queue.enabled || client.queue.pending ||
@@ -284,8 +291,105 @@ static int select_row(char **args, unsigned window, bool *clean) {
     return selected(&row, duration, clean) ? 1 : -1;
 }
 
+/* A different controller can resume between observation and admission.
+ * A definite refusal never owns playback. An uncertain complete write
+ * still needs the original-generation pause guard. */
+static bool resume(bool *clean) {
+    if (interrupted) return false;
+    int rc = cat_begin_playback(&client, PLAYER_SOCKET, CAT_RESUME, instance, generation, now_ms());
+    *clean = completed(rc);
+    return rc >= 0 && client.sent == client.request_len && (!*clean || client.accepted);
+}
+
+static bool guarded_window(unsigned window, bool clean, bool advance, struct window_result *result) {
+    clean = clean && !interrupted && (!advance || advance_track(window)) && observe(window, result);
+    bool paused = restore_pause(&clean);
+    if (!paused || !clean || interrupted || !same_queue()) {
+        puts(paused ? "paused" : "unconfirmed");
+        return false;
+    }
+    return true;
+}
+
+/* Recheck the selected identity, without adopting a replacement instance,
+ * generation or queue epoch as a new baseline. */
+static bool still_paused(void) {
+    return !interrupted && request(CAT_INFO) && client.native_pinned &&
+           !strcmp(instance, client.native_instance) && client.seek_capable &&
+           client.position_capable && client.queue_capable && same_queue() &&
+           request(CAT_STATUS) && settled("paused") && player->has_position &&
+           player->has_duration && player->duration_ms > player->position_ms &&
+           !client.state.busy && !client.state.load_queued && !client.state.reconnecting &&
+           client.state.grant_present && !client.state.error[0] && !interrupted;
+}
+
+static bool seek_paused(unsigned window, uint64_t *elapsed, uint64_t *error) {
+    if (!still_paused() || player->duration_ms - player->position_ms < window + 30000 ||
+        player->position_ms > UINT32_MAX - 10000) return false;
+    uint64_t target = player->position_ms + 10000, pcm = player->pcm_samples;
+    uint64_t start = now_ms();
+    if (interrupted || !completed(cat_begin_seek(&client, PLAYER_SOCKET, instance, generation, target, start)) ||
+        !client.ok || !client.accepted) return false;
+    do {
+        delay_ms(50);
+        if (interrupted || !request(CAT_STATUS) || player->generation != generation ||
+            player->failed || player->sink_running || player->pcm_samples != pcm) return false;
+        if (!settled("paused") || !player->has_position) continue;
+        uint64_t pos = player->position_ms;
+        *error = pos > target ? pos - target : target - pos;
+        if (*error > 250) continue;
+        *elapsed = now_ms() - start;
+        return *elapsed <= 12000 && still_paused() && player->position_ms == pos &&
+               player->pcm_samples == pcm && player->duration_ms - pos > window + 20000;
+    } while (now_ms() - start < 12000);
+    return false;
+}
+
+static bool stop_paused(uint64_t *elapsed) {
+    if (!still_paused()) return false;
+    uint64_t start = now_ms(), pcm = player->pcm_samples, nonzero = player->pcm_nonzero;
+    if (interrupted || !request(CAT_STOP)) return false;
+    do {
+        delay_ms(50);
+        if (!request(CAT_STATUS) || player->generation != generation || player->failed ||
+            player->sink_running || player->pcm_samples != pcm) return false;
+        if (!settled("stopped")) continue;
+        *elapsed = now_ms() - start;
+        delay_ms(500);
+        return *elapsed <= 5000 && request(CAT_STATUS) && settled("stopped") &&
+               player->pcm_samples == pcm && player->pcm_nonzero == nonzero &&
+               same_queue() && !client.queue.auto_enabled && !interrupted;
+    } while (now_ms() - start < 5000);
+    return false;
+}
+
+static int qualify_rest(unsigned window, const struct window_result *first) {
+    uint64_t seek_ms, error_ms, stop_ms;
+    if (!seek_paused(window, &seek_ms, &error_ms)) {
+        puts("seek_unconfirmed");
+        return 1;
+    }
+    struct window_result second = { .began = now_ms() };
+    bool clean;
+    if (!resume(&clean)) {
+        puts("refused");
+        return 1;
+    }
+    if (!guarded_window(window, clean, false, &second)) return 1;
+    if (!stop_paused(&stop_ms)) {
+        puts("stop_unconfirmed");
+        return 1;
+    }
+    printf("qualified %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64
+           " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
+           first->ready_ms, first->elapsed, first->delta, seek_ms, error_ms,
+           second.ready_ms, second.elapsed, second.delta, stop_ms);
+    return 0;
+}
+
 int main(int argc, char **argv) {
-    bool select = argc == 8 && !strcmp(argv[1], "--select-row");
+    bool qualify = argc == 8 && !strcmp(argv[1], "--qualify-row");
+    bool select = qualify || (argc == 8 && !strcmp(argv[1], "--select-row"));
     if ((!select && argc != 3) || strlen(argv[2]) > 2 ||
         strspn(argv[2], "0123456789") != strlen(argv[2])) return 2;
     bool advance = !strcmp(argv[1], "--advance-paused");
@@ -299,35 +403,19 @@ int main(int argc, char **argv) {
     cat_init(&client);
     unsigned window = seconds * 1000;
     bool clean;
+    struct window_result first = { .began = now_ms() };
     if (select) {
-        int result = select_row(argv + 3, window, &clean);
+        int result = select_row(argv + 3, window, qualify, &clean);
         if (result != 1) {
             puts(result ? "unconfirmed" : "refused");
             return 1;
         }
-    } else {
-        if (!ready(window, advance) || interrupted) {
-            puts("refused");
-            return 1;
-        }
-        /* A different controller can resume between ready() and admission. Never
-         * pause on a definite refusal. A lost reply after sending the complete
-         * request, including its newline, can still mean we started playback. */
-        int rc = cat_begin_playback(&client, PLAYER_SOCKET, CAT_RESUME, instance,
-                                    generation, now_ms());
-        clean = completed(rc);
-        if (rc < 0 || client.sent != client.request_len || (clean && !client.accepted)) {
-            puts("refused");
-            return 1;
-        }
-    }
-    uint64_t elapsed = 0, delta = 0;
-    clean = clean && !interrupted && (!advance || advance_track(window)) && observe(window, &elapsed, &delta);
-    bool paused = restore_pause(&clean);
-    if (!paused || !clean || interrupted || !same_queue()) {
-        puts(paused ? "paused" : "unconfirmed");
+    } else if (!ready(window, advance) || !resume(&clean)) {
+        puts("refused");
         return 1;
     }
-    printf("ok %" PRIu64 " %" PRIu64 "\n", elapsed, delta);
+    if (!guarded_window(window, clean, advance, &first)) return 1;
+    if (qualify) return qualify_rest(window, &first);
+    printf("ok %" PRIu64 " %" PRIu64 "\n", first.elapsed, first.delta);
     return 0;
 }

@@ -175,6 +175,7 @@ set -- /proc/self/fd/9 "$@"
     action = {None: SAMPLE, "cycle": 'exec "$1" --resume-paused "$2"',
               "advance": 'exec "$1" --advance-paused "$2"',
               "catalog": 'exec "$1" "$3"',
+              "qualify": 'exec "$1" --qualify-row "$2" "$3" "$4" "$5" "$6" "$7"',
               "start": 'exec "$1" --select-row "$2" "$3" "$4" "$5" "$6" "$7"'}[mode]
     return shlex.join(["sh", "-c", prepare + action, "disc-check", digest, str(seconds), *map(str, args)])
 
@@ -194,7 +195,7 @@ def run_probe(host, control, seconds, *, mode=None, args=()):
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
         timeout = {None: 2 * seconds + 12, "cycle": seconds + 40, "advance": seconds + 330,
-                   "catalog": 25, "start": seconds + 130}[mode]
+                   "catalog": 25, "start": seconds + 130, "qualify": 2 * seconds + 190}[mode]
         proc = subprocess.run([*ssh, host, remote_command(probe, seconds, mode, args)], input=probe,
                               capture_output=True, timeout=timeout)
     finally:
@@ -202,7 +203,8 @@ def run_probe(host, control, seconds, *, mode=None, args=()):
     if proc.returncode:
         if mode and proc.returncode == 1:
             reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
-                       b"unconfirmed\n": "pause_unconfirmed"}
+                       b"unconfirmed\n": "pause_unconfirmed", b"seek_unconfirmed\n": "seek_unconfirmed",
+                       b"stop_unconfirmed\n": "stop_unconfirmed"}
             raise CheckFailed(reasons.get(proc.stdout, "remote_failure"))
         raise CheckFailed("ssh_failed" if proc.returncode == 255 else "remote_failure")
     return proc.stdout
@@ -274,6 +276,8 @@ def search_row(host, control, query, index, seconds):
 
 def exercise(host, control, seconds, mode, args=()):
     raw = run_probe(host, control, seconds, mode=mode, args=args)
+    if mode == "qualify":
+        return qualification(raw, seconds)
     match = re.fullmatch(rb"ok ([0-9]{1,5}) ([0-9]{1,8})\n", raw)
     if not match:
         raise CheckFailed("invalid_" + mode)
@@ -284,25 +288,45 @@ def exercise(host, control, seconds, mode, args=()):
     return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
 
 
+def qualification(raw, seconds):
+    """Accept only the numeric receipt from the single device-side control process."""
+    if not re.fullmatch(rb"qualified(?: [0-9]{1,8}){9}\n", raw):
+        raise CheckFailed("invalid_qualify")
+    start, first_ms, first_pcm, seek, error, resume, second_ms, second_pcm, stop = map(int, raw.split()[1:])
+    if not (0 < start <= 130000 and 0 < seek <= 12000 and error <= 250 and
+            0 < resume <= 20000 and 0 < stop <= 5000):
+        raise CheckFailed("invalid_qualify")
+
+    def segment(ready, elapsed, delta):
+        if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
+                not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
+            raise CheckFailed("invalid_qualify")
+        return dict(ready_ms=ready, seconds=elapsed / 1000, pcm_delta=delta)
+
+    return dict(start=segment(start, first_ms, first_pcm), seek_ms=seek, seek_error_ms=error,
+                resume=segment(resume, second_ms, second_pcm), stop_ms=stop, stopped=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle", "advance", "start"))
+    p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle", "advance", "start", "qualify"))
     p.add_argument("seconds", type=int, nargs="?", default=10)
-    p.add_argument("--search", help="public test query for start, replaces the current browser page")
-    p.add_argument("--select-row", type=int, help="play this 1-based Top tracks result, then leave it paused")
+    p.add_argument("--search", help="public test query for start or qualify, replaces the current browser page")
+    p.add_argument("--select-row", type=int, help="1-based Top tracks row. Start leaves it paused, qualify stops it.")
     p.add_argument("--resume-paused", action="store_true",
                    help="cycle pauses the same track, advance pauses its immediate queue successor")
     a = p.parse_args()
     if (a.expect in ("cycle", "advance")) != a.resume_paused:
         p.error("use --resume-paused only and always with cycle or advance")
-    if a.expect == "start":
+    selecting = a.expect in ("start", "qualify")
+    if selecting:
         if (not a.search or not a.search.isprintable() or a.search.strip() != a.search or
                 len(a.search.encode()) > 96 or a.select_row not in range(1, 21)):
-            p.error("start requires --search (1–96 printable bytes) and --select-row (1–20)")
+            p.error("start and qualify require --search (1–96 printable bytes) and --select-row (1–20)")
     elif a.search is not None or a.select_row is not None:
-        p.error("only start accepts --search and --select-row")
-    if a.expect in ("advance", "start") and not 3 <= a.seconds <= 10:
-        p.error("advance and start require 3 to 10 seconds")
+        p.error("only start and qualify accept --search and --select-row")
+    if (selecting or a.expect == "advance") and not 3 <= a.seconds <= 10:
+        p.error("advance, start and qualify require 3 to 10 seconds")
     if a.expect == "cycle" and not 3 <= a.seconds <= 60:
         p.error("cycle requires 3 to 60 seconds")
     if not 3 <= a.seconds <= 120:
@@ -312,10 +336,13 @@ def main():
         p.error("set DISC_HOST to root@host and DISC_CONTROL to the matching SSH master")
     result = {"event": "disc_player_window_v1", "expect": a.expect, "success": False}
     try:
-        if a.resume_paused or a.expect == "start":
+        if a.resume_paused or selecting:
             result["event"] = f"disc_player_{a.expect}_v1"
-            args = search_row(host, control, a.search, a.select_row - 1, a.seconds) if a.expect == "start" else ()
+            duration = 2 * a.seconds + 10 if a.expect == "qualify" else a.seconds
+            args = search_row(host, control, a.search, a.select_row - 1, duration) if selecting else ()
             result.update(exercise(host, control, a.seconds, a.expect, args))
+            if a.expect == "qualify":
+                result["post_stop"] = observe(host, control, "stopped", 3)
         else:
             result.update(observe(host, control, a.expect, a.seconds))
         result["success"] = True
