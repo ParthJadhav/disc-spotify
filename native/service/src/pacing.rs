@@ -1,10 +1,12 @@
-//! Audio-rate scheduling for the qualification discard sink, never an ALSA driver.
+//! Audio-rate scheduling for the live helper and the qualification discard sink.
 use std::time::Duration;
 
 pub const SAMPLE_RATE: u64 = 44_100;
 pub const CHANNELS: usize = 2;
 pub const MAX_PACKET_FRAMES: u64 = 4_096;
 pub const MAX_QUALIFICATION_FRAMES: u64 = SAMPLE_RATE * 120;
+// Limit the media time a live decoder may recover after a late block or ACK.
+const MAX_CATCH_UP: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -118,15 +120,19 @@ impl Pacer {
         };
         let projected = self.anchor.checked_add(duration(projected_frames)?)
             .ok_or(Error::Overflow)?;
-        // First decode after start/resume still waits one full packet. A genuinely
-        // missed complete-packet deadline also rebases, without catch-up bursts.
-        let (anchor, clock_frames, deadline) = if self.immediate && self.first {
-            // One priming packet, then full audio-rate intervals. No catch-up burst.
+        let (anchor, clock_frames, deadline) = if self.immediate
+            && (self.first || now.saturating_sub(projected) > MAX_CATCH_UP)
+        {
+            // Prime immediately on start/resume. After a long stall, send the
+            // overdue block now and pace the next block from this new origin.
             (now, 0, now)
-        } else if (self.clock_frames == 0 && !self.immediate) || projected < now {
+        } else if !self.immediate && (self.first || projected < now) {
+            // Keep the original lead-in for the discard sink and end padding.
             (now, frames, now.checked_add(duration(frames)?).ok_or(Error::Overflow)?)
         } else {
-            (self.anchor, projected_frames, projected)
+            // A short delay needs no extra wait. Retain the original frame
+            // clock so the following blocks recover the lost time.
+            (self.anchor, projected_frames, projected.max(now))
         };
         let nonce = self.nonce.checked_add(1).ok_or(Error::Overflow)?;
         self.last_clock = now;
@@ -444,6 +450,6 @@ mod immediate_tests {
         p.stop();p.start(1,Duration::from_secs(3)).unwrap();
         let a=p.reserve(1,441,Duration::from_secs(3)).unwrap();assert_eq!(a.deadline(),Duration::from_secs(3));
         p.commit(a,a.deadline()).unwrap();
-        let late=p.reserve(1,441,Duration::from_secs(4)).unwrap();assert_eq!(late.deadline(),Duration::from_millis(4010));
+        let late=p.reserve(1,441,Duration::from_secs(4)).unwrap();assert_eq!(late.deadline(),Duration::from_secs(4));
     }
 }
