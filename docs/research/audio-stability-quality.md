@@ -152,3 +152,21 @@ All three finished within 23 ms of target. For the longest track, the initial
 range started two requests and first PCM took 5.395 s. Lower source quality
 does not guarantee a quick start. The two lower rates both passed short
 resume and pause checks. Stop released the last scratch file.
+
+## Selecting a server on first data, 27 December 2026
+
+A loopback server sent a matching partial response and then held its body.
+The old selector chose that server at the headers. With multiple locations,
+the selector now waits for at least one checked, nonempty chunk and retains
+it for the normal reader. The delayed alternative delivered the requested
+bytes exactly once on the DISC. A sole location still uses the receiver's
+one retry at the first missing byte, including byte zero.
+
+On RAM native `c2414fe1`, Search, Next, Previous, natural advance and two
+more selections reached PCM in 1,127, 1,222, 782, 852, 650 and 692 ms.
+All six used one of three available servers with no second request.
+The measured header-to-data interval rounded down to 0 ms in each case.
+The slowest selection spent 585 ms before media preparation. There was
+one 30.491 ms gap early in the successor and a 160.541 ms final padded
+STOP interval on its predecessor. These measurements do not identify
+the cause of earlier slow starts or establish an audible difference.
