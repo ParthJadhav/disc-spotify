@@ -70,7 +70,7 @@ case "$*" in
     *"mkdir /tmp/disc-dev/"*) echo create >>calls;;
     *"rm -rf "*) echo discard >>calls;;
     *"rmdir /tmp/disc-dev/"*) echo unlock >>calls;;
-    *"sh -s -- "*) cat >/dev/null; echo "$*" | awk '{print $(NF-1)}' >>calls;;
+    *"sh -s -- "*) cat >/dev/null; echo "$*" | awk '{print $(NF-2)}' >>calls;;
     *"sh -s") cat >/dev/null;;
     *) exit 9;;
 esac

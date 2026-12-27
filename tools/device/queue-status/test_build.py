@@ -1,7 +1,10 @@
 """The complete trial controller with a simulated DISC and real local receipts."""
+import fcntl
 import hashlib
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +22,7 @@ def digest(data):
 OLD = b"original fixture"
 BASE = dict(native="1" * 64, helper="2" * 64, ui=digest(OLD), art="3" * 64)
 INSTANCE = "4" * 32
+ROW = dict(title="Example", artist="Fixture", duration_ms=120000)
 
 
 class Device:
@@ -28,6 +32,7 @@ class Device:
         self.phase = "idle"
         self.generation = 0
         self.fault = None
+        self.stages = []
 
     def snapshot(self, label):
         return self.live.copy()
@@ -37,7 +42,7 @@ class Device:
 
     def quiet(self, ticket):
         queue = dict(kind="none" if self.phase == "idle" else "radio", instance_id=INSTANCE,
-                     generation=self.generation, epoch=1, current=dict(duration_ms=120000))
+                     generation=self.generation, epoch=1, current=ROW)
         trial.require_quiet(dict(phase=self.phase, generation=self.generation,
                                  control_pending=False, load_pending=False, sink_running=False),
                             queue, ticket)
@@ -47,7 +52,10 @@ class Device:
             raise trial.Refused("unexpected_playback")
         return {"pcm_delta": 0}
 
-    def native(self, label, binaries=None, expected=None):
+    def reconcile(self, label, boot, base):
+        trial.require(self.live["boot"] == boot, "different_boot")
+
+    def native(self, label, boot, binaries=None, expected=None):
         if binaries:
             self.calls.append("stage")
             self.live.update(source="ram", native=digest(binaries["native"].read_bytes()),
@@ -60,13 +68,23 @@ class Device:
             self.live.update(source="base", native=BASE["native"], helper=BASE["helper"])
 
     def ui(self, label, path):
+        self.stages.append(label)
+        if self.fault == "lost_return" and self.live["source"] == "base":
+            raise trial.Refused("lost_return")
         self.calls.append("bind-" + self.live["source"])
         self.live.update(binding=self.live["source"], ui=digest(path.read_bytes()))
         if self.fault == "binding" and self.live["source"] == "ram":
             raise trial.Refused("ui_uncertain")
 
     def prepare(self, args):
-        return (INSTANCE, 7, 0, 1, 120000)
+        return (INSTANCE, 7, 0, 1, 120000), ROW
+
+    def check_space(self, original, replacement):
+        if self.fault == "space":
+            raise trial.Refused("insufficient_userdata")
+
+    def release_ui(self, stage, original, replacement):
+        pass
 
     def play(self, args, row):
         self.calls.append("qualify")
@@ -82,11 +100,14 @@ class Device:
             self.generation += 1
         if self.fault == "paused":
             self.phase = "paused"
+        if self.fault == "refused":
+            self.phase = "paused"
+            raise trial.Refused("refused")
         if self.fault:
             raise trial.Refused("failed_paused")
         return {"stopped": True}
 
-    def cleanup(self, label, helper):
+    def cleanup(self, label, boot):
         self.calls.append("cleanup")
 
     def timings(self, label):
@@ -142,11 +163,12 @@ class BuildCheck(unittest.TestCase):
 
     def test_other_queue_or_duration_is_not_the_trial(self):
         pb = dict(phase="paused", generation=2, load_pending=False, control_pending=False, sink_running=False)
-        q = dict(instance_id=INSTANCE, epoch=1, generation=2, kind="radio", current=dict(duration_ms=120000))
-        ticket = trial.selection_ticket(INSTANCE, 120000)
+        q = dict(instance_id=INSTANCE, epoch=1, generation=2, kind="radio", current=ROW)
+        ticket = trial.selection_ticket(INSTANCE, 120000, ROW)
         trial.require_quiet(pb, q, ticket)
         for delta in [dict(epoch=2), dict(instance_id="f" * 32), dict(kind="album"),
-                      dict(generation=1), dict(current=dict(duration_ms=140000))]:
+                      dict(generation=1), dict(current=dict(ROW, duration_ms=140000)),
+                      dict(current=dict(ROW, title="Other")), dict(current=dict(ROW, artist="Other"))]:
             with self.subTest(delta=delta), self.assertRaises(trial.Refused):
                 trial.require_quiet(pb, dict(q, **delta), ticket)
 
@@ -176,7 +198,7 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(self.device.calls, [])
 
     def test_risky_failures_keep_private_recovery_copy(self):
-        for mode in ("boot", "foreign", "playing", "later"):
+        for mode in ("boot", "foreign", "playing", "later", "refused", "space"):
             with self.subTest(mode=mode):
                 self.args.directory = self.root / mode
                 self.device = Device()
@@ -208,6 +230,144 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(self.device.calls.count("qualify"), 1)
         self.assertEqual(self.device.calls.count("restore"), 1)
 
+    def test_retry_after_lost_return_allocates_a_fresh_ui_stage(self):
+        self.device.fault = "lost_return"
+        first = trial.execute(self.args, self.device)
+        self.assertEqual(first["restore_error"], "lost_return")
+        self.assertFalse(first["restored"])
+        self.device.fault = None
+        result = trial.execute(trial.parse(["restore", str(self.work)]), self.device)
+        self.assertTrue(result["success"], result)
+        self.assertEqual(len(set(self.device.stages)), 3)
+        self.assertEqual(self.device.calls.count("qualify"), 1)
+
+    def test_failed_backup_cleanup_cannot_pass(self):
+        unlink = Path.unlink
+
+        def block_backup(path, *args, **kwargs):
+            if path.name == "original-ui":
+                raise OSError("simulated failure")
+            return unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", block_backup):
+            result = trial.execute(self.args, self.device)
+        self.assertFalse(result["success"])
+        self.assertFalse(result["restored"])
+        self.assertEqual(result["restore_error"], "operation_failed")
+
+    def test_return_and_rollback_need_space_too(self):
+        device = trial.Device("root@fixture", "none")
+        with patch.object(device, "shell", return_value=b"14000\n"), self.assertRaises(trial.Refused):
+            device.check_space(4201520, 4201520)
+        with patch.object(device, "shell", return_value=b"50000\n"):
+            device.check_space(4201520, 4201520)
+
+
+class TrialShell(unittest.TestCase):
+    label = "trial_1111111111111111"
+    pin = digest(b"fixture")
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = self.root = Path(temp.name).resolve()
+        self.run = root / "run/disc-spotify"
+        self.stage = root / "tmp/disc-dev" / self.label
+        self.lock = self.stage.parent / ".upload"
+        self.base = root / "opt/diskos/bin"
+        self.proc = root / "proc"
+        for d in (self.run, self.stage, self.base, root / "etc/init.d", self.proc / "sys/kernel/random",
+                  root / "usr/data"):
+            d.mkdir(parents=True)
+        for name in ("disc-resident-service", "disc-audio", "diskos-artdec"):
+            (self.base / name).write_bytes(b"fixture")
+        (root / "tmp/disc-spotify-app").symlink_to(self.base)
+        (root / "tmp/.diskos_ready").touch()
+        (self.proc / "sys/kernel/random/boot_id").write_bytes(b"fixture")
+        (self.stage / "trial").write_text(self.pin + "\n")
+        (self.stage / "restore-init").touch()
+        (self.run / "native.stop").touch()
+        for script in (self.base / "diskos-selected", root / "etc/init.d/S99disc_spotify"):
+            script.write_text('#!/bin/sh\n[ "$1" != start ] || touch started\n')
+            script.chmod(0o700)
+
+    def script(self, template, *args):
+        # Rebase the device paths in a single pass. Leave /proc/self/fd/9
+        # real so the kernel verifies the locked file descriptor.
+        script = re.sub(r"/(?:tmp/|etc/init.d/|usr/data|opt/diskos/|run/disc-spotify|proc/(?!self/fd))",
+                        lambda m: str(self.root) + m.group(0), template)
+        return subprocess.run(["sh", "-s", "--", self.label, *args], input=script,
+                              text=True, capture_output=True, cwd=self.root, timeout=4)
+
+    def repair(self):
+        return self.script(trial.RECONCILE, self.pin, self.pin, self.pin)
+
+    def test_restart_requires_a_confirmed_missing_candidate_and_stopped_init(self):
+        for blocked in ("run/disc-spotify/native.pid", "run/disc-spotify/native.owner",
+                        "tmp/.disc_spotify_selection", "run/disc-spotify/control.lock"):
+            with self.subTest(blocked=blocked):
+                (self.root / blocked).touch()
+                self.assertNotEqual(self.repair().returncode, 0)
+                self.assertFalse((self.root / "started").exists())
+                (self.root / blocked).unlink()
+        self.assertEqual(self.repair().returncode, 0)
+        self.assertTrue((self.root / "started").exists())
+
+    def test_missing_or_different_marker_never_restarts_the_service(self):
+        (self.stage / "trial").write_text("another boot")
+        self.assertNotEqual(self.repair().returncode, 0)
+        self.assertFalse((self.root / "started").exists())
+
+    @unittest.skipUnless(shutil.which("flock") and Path("/proc/self/fd").is_dir(), "Linux trial lease")
+    def test_only_an_abandoned_lock_for_this_trial_can_be_recovered(self):
+        self.lock.write_text("other\n")
+        self.assertNotEqual(self.repair().returncode, 0)
+        self.assertEqual(self.lock.read_text(), "other\n")
+        self.lock.write_text(str(self.stage) + "\n")
+        with self.lock.open() as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            self.assertNotEqual(self.repair().returncode, 0)
+            self.assertTrue(self.lock.exists())
+            self.assertFalse((self.root / "started").exists())
+        self.assertEqual(self.repair().returncode, 0)
+        self.assertFalse(self.lock.exists())
+        self.assertTrue((self.root / "started").exists())
+
+    def process(self, pid, parent, name, exe=None):
+        folder = self.proc / str(pid)
+        folder.mkdir()
+        (folder / "comm").write_text(name + "\n")
+        (folder / "stat").write_text(f"{pid} ({name}) S {parent} " + "0 " * 17 + "123\n")
+        if exe is not None:
+            (folder / "exe").symlink_to(exe)
+        return folder
+
+    def test_installed_snapshot_requires_the_supervisor_and_its_actual_child(self):
+        (self.run / "native.stop").unlink()
+        live = self.root / "usr/data/mq_ui"
+        live.write_bytes(b"fixture")
+        ui = self.process(400, 1, "mq_ui", live)
+        alias = self.root / "tmp/disc-spotify-app"
+        (ui / "environ").write_bytes((f"DISC_AUDIO_HELPER_PATH={alias}/disc-audio\0"
+                                      f"DISC_SPOTIFY_ARTDEC_PATH={alias}/diskos-artdec\0").encode())
+        self.process(410, 1, "S99disc_spotify")
+        child = self.process(411, 410, "S99disc_spotify")
+        native = self.base / "disc-resident-service"
+        self.process(420, 411, "resident", native)
+        helper = self.process(430, 420, "disc-audio", self.base / "disc-audio")
+        (helper / "cmdline").write_bytes(b"disc-audio\0")
+        (self.run / "native.pid").write_text("420\n")
+        (self.run / "native.watch").write_text("410 123\n")
+        (self.run / "native.owner").write_text(f"420 123 {native.stat().st_ino}\n")
+        result = self.script(trial.INSPECT)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(trial.parse_snapshot(result.stdout.encode())["source"], "base")
+        (self.run / "native.watch").write_text("410 999\n")
+        self.assertNotEqual(self.script(trial.INSPECT).returncode, 0)
+        (self.run / "native.watch").write_text("410 123\n")
+        (child / "stat").write_text("411 (sh) S 1\n")
+        self.assertNotEqual(self.script(trial.INSPECT).returncode, 0)
+
 
 class Retirement(unittest.TestCase):
     def test_release_never_unlinks_live_or_unrecognized_stages(self):
@@ -217,9 +377,9 @@ class Retirement(unittest.TestCase):
                 root = Path(tmp)
                 stage = root / "tmp/disc-dev" / label
                 stage.mkdir(parents=True)
-                (stage / "disc-audio").write_bytes(b"other" if mode == "changed" else b"fixture")
+                (stage / "disc-audio").write_bytes(b"fixture")
                 if mode != "other":
-                    (stage / "restore-init").touch()
+                    (stage / "trial").write_text(digest(b"other" if mode == "changed" else b"fixture"))
                 proc = root / "proc/100"
                 proc.mkdir(parents=True)
                 (proc / "exe").symlink_to(f"tmp/disc-dev/{label}/disc-audio"

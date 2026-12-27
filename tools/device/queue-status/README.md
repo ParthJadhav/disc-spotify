@@ -65,6 +65,52 @@ available RAM in KiB at its end. The DACP publisher is a separate process
 while playing. RSS can include shared pages. No raw response, track name,
 account setting, boot ID or process ID goes in the report.
 
+## Try a build and restore the installed software
+
+Use a dedicated DISC with the supervised base installation, its original
+helper and decoder aliases, an idle signed-in player and an authenticated
+SSH master. Keep the physical controls free during the run. The command
+plays audio at the current volume. Leave the session alone while a run or
+recovery is in progress. The checks at handoff boundaries cannot lock out
+concurrent physical input.
+
+Run the relevant host tests first. Build the MIPS service, helper and
+device tools. To test UI changes as well, build the UI and add `--with-ui`.
+Use a fresh absolute path in a private location outside any checkout. Set
+`PUBLIC_QUERY` to a public search phrase with a long enough Top tracks result.
+
+```sh
+trial="$(mktemp -d)/check"
+python3 -I -B tools/device/check_build.py run "$trial" \
+    --search "$PUBLIC_QUERY" --select-row 2 --seconds 3
+```
+
+The runner verifies each binary against its local build receipt. Rebuild
+any changed component first. These receipts establish the exact bytes
+tested, not the freshness of the build. The runner saves the original
+UI privately, stages the candidate service and helper in RAM, checks
+idle playback again, and switches the UI bindings. It runs the guarded
+playback check below and attempts to return to the installed service and
+UI. The final report separates playback results from restoration. It can
+also include first PCM timing, slow input reads and per-window sender
+gaps when the build provides them.
+
+If SSH breaks, reconnect to the same DISC. Once the first command has
+exited and playback has settled, use the **same** directory to finish
+restoration without repeating Search or starting more audio.
+
+```sh
+python3 -I -B tools/device/check_build.py restore "$trial"
+```
+
+Recovery checks the boot, installed and candidate files, service owner,
+UI binding and playback state. It refuses to take over playing audio.
+If it refuses, check the observed state before any further handoff.
+The private original UI copy is deleted after confirmed restoration.
+Never commit the directory or include its contents in a bug report.
+Record only sanitized measurements and build hashes in the device log.
+Inspect the UI visually and check audible output separately.
+
 ## Run a complete playback check
 
 Use a dedicated, signed-in test DISC at a suitable listening level with

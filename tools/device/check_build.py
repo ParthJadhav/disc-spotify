@@ -33,8 +33,10 @@ def require(condition, reason):
         raise Refused(reason)
 
 
-def selection_ticket(instance, duration):
-    return sha(f"{instance}:{duration}".encode("ascii"))
+def selection_ticket(instance, duration, row):
+    # Bind recovery to the same fields checked by the on-device guard.
+    # The private receipt never includes titles, artists or the instance.
+    return sha(json.dumps([instance, row["title"], row["artist"], duration]).encode())
 
 
 def require_quiet(playback, queue, ticket):
@@ -46,7 +48,7 @@ def require_quiet(playback, queue, ticket):
         return
     require(phase in ("paused", "stopped") and generation in (1, 2) and
             queue["generation"] == generation and queue["kind"] == "radio" and queue["epoch"] == 1 and
-            ticket == selection_ticket(queue["instance_id"], queue["current"]["duration_ms"]),
+            ticket == selection_ticket(queue["instance_id"], queue["current"]["duration_ms"], queue["current"]),
             "unowned_playback")
 
 
@@ -83,12 +85,20 @@ def matched(record, current, source):
 
 
 def save_record(directory, record):
-    temporary = directory / "receipt.new"
-    with temporary.open("x") as handle:
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as handle:
         json.dump(record, handle)
         handle.flush()
         os.fsync(handle.fileno())
-    temporary.replace(directory / "receipt.json")
+    Path(handle.name).replace(directory / "receipt.json")
+
+
+def rebind(device, directory, record, binary):
+    # A disconnected activation can leave an upload or rollback stage behind.
+    # Record a fresh name before each attempt. Recovery never overwrites one.
+    stage = record["label"] + "_" + os.urandom(8).hex()
+    record["ui_stages"].append(stage)
+    save_record(directory, record)
+    device.ui(stage, binary)
 
 
 def restore(device, directory, record, report):
@@ -97,23 +107,27 @@ def restore(device, directory, record, report):
     original = directory / "original-ui"
     require(not original.is_symlink() and sha(original.read_bytes()) == record["base"]["ui"],
             "invalid_backup")
+    device.reconcile(label, record["boot"], record["base"])
     current = device.snapshot(label)
     verify(record, current)
     if current["source"] == "ram":
         device.quiet(record["ticket"])
-        device.native(label)
+        device.native(label, record["boot"])
         current = device.snapshot(label)
         verify(record, current)
     require(current["source"] == "base", "restore_incomplete")
     if not matched(record, current, "base"):
         device.quiet(None)
-        device.ui(label + "_return", original)
+        rebind(device, directory, record, original)
     require(matched(record, device.snapshot(label), "base"), "restore_incomplete")
-    device.cleanup(label, record["ram"]["helper"])
+    device.cleanup(label, record["boot"])
     report["installed"] = device.observe("idle")
     require(matched(record, device.snapshot(label), "base"), "restore_incomplete")
-    report["restored"] = True
+    for stage in record["ui_stages"]:
+        require(re.fullmatch(label + "_[0-9a-f]{16}", stage), "invalid_stage")
+        device.release_ui(stage, record["base"]["ui"], record["ram"]["ui"])
     original.unlink()
+    report["restored"] = True
 
 
 def run(device, args, work, report):
@@ -133,25 +147,33 @@ def run(device, args, work, report):
     files.setdefault("ui", original)
     base = {key: initial[key] for key in ("ui", "native", "helper", "art")}
     ram = {key: sha(path.read_bytes()) for key, path in files.items()}
-    record = dict(label=label, boot=initial["boot"], base=base, ram=ram, ticket=None)
+    if ram["ui"] != base["ui"]:
+        device.check_space(len(data), files["ui"].stat().st_size)
+    record = dict(label=label, boot=initial["boot"], base=base, ram=ram, ticket=None, ui_stages=[])
     report["build"] = {role: digest[:12] for role, digest in ram.items()}
     save_record(directory, record)
     require(matched(record, device.snapshot(label), "base"), "base_changed")
     device.quiet(None)
     try:
-        device.native(label, files, base["native"])
+        device.native(label, record["boot"], files, base["native"])
         current = device.snapshot(label)
         verify(record, current)
         require(current["source"] == "ram", "unexpected_owner")
         device.quiet(None)
-        device.ui(label, files["ui"])
+        rebind(device, directory, record, files["ui"])
         require(matched(record, device.snapshot(label), "ram"), "unexpected_owner")
         report["candidate"] = device.observe("idle")
-        row = device.prepare(args)
+        row, identity = device.prepare(args)
         require(row[2] == 0, "unexpected_playback")
-        record["ticket"] = selection_ticket(row[0], row[4])
+        record["ticket"] = selection_ticket(row[0], row[4], identity)
         save_record(directory, record)
-        report["playback"] = device.play(args, row)
+        try:
+            report["playback"] = device.play(args, row)
+        except Refused as error:
+            if str(error) == "refused":
+                record["ticket"] = None
+                save_record(directory, record)
+            raise
         require(matched(record, device.snapshot(label), "ram"), "unexpected_owner")
         report["timings"] = device.timings(label)
     finally:
@@ -189,7 +211,7 @@ def execute(args, device):
             else:
                 with tempfile.TemporaryDirectory(dir=directory) as work:
                     run(device, args, Path(work), report)
-            report["success"] = report["restored"]
+            report["success"] = report["restored"] and "restore_error" not in report
     except ERRORS as error:
         report["reason"] = reason(error)
     return report
@@ -222,6 +244,8 @@ base=/opt/diskos/bin
 alias=/tmp/disc-spotify-app
 run=/run/disc-spotify
 [ "$(readlink "$alias")" = "$base" ] || exit 2
+[ ! -e /tmp/.disc_spotify_selection ] && [ ! -L /tmp/.disc_spotify_selection ] &&
+    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] && "$base/diskos-selected" || exit 2
 n= u= h=
 for p in /proc/[0-9]*; do
     path=$(readlink "$p/exe" 2>/dev/null) || continue
@@ -242,7 +266,18 @@ case "$(readlink "$n/exe")" in
     read -r pid start inode < "$run/native.owner"
     [ "$n" = "/proc/$pid" ] && [ "$(cat "$run/native.pid")" = "$pid" ] &&
     [ "$(ls -diL "$n/exe" | awk '{print $1}')" = "$inode" ] &&
-    [ "$(awk '{sub(/^.*\) /,"");print $20}' "$n/stat")" = "$start" ] || exit 5;;
+    [ "$(awk '{sub(/^.*\) /,"");print $20}' "$n/stat")" = "$start" ] || exit 5
+    read -r watcher since < "$run/native.watch"
+    case "$watcher:$since" in *[!0-9:]*|:*|*:) exit 5;; esac
+    parent=$(awk '{sub(/^.*\) /,"");print $2}' "$n/stat")
+    # BusyBox can leave the supervisor's shell between the recorded
+    # watch process and the resident child. Accept only the same init script.
+    if [ "$parent" != "$watcher" ]; then
+        [ "$(cat "/proc/$parent/comm")" = S99disc_spotify ] &&
+          [ "$(awk '{sub(/^.*\) /,"");print $2}' "/proc/$parent/stat")" = "$watcher" ] || exit 5
+    fi
+    [ "$(cat "/proc/$watcher/comm")" = S99disc_spotify ] &&
+      [ "$(awk '{sub(/^.*\) /,"");print $20}' "/proc/$watcher/stat")" = "$since" ] || exit 5;;
   "$d/disc-resident-service")
     source=ram
     root=$d
@@ -265,6 +300,47 @@ for file in /proc/sys/kernel/random/boot_id "$n/exe" "$h/exe" "$u/exe" "$base/di
 done
 """
 
+# Only the recorded boot and owner may release a stranded lock. flock
+# distinguishes a stale transfer from one still running after host loss.
+# With no resident or helper left, an empty init stop record and trial
+# restoration marker are evidence that our handoff needs to restart init.
+RECONCILE = r"""
+set -eu
+d=/tmp/disc-dev/$1
+lock=/tmp/disc-dev/.upload
+run=/run/disc-spotify
+base=/opt/diskos/bin
+[ "$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)" = "$2" ] &&
+    [ "$(readlink /tmp/disc-spotify-app)" = "$base" ] &&
+    [ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ ! -L "$lock" ] || exit 2
+if [ -e "$lock" ]; then
+    [ -f "$lock" ] || exit 3
+    exec 9<"$lock"
+    flock -n 9 && [ /proc/self/fd/9 -ef "$lock" ] && [ "$(cat "$lock")" = "$d" ] || exit 3
+    trap 'if [ /proc/self/fd/9 -ef "$lock" ]; then rm -f "$lock"; fi' EXIT
+fi
+helper=0
+for p in /proc/[0-9]*; do
+    case "$(readlink "$p/exe" 2>/dev/null)" in
+      */disc-resident-service) exit 0;;
+      */disc-audio) helper=1;;
+    esac
+done
+[ "$helper" = 0 ] && [ -f "$d/restore-init" ] && [ "$(cat "$d/trial")" = "$2" ] &&
+    [ -f "$run/native.stop" ] && [ ! -L "$run/native.stop" ] && [ ! -s "$run/native.stop" ] &&
+    [ ! -e "$run/native.owner" ] && [ ! -e "$run/native.pid" ] && [ ! -e "$run/control.lock" ] &&
+    [ ! -e /tmp/.disc_spotify_selection ] && [ ! -L /tmp/.disc_spotify_selection ] &&
+    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] && "$base/diskos-selected" &&
+    [ "$(sha256sum "$base/disc-resident-service" | cut -d' ' -f1)" = "$3" ] &&
+    [ "$(sha256sum "$base/disc-audio" | cut -d' ' -f1)" = "$4" ] || exit 4
+if [ -f "$run/native.watch" ]; then
+    read -r w since < "$run/native.watch"
+    case "$w" in ''|*[!0-9]*) exit 4;; esac
+    [ ! -e "/proc/$w" ] || exit 4
+fi
+DISC_SPOTIFY_START=ui /etc/init.d/S99disc_spotify start 9<&- >/dev/null
+"""
+
 # run-native --restore retains the helper until the UI has been rebound.
 # Remove only this run's known files after checking all live references.
 RELEASE = r"""
@@ -272,16 +348,35 @@ set -eu
 d=/tmp/disc-dev/$1
 [ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ ! -e /tmp/disc-dev/.upload ] || exit 2
 [ -d "$d" ] || exit 0
-[ ! -e "$d/disc-resident-service" ] && [ -f "$d/restore-init" ] &&
-[ "$(sha256sum "$d/disc-audio" | cut -d' ' -f1)" = "$2" ] || exit 3
+[ ! -L "$d/trial" ] && [ "$(cat "$d/trial")" = "$2" ] || exit 3
 for p in /proc/[0-9]*; do
     case "$(readlink "$p/exe" 2>/dev/null)" in
       "$d/"*) exit 4;;
       /usr/data/mq_ui) if tr '\000' '\n' < "$p/environ" | grep -Fq "$d/"; then exit 4; fi;;
     esac
 done
-rm -f "$d/disc-audio" "$d/native.exit" "$d/native.pid" "$d/native.stderr" "$d/native.stdout" "$d/restore-init"
+rm -f "$d/disc-resident-service" "$d/disc-audio" "$d/native.exit" "$d/native.pid" "$d/native.stderr" "$d/native.stdout" "$d/restore-init" "$d/trial"
 rmdir "$d"
+"""
+
+
+RELEASE_UI = r"""
+set -eu
+for root in /usr/data /tmp; do
+    d=$root/.disc-ui-hotreplace-$1
+    [ ! -L "$root" ] && [ ! -L "$d" ] || exit 1
+    [ -d "$d" ] || continue
+    [ "$(ls -ldn "$d" | awk '{print $1,$3,$4}')" = "drwx------ 0 0" ] || exit 2
+    for file in "$d/previous" "$d/restore" "$d/candidate"; do
+        [ ! -L "$file" ] || exit 3
+        [ -e "$file" ] || continue
+        [ -f "$file" ] || exit 3
+        digest=$(sha256sum "$file" | cut -d' ' -f1)
+        [ "$digest" = "$2" ] || [ "$digest" = "$3" ] || exit 3
+    done
+    rm -f "$d/launch" "$d/previous" "$d/candidate" "$d/restore"
+    rmdir "$d"
+done
 """
 
 
@@ -330,9 +425,24 @@ class Device:
         require(LABEL.fullmatch(label), "invalid_label")
         return parse_snapshot(self.shell(INSPECT, label))
 
-    def cleanup(self, label, helper):
-        require(LABEL.fullmatch(label) and DIGEST.fullmatch(helper), "invalid_receipt")
-        self.shell(RELEASE, label, helper)
+    def reconcile(self, label, boot, base):
+        require(LABEL.fullmatch(label) and all(DIGEST.fullmatch(v) for v in
+                (boot, base["native"], base["helper"])), "invalid_receipt")
+        self.shell(RECONCILE, label, boot, base["native"], base["helper"], timeout=40)
+
+    def cleanup(self, label, boot):
+        require(LABEL.fullmatch(label) and DIGEST.fullmatch(boot), "invalid_receipt")
+        self.shell(RELEASE, label, boot)
+
+    def check_space(self, original, replacement):
+        # Budget both stages, an additional copy for rollback and a margin.
+        needed = 2 * (original + replacement) + max(original, replacement) + 1024 * 1024
+        free = self.shell("df -k /usr/data | awk 'NR==2{print $4}'\n")
+        require(free.strip().isdigit() and int(free) * 1024 >= needed, "insufficient_userdata")
+
+    def release_ui(self, stage, original, replacement):
+        require(DIGEST.fullmatch(original) and DIGEST.fullmatch(replacement), "invalid_receipt")
+        self.shell(RELEASE_UI, stage, original, replacement)
 
     def timings(self, label):
         require(LABEL.fullmatch(label), "invalid_label")
@@ -345,16 +455,19 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16
     def original(self):
         return self.shell("head -c 16777217 /usr/data/mq_ui\n", timeout=60)
 
-    def launch(self, tool, *args):
-        proc = subprocess.run([HERE / tool, *args], env=dict(os.environ, DISC_RUN="/tmp/disc-spotify-app"),
+    def launch(self, tool, *args, boot="-"):
+        env = dict(os.environ, DISC_RUN="/tmp/disc-spotify-app", DISC_PRESERVE_UI_BACKUPS="1")
+        env["DISC_TRIAL_BOOT"] = boot
+        proc = subprocess.run([HERE / tool, *args], env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
         require(not proc.returncode, "native_handoff" if tool == "run-native.sh" else "ui_handoff")
 
-    def native(self, label, binaries=None, expected=None):
+    def native(self, label, boot, binaries=None, expected=None):
         if binaries is None:
-            self.launch("run-native.sh", "--restore", label)
+            self.launch("run-native.sh", "--restore", label, boot=boot)
         else:
-            self.launch("run-native.sh", "--from-idle", expected, label, binaries["native"], binaries["helper"])
+            self.launch("run-native.sh", "--from-idle", expected, label, binaries["native"], binaries["helper"],
+                        boot=boot)
 
     def ui(self, label, path):
         self.launch("deploy-ui.sh", label, path)
@@ -388,7 +501,7 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16
 
     def prepare(self, args):
         return player.search_row(self.host, self.control, args.search, args.select_row - 1,
-                                 2 * args.seconds + 10)
+                                 2 * args.seconds + 10, with_row=True)
 
     def play(self, args, row):
         raw = player.run_probe(self.host, self.control, args.seconds, mode="qualify", args=row)
