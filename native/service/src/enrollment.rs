@@ -328,7 +328,9 @@ impl State {
                 self.playback.phase="failed";self.playback.failed=true;
                 // Keep observed output/pending ownership. Auth and catalog survive.
             }
-        } else if !self.playback.failed {
+        } else if !self.playback.failed || self.playback.join_complete {
+            // A detached, joined player has no remaining command callbacks.
+            // Only a newly queued control can make it pending again.
             self.playback.control_pending = false;
         }
         if queue_actor::resumable(self,self.playback).is_some() {
@@ -1066,7 +1068,7 @@ fn dispatch(
                 WorkKind::Restore | WorkKind::Auth | WorkKind::Vault | WorkKind::Logout
             ) || state.control_queued
                 || (state.playback.control_pending
-                    && !(state.work==WorkKind::Seek && matches!(request.command,Command::Stop|Command::Logout)))
+                     && !(state.work==WorkKind::Seek && matches!(request.command,Command::Stop|Command::Logout)))
             {
                 return Err("busy");
             }
@@ -2045,6 +2047,19 @@ fn contain_publication_invariant(status:&mut State,job:&Job,library_ready:bool,w
     true
 }
 
+/// A failed terminal cannot send the Stopped callback a pending Stop
+/// expects. Poll the join from the worker's existing playback wakeups.
+/// Retain the read-only handle in State for STATUS and terminal evidence
+/// until an explicit retry or logout replaces it.
+fn poll_failed_stop(player: &mut Option<ResidentPlayer>, state: &Shared) -> Result<()> {
+    let Some(retained) = player.as_mut() else { return Ok(()); };
+    if retained.poll_failed_stop()? {
+        state.lock().unwrap_or_else(|e| e.into_inner()).refresh();
+        player.take();
+    }
+    Ok(())
+}
+
 async fn worker_cycle(
     fixture: bool,
     scenario: Scenario,
@@ -2408,6 +2423,7 @@ async fn worker_cycle(
             }
         }
         let mut stop_wait = stopping.clone();
+        poll_failed_stop(&mut player, &state)?;
         let mut playback_changed=player.as_ref().map(|p|p.handle().subscribe());
         let job = tokio::select! {biased;
             _=stop_wait.wait_for(|v|*v)=>break,
@@ -3608,7 +3624,7 @@ mod artwork_fixtures;
 
 #[cfg(test)]
 #[path="audio_containment_fixtures.rs"]
-mod audio_containment;
+pub(crate) mod audio_containment;
 
 #[cfg(test)]
 #[path="v8_fixtures.rs"]

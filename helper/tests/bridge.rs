@@ -58,6 +58,26 @@ mod performance_tests {
         assert_eq!(full, before);
     }
     #[test]
+    fn client_is_disconnected_before_waiting_for_publisher_teardown() {
+        use std::io::{Read, Write};
+        struct Publisher(UnixStream);
+        impl Drop for Publisher {
+            fn drop(&mut self) {
+                // No timing dependency. The real join could block here.
+                self.0.set_nonblocking(true).unwrap();
+                assert_eq!(self.0.read(&mut [0u8; 1]).unwrap(), 0);
+                assert_eq!(self.0.write(b"next").unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+            }
+        }
+        let (stream, mut client) = UnixStream::pair().unwrap();
+        let end = Instant::now() + Duration::from_secs(1);
+        assert!(helper_ack(&stream, DATA, end, &AtomicBool::new(false)).is_ok());
+        let mut ack = [0u8; 12];
+        client.read_exact(&mut ack).unwrap();
+        assert_eq!(ack, dscp_wire::header(DATA | 0x80, 0));
+        disconnect_client(stream, Some(Publisher(client)));
+    }
+    #[test]
     fn start_watch_leaves_pipelined_data_intact_and_detects_shutdown() {
         use std::io::{Read, Write};
         let (mut stream, mut client) = UnixStream::pair().unwrap();

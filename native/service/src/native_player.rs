@@ -47,10 +47,22 @@ pub fn eos_synthetic_frames_fixture()->crate::Result<u64> {
     Ok(*EOS_SYNTHETIC_FRAMES.lock().map_err(|_|crate::Failure::new("completion_fixture",9))?)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interruption { Quiesce, Seek }
+
+#[derive(Default, PartialEq, Eq)]
+enum Replacement {
+    #[default]
+    Unused,
+    Starting,
+    Spent,
+}
+
 #[derive(Default)]
 struct Output {
     pacer: Pacer,
     epoch: u64,
+    replacement: Replacement,
     running: bool,
     closing: bool,
     failed: bool,
@@ -64,7 +76,7 @@ struct Output {
     pacer_ms: u64,
     decoded_ms: u64,
     interrupt_epoch: u64,
-    admission_interrupted: bool,
+    interruption: Option<Interruption>,
     helper_started: bool,
     helper_stops: u64,
     seek_baseline: u64,
@@ -109,6 +121,7 @@ impl PcmState {
             return Err(());
         }
         state.epoch = epoch;
+        state.replacement = Replacement::Unused;
         state.samples = 0;
         state.nonzero = 0;
         Ok(())
@@ -131,23 +144,34 @@ impl PcmState {
     }
     pub fn terminal_status(&self) -> Result<(bool,bool,u64,bool),()> {
         let state=self.0.output.lock().map_err(|_|())?;
-        Ok((state.closing,state.helper_started,state.helper_stops,state.admission_interrupted))
+        Ok((state.closing,state.helper_started,state.helper_stops,state.interruption.is_some()))
     }
     pub fn interrupt(&self) -> Result<(), ()> {
+        self.interrupt_for(Interruption::Quiesce)
+    }
+    pub(crate) fn interrupt_for_seek(&self) -> Result<(), ()> {
+        self.interrupt_for(Interruption::Seek)
+    }
+    fn interrupt_for(&self, reason: Interruption) -> Result<(), ()> {
         {
             let mut state = self.0.output.lock().map_err(|_| ())?;
             state.interrupt_epoch = state.interrupt_epoch.checked_add(1).ok_or(())?;
             // Native Pause/Stop has not necessarily reached the Player thread.
             // Cancel packet admission without pretending sink.stop completed.
-            state.admission_interrupted = true;
+            state.interruption = Some(reason);
             state.pacer.stop();
+            if reason == Interruption::Quiesce && state.replacement == Replacement::Starting {
+                // A replacement has no media yet. Close its pending START,
+                // without aborting an ordinary DATA or STOP exchange.
+                self.0.io.cancel();
+            }
             self.0.wake.notify_all();
         }
         Ok(())
     }
     pub fn latch_failure(&self)->Result<(),()> {
         let mut state=self.0.output.lock().map_err(|_|())?;
-        state.failed=true;state.admission_interrupted=true;state.pacer.stop();
+        state.failed=true;state.interruption=Some(Interruption::Quiesce);state.pacer.stop();
         self.0.wake.notify_all();
         Ok(())
     }
@@ -167,7 +191,7 @@ impl PcmState {
         state.seek_baseline=state.samples;
         state.pacer.stop();
         if state.running {let epoch=state.epoch;state.pacer.start(epoch,self.0.clock.elapsed()).map_err(|_|())?;}
-        state.admission_interrupted=false;
+        state.interruption=None;
         Ok(())
     }
     pub fn seek_baseline(&self)->Result<u64,()> {Ok(self.0.output.lock().map_err(|_|())?.seek_baseline)}
@@ -177,9 +201,9 @@ impl PcmState {
     pub fn wait_for_interrupt_fixture(&self, timeout: Duration) -> Result<(), ()> {
         let output = self.0.output.lock().map_err(|_| ())?;
         let (state, _) = self.0.wake.wait_timeout_while(output, timeout, |state| {
-            !state.admission_interrupted && !state.closing && !state.failed
+            state.interruption.is_none() && !state.closing && !state.failed
         }).map_err(|_| ())?;
-        if state.admission_interrupted && !state.closing && !state.failed { Ok(()) } else { Err(()) }
+        if state.interruption.is_some() && !state.closing && !state.failed { Ok(()) } else { Err(()) }
     }
     #[cfg(any(test, feature = "qualification"))]
     pub fn waiting_fixture(&self) -> Result<bool, ()> {
@@ -253,7 +277,7 @@ impl Sink for PacedSink {
         state.starts = starts;
         state.running = true;
         state.notify_pcm = true;
-        state.admission_interrupted = false;
+        state.interruption = None;
         self.state.notify();
         Ok(())
     }
@@ -278,6 +302,60 @@ impl Sink for PacedSink {
 }
 
 impl PacedSink {
+    /// Only called for an established managed stream, after a broken
+    /// connection accepted zero bytes of the current DATA frame. Keep the
+    /// decoder and its reservation in place. Never restart a second time
+    /// on this track, including across pause/resume.
+    fn replace_output(
+        &self, transport: &mut Transport, epoch: u64, interrupt: u64, io_epoch: u64,
+    ) -> Result<bool, ()> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let shared = &self.state.0;
+        // A queued seek also discards the old chunk, but still needs a
+        // connected sink to acknowledge FLUSH before it can publish the seek.
+        let quiescing = |s: &Output| {
+            s.closing || s.interruption == Some(Interruption::Quiesce) || s.epoch != epoch || !s.running
+        };
+        let mut state = shared.output.lock().map_err(|_| ())?;
+        if state.failed || state.notify_pcm || !state.helper_started || state.replacement != Replacement::Unused {
+            return Err(());
+        }
+        state.helper_started = false;
+        if quiescing(&state) { return Ok(false); }
+        state.replacement = Replacement::Spent;
+        let mut reply = crate::managed_audio::request_replacement().ok_or(())?;
+        let helper = loop {
+            if state.failed { return Err(()); }
+            if quiescing(&state) { return Ok(false); }
+            let left = deadline.checked_duration_since(Instant::now()).ok_or(())?;
+            match reply.try_recv() {
+                Ok(true) => break crate::managed_audio::ready_helper().ok_or(())?,
+                Err(TryRecvError::Empty) => (),
+                _ => return Err(()),
+            }
+            // A normal Pause or Stop wakes this wait immediately. No timer
+            // runs during healthy playback or while the player is idle.
+            state = shared.wake.wait_timeout(state, left.min(Duration::from_millis(10)))
+                .map_err(|_| ())?.0;
+        };
+        state.replacement = Replacement::Starting;
+        drop(state);
+        let started = transport.start_until(Some(helper), io_epoch, deadline);
+        let mut state = shared.output.lock().map_err(|_| ())?;
+        state.replacement = Replacement::Spent;
+        if quiescing(&state) {
+            // An ACK may have raced the interrupt. No media belongs to this
+            // new connection and it cannot be reused after cancellation.
+            transport.abandon();
+            return Ok(false);
+        }
+        started.map_err(|_| ())?;
+        state.helper_started = true;
+        if state.failed { return Err(()); }
+        Ok(state.interrupt_epoch == interrupt && state.interruption.is_none())
+    }
+
     fn first_pcm(state:&mut Output)->Option<String> {
         state.timing.take().map(|(start,before,timing,load)|format!(
             "{{\"event\":\"disc_select_first_pcm_v1\",\"select_ms\":{},\"before_prepare_ms\":{},\"stop_ms\":{},\"pacer_ms\":{},\"scratch_ms\":{},\"metadata_ms\":{},\"stream_ms\":{},\"resolve_ms\":{},\"key_ms\":{},\"load_first_pcm_ms\":{},\"load_decoded_ms\":{}}}",
@@ -315,7 +393,7 @@ impl PacedSink {
         // A decoder may have passed command polling before Pause/Stop was
         // queued. A new packet then sees the new interrupt epoch but a stopped
         // pacer. This is normal admission cancellation, not a sink failure.
-        if state.admission_interrupted {
+        if state.interruption.is_some() {
             return Ok(());
         }
         if state.notify_pcm {
@@ -373,10 +451,19 @@ impl PacedSink {
                     chunk_nonzero+=u64::from(value!=0);
                     encoded.copy_from_slice(&value.to_le_bytes());
                 }
-                if transport
-                    .send_epoch(audio_transport::DATA, &bytes[..chunk.len() * 2], io_epoch)
-                    .is_err()
-                {
+                let payload = &bytes[..chunk.len() * 2];
+                let sent = match transport.send_media(payload, io_epoch) {
+                    Ok(()) => true,
+                    Err(audio_transport::DataFailure::ManagedPeerGoneBeforeWrite) => {
+                        match self.replace_output(transport, epoch, interrupt_epoch, io_epoch) {
+                            Ok(false) => return Ok(()),
+                            Ok(true) => transport.send_epoch(audio_transport::DATA, payload, io_epoch).is_ok(),
+                            Err(()) => false,
+                        }
+                    }
+                    Err(audio_transport::DataFailure::Fatal) => false,
+                };
+                if !sent {
                     if self
                         .state
                         .0
@@ -455,7 +542,7 @@ impl HelperSink {
         loop {
             let now=Instant::now();
             if now>=work_end {state.waiting=false;return Err(sink_error());}
-            if state.closing || state.admission_interrupted || !state.running
+            if state.closing || state.interruption.is_some() || !state.running
                 || state.epoch!=epoch || state.interrupt_epoch!=interrupt_epoch {
                 state.waiting=false;return Ok(false);
             }
@@ -1491,7 +1578,7 @@ mod resilience_tests {
         let mut sink=PacedSink::new(pcm.clone());sink.start().unwrap();
         pcm.interrupt().unwrap();sink.fail_packet();
         assert!(pcm.seek_flushed().is_err());
-        assert!(pcm.0.output.lock().unwrap().admission_interrupted);
+        assert!(pcm.0.output.lock().unwrap().interruption.is_some());
         assert!(sink.write(AudioPacket::Samples(vec![0.0;4]),&mut Converter::new(None)).is_err());
         assert!(sink.start().is_err());assert_eq!(pcm.snapshot().unwrap().0,0);
     }

@@ -874,7 +874,7 @@ impl ResidentPlayer {
             model.seek_pending=Some(u64::from(self.handle.ingress.load(Ordering::SeqCst)));
             model.structural_evidence=None;model.seek_completed=false;
             model.completion=CompletionView {generation,..CompletionView::default()};
-            if view.sink_running {self.handle.output.interrupt().map_err(|_|failure())?;}
+            if view.sink_running {self.handle.output.interrupt_for_seek().map_err(|_|failure())?;}
             self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?.seek(position_ms);
         }
         let player=self.owner.as_ref().ok_or_else(failure)?.player().map_err(|_|failure())?;
@@ -959,14 +959,32 @@ impl ResidentPlayer {
         }
         self.close_with_invalid(true).await
     }
-    pub async fn retire_playback(&mut self)->Result<()> {
-        if self.handle.snapshot()?.join_complete {return Ok(());}
+    pub(crate) fn poll_failed_stop(&mut self) -> Result<bool> {
+        {
+            let model = self.handle.model.lock().map_err(|_| failure())?;
+            let active = model.controller.snapshot();
+            let end = model.completion;
+            if !active.stop_pending || !end.terminal_observed || !end.failed
+                || end.generation != active.generation || self.session.is_invalid()
+            {
+                return Ok(false);
+            }
+        }
+        self.begin_retire_playback()?;
+        self.poll_join()
+    }
+    fn begin_retire_playback(&mut self) -> Result<()> {
         self.handle.latch_failure();
         if self.closing.is_none() {
             self.handle.model.lock().map_err(|_|failure())?.controller.request_close().map_err(|_|failure())?;
             self.closing=Some(self.owner.as_mut().ok_or_else(failure)?.begin_close_playback().map_err(|_|failure())?);
             self.owner.take(); // Empty native owner; no Session shutdown.
         }
+        Ok(())
+    }
+    pub async fn retire_playback(&mut self)->Result<()> {
+        if self.handle.snapshot()?.join_complete {return Ok(());}
+        self.begin_retire_playback()?;
         self.finish_close().await
     }
     pub async fn close(&mut self) -> Result<()> { self.close_with_invalid(false).await }
@@ -987,26 +1005,24 @@ impl ResidentPlayer {
         }
         self.finish_close().await
     }
+    fn poll_join(&mut self) -> Result<bool> {
+        if !self.closing.as_mut().ok_or_else(failure)?.poll().map_err(|_| failure())? {
+            return Ok(false);
+        }
+        let mut model = self.handle.model.lock().map_err(|_| failure())?;
+        model.controller.confirm_player_join().map_err(|_| failure())?;
+        // A Stop can preempt a seek before its callback. Only a definitive
+        // join proves that no callback from that owner can still arrive.
+        model.seek_pending = None;
+        self.closing.take();
+        Ok(true)
+    }
     async fn finish_close(&mut self)->Result<()> {
         // Cancellation wakes cooperative network/read waits; arbitrary filesystem syscalls remain unbounded.
         // This observes cleanup for 15 seconds; expiry fails and Drop transfers ownership to a reaper.
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            if self
-                .closing
-                .as_mut()
-                .ok_or_else(failure)?
-                .poll()
-                .map_err(|_| failure())?
-            {
-                self.handle
-                    .model
-                    .lock()
-                    .map_err(|_| failure())?
-                    .controller
-                    .confirm_player_join()
-                    .map_err(|_| failure())?;
-                self.closing.take();
+            if self.poll_join()? {
                 return Ok(());
             }
             // Expiry retains the handle until Drop transfers it to a reaper.

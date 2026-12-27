@@ -3,6 +3,14 @@ type RetryReply = tokio::sync::oneshot::Sender<bool>;
 static RETRY: std::sync::Mutex<Option<tokio::sync::mpsc::Sender<RetryReply>>> =
     std::sync::Mutex::new(None);
 
+/// The decoder runs on its own synchronous thread. Use the same supervisor
+/// and retirement checks as a fresh play, without queuing behind another play.
+pub(crate) fn request_replacement() -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    RETRY.lock().ok()?.as_ref()?.try_send(reply).ok()?;
+    Some(result)
+}
+
 pub(crate) async fn ensure_available() -> crate::Result<()> {
     if !crate::service_config::settings().is_some_and(|s|s.manage_audio_helper) {
         return Ok(());

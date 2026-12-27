@@ -21,6 +21,61 @@ fn req(command:&str,generation:u64)->Request {
     if command=="select"{value.as_object_mut().unwrap().remove("instance_id");value["index"]=json!(0);}
     serde_json::from_value(value).unwrap()
 }
+
+pub(crate) async fn verify_failed_stop_logout(player: ResidentPlayer) {
+    let handle = player.handle();
+    let playback = handle.snapshot().ok().unwrap();
+    assert!(playback.failed && playback.control_pending && !playback.sink_running);
+    let state = ready();
+    state.lock().unwrap().playback_handle = Some(handle.clone());
+    let (jobs, mut queued, controls, mut pending, cancel) = channels();
+    let counts = Arc::new(Mutex::new(Stats::default()));
+    let send = |request| dispatch(request, &state, &jobs, &controls, &cancel, &counts);
+    assert_eq!(send(req("resume", playback.generation))["accepted"], false);
+    assert_eq!(send(req("logout", playback.generation))["accepted"], false);
+    assert!(state.lock().unwrap().playback.control_pending);
+    let mut owner = Some(player);
+    while owner.is_some() {
+        poll_failed_stop(&mut owner, &state).ok().unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let retired = state.lock().unwrap().playback;
+    assert!(retired.failed && retired.join_complete);
+    assert!(!retired.control_pending && !retired.sink_running);
+    assert_eq!(retired.generation, playback.generation);
+    let end = send(serde_json::from_value(json!({"v":7,"command":"completion"})).unwrap());
+    let end = &end["completion"];
+    assert_eq!(end["terminal_observed"], true);
+    assert_eq!(end["failed"], true);
+    assert_eq!(end["reason"], "sink_stop_failure");
+    assert_eq!(end["generation"], playback.generation);
+    assert_eq!(end["pcm_samples"], playback.pcm_samples);
+    assert_eq!(end["sink_stop_ack"], false);
+    assert_eq!(end["helper_stop_ack"], false);
+    assert_eq!(send(req("logout", playback.generation + 1))["accepted"], false);
+    assert!(pending.try_recv().is_err());
+    assert_eq!(send(req("logout", playback.generation))["accepted"], true);
+    assert!(matches!(pending.try_recv().unwrap().kind, ControlKind::Logout));
+    {
+        // The worker took Logout. An erase failure removes the playback
+        // handle before the next poll and enables a same-generation retry.
+        let mut s = state.lock().unwrap();
+        s.clear();
+        s.auth_phase("error", false);
+        s.phase = "signed_out";
+        s.grant_present = false;
+        s.enrollment_allowed = true;
+        s.refused_grant = true;
+        s.error = Some("logout_failed");
+        s.playback_handle = None;
+        s.control_queued = false;
+        s.refresh();
+        assert!(!s.playback.control_pending && s.playback.join_complete);
+    }
+    assert_eq!(send(req("logout", playback.generation))["accepted"], true);
+    assert!(matches!(pending.try_recv().unwrap().kind, ControlKind::Logout));
+    assert!(queued.try_recv().is_err());
+}
 #[test]
 fn failure_keeps_auth_catalog_library_and_generation() {
     let state=ready();let mut s=state.lock().unwrap();
