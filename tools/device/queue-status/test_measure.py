@@ -104,13 +104,13 @@ class PlayerWindow(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc/self/fd execution")
     def test_remote_stage_is_empty_before_probe_and_after_bad_input(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix="probe checks ") as tmp:
             root = Path(tmp)
             payload = b'#!/bin/sh\nset -eu\ntest -z "$(ls -A .)"\nprintf "ran %s %s\\n" "$1" "$2"\n'
             # Only the test replaces the target's tmpfs check and directory.
             command = measure.remote_command(payload, 3, True)
             command = command.replace('grep -q " /tmp tmpfs " /proc/mounts', ':')
-            command = command.replace("/tmp/disc-check.", tmp + "/disc-check.")
+            command = command.replace("/tmp/disc-check.", "./disc-check.")
             for data in (payload, payload[:-4]):
                 with self.subTest(valid=data == payload):
                     run = subprocess.run(["sh", "-c", command], input=data, cwd=root,
