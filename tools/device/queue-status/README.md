@@ -65,6 +65,44 @@ available RAM in KiB at its end. The DACP publisher is a separate process
 while playing. RSS can include shared pages. No raw response, track name,
 account setting, boot ID or process ID goes in the report.
 
+## Run a complete playback check
+
+Use a dedicated, signed-in test DISC at a suitable listening level with
+exclusive control. This changes the search page and playback queue and
+**plays audio twice**. Pick a public search term and a 1-based Top tracks
+row. The public term can appear in process arguments. Never use private
+content. Build the device probes and connect the SSH master as above.
+
+```sh
+python3 -I -B tools/device/check_player.py qualify 3 --search "$PUBLIC_QUERY" --select-row 2
+```
+
+The duration is 3–10 seconds **per playing window**. Begin in Idle or
+Stopped. The laptop resolves the public row and checks its duration.
+The DISC requires a seek-capable service and at least 40 seconds beyond
+the two windows. One local process selects the row, checks PCM progress,
+pauses and checks for silence in the sample counters. It seeks forward
+10 seconds while paused and requires a position within 250 ms. It resumes
+once, checks progress again, pauses, stops, then checks that automatic
+playback is disarmed. No library or volume writes are part of this check.
+
+The laptop requires a further three seconds with no new PCM on the same
+service, generation and queue. The report includes both window durations
+and sample counts, absolute seek error, and CPU and memory **after Stop**.
+The first ready time includes the device's selection checks and excludes
+the host's search. The second begins at Resume. These are times until the
+probe observed playing, including polling latency. They do not measure
+sound reaching the speaker. Use the separate playing window for active CPU.
+
+Only a successful report qualifies the run for repetition. Losing the SSH
+channel can leave the local process running to its bounded Stop. A hangup
+delivered to the process instead interrupts the sequence and requests Pause
+if it still owns the playing generation. A pending Resume can include six
+seconds of helper recovery and five seconds of startup. Wait for cleanup.
+Check playback and the selected queue again after a lost connection. A
+failed or missing report never authorizes blind replay. If the track is
+paused, inspect ownership before issuing any further control.
+
 ## Start without a tap
 
 Use a dedicated, signed-in test DISC at a suitable listening level with no
