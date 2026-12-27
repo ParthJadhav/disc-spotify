@@ -222,3 +222,30 @@ before sending OPTIONS but waited for the reply before reading more DATA.
 The UI averaged 16.01% of one core in the first minute's sample and 0.97%
 in the second. The receiver and system load varied. Use a delayed reply
 fixture to test the ordering independently. The microphone was unavailable.
+
+### Reading OPTIONS replies while sending audio
+
+With service `4fc03ba6`, helper `314bcbf5` and the same 320 kbps selection,
+the sender polled the pending OPTIONS response alongside DATA. Only one
+control exchange can be outstanding. A partial response cannot extend the
+750 ms deadline or pass validation. STOP and FLUSH first drain the reply
+and check for newly queued receiver requests.
+
+| Action | Packets | OPTIONS | Longest exchange (ms) | Largest gap after reply (ms) | Largest gap (ms) | Gaps over 30 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Start, 10 s | 1,303 | 2 | 36.181 | 18.519 | 25.613 | 0 |
+| Resume, 60 s | 7,563 | 12 | 88.189 | 22.952 | 26.992 | 0 |
+| Resume, 60 s | 7,569 | 12 | 0.946 | 23.364 | 24.995 | 0 |
+
+UI CPU in the two resource samples was 26.01% and 0.92% of one core.
+The 88.189 ms exchange outlasted every packet gap in that interval.
+A separate selection later stalled for 443.270 ms before the first
+periodic exchange. That delay remains outside the scope of this change.
+
+For a controlled test, the MIPS fixture in `scripts/test-managed-audio.py`
+withholds half a valid reply until an audio datagram and DATA acknowledgement
+arrive. The old helper timed out waiting for a packet. The updated helper
+sent both, then held STOP until the rest of the reply arrived. Separate
+cases cover an incomplete reply with no further DATA, rejection, cancellation,
+and receiver resend requests during STOP and FLUSH. The test checks sender
+behavior only.
