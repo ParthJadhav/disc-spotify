@@ -37,8 +37,10 @@ fetch_crate() {
       "$(rustc --print sysroot)/lib/rustlib/src/rust/library/Cargo.toml"
   ' >"$out/fetch.log" 2>&1 || { tail -40 "$out/fetch.log"; return 1; }
 }
-build_mips() {
-  local crate=$1 binary=$2 out=$3
+# The release binaries and test executables use exactly the same SDK and ABI.
+run_mips_builder() {
+  local crate=$1 out=$2
+  shift 2
   local cflags="-mips32r2 -mabi=32 $FLOAT_FLAGS -mnan=2008"
   # openssl-src otherwise adds -O2 even when Cargo optimizes Rust for size.
   local c_opt=${DISC_C_OPT_LEVEL:-s}
@@ -46,8 +48,6 @@ build_mips() {
   if [[ $c_opt == s ]]; then cflags="$cflags -Os"; fi
   local CARGO_PROFILE_RELEASE_STRIP=${CARGO_PROFILE_RELEASE_STRIP-}
   if [[ ${DISC_SIZE_ANALYSIS:-0} == 1 ]]; then export CARGO_PROFILE_RELEASE_STRIP=none; fi
-  mkdir -p "$out"
-  if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then fetch_crate "$crate" "$out"; fi
   docker_run --network none -v "$SDK_VOLUME:/stage:ro" -v "$out:/out" \
     -w "/source/$crate" -e RUSTC_BOOTSTRAP=1 -e CARGO_BUILD_JOBS=2 \
     -e CARGO_TARGET_DIR=/out/target \
@@ -64,6 +64,14 @@ build_mips() {
       python3 /source/firmware/mips/use-gcc-unwind.py
       mkdir -p /tmp/disc-target
       cp /source/firmware/mips/$TARGET_SPEC.json /tmp/disc-target/$TARGET_NAME.json
+      exec "$@"
+    ' mips-builder "$@"
+}
+build_mips() {
+  local crate=$1 binary=$2 out=$3
+  mkdir -p "$out"
+  if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then fetch_crate "$crate" "$out"; fi
+  run_mips_builder "$crate" "$out" sh -euc '
       cargo build --offline --locked --release --jobs 2 --bin '"$binary"' \
         -Z json-target-spec -Z build-std=std,panic_abort \
         --target /tmp/disc-target/$TARGET_NAME.json
