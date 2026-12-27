@@ -11,6 +11,7 @@ if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then
 fi
 # The pressure tests use the container task limit to reproduce thread refusal.
 docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
+  --ipc=private --sysctl fs.mqueue.msg_max=32 --tmpfs /emu:rw,mode=0700 \
   --pids-limit 64 -e DISC_TEST_THREAD_LIMIT=1 \
   -v "$OUT:/out" \
   -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
@@ -47,5 +48,7 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     cargo test --offline --locked -- --test-threads=1
     cargo build --offline --locked
     "$CARGO_TARGET_DIR/debug/disc-audio" --self-check
+    cc -std=gnu11 -Wall -Wextra -Werror -O2 /source/scripts/test-managed-audio.c -o /tmp/launch -lrt
+    timeout -k 2 20 python3 -I -B /source/scripts/test-managed-audio.py --cold "$CARGO_TARGET_DIR/debug/disc-audio"
     python3 tests/test_volume.py
   ' 2>&1 | tee "$OUT/tests.log"

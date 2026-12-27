@@ -21,13 +21,17 @@ int main(int argc, char **argv) {
         if (queue == (mqd_t)-1) { perror("create private player queue"); return 1; }
         return mq_close(queue) != 0;
     }
-    if (strcmp(argv[1], "check")) return 2;
-    mqd_t queue = mq_open("/player", O_RDONLY | O_NONBLOCK);
+    int activate = !strcmp(argv[1], "mode10");
+    if (!activate && strcmp(argv[1], "empty")) return 2;
+    /* The driver bounds the wait for a cold activation. A warm receiver
+     * must never be reset, including after a successful cold launch. */
+    mqd_t queue = mq_open("/player", O_RDONLY | (activate ? 0 : O_NONBLOCK));
     if (queue == (mqd_t)-1) return 1;
     char message[8192];
     static const char mode10[] = "0657000C000A";
-    int ok = mq_receive(queue, message, sizeof message, NULL) == (ssize_t)sizeof mode10
-        && !memcmp(message, mode10, sizeof mode10)
-        && mq_receive(queue, message, sizeof message, NULL) == -1 && errno == EAGAIN;
+    ssize_t size = mq_receive(queue, message, sizeof message, NULL);
+    int ok = activate
+        ? size == (ssize_t)sizeof mode10 && !memcmp(message, mode10, sizeof mode10)
+        : size == -1 && errno == EAGAIN;
     return mq_close(queue) != 0 || !ok;
 }
