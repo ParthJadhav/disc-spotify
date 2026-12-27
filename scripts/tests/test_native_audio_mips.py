@@ -20,7 +20,7 @@ ROWS = [
 
 
 class SeekReports(unittest.TestCase):
-    def run_check(self, local, remote=None):
+    def run_check(self, local, remote=None, *, expect_upload=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "runner").write_bytes(RUNNER.read_bytes())
@@ -34,24 +34,41 @@ DISC_SKIP_FETCH=1
 DISC_HOST=root@fixture.invalid
 DISC_CONTROL=unused
 run_mips_builder() { printf fixture > "$2/disc-seek-fixtures"; }
-docker() { cat local; }
+docker() {
+    while [[ $# -gt 0 && $1 != sh ]]; do shift; done
+    [[ $# -gt 0 ]] || return 3
+    PATH="$ROOT:$PATH" "$@"
+}
 ssh() {
     if [[ $* == *"-O check"* ]]; then return 0; fi
+    echo upload >> order
     cat >/dev/null
     cat remote
 }
 """)
+            # Run the actual inner shell. Stand in for the two QEMU commands.
+            timer = root / "timeout"
+            timer.write_text("""#!/bin/sh
+case " $* " in
+  *" --ignored "*) echo measurements >> order; grep '^seek_fixture ' local ;;
+  *) echo checks >> order; grep '^test ' local ;;
+esac
+""")
+            timer.chmod(0o700)
             (root / "local").write_text("\n".join(local) + "\n")
             args = ["bash", "runner", "--seek"]
             if remote is not None:
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
-            return subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
+            result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
+            expected = ["checks", "measurements"] + (["upload"] if expect_upload else [])
+            self.assertEqual((root / "order").read_text().splitlines(), expected, result.stderr)
+            return result
 
     def test_offline_checks_are_required_before_upload(self):
         valid = GUARDS + ROWS
         self.assertEqual(self.run_check(valid).returncode, 0)
-        self.assertEqual(self.run_check(valid, ROWS).returncode, 0)
+        self.assertEqual(self.run_check(valid, ROWS, expect_upload=True).returncode, 0)
         for i in range(len(GUARDS)):
             result = self.run_check(valid[:i] + valid[i + 1:], ROWS)
             self.assertEqual(result.returncode, 1)
@@ -67,6 +84,7 @@ ssh() {
             ROWS[:-1] + [ROWS[-1].replace("28247382", "30000000")],
             ROWS[:-1] + [ROWS[-1].split("read_bytes=")[0]],
         ]:
-            for result in (self.run_check(GUARDS + invalid), self.run_check(GUARDS + ROWS, invalid)):
+            for result in (self.run_check(GUARDS + invalid, ROWS),
+                           self.run_check(GUARDS + ROWS, invalid, expect_upload=True)):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("Invalid or incomplete seek measurements", result.stderr)
