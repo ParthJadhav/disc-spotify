@@ -60,3 +60,37 @@ memory at the end was 37,812 KiB. PCM advanced by 4,453,376 interleaved
 samples. Next and Previous each started a fresh stream. Neither short
 segment exceeded 30 ms between submissions. These samples did not reproduce
 a long gap. No listening result was available.
+
+## Late audio blocks
+
+A late decoder block used to wait another block duration before it could
+leave. A new live stream still primes immediately. After that, a block
+up to 100 ms late leaves immediately while the following blocks stay on the
+original clock. Beyond 100 ms the current block starts a new clock. This
+limits how much earlier audio can be sent in quick succession after the
+overdue block. The block itself can contain up to 4,096 frames. The discard
+sink and end padding retain their lead-in.
+
+A deterministic test alternates runs of 128 and 1,024 frames. Over 1,024
+blocks with 16 delays of 35 ms, the previous implementation took 19.136 s
+for 18.576 s of media after priming. The longest wait was 58.219 ms. The
+updated clock finishes in 18.576 s and the longest wait is 35 ms. The
+test also checks cancellation, a late acknowledgment on either side of
+the recovery limit and the first future deadline after catching up.
+
+The same DISC, UI and helper with RAM service `4874811c` repeated the two
+160 kbps minutes. Each window sent 7,562 packets. The maximum gaps were
+25.120 ms and 24.871 ms, with none over 30 ms. The first resource sample
+was discarded because the remote-control publisher changed. In the
+second 50.51 s resource window, native used 4.87% of one core and 12,580 KiB
+RSS, the helper 2.24% and 3,100 KiB, the UI 1.48% and 8,768 KiB, and the
+stock player 8.06% and 21,496 KiB. Available RAM ended at 38,004 KiB.
+Both builds stayed below 30 ms on these particular one-minute windows.
+The simulated delay test is the evidence for the timing correction.
+
+A separate natural advance after a seek near the end of a track produced
+one gap of 160.358 ms. The normal end path sends 50 silent 352-frame blocks,
+allows 160 ms of playout, then sends STOP. A partially filled final packet
+is padded and submitted on STOP. That sequence could explain the observed
+gap. This summary has no packet index, so it cannot establish where the
+gap occurred. Keep end-of-track measurements separate from steady playback.
