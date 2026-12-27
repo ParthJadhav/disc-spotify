@@ -51,6 +51,7 @@ visible UI change, redraw and commit them (needs Pillow):
 scripts/build-native.sh [OUT]    # default build/native/disc-resident-service
 scripts/build-helper.sh [OUT]    # default build/helper/disc-audio
 scripts/test-native.sh [OUT]     # default build/native-tests/tests.log
+scripts/test-native-audio-mips.sh # MIPS audio tests under QEMU, no DISC required
 ```
 
 The build commands first run `cargo fetch --locked` with network access, including
@@ -59,6 +60,14 @@ the pinned Rust standard-library dependencies, then compile with `--offline
 tree, frozen rlibs or prebuilt helper archive is needed. The helper's `build.rs`
 compiles its six C units. Output binaries, logs, Cargo targets and SHA256SUMS live
 under the selected output directory; nothing is installed on a device.
+
+The audio test command uses the same SDK and compiler settings as the player.
+It builds a separate test executable in `build/mips-audio-check` and runs the
+suite offline under a 128 MiB limit. The scratch reuse case gets its own
+emulator process because the MIPS program cannot start another copy of
+itself on a different host architecture. The optional
+[device pass](../tools/device/queue-status/README.md#interrupted-transfers)
+uses the same executable for synthetic transfers on a real DISC.
 
 ### Fresh-machine setup
 

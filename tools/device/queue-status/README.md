@@ -57,6 +57,23 @@ available RAM in KiB at its end. The DACP publisher is a separate process
 while playing. RSS can include shared pages. No raw response, track name,
 account setting, boot ID or process ID goes in the report.
 
+## Interrupted transfers
+
+Run `scripts/test-native-audio-mips.sh` for the offline MIPS suite. With the
+development DISC idle or stopped and the authenticated SSH master available,
+the coordinating session can run the same command with `--device`. It builds
+and tests locally first, checks free RAM and tmpfs space, then streams and
+verifies the test executable in a private directory under `/tmp`.
+
+Only the interrupted-transfer tests run on the player. The HTTP responses
+come from the DISC's own loopback interface. The checks cover exact byte
+reassembly after a disconnect, repeat failure and bad ranges, cancellation,
+and a queued seek during a cooldown. No player restart, account or playback
+is involved. The runner limits the test to 45 seconds and removes the stage
+on exit. Record the printed hash and result. If SSH fails, check for a
+leftover `/tmp/disc-fetch.*` directory after reconnecting before staging more
+files. Check live playback separately.
+
 ## Return from a RAM build
 
 Keep the original UI binary and its verified hash on the development Mac.
