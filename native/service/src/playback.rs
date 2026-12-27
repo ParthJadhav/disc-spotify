@@ -1233,6 +1233,19 @@ mod unplayable_tests {
             let error=result.err().unwrap();assert_eq!(error.phase,"audio_key");assert_eq!(error.kind,10);
         }
     }
+    #[test]
+    fn qualification_matches_the_frozen_player_but_live_candidates_are_ogg_only() {
+        use AudioFileFormat::*;
+        assert_eq!(PREFERRED_BITRATE, Bitrate::Bitrate320);
+        let files = [(OGG_VORBIS_320, 1), (MP3_320, 2), (MP3_256, 3),
+            (OGG_VORBIS_160, 4), (MP3_160, 5), (OGG_VORBIS_96, 6), (MP3_96, 7)];
+        for (i, (_, id)) in files.iter().enumerate() {
+            assert_eq!(select_file(&item(1, &files[i..])), Some(FileId([*id; 20])));
+        }
+        assert_eq!(ogg_files(&item(1, &files)), vec![(OGG_VORBIS_320, FileId([1; 20])),
+            (OGG_VORBIS_160, FileId([4; 20])), (OGG_VORBIS_96, FileId([6; 20]))]);
+    }
+
     #[tokio::test]
     async fn prefer_high_quality_and_bind_only_the_exact_admitted_source() {
         use AudioFileFormat::{OGG_VORBIS_320 as High, OGG_VORBIS_160 as Normal, OGG_VORBIS_96 as Low};
