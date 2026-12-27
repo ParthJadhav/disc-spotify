@@ -101,8 +101,23 @@ limit. The report's `startup_wait_ms` measures the readiness check
 after the RAM service starts, excluding upload and UI handoff.
 
 If SSH breaks, reconnect to the same DISC. Once the first command has
-exited and playback has settled, use the **same** directory to finish
-restoration without repeating Search or starting more audio.
+exited, check which build is running with the **same** trial directory.
+
+```sh
+python3 -I -B tools/device/check_build.py inspect "$trial"
+```
+
+`inspect` checks the supervised player, helper, UI, decoder and UI
+binding against the original installation before and after a three-second
+idle observation. It uses the temporary status probes. It never switches
+builds, starts playback, removes trial files or changes the receipt.
+Its `disc_build_inspect_v1` result can confirm the running installation
+even after a reboot. It always leaves `restored` false because the check
+cannot certify cleanup. Keep the private backup if `same_boot` is false.
+Never use an old receipt to change a new boot.
+
+On the original boot, once playback has settled, finish an interrupted
+return without replaying audio.
 
 ```sh
 python3 -I -B tools/device/check_build.py restore "$trial"

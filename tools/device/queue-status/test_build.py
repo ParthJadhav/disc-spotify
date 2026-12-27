@@ -192,6 +192,17 @@ class BuildCheck(unittest.TestCase):
         self.assertFalse(retry["restored"])
         self.assertEqual(self.device.calls, [])
 
+    def test_inspecting_a_failed_rebind_never_retries_the_switch(self):
+        self.device.fault = "lost_return"
+        trial.execute(self.args, self.device)
+        before = list(self.device.calls)
+        result = trial.execute(trial.parse(["inspect", str(self.work)]), self.device)
+        self.assertTrue(result["same_boot"])
+        self.assertFalse(result["success"])
+        self.assertEqual(result["reason"], "trial_ui_binding")
+        self.assertEqual(self.device.calls, before)
+        self.assertEqual((self.work / "original-ui").read_bytes(), OLD)
+
     def test_inspection_checks_all_original_binaries_binding_and_playback(self):
         args = self.interrupted()
         for key, value in dict(native="c" * 64, helper="c" * 64, art="c" * 64,

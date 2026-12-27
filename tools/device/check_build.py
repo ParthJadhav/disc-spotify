@@ -84,6 +84,23 @@ def matched(record, current, source):
             current["ui"] == record[source]["ui"])
 
 
+def inspect_install(device, record, report):
+    """Observe the original installation without granting authority over a new boot."""
+    label = record["label"]
+    require(LABEL.fullmatch(label) and DIGEST.fullmatch(record["boot"]), "invalid_receipt")
+    before = device.snapshot(label)
+    report["same_boot"] = before["boot"] == record["boot"]
+    require(before["source"] == "base", "trial_service_active")
+    require(before["binding"] == "base", "trial_ui_binding")
+    require(all(before[k] == record["base"][k] for k in ("native", "helper", "art", "ui")),
+            "build_changed")
+    device.quiet(None)
+    idle = device.observe("idle")
+    require(device.snapshot(label) == before, "base_changed")
+    report["installed"] = idle
+    report["success"] = True
+
+
 def save_record(directory, record):
     with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as handle:
         json.dump(record, handle)
@@ -214,7 +231,8 @@ def reason(error):
 
 
 def execute(args, device):
-    report = dict(event="disc_build_check_v1", success=False, restored=False)
+    event = "disc_build_inspect_v1" if args.action == "inspect" else "disc_build_check_v1"
+    report = dict(event=event, success=False, restored=False)
     try:
         directory = args.directory
         require(directory.is_absolute() and not directory.is_symlink(), "private_directory_required")
@@ -227,6 +245,9 @@ def execute(args, device):
                 "private_directory_required")
         with (directory / "lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.action == "inspect":
+                inspect_install(device, json.loads((directory / "receipt.json").read_bytes()), report)
+                return report
             if args.action == "restore":
                 restore(device, directory, json.loads((directory / "receipt.json").read_bytes()), report)
             else:
@@ -249,6 +270,8 @@ def parse(argv):
     run.add_argument("--with-ui", action="store_true", help="also test the built UI")
     recovery = commands.add_parser("restore", help="finish an interrupted restore, without playback")
     recovery.add_argument("directory", type=Path)
+    inspect = commands.add_parser("inspect", help="check the installed build and idle state without restoring")
+    inspect.add_argument("directory", type=Path)
     args = p.parse_args(argv)
     if args.action == "run" and (not args.search.isprintable() or args.search.strip() != args.search
                                  or not 1 <= len(args.search.encode()) <= 96):
