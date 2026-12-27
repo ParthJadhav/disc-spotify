@@ -1,6 +1,8 @@
 """Exercise the real SSH upload and activation scripts in a private directory."""
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
+from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
@@ -26,7 +28,15 @@ sha256sum() { shasum -a 256 "$@"; }
 readlink() { echo "$live"; }
 old_ui() { :; }
 old_environment() { :; }
-old_bindings_ready() { :; }
+old_bindings_ready() { [ "$mode" != bindings ]; }
+cp() {
+    if [ "$mode" = backup ]; then echo partial >"$2"; return 1; fi
+    command cp "$@"
+}
+printf() {
+    if [ "$mode" = full ] && [ "${2:-}" = "${receipt:-unset}" ]; then return 1; fi
+    command printf "$@"
+}
 audio_helper_ready() { :; }
 art_decoder_ready() { :; }
 watcher() { :; }
@@ -41,13 +51,14 @@ signal() {
     fi
 }
 ui_live() { :; }
-alive() { return 1; }
+alive() { [ "$mode" = late ] && [ "$1" = 9000020 ]; }
 retire() { echo retire >>calls; }
 launch() {
     echo "launch $2 $3" >>calls
     echo "9000020 11" >"$stage/launch"
-    [ "$mode" != reject ] || [ "${4:-}" = rollback ] || return 1
     new_pid=9000020 new_start=11
+    if [ "$mode" = late ]; then launched=1; fi
+    [ "$mode" = ok ] || [ "$mode" = plain ] || [ "${4:-}" = rollback ] || return 1
 }
 '''
 
@@ -75,6 +86,11 @@ class Handoff(unittest.TestCase):
         if body == "command -v gunzip >/dev/null":
             return subprocess.CompletedProcess(argv, int(self.mode == "plain"))
         if body == "sh -s":
+            if self.mode == "substitute":
+                stage = self.base / "data" / STAGE
+                stage.rename(self.base / "first")
+                stage.mkdir(mode=0o700)
+                (stage / "candidate").write_bytes(b"keep")
             body = input.decode().replace("kill -", "signal -")
             body = body.replace("command -v mq_ui", 'echo "$live"')
             body = body.replace("trap finish 0", STUB + "\nmode=" + self.mode + "\ntrap finish 0")
@@ -105,7 +121,10 @@ class Handoff(unittest.TestCase):
                 "--art-decoder", "/tmp/art", "--art-decoder-sha256", digest,
                 "--old-art-decoder", "/tmp/prev", "--old-art-decoder-sha256", digest]
         with patch.object(sys, "argv", argv), patch.object(handoff.subprocess, "run", self.transport):
-            return handoff.main()
+            with redirect_stdout(StringIO()) as output:
+                result = handoff.main()
+        self.report = output.getvalue()
+        return result
 
     def calls(self):
         return (self.base / "calls").read_text().splitlines()
@@ -126,6 +145,13 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.invoke(OLD, "reject"), 1)
         self.assertEqual(self.calls(), ["-STOP", "retire", "launch /tmp/new /tmp/art",
                                         "launch /tmp/old /tmp/prev", "-CONT"])
+        self.assert_unchanged()
+
+    def test_live_replacement_is_retired_before_rollback(self):
+        self.assertEqual(self.invoke(OLD, "late"), 1)
+        self.assertEqual(self.calls(), ["-STOP", "retire", "launch /tmp/new /tmp/art",
+                                        "retire", "launch /tmp/old /tmp/prev", "-CONT"])
+        self.assertIn("rollback=1", self.report)
         self.assert_unchanged()
 
     def test_changed_identity_after_watcher_stop_refuses_retirement(self):
@@ -162,6 +188,28 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.live.read_bytes(), OLD)
         self.assertFalse((self.base / "data" / STAGE).exists())
         self.assertFalse((self.base / "calls").exists())
+
+    def test_another_stage_after_upload_is_not_removed(self):
+        self.assertEqual(self.invoke(NEW, "substitute"), 1)
+        self.assertIn("failure=upload_changed", self.report)
+        self.assertEqual((self.base / "data" / STAGE / "candidate").read_bytes(), b"keep")
+        self.assertFalse((self.base / "calls").exists())
+
+    def test_unwritable_launch_receipt_never_retires_old_ui(self):
+        self.assertEqual(self.invoke(OLD, "full"), 1)
+        self.assertIn("failure=launch_receipt", self.report)
+        self.assertFalse((self.base / "calls").exists())
+        self.assert_unchanged()
+
+    def test_pre_activation_rejection_discards_only_new_upload(self):
+        for mode in ("bindings", "backup", "full", "changed"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.invoke(NEW, mode), 1)
+                self.assertFalse((self.base / "data" / STAGE).exists())
+                if mode == "changed":
+                    self.assertEqual(self.calls(), ["-STOP", "-CONT"])
+                else:
+                    self.assertFalse((self.base / "calls").exists())
 
     def test_uncompressed_upload_still_works_without_gunzip(self):
         self.assertEqual(self.invoke(NEW, "plain"), 0)

@@ -52,8 +52,16 @@ python3 -I -B "$ROOT/tools/device/ui_hotreplace.py" --host "$HOST" --control "$C
   --watcher-pid "$WATCH_PID" --watcher-start "$WATCH_START" --binary "$BIN" \
   --audio-helper "$HELPER" --audio-helper-sha256 "$HELPER_SHA" --art-decoder "$ART" --art-decoder-sha256 "$ART_SHA" \
   ${OLD_ENV[@]+"${OLD_ENV[@]}"} --execute || status=$?
-[ -n "$RESTORED" ] && ssh_ "rm -rf '$RESTORED'"
-[ -n "$RESTORED_ART" ] && ssh_ "rm -f '$RESTORED_ART'; rmdir '${RESTORED_ART%/diskos-artdec}' 2>/dev/null; true"
+# A failed or uncertain launch can still depend on the rollback bindings.
+# On confirmed success remove only our copies. A stage can have other owners.
+if [ "$status" = 0 ]; then
+  if [[ -n $RESTORED && $RESTORED/disc-audio != "$HELPER" ]] && valid_tmp_path "$RESTORED"; then
+    ssh_ "rm -f '$RESTORED/disc-audio' && { rmdir '$RESTORED' 2>/dev/null || :; }"
+  fi
+  if [[ -n $RESTORED_ART && $RESTORED_ART != "$ART" ]] && valid_tmp_path "$RESTORED_ART"; then
+    ssh_ "rm -f '$RESTORED_ART' && { rmdir '${RESTORED_ART%/diskos-artdec}' 2>/dev/null || :; }"
+  fi
+fi
 # Only changed binaries create a backup. A same-binary relaunch uses a temporary
 # launch receipt in RAM, so leave all existing userdata backups alone.
 # Each replacement keeps a full copy of the UI it replaced on /usr/data (UBIFS, ~69 MB, shared with settings, the music DB

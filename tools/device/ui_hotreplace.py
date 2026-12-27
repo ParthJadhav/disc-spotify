@@ -35,6 +35,8 @@ LD_LIBRARY_PATH=/usr/lib:/usr/lib/pulseaudio/:/usr/data/lib:/usr/data/lib/ffmpeg
 export LD_LIBRARY_PATH
 live=/usr/data/mq_ui
 stopped=0 swapped=0 launched=0 success=0 abort=0 ram_stage=0
+uploaded=0 backup_started=0 receipt_tested=0
+receipt=verify-launch-receipt-0000000000-0000000000
 new_pid=0 new_start=0 new_inode=0
 ui_screen=${ui_screen:-}
 fail() { echo "ui_hotreplace failure=$1"; exit 1; }
@@ -248,6 +250,14 @@ finish() {
     fi
     if [ "$ram_stage" = 1 ]; then
         rm -f "$stage/launch" && rmdir "$stage" || result=1
+    elif [ "$uploaded" = 1 ] && [ "$swapped" = 0 ] &&
+         [ ! -L "$stage" ] && [ "$(inode "$stage")" = "$upload_inode" ]; then
+        # Nothing was activated. A half-written backup is safe to remove
+        # only when this call created it. Never prune a rollback stage here.
+        rm -f "$stage/candidate"
+        if [ "$backup_started" = 1 ]; then rm -f "$stage/previous"; fi
+        if [ "$receipt_tested" = 1 ]; then rm -f "$stage/launch"; fi
+        rmdir "$stage" || result=1
     fi
     exit "$result"
 }
@@ -256,7 +266,6 @@ trap finish 0
 # cannot race an unrecorded child. Each handoff is bounded by the loops below.
 trap 'abort=1' HUP INT TERM
 [ "$(id -u)" = 0 ] || fail uid
-[ "$(command -v mq_ui)" = "$live" ] || fail path
 [ -d /usr/data ] && [ ! -L /usr/data ] && [ ! -L /usr ] || fail userdata
 if [ "$reuse" = 1 ]; then
     [ -d /tmp ] && [ ! -L /tmp ] && mkdir "$stage" || fail ram_stage
@@ -265,6 +274,11 @@ fi
 [ -d "$stage" ] && [ ! -L "$stage" ] || fail stage
 set -- $(ls -ldn "$stage")
 [ "$1" = drwx------ ] && [ "$3" = 0 ] && [ "$4" = 0 ] || fail stage_owner
+if [ -n "$upload_inode" ]; then
+    [ "$(inode "$stage")" = "$upload_inode" ] || fail upload_changed
+    uploaded=1
+fi
+[ "$(command -v mq_ui)" = "$live" ] || fail path
 regular "$live" || fail files
 [ "$(sha "$live")" = "$old_sha" ] || fail old_sha
 if [ "$reuse" = 0 ]; then
@@ -285,9 +299,16 @@ if [ "$reuse" = 1 ]; then
     same_live || fail old_live
 else
     [ ! -e "$stage/previous" ] && [ ! -L "$stage/previous" ] || fail previous_exists
+    backup_started=1
     cp "$live" "$stage/previous" && chmod 755 "$stage/previous" || fail backup
     regular "$stage/previous" && [ "$(sha "$stage/previous")" = "$old_sha" ] || fail backup_sha
 fi
+# mkdir can succeed even if there is no space left for the launcher to
+# identify itself. Exercise the same path before stopping either process.
+[ ! -e "$stage/launch" ] && [ ! -L "$stage/launch" ] || fail receipt_exists
+receipt_tested=1
+printf '%s\n' "$receipt" > "$stage/launch" &&
+    [ "$(cat "$stage/launch")" = "$receipt" ] || fail launch_receipt
 [ "$abort" = 0 ] || fail interrupted
 # Set the flag before STOP so a normally delivered signal cannot strand it.
 stopped=1
@@ -323,10 +344,11 @@ def reuse_live(a):
     return a.old_sha == a.sha256 and a.ui_exe == "/usr/data/mq_ui"
 
 
-def render(a):
+def render(a, upload_inode=""):
     reuse = reuse_live(a)
     stage = "/tmp/" + Path(a.stage).name if reuse else a.stage
-    fields = {"stage": stage, "reuse": str(int(reuse)), "old_sha": a.old_sha, "new_sha": a.sha256,
+    fields = {"stage": stage, "reuse": str(int(reuse)), "upload_inode": upload_inode,
+              "old_sha": a.old_sha, "new_sha": a.sha256,
               "ui_pid": str(a.ui_pid), "ui_start": str(a.ui_start), "ui_comm": a.ui_comm,
               "ui_exe": a.ui_exe, "ui_screen": a.ui_screen,
               "watch_pid": str(a.watcher_pid), "watch_start": str(a.watcher_start)}
@@ -342,7 +364,7 @@ def upload(ssh, stage, digest, data):
                                 timeout=8, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if capability.returncode not in (0, 1, 127):
-        return False
+        return None
     reader = "cat"
     if capability.returncode == 0:
         data = gzip.compress(data, compresslevel=1, mtime=0)
@@ -358,10 +380,15 @@ trap 'exit 1' HUP INT TERM
 {reader} > "$d/candidate"
 [ "$(sha256sum "$d/candidate" | cut -d' ' -f1)" = {digest} ]
 chmod 755 "$d/candidate"
+set -- $(ls -di "$d")
+echo "$1"
 trap - 0
 '''
-    return subprocess.run(ssh + [prepare], input=data, check=False, timeout=45,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    result = subprocess.run(ssh + [prepare], input=data, check=False, timeout=45,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if result.returncode == 0 and re.fullmatch(rb"[1-9][0-9]{0,19}\n", result.stdout):
+        return result.stdout.strip().decode("ascii")
+    return None
 
 
 def main():
@@ -402,9 +429,8 @@ def main():
                 p.error(name + " must be an absolute /tmp file path without traversal")
             if not re.fullmatch(r"[0-9a-f]{64}", pin):
                 p.error("exact " + name + " SHA-256 required")
-    script = render(a)
     if not a.execute:
-        print(script, end="")
+        print(render(a), end="")
         return 0
     for part in (a.binary, *a.binary.parents):
         if part.is_symlink():
@@ -425,14 +451,17 @@ def main():
            "-o", "ConnectTimeout=5", a.host]
     subprocess.run(ssh[:-1] + ["-O", "check", a.host], check=True, timeout=8,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    upload_inode = ""
     if not reuse_live(a):
         try:
-            if not upload(ssh, a.stage, a.sha256, data):
+            upload_inode = upload(ssh, a.stage, a.sha256, data)
+            if not upload_inode:
                 print("ui_hotreplace failure=upload")
                 return 1
         except subprocess.TimeoutExpired:
             print("ui_hotreplace failure=upload_timeout")
             return 1
+    script = render(a, upload_inode)
     try:
         result = subprocess.run(ssh + ["sh -s"], input=script.encode(), timeout=45, check=False,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
