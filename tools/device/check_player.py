@@ -1,6 +1,5 @@
 """Observe a DISC over SSH. Only 'cycle --resume-paused' controls a test track."""
 import argparse
-from contextlib import contextmanager
 import hashlib
 import os
 import json
@@ -18,8 +17,8 @@ from catalog_status import project
 
 ROLES = ("ui", "native", "audio", "player")
 # One SSH exchange per window. Read the target's monotonic clock, not the
-# laptop's wall clock or Wi-Fi round-trip time. No target files are created.
-SAMPLE = rb"""
+# laptop's wall clock or Wi-Fi round-trip time. The probe is already unlinked.
+SAMPLE = r"""
 set -eu
 resources() {
     boot=$(tr -d '-' < /proc/sys/kernel/random/boot_id)
@@ -148,66 +147,74 @@ def evaluate(raw, expected, seconds):
             "rss_kib": {role: after[role][3] for role in after}, "available_kib": available}
 
 
-@contextmanager
-def staged_probe(host, control, name):
-    probe = (HERE.parents[1] / "build/device" / name).read_bytes()
+def remote_command(probe, seconds, cycle):
+    # Keep a descriptor to the verified file. Linux can execute it repeatedly
+    # through procfs after unlink, even if SSH dies in the middle of a window.
     digest = hashlib.sha256(probe).hexdigest()
+    prepare = r"""
+set -eu
+umask 077
+[ ! -L /tmp ]
+grep -q " /tmp tmpfs " /proc/mounts
+stage=$(mktemp -d /tmp/disc-check.XXXXXX)
+cleanup() {
+    rm -f "$stage/probe" && rmdir "$stage"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$stage/probe"
+test "$(sha256sum "$stage/probe" | cut -d' ' -f1)" = "$1"
+chmod 500 "$stage/probe"
+exec 9< "$stage/probe"
+cleanup || exit 1
+trap - EXIT HUP INT TERM
+set -- /proc/self/fd/9 "$2"
+"""
+    action = 'exec "$1" --resume-paused "$2"' if cycle else SAMPLE
+    return shlex.join(["sh", "-c", prepare + action, "disc-check", digest, str(seconds)])
+
+
+def run_probe(host, control, seconds, *, cycle=False):
+    name = "exercise-player" if cycle else "catalog-status"
+    probe = (HERE.parents[1] / "build/device" / name).read_bytes()
     ssh = ["ssh", "-T", "-S", control, "-o", "BatchMode=yes", "-o", "ProxyCommand=false",
            "-o", "ConnectTimeout=5"]
-
-    def run(*args, data=b"", timeout=8, cycle=False):
-        proc = subprocess.run([*ssh, *args], input=data, capture_output=True, timeout=timeout)
-        if proc.returncode:
-            if cycle and proc.returncode == 1:
-                reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
-                           b"unconfirmed\n": "pause_unconfirmed"}
-                raise CheckFailed(reasons.get(proc.stdout, "remote_failure"))
-            raise CheckFailed("remote_failure")
-        return proc.stdout
-
-    run("-O", "check", host)
-    stage = run(host, 'set -e; umask 077; [ ! -L /tmp ]; grep -q " /tmp tmpfs " /proc/mounts; '
-                       'mktemp -d /tmp/disc-check.XXXXXX').strip().decode("ascii")
-    if not re.fullmatch(r"/tmp/disc-check\.[A-Za-z0-9]{6}", stage):
-        raise CheckFailed("invalid_stage")
-    helper = stage + "/" + name
+    check = subprocess.run([*ssh, "-O", "check", host], input=b"", capture_output=True, timeout=8)
+    if check.returncode:
+        raise CheckFailed("master_unavailable")
 
     def interrupt(signum, frame):
         raise CheckFailed("interrupted")
 
     previous = signal.signal(signal.SIGTERM, interrupt)
     try:
-        run(host, f"set -e; umask 077; cd {stage}; cat > {name}; "
-                  f"test \"$(sha256sum {name} | cut -d' ' -f1)\" = {digest}; chmod 500 {name}",
-            data=probe)
-        yield run, helper
+        proc = subprocess.run([*ssh, host, remote_command(probe, seconds, cycle)], input=probe,
+                              capture_output=True, timeout=seconds + 40 if cycle else 2 * seconds + 12)
     finally:
         signal.signal(signal.SIGTERM, previous)
-        try:
-            run(host, f"rm -f {helper} && rmdir {stage}")
-        except (CheckFailed, OSError, subprocess.SubprocessError):
-            raise CheckFailed("cleanup_failed") from None
+    if proc.returncode:
+        if cycle and proc.returncode == 1:
+            reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
+                       b"unconfirmed\n": "pause_unconfirmed"}
+            raise CheckFailed(reasons.get(proc.stdout, "remote_failure"))
+        raise CheckFailed("ssh_failed" if proc.returncode == 255 else "remote_failure")
+    return proc.stdout
 
 
 def observe(host, control, expected, seconds):
-    with staged_probe(host, control, "catalog-status") as (run, helper):
-        raw = run(host, shlex.join(["sh", "-s", "--", helper, str(seconds)]),
-                  data=SAMPLE, timeout=2 * seconds + 12)
-        return evaluate(raw, expected, seconds)
+    return evaluate(run_probe(host, control, seconds), expected, seconds)
 
 
 def exercise(host, control, seconds):
-    with staged_probe(host, control, "exercise-player") as (run, helper):
-        raw = run(host, shlex.join(["exec", helper, "--resume-paused", str(seconds)]),
-                  timeout=seconds + 40, cycle=True)
-        match = re.fullmatch(rb"ok ([0-9]{1,5}) ([0-9]{1,8})\n", raw)
-        if not match:
-            raise CheckFailed("invalid_cycle")
-        elapsed, delta = map(int, match.groups())
-        if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
-                not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
-            raise CheckFailed("invalid_cycle")
-        return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
+    raw = run_probe(host, control, seconds, cycle=True)
+    match = re.fullmatch(rb"ok ([0-9]{1,5}) ([0-9]{1,8})\n", raw)
+    if not match:
+        raise CheckFailed("invalid_cycle")
+    elapsed, delta = map(int, match.groups())
+    if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
+            not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
+        raise CheckFailed("invalid_cycle")
+    return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
 
 
 def main():

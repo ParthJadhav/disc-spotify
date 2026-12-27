@@ -7,6 +7,7 @@ import subprocess
 import sys
 import os
 import signal
+import tempfile
 import unittest
 from unittest import mock
 
@@ -101,12 +102,30 @@ class PlayerWindow(unittest.TestCase):
         with self.assertRaises(ValueError):
             measure.evaluate(observation()[:-4], "playing", 3)
 
-    def test_termination_while_sampling_still_removes_stage(self):
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux /proc/self/fd execution")
+    def test_remote_stage_is_empty_before_probe_and_after_bad_input(self):
+        with tempfile.TemporaryDirectory(prefix="probe checks ") as tmp:
+            root = Path(tmp)
+            payload = b'#!/bin/sh\nset -eu\ntest -z "$(ls -A .)"\nprintf "ran %s %s\\n" "$1" "$2"\n'
+            # Only the test replaces the target's tmpfs check and directory.
+            command = measure.remote_command(payload, 3, True)
+            command = command.replace('grep -q " /tmp tmpfs " /proc/mounts', ':')
+            command = command.replace("/tmp/disc-check.", "./disc-check.")
+            for data in (payload, payload[:-4]):
+                with self.subTest(valid=data == payload):
+                    run = subprocess.run(["sh", "-c", command], input=data, cwd=root,
+                                         capture_output=True, timeout=3)
+                    self.assertEqual(run.returncode == 0, data == payload, run.stderr)
+                    self.assertEqual(run.stdout, b"ran --resume-paused 3\n" if data == payload else b"")
+                    self.assertEqual(list(root.iterdir()), [])
+
+    def test_termination_does_not_need_another_ssh_connection(self):
         calls = []
 
         def run(argv, **options):
             calls.append(argv[-1])
-            if "sh -s --" in argv[-1]:
+            if "mktemp" in argv[-1]:
+                self.assertTrue(callable(signal.getsignal(signal.SIGTERM)))
                 signal.raise_signal(signal.SIGTERM)
             return subprocess.CompletedProcess(argv, 0, b"/tmp/disc-check.abc123", b"")
 
@@ -114,7 +133,9 @@ class PlayerWindow(unittest.TestCase):
                 mock.patch.object(Path, "read_bytes", return_value=b"probe"), \
                 self.assertRaisesRegex(measure.CheckFailed, "interrupted"):
             measure.observe("root@device", "/private/tmp/ctl", "playing", 3)
-        self.assertIn("rmdir /tmp/disc-check.abc123", calls[-1])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("rmdir", calls[-1])
+        self.assertIn("/proc/self/fd/", calls[-1])
 
     def test_cycle_needs_explicit_opt_in_and_a_short_window(self):
         for args in (["cycle", "3"], ["cycle", "61", "--resume-paused"],
@@ -136,16 +157,16 @@ class PlayerWindow(unittest.TestCase):
             def ok(data=b""):
                 return subprocess.CompletedProcess([], 0, data, b"PRIVATE")
 
-            responses = [ok(), ok(b"/tmp/disc-check.abc123\n"), ok(),
-                         subprocess.CompletedProcess([], code, raw, b"PRIVATE"), ok()]
+            responses = [ok(), subprocess.CompletedProcess([], code, raw, b"PRIVATE")]
             out = io.StringIO()
             with self.subTest(reason=reason), mock.patch("sys.argv", ["measure", "cycle", "3", "--resume-paused"]), \
                     mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
                     mock.patch.object(Path, "read_bytes", return_value=b"probe"), contextlib.redirect_stdout(out), \
                     mock.patch.object(subprocess, "run", side_effect=responses) as run:
                 self.assertEqual(measure.main(), int(reason is not None))
-                self.assertIn("exercise-player --resume-paused 3", run.call_args_list[3].args[0][-1])
-                self.assertIn("rmdir /tmp/disc-check.abc123", run.call_args.args[0][-1])
+                self.assertIn("--resume-paused", run.call_args.args[0][-1])
+                self.assertNotIn("PRIVATE", run.call_args.args[0][-1])
+                self.assertEqual(run.call_count, 2)
                 self.assertEqual(json.loads(out.getvalue()).get("reason"), reason)
                 self.assertNotIn("PRIVATE", out.getvalue())
 
@@ -153,16 +174,14 @@ class PlayerWindow(unittest.TestCase):
         def ok(raw=b""):
             return subprocess.CompletedProcess([], 0, raw, b"PRIVATE")
 
-        for fail in (None, 0, 1, 2, 3, 4, "malformed", "exit"):
-            responses = [ok(), ok(b"/tmp/disc-check.abc123\n"), ok(), ok(observation()), ok()]
+        for fail in (None, 0, 1, "malformed", "exit"):
+            responses = [ok(), ok(observation())]
             if isinstance(fail, int):
                 responses[fail] = subprocess.TimeoutExpired(["PRIVATE"], 5, output=b"PRIVATE")
-                if fail == 2:
-                    del responses[3]
             if fail == "malformed":
-                responses[3] = ok(b"PRIVATE\n")
+                responses[1] = ok(b"PRIVATE\n")
             if fail == "exit":
-                responses[3] = subprocess.CompletedProcess([], 1, observation(), b"PRIVATE")
+                responses[1] = subprocess.CompletedProcess([], 1, observation(), b"PRIVATE")
             out = io.StringIO()
             with self.subTest(fail=fail), mock.patch("sys.argv", ["measure", "playing", "3"]), \
                     mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
@@ -173,8 +192,14 @@ class PlayerWindow(unittest.TestCase):
                     self.assertIn("ProxyCommand=false", call.args[0])
                     self.assertLessEqual(call.kwargs["timeout"], 18)
                     self.assertTrue(call.kwargs["capture_output"])
-                if fail not in (0, 1):
-                    self.assertIn("rmdir /tmp/disc-check.abc123", run.call_args.args[0][-1])
+                if fail != 0:
+                    command = run.call_args.args[0][-1]
+                    self.assertIn("sha256sum", command)
+                    self.assertIn("trap", command)
+                    self.assertIn("rmdir", command)
+                    self.assertIn("/proc/self/fd/", command)
+                    self.assertNotIn("--resume-paused", command)
+                    self.assertEqual(run.call_args.kwargs["input"], b"probe")
                 self.assertEqual(json.loads(out.getvalue())["success"], fail is None)
                 self.assertNotIn("PRIVATE", out.getvalue())
 

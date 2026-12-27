@@ -37,10 +37,18 @@ python3 -I -B tools/device/check_player.py playing 20
 python3 -I -B tools/device/check_player.py paused 5
 ```
 
-`check_player.py` verifies the SSH master, uploads just the requested collector
-into a private temporary RAM directory, verifies its SHA-256, and removes it
-on exit. Use the exit status of the whole command. Loss of SSH can prevent
-cleanup. Inspect the failed run's stage after reconnecting.
+`check_player.py` checks the SSH master, then uses one SSH channel for
+upload, verification and execution. It verifies the probe's SHA-256 in a
+private temporary RAM directory, opens the executable, removes the file
+and directory, then runs it through the open descriptor. The kernel frees
+the probe when the last process exits. An incomplete upload fails the hash
+check. A shell exit trap covers failures before the directory is removed.
+
+Use the exit status of the whole command. A lost SSH reply invalidates a
+measurement. Reconnect and inspect playback before deciding whether to run
+again. A failed upload or a forced kill during staging can leave a directory
+matching `/tmp/disc-check.??????`. Confirm its contents and ownership before
+removing it. Never retry an interrupted playback command blindly.
 
 The measurement reads STATUS about once a second, checking the queue and
 process identities at both ends. A steady track must stay on the same
