@@ -288,13 +288,12 @@ impl PlaybackHandle {
         // Interrupting SETUP can leave the receiver unavailable for Resume.
         // Allow a short grace only for a replacement already in START. Keep
         // the original control deadline and still interrupt a stuck peer.
-        let mut result = if let Some(interrupt) = draining {
-            match tokio::time::timeout(Duration::from_millis(400), &mut wait).await {
+        let mut result = if let Some(guard) = draining {
+            let result = tokio::time::timeout(Duration::from_millis(400), &mut wait).await;
+            drop(guard);
+            match result {
                 Ok(result) => result,
-                Err(_) => {
-                    self.output.cancel_paused_start(interrupt);
-                    wait.await
-                }
+                Err(_) => wait.await,
             }
         } else { wait.await };
         if result.is_err() {

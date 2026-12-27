@@ -157,6 +157,7 @@ async fn helper_exit_during_playback_or_pause() {
     let Ok(scenario) = std::env::var("DISC_PLAYBACK_HELPER_CHILD") else {
         for scenario in [
             "seek-stop-lost", "stop-lost", "no-stop", "pause-start", "pause-drain", "stop-start",
+            "cancel-pause", "drop-pause",
             "seek-wait", "between-data", "before-ack",
             "twice", "stop-wait", "resume", "invalidated", "invalidated-failed", "cancel",
         ] {
@@ -187,7 +188,8 @@ async fn helper_exit_during_playback_or_pause() {
     let (launching, mut replacement) = watch::channel(false);
     let lost_stop = matches!(scenario.as_str(), "stop-lost" | "seek-stop-lost");
     let streaming = lost_stop || matches!(scenario.as_str(), "between-data" | "before-ack" | "twice"
-        | "stop-wait" | "seek-wait" | "pause-start" | "pause-drain" | "stop-start" | "no-stop");
+        | "stop-wait" | "seek-wait" | "pause-start" | "pause-drain" | "stop-start" | "no-stop"
+        | "cancel-pause" | "drop-pause");
     let supervisor = supervise_helper(stopped, || {
         launches += 1;
         if streaming {
@@ -197,7 +199,7 @@ async fn helper_exit_during_playback_or_pause() {
                 ("stop-wait", 2) => "silent",
                 ("seek-wait", 2) => "seek-wait",
                 ("no-stop" | "stop-lost" | "seek-stop-lost", 2) => "no-stop",
-                ("pause-start" | "stop-start", 2) => "start-wait",
+                ("pause-start" | "stop-start" | "cancel-pause" | "drop-pause", 2) => "start-wait",
                 ("pause-drain", 2) => "start-drain",
                 (_, 1) | ("twice", 2) => "between-data",
                 _ => "pcm",
@@ -291,7 +293,8 @@ async fn helper_exit_during_playback_or_pause() {
                 assert_eq!(view().phase, "playing");
                 assert!(view().position_ms.abs_diff(1500) < 250);
                 player.pause(&mut cancel).await.ok().unwrap();
-            } else if matches!(scenario.as_str(), "stop-wait" | "pause-start" | "pause-drain" | "stop-start") {
+            } else if matches!(scenario.as_str(), "stop-wait" | "pause-start" | "pause-drain" | "stop-start"
+                | "cancel-pause" | "drop-pause") {
                 replacement.changed().await.unwrap();
                 if scenario != "stop-wait" {
                     while !dir.join("audio.sock.starting").exists() {
@@ -300,6 +303,25 @@ async fn helper_exit_during_playback_or_pause() {
                     }
                 }
                 let samples = view().pcm_samples;
+                if matches!(scenario.as_str(), "cancel-pause" | "drop-pause") {
+                    if scenario == "cancel-pause" {
+                        let mut ready: crate::Cancellation = Box::pin(async { Ok(()) });
+                        assert!(player.pause(&mut ready).await.is_err());
+                    } else {
+                        tokio::select! { biased;
+                            _ = player.pause(&mut cancel) => panic!("held START succeeded"),
+                            _ = std::future::ready(()) => (),
+                        }
+                    }
+                    tokio::time::timeout(Duration::from_millis(350), async {
+                        while !dir.join("audio.sock.start-closed").exists() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                    }).await.expect("cancelling Pause must close START before closing the player");
+                    let _ = player.close().await;
+                    stop.send_replace(true);
+                    return;
+                }
                 let pause = scenario.starts_with("pause-");
                 tokio::time::timeout(Duration::from_secs(1), async {
                     if scenario == "pause-drain" {
@@ -317,6 +339,16 @@ async fn helper_exit_during_playback_or_pause() {
                 assert_eq!(view().phase, if pause { "paused" } else { "stopped" });
                 assert!(!view().failed);
                 assert_eq!(view().pcm_samples, samples);
+                if scenario == "pause-drain" {
+                    player.resume(&mut cancel).await.ok().unwrap();
+                    assert_eq!(view().generation, playing.generation);
+                    while view().pcm_samples == samples {
+                        assert!(!view().failed);
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    player.pause(&mut cancel).await.ok().unwrap();
+                    assert_eq!(view().phase, "paused");
+                }
             } else {
                 while !view().failed && view().phase != "stopped" {
                     tokio::time::sleep(Duration::from_millis(10)).await;

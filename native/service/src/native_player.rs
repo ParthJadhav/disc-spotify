@@ -91,6 +91,25 @@ struct Shared {
 }
 #[derive(Clone)]
 pub struct PcmState(Arc<Shared>);
+
+// A cancelled or dropped Pause wait must end the grace period too. The
+// interrupt epoch prevents a stale guard from cancelling a later exchange.
+pub(crate) struct PausedStart<'a> {
+    shared: &'a Shared,
+    interrupt: u64,
+}
+impl Drop for PausedStart<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.output.lock() {
+            if state.interrupt_epoch == self.interrupt && state.interruption == Some(Interruption::Pause)
+                && state.replacement == Replacement::Starting {
+                state.interruption = Some(Interruption::Quiesce);
+                self.shared.io.cancel();
+            }
+        }
+    }
+}
+
 impl PcmState {
     pub fn new() -> Self {
         Self(Arc::new(Shared {
@@ -155,19 +174,12 @@ impl PcmState {
     pub(crate) fn interrupt_for_pause(&self) -> Result<(), ()> {
         self.interrupt_for(Interruption::Pause)
     }
-    pub(crate) fn pausing_start(&self) -> Option<u64> {
+    pub(crate) fn pausing_start(&self) -> Option<PausedStart<'_>> {
         let state = self.0.output.lock().ok()?;
-        (state.interruption == Some(Interruption::Pause) && state.replacement == Replacement::Starting)
-            .then_some(state.interrupt_epoch)
-    }
-    pub(crate) fn cancel_paused_start(&self, interrupt: u64) {
-        if let Ok(mut state) = self.0.output.lock() {
-            if state.interrupt_epoch == interrupt && state.interruption == Some(Interruption::Pause)
-                && state.replacement == Replacement::Starting {
-                state.interruption = Some(Interruption::Quiesce);
-                self.0.io.cancel();
-            }
+        if state.interruption != Some(Interruption::Pause) || state.replacement != Replacement::Starting {
+            return None;
         }
+        Some(PausedStart { shared: &self.0, interrupt: state.interrupt_epoch })
     }
     fn interrupt_for(&self, reason: Interruption) -> Result<(), ()> {
         {
