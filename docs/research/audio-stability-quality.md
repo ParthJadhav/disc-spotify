@@ -203,3 +203,22 @@ from START through receiver setup. See the [device log](../DEVICE-LOG.md).
 
 This test covers outages while paused. It provides no evidence about
 sound at the headphone jack or an exit during a DATA request.
+
+### Periodic receiver requests on the DISC
+
+With service `4fc03ba6` and helper `b9cd28e8`, a 320 kbps selection and
+two resumes on the same generation produced the following intervals.
+The last two rows each include a separate 50 s or longer process sample.
+
+| Action | Packets | OPTIONS | Longest exchange (ms) | Largest gap after reply (ms) | Largest gap (ms) | Gaps over 30 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Start, 10 s | 1,308 | 2 | 56.871 | 58.382 | 58.382 | 3 |
+| Resume, 60 s | 7,558 | 11 | 132.188 | 132.450 | 132.450 | 5 |
+| Resume, 60 s | 7,569 | 12 | 1.394 | 23.373 | 24.604 | 0 |
+
+The largest gap in the first minute ended on packet 630, near the first
+five-second OPTIONS exchange. The helper acknowledged the previous DATA
+before sending OPTIONS but waited for the reply before reading more DATA.
+The UI averaged 16.01% of one core in the first minute's sample and 0.97%
+in the second. The receiver and system load varied. Use a delayed reply
+fixture to test the ordering independently. The microphone was unavailable.
