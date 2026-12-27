@@ -879,6 +879,45 @@ mod native_envelope_tests {
     }
 
     #[test]
+    #[ignore = "timed 12-minute seek workload for the release MIPS fixture"]
+    fn measure_buffered_long_seeks() {
+        use std::time::Instant;
+
+        let mut replay = Vec::new();
+        for profile in [StrictEnvelope::Exact, StrictEnvelope::SpotifyZeroAlign4V1] {
+            let (bytes, end) = long_track(include_bytes!("../../fixtures/seek-320k.ogg"), 720);
+            let len = bytes.len();
+            // This optional test also runs in the free RAM of a live DISC.
+            assert!(len > 26 * 1024 * 1024 && bytes.capacity() <= 28 * 1024 * 1024);
+            let (mut reader, read) = counted(bytes, len as u64, None, profile);
+            let track_id = reader.witness.selected_serial;
+            for (i, percent) in [90, 80, 90, 80, 90, 80, 90].iter().enumerate() {
+                let ts = end * percent / 100;
+                let target = SeekTo::TimeStamp { ts, track_id };
+                let before = read.load(Ordering::Relaxed);
+                let started = Instant::now();
+                let seek = reader.seek(SeekMode::Accurate, target, i as u64 + 2).unwrap();
+                let micros = started.elapsed().as_micros();
+                let delta = read.load(Ordering::Relaxed) - before;
+                let packet = reader.next_packet().unwrap().unwrap();
+                assert_eq!(packet.ts, seek.actual_ts);
+                assert!(packet.ts <= ts && packet.ts + packet.dur >= ts);
+                assert!(!reader.witness.prefix_verified && !reader.witness.structurally_complete);
+                let sample = (packet.ts, packet.dur, packet.data);
+                if profile == StrictEnvelope::Exact {
+                    replay.push(sample);
+                    assert!(delta > len * 3 / 4);
+                } else {
+                    assert_eq!(sample, replay[i]);
+                    if i > 0 { assert!(delta < len / 16); }
+                }
+                println!("seek_fixture profile={:?} index={} percent={} total_bytes={} read_bytes={} elapsed_us={}",
+                    profile, i, percent, len, delta, micros);
+            }
+        }
+    }
+
+    #[test]
     fn realistic_160k_and_320k_long_tracks_seek_and_restore_at_ninety_percent() {
         for seed in [include_bytes!("../../fixtures/seek-160k.ogg").as_slice(),
             include_bytes!("../../fixtures/seek-320k.ogg").as_slice()] {
