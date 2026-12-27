@@ -43,6 +43,11 @@ const MAX_PROVIDER_WAIT: Duration = Duration::from_secs(30);
 const MAX_COOLDOWNS: usize = 8;
 pub const RATE_LIMIT_CALLS_PER_INTERVAL: u32 = 300;
 
+// The audio reader rejects frames over 64 KiB. An unconstrained adaptive
+// HTTP/1 read delivered 120 KiB at once on the DISC, even on loopback.
+// Bound connection buffers without limiting the total streamed body length.
+pub const HTTP1_MAX_BUFFER: usize = 64 * 1024;
+
 // Spread callers after the minimum. Sample only the available space so
 // that rounding down to a ceiling cannot bunch retries at that ceiling.
 pub(crate) fn retry_delay(minimum: Duration, ceiling: Duration, rng: &mut impl rand::Rng) -> Duration {
@@ -275,6 +280,7 @@ impl HttpClient {
         let proxy_connector = ProxyConnector::from_proxy(https_connector, proxy)?;
 
         let client = Client::builder(TokioExecutor::new())
+            .http1_max_buf_size(HTTP1_MAX_BUFFER)
             .pool_idle_timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(1)
             .http2_adaptive_window(true)

@@ -253,7 +253,7 @@ impl AudioFetchParams {
         // window up front, bounded even for a bad rate or a cancelled load.
         let window = self.read_ahead_before_playback.saturating_add(self.read_ahead_during_playback);
         let bytes = (window.as_secs_f32() * bytes_per_second as f32) as usize;
-        bytes.min(256 * 1024).max(self.minimum_download_size)
+        bytes.max(self.minimum_download_size).min(256 * 1024)
     }
 
     pub fn set(params: AudioFetchParams) -> Result<(), AudioFetchParams> {
@@ -736,12 +736,21 @@ impl AudioFileStreaming {
     ) -> Result<AudioFileStreaming, Error> {
         cancel.check()?;
 
-        let requested = AudioFetchParams::get().initial_size(bytes_per_second);
-
         let mut urls = cdn_url.try_get_urls()?;
         urls.dedup();
+        Self::open_urls(session, &urls, complete_tx, bytes_per_second, cancel).await
+    }
+
+    async fn open_urls(
+        session: Session,
+        urls: &[&str],
+        complete_tx: oneshot::Sender<ScratchFile>,
+        bytes_per_second: usize,
+        cancel: LoadCancellation,
+    ) -> Result<AudioFileStreaming, Error> {
+        let requested = AudioFetchParams::get().initial_size(bytes_per_second);
         let (initial_request, url, file_size) =
-            select_initial(&session, &cancel, &urls, requested).await?;
+            select_initial(&session, &cancel, urls, requested).await?;
 
         cancel.check()?;
         let shared = Arc::new(AudioFileShared {

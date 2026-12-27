@@ -603,6 +603,8 @@ mod tests {
         const RATE: usize = 320 * 1024 / 8;
         const SIZE: usize = 512 * 1024;
         const HEADER: usize = 8192;
+        let phase = std::cell::Cell::new("open");
+        let ready = std::cell::Cell::new(0);
         let requested = AudioFetchParams::get().initial_size(RATE);
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/fixture", server.local_addr().unwrap());
@@ -622,20 +624,24 @@ mod tests {
         };
         let run = async {
             let session = Session::new(Default::default(), None);
-            let (mut reader, writer, rx) = super::super::tests::stream_at_rate(SIZE, url.clone(), RATE);
-            let (request, _, size) = super::super::select_initial(
-                &session, &reader.shared.cancellation, &[&url], requested,
-            ).await.unwrap();
-            assert_eq!(size, SIZE);
             let (tx, _complete) = oneshot::channel();
-            let fetch = tokio::spawn(audio_file_fetch(session, reader.shared.clone(), request, writer, rx, tx));
+            let mut reader = super::super::AudioFileStreaming::open_urls(
+                session, &[&url], tx, RATE, super::super::LoadCancellation::new(),
+            ).await.unwrap();
+            assert_eq!(reader.shared.file_size, SIZE);
+            phase.set("first bytes");
             while reader.shared.coverage().1 < HEADER { tokio::task::yield_now().await; }
             let mut prefix = [0u8; HEADER];
             reader.read_exact(&mut prefix).unwrap();
             assert!(prefix.iter().all(|&byte| byte == 0x5a));
             reader.shared.set_download_streaming(true);
             seen.send(()).unwrap();
-            while reader.shared.coverage().1 < requested - HEADER { tokio::task::yield_now().await; }
+            phase.set("rest of first response");
+            while reader.shared.coverage().1 < requested - HEADER {
+                ready.set(reader.shared.coverage().1);
+                tokio::task::yield_now().await;
+            }
+            phase.set("second request");
             let (_, available, _) = reader.shared.coverage();
             assert!(available >= RATE * 5, "only {available} bytes ahead of the decoder");
             let mut window = vec![0; RATE * 5];
@@ -647,9 +653,10 @@ mod tests {
             reader.read_exact(&mut window[RATE..]).unwrap();
             assert!(window.iter().all(|&byte| byte == 0x5a));
             reader.shared.cancellation.cancel();
-            fetch.await.unwrap().unwrap();
         };
-        tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(serve, run) }).await.unwrap();
+        if tokio::time::timeout(Duration::from_secs(6), async { tokio::join!(serve, run) }).await.is_err() {
+            panic!("timed out in {} with {} bytes ready", phase.get(), ready.get());
+        }
     }
 
     #[tokio::test]

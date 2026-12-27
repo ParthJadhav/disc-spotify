@@ -6,6 +6,7 @@ use librespot_core::Error;
 use std::time::Duration;
 
 pub const MAX_AUDIO_FRAME_BYTES: usize = 64 * 1024;
+const _: () = assert!(librespot_core::http_client::HTTP1_MAX_BUFFER <= MAX_AUDIO_FRAME_BYTES);
 pub const AUDIO_DATA_QUEUE_CAPACITY: usize = 4;
 
 pub struct AudioBodyReader<B> {
