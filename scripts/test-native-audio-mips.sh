@@ -164,6 +164,7 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
       exit 0
     fi
     epoch=scratch::tests::recovery_epochs_reuse_scratch
+    timeout -k 3 15 "$@" --list fetch::receive::tests::interrupted_audio_
     timeout -k 3 90 "$@" --skip "$epoch"
     DISC_SCRATCH_EPOCH_TEST=1 timeout -k 3 15 "$@" --exact "$epoch"
   ' fixtures "$suite" "${filters[@]}") || { printf '%s\n' "$qemu" >&2; exit 1; }
@@ -188,6 +189,22 @@ if [[ $suite == seek ]]; then
       { echo "Missing MIPS seek check for $guard" >&2; exit 1; }
   done
   check_seeks "$qemu"
+fi
+if [[ $suite == audio ]]; then
+  # libtest can exit successfully with no matches. Use the test binary
+  # itself as the inventory, including when a build adds transfer cases.
+  check_transfers() {
+    local passed
+    passed=$(awk '/^test fetch::receive::tests::interrupted_audio_[a-z0-9_]+ \.\.\. ok$/ {print $2}' <<<"$1" |
+      LC_ALL=C sort)
+    [[ $passed == "$expected_transfers" ]] || { echo "Incomplete $2 transfer results" >&2; return 1; }
+  }
+  expected_transfers=$(awk '/^fetch::receive::tests::interrupted_audio_[a-z0-9_]+: test$/ {sub(/:$/, "", $1); print $1}' <<<"$qemu" |
+    LC_ALL=C sort -u)
+  [[ $(wc -l <<<"$expected_transfers") -ge 8 ]] || { echo "Missing transfer inventory" >&2; exit 1; }
+  grep -Fxq 'test scratch::tests::recovery_epochs_reuse_scratch ... ok' <<<"$qemu" ||
+    { echo "Missing scratch isolation check" >&2; exit 1; }
+  check_transfers "$qemu" emulator
 fi
 [[ ${1:-} == --device ]] || exit 0
 
@@ -245,7 +262,4 @@ result=$(gzip -1c < "$binary" | ssh "${ssh_args[@]}" "$DISC_HOST" "sha=$sha; sui
 printf '%s\n' "$result"
 if [[ $suite == seek ]]; then check_seeks "$result"; exit 0; fi
 if [[ $suite == receiver ]]; then check_receiver "$result" "${hardware_cases[@]}"; exit 0; fi
-# libtest exits successfully with zero matches. Require all eight scenarios.
-filter=fetch::receive::tests::interrupted_audio_
-count=$(grep -c "^test $filter.* \.\.\. ok$" <<<"$result" || :)
-[[ $count -ge 8 ]] || { echo "Missing interrupted audio cases" >&2; exit 1; }
+check_transfers "$result" DISC

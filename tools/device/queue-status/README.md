@@ -301,6 +301,11 @@ the coordinating session can run the same command with `--device`. It builds
 and tests locally first, checks free RAM and tmpfs space, then streams and
 verifies the test executable in a private directory under `/tmp`.
 
+The runner lists the interrupted-transfer cases in the compiled binary.
+Each name must pass exactly once under QEMU and again on the optional
+hardware run. Missing cases, substitutions and duplicate passes fail
+the check. The separate scratch isolation test must pass before upload.
+
 Only the interrupted-transfer tests run on the player. The HTTP responses
 come from the DISC's own loopback interface. The checks cover exact byte
 reassembly after a disconnect, repeat failure and bad ranges, cancellation,
