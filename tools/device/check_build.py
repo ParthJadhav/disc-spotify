@@ -91,7 +91,8 @@ def inspect_install(device, record, report):
     """Observe the original installation without granting authority over a new boot."""
     label = record["label"]
     require(LABEL.fullmatch(label) and DIGEST.fullmatch(record["boot"]), "invalid_receipt")
-    before = device.snapshot(label)
+    service_only = record.get("service_only", False)
+    before = device.snapshot(label, service_only=service_only)
     report["same_boot"] = before["boot"] == record["boot"]
     require(before["source"] == "base", "trial_service_active")
     require(before["binding"] == "base", "trial_ui_binding")
@@ -99,7 +100,7 @@ def inspect_install(device, record, report):
             "build_changed")
     device.quiet(None)
     idle = device.observe("idle")
-    after = device.snapshot(label)
+    after = device.snapshot(label, service_only=service_only)
     report["same_boot"] = before["boot"] == after["boot"] == record["boot"]
     require(after == before, "base_changed")
     report["installed"] = idle
@@ -363,14 +364,12 @@ if [ "$source" = ram ] && [ "${3:-}" = service ]; then
         {prev=$0}
         END {exit !(count==1 && ok)}
       ' || exit 6
-    if [ -n "$h" ]; then
-        [ "/proc/$(awk '{sub(/^.*\) /,"");print $2}' "$h/stat")" = "$n" ] || exit 6
-    fi
     root=$base
 fi
 if [ -n "$h" ]; then
     helper=$h/exe
-    [ "$helper" -ef "$root/disc-audio" ] || exit 6
+    [ "$helper" -ef "$root/disc-audio" ] &&
+      [ "/proc/$(awk '{sub(/^.*\) /,"");print $2}' "$h/stat")" = "$n" ] || exit 6
 else
     # A managed helper may fail before accepting its first request.
     # Only retirement can use the expected file as identity proof.

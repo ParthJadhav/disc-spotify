@@ -202,12 +202,24 @@ class NativeSwap(unittest.TestCase):
                     (stage/name).write_bytes(b'fixture')
             digest = hashlib.sha256(b'fixture').hexdigest()
             shell = REMOTE
-            service = mode in ('service', 'wrong_helper', 'wrong_binding', 'absent_ui')
+            service = mode in ('service', 'wrong_helper', 'wrong_binding', 'absent_ui',
+                               'orphan_helper', 'absent_helper')
             trial = '-'
             if service:
                 (stage/'disc-audio').unlink()
                 (binaries/'disc-audio').write_bytes(b'wrong' if mode == 'wrong_helper' else b'fixture')
                 (binaries/'disc-audio').chmod(0o755)
+                if mode != 'absent_helper':
+                    child = root/'proc/423'
+                    child.mkdir()
+                    (child/'exe').symlink_to(binaries/'disc-audio')
+                    (child/'cmdline').write_bytes(b'disc-audio\0')
+                    parent = 1 if mode == 'orphan_helper' else 420
+                    (child/'stat').write_text(f'423 (disc-audio) S {parent}\n')
+                publisher = root/'proc/424'
+                publisher.mkdir()
+                (publisher/'exe').symlink_to(binaries/'disc-audio')
+                (publisher/'cmdline').write_bytes(b'disc-audio\0--dacp-publish\0')
                 (root/'usr/data/mq_ui').touch()
                 if mode != 'absent_ui':
                     ui = root/'proc/419'
@@ -262,7 +274,7 @@ class NativeSwap(unittest.TestCase):
 
     def test_service_trial_pins_the_helper_and_live_ui_before_stopping_init(self):
         expected = hashlib.sha256(b"").hexdigest()
-        for mode in ('wrong_helper', 'wrong_binding', 'absent_ui'):
+        for mode in ('wrong_helper', 'wrong_binding', 'absent_ui', 'orphan_helper', 'absent_helper'):
             result, calls = self.invoke(mode, expected=expected)
             self.assertNotEqual(result.returncode, 0, result)
             self.assertEqual(calls, [])

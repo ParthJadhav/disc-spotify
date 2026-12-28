@@ -198,6 +198,20 @@ class BuildCheck(unittest.TestCase):
             trial.parse(["run", str(self.work), "--with-ui", "--service-only", "--search", "PUBLIC_TEST",
                          "--select-row", "2"])
 
+    def test_service_only_inspection_of_a_live_trial_uses_its_original_mode(self):
+        self.device.fault = "playing"
+        self.assertFalse(trial.execute(self.service_trial(), self.device)["restored"])
+        args = trial.parse(["inspect", str(self.work)])
+        def installed_helper(label, *, service_only=False):
+            if self.device.live["source"] == "ram" and not service_only:
+                raise trial.Refused("unexpected_executable")
+            return self.device.live.copy()
+        with patch.object(self.device, "snapshot", installed_helper):
+            result = trial.execute(args, self.device)
+        self.assertEqual(result["reason"], "trial_service_active")
+        self.assertTrue(result["same_boot"])
+        self.assertEqual(self.device.calls, ["stage", "qualify"])
+
     def test_service_only_launch_and_restore_bind_the_same_boot(self):
         device = trial.Device("example.invalid", "dummy")
         label, boot = "trial_" + "1" * 16, "2" * 64
@@ -581,6 +595,10 @@ class TrialShell(unittest.TestCase):
         result = self.script(trial.INSPECT)
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual(trial.parse_snapshot(result.stdout.encode())["source"], "base")
+        stat = (helper / "stat").read_bytes()
+        (helper / "stat").write_text("430 (disc-audio) S 1\n")
+        self.assertEqual(self.script(trial.INSPECT).returncode, 6)
+        (helper / "stat").write_bytes(stat)
         for name in ("native.owner", "native.watch"):
             record = self.run / name
             valid = record.read_bytes()

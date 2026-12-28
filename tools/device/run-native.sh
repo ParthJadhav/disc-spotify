@@ -282,12 +282,19 @@ if [ "${5:--}" != - ]; then
 fi
 if [ "$mode" = service ]; then
   # The existing UI must still be guarding this exact helper inode.
-  ui=
+  ui= child=
   for p in /proc/[0-9]*; do
-    [ "$(readlink "$p/exe" 2>/dev/null)" = /usr/data/mq_ui ] || continue
-    [ -z "$ui" ] || exit 4
-    ui=$p
+    case "$(readlink "$p/exe" 2>/dev/null)" in
+      /usr/data/mq_ui) [ -z "$ui" ] || exit 4; ui=$p;;
+      */disc-audio)
+        if tr '\000' '\n' < "$p/cmdline" | grep -Fxq -- --dacp-publish; then continue; fi
+        [ -z "$child" ] || exit 4
+        child=$p;;
+    esac
   done
+  [ -n "$child" ] && [ "$child/exe" -ef "$audio" ] &&
+    [ "$(awk '{sub(/^.*\) /,"");print $2}' "$child/stat")" = "$pid" ] ||
+    { echo helper_owner_changed; exit 4; }
   alias=/tmp/disc-spotify-app
   [ -n "$ui" ] && [ "$ui/exe" -ef /usr/data/mq_ui ] && [ "$alias/disc-audio" -ef "$audio" ] &&
     [ "$(tr '\000' '\n' < "$ui/environ" | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p')" = "$alias/disc-audio" ] &&
