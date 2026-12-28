@@ -850,14 +850,11 @@ mod tests {
         fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
         let vault = Vault::open(&path).ok().unwrap();
         assert!(vault.save(&synthetic()).is_ok());
-        drop(vault);
 
-        // O_PATH permits unlinkat but cannot be synced. Simulate a persistent
-        // directory sync failure without touching anything outside this fixture.
+        // O_PATH permits unlinkat but rejects fsync. Use openat because
+        // OpenOptions masks O_PATH out of custom flags on musl.
         let fail_sync = || {
-            let dir = OpenOptions::new().read(true)
-                .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                .open(&path).unwrap();
+            let dir = vault.child(".", libc::O_PATH | libc::O_DIRECTORY).ok().unwrap();
             Vault { dir, key: Zeroizing::new([0; 32]) }.remove()
         };
         assert!(matches!(fail_sync(), Err(VaultError::Sync)));
@@ -867,6 +864,7 @@ mod tests {
         assert!(fs::read_dir(&path).unwrap().next().is_none());
         assert!(matches!(fail_sync(), Err(VaultError::Sync)), "empty retry reported success");
 
+        drop(vault);
         assert!(Vault::erase(&path).is_ok());
         let reopened = Vault::open(&path).ok().unwrap();
         assert!(matches!(reopened.load(CLIENT, None, None), Ok(None)));
