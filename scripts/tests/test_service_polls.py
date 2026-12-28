@@ -61,9 +61,18 @@ class ServicePolls(unittest.TestCase):
 
         self.assertEqual(status(2**52), status(2**53 - 1))
         self.assertNotEqual(status(2**52), status(2**52, error="wrong"))
+        self.assertNotEqual(status(2**52, busy=False), status(2**52, busy=0))
         for epoch in (0, 2**53, float(2**52)):
             with self.assertRaises(AssertionError):
                 status(epoch)
+
+    def test_wrong_wire_types_cannot_look_like_an_empty_queue(self):
+        queue = dict(instance_id="test", kind="none", current=None, generation=0)
+        valid = dict(v=8, ok=True, accepted=False, error=None, queue=queue)
+        for response in (dict(valid, queue=dict(queue, generation=False)),
+                         dict(valid, queue=dict(queue, generation=0.0)), dict(valid, v=8.0)):
+            with self.subTest(response=response), self.assertRaises(AssertionError):
+                modes["check_poll"]("queue_status", json.dumps(response).encode() + b"\n", "test")
 
     def test_comparison_mounts_only_the_binaries_and_driver_read_only(self):
         with tempfile.TemporaryDirectory() as directory:

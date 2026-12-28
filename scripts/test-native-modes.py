@@ -206,7 +206,7 @@ SAMPLES = 3000
 def check_poll(name, wire, instance):
     assert wire.endswith(b"\n")
     reply = json.loads(wire)
-    assert (reply["v"] == 8 and reply["ok"] is True and reply["accepted"] is False
+    assert (type(reply["v"]) is int and reply["v"] == 8 and reply["ok"] is True and reply["accepted"] is False
             and reply["error"] is None)
     if name == "status":
         state = reply["state"]
@@ -219,9 +219,10 @@ def check_poll(name, wire, instance):
     else:
         queue = reply["queue"]
         assert queue["instance_id"] == instance and queue["kind"] == "none"
-        assert queue["current"] is None and queue["generation"] == 0
+        assert queue["current"] is None and type(queue["generation"]) is int and queue["generation"] == 0
         del queue["instance_id"]
-    return reply
+    # Comparing decoded dicts would treat False, 0 and 0.0 as equal.
+    return json.dumps(reply, sort_keys=True, allow_nan=False)
 
 
 def timed_polls(binary, reference):
