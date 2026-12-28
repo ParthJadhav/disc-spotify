@@ -32,14 +32,22 @@ fn public_track(index:u32)->Result<String>{
     Ok(format!("spotify:track:{}",librespot_core::SpotifyId{id:u128::from(index+1)}.to_base62().map_err(|_|fail())?))
 }
 
-// Only the isolated Linux test container builds this peer. The CLI, including
+// Only the isolated Linux test container builds these peers. The CLI, including
 // its qualification build, never launches a client or accepts a client path.
 #[cfg(all(test, feature = "offline-native-catalog-test"))]
 #[tokio::test]
-#[ignore = "requires the isolated C client in scripts/test-native.sh"]
+#[ignore = "requires the isolated C clients in scripts/test-native.sh"]
 async fn catalog_client_round_trip() {
     assert!(host_only(true).is_ok());
     assert!(crate::service_config::settings().is_none());
+    check_browser("/private/paging-client").await;
+    check_browser("/private/catalog_touch_test").await;
+}
+
+// Give each client a fresh service and vault. The touch client navigates
+// through LVGL. The protocol client owns teardown for both scenarios.
+#[cfg(all(test, feature = "offline-native-catalog-test"))]
+async fn check_browser(browser: &'static str) {
     let dir = crate::service_config::vault_dir();
     assert!(fs::read_dir(dir).unwrap().next().is_none());
     assert!(!crate::service_config::catalog_socket().exists());
@@ -60,14 +68,14 @@ async fn catalog_client_round_trip() {
         let instance = info().await.unwrap_or_else(|_| panic!("fixture discovery failed"));
         // Reconnect with a fresh client while a selection is still pending.
         // Check the actual admitted row before allowing Stop to cancel it.
-        for step in ["browse", "stop"] {
+        for (step, client) in [("browse", browser), ("stop", "/private/paging-client")] {
             let pin = instance.clone();
             let status = tokio::task::spawn_blocking(move || {
-                std::process::Command::new("/private/paging-client")
+                std::process::Command::new(client)
                     .args([step, &pin])
                     .status()
             }).await.unwrap().unwrap();
-            assert!(status.success(), "catalog client {step} failed: {status}");
+            assert!(status.success(), "{client} {step} failed: {status}");
             if step == "browse" {
                 let expected = public_track(22).unwrap_or_else(|_| panic!("fixture track"));
                 let deadline = Instant::now() + Duration::from_secs(2);
