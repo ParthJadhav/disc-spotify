@@ -50,7 +50,7 @@ STREAM_ROWS = [
 
 
 class MipsReports(unittest.TestCase):
-    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek", inventory=(), diagnostics=()):
+    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek", inventory=(), diagnostics=(), overlap=False):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "runner").write_bytes(RUNNER.read_bytes())
@@ -70,8 +70,17 @@ run_mips_builder() {
     printf fixture > "$2/disc-$suite-fixtures"
 }
 docker() {
-    while [[ $# -gt 0 && $1 != sh ]]; do shift; done
+    local mounted=
+    while [[ $# -gt 0 && $1 != sh ]]; do
+        if [[ $1 == *:/tests:ro ]]; then mounted=${1%:/tests:ro}; fi
+        shift
+    done
     [[ $# -gt 0 ]] || return 3
+    if [[ -f overlap ]]; then
+        # Simulate a second build after hashing, before QEMU opens the mount.
+        printf newer > "$out/disc-$suite-fixtures"
+        [[ $(cat "$mounted") == fixture ]] || { echo mixed-build >&2; return 3; }
+    fi
     PATH="$ROOT:$PATH" "$@"
 }
 ssh() {
@@ -79,7 +88,7 @@ ssh() {
     if [[ $* == *"-O check"* ]]; then return 0; fi
     echo upload >> order
     printf '%s' "${!#}" > command
-    cat >/dev/null
+    [[ $(gzip -dc) == fixture ]] || return 3
     cat remote
 }
 """)
@@ -111,6 +120,8 @@ esac
             (root / "local").write_text("\n".join(local) + "\n")
             (root / "inventory").write_text("\n".join(inventory) + "\n")
             (root / "trace").write_text("\n".join(diagnostics) + "\n")
+            if overlap:
+                (root / "overlap").touch()
             args = ["bash", "runner"]
             if mode != "audio":
                 args.append("--" + mode)
@@ -118,6 +129,7 @@ esac
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
+            self.assertEqual(list(root.glob("build/*/run.*")), [], result.stderr)
             if mode in ("decoder", "player", "recovery") and remote is not None:
                 self.assertFalse((root / "order").exists())
                 return result
@@ -260,6 +272,10 @@ esac
             result = self.run_check(local, missing, mode="receiver", expect_upload=True)
             self.assertEqual(result.returncode, 1)
             self.assertIn(name, result.stderr)
+
+    def test_another_build_cannot_replace_the_tested_or_uploaded_executable(self):
+        result = self.run_check(GUARDS + ROWS, ROWS, expect_upload=True, overlap=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_offline_checks_are_required_before_upload(self):
         valid = GUARDS + ROWS
