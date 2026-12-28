@@ -51,7 +51,12 @@ audio. The default executable accepts only the two service modes above.
 The `qualification` Cargo feature adds the standalone `--fixture-*`,
 `--qualification-*` and benchmark commands to a debug host build. MIPS
 builds and builds with debug assertions disabled refuse that feature.
-Use `scripts/test-native.sh` for offline verification.
+Use `scripts/test-native.sh` for offline verification. In the network-isolated
+Linux container, the suite connects the UI's C catalog client to the service
+over a private Unix socket. It walks a generated catalog in both directions,
+checks that a stale tap is refused and the next tap selects the right row,
+then reconnects to stop the pending selection and sign out. Authentication
+and catalog data are synthetic. Audio and touch still need a device check.
 
 Feature flags are enabled only by the exact value `1`:
 
