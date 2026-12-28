@@ -139,6 +139,9 @@ def measurements(report):
                 elapsed = integer(timestamp, previous, 4000)
                 values[f"receiver_{phase}_{stage}_ms"] = elapsed - previous
                 previous = elapsed
+            require(previous <= values[f"{phase}_ready_ms"])
+            if phase == "start" and "load_first_pcm_ms" in values:
+                require(previous <= values["load_first_pcm_ms"])
             values[f"receiver_{phase}_ms"] = previous
     if len(sender) == 2:
         for event, window in zip(sender, (start, resume)):

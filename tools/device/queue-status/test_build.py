@@ -502,6 +502,17 @@ class BuildCheck(unittest.TestCase):
         with patch.object(device, "shell", local):
             write([start, dict(start, state=4), stop, dict(start, state=1), second, dict(second, state=4), stop])
             self.assertEqual(device.timings(label), collect(start, stop, second, stop))
+            for marker in (dict(start, state=3), dict(start, state=5), dict(event="disc_log_dropped_v1", count=1),
+                           dict(event="disc_sender_fault_v1", state=5), dict(start, start_error=1)):
+                with self.subTest(marker=marker["event"], state=marker.get("state")):
+                    write([start, marker, stop, second, stop])
+                    self.assertEqual(device.timings(label), [plain, plain])
+            for broken in (start, stop):
+                write([start, stop, second, stop])
+                with log.open("a") as out:
+                    out.write(json.dumps(broken, separators=(",", ":"))[:-2] + "\n")
+                with self.subTest(broken=broken["event"]):
+                    self.assertEqual(device.timings(label), [plain, plain])
             write([dict(event="disc_audio_wait_v1", wait_us=5000)] * 20 + [start, stop, second, stop])
             bounded = device.timings(label)
             self.assertEqual(len(bounded), 16)

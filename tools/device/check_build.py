@@ -588,12 +588,21 @@ def timings(raw):
     result = []
     trace = []
     lines = raw.splitlines()
+    complete = len(lines) < 20
     for line in lines[-20:]:
         try:
             obj = json.loads(line)
             event = obj["event"]
             if event == "disc_managed_helper_report_v1":
-                trace.append(("start", receiver_clock(obj)))
+                state = obj.get("state")
+                if state == 2:
+                    trace.append(("start", receiver_clock(obj)))
+                elif type(state) is not int or state not in (1, 4, 6):
+                    # Even a flush without a packet summary splits a window.
+                    complete = False
+                continue
+            if event in ("disc_log_dropped_v1", "disc_sender_fault_v1"):
+                complete = False
                 continue
             if event == "disc_sender_timing_v1":
                 trace.append(("stop", None))
@@ -611,10 +620,11 @@ def timings(raw):
                 if event == "disc_sender_timing_v1" and type(obj.get("state")) is int and obj["state"] == 4:
                     trace[-1] = ("stop", result[-1])
         except (KeyError, TypeError, ValueError, RecursionError):
+            complete = False
             continue
     # A flush, extra start, malformed report or truncated tail makes
     # attribution ambiguous. Keep the existing packet metrics in that case.
-    if (len(lines) < 20 and len(result) <= 16 and
+    if (complete and len(result) <= 16 and
             [kind for kind, _ in trace] == ["start", "stop", "start", "stop"] and
             all(value is not None for _, value in trace)):
         for (_, clock), (_, sender) in zip(trace[::2], trace[1::2]):
@@ -675,7 +685,7 @@ class Device:
         return timings(self.shell(r"""
 file=/tmp/disc-dev/$1/native.stderr
 [ -f "$file" ] && [ ! -L "$file" ] || exit 0
-grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1|disc_managed_helper_report_v1","state":2,' "$file" | tail -20 | cut -c1-2048
+grep -E 'disc_(select_first_pcm|sender_timing|audio_wait|managed_helper_report|log_dropped|sender_fault)_v1' "$file" | tail -20 | cut -c1-2048
 """, label))
 
     def original(self):

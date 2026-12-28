@@ -132,6 +132,16 @@ class Compare(unittest.TestCase):
             with self.subTest(bad=bad):
                 self.run_compare([self.before], [self.save("bad", data)])
 
+    def test_receiver_handshakes_fit_the_corresponding_playback_windows(self):
+        for start, resume, pcm in ((161, 80, True), (801, 80, False), (80, 451, True)):
+            with self.subTest(start=start, resume=resume):
+                data = fixture("d")
+                data["timings"][1]["receiver_ms"] = [start] * 6
+                data["timings"][2]["receiver_ms"] = [resume] * 6
+                if not pcm:
+                    del data["timings"][0]
+                self.run_compare([self.before], [self.save("bad", data)])
+
     def test_first_pcm_stages_are_paired_per_trial_and_distinct_from_final_stop(self):
         def run(label, build, decoded, ack):
             data = fixture(build)
