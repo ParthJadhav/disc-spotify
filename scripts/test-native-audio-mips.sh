@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One offline pass by default. --device repeats transfer, receiver or seek
-# cases on a developer DISC. Player and decoder tests run only in QEMU.
+# cases on a developer DISC. Player, decoder and recovery run only in QEMU.
 set -euo pipefail
 source "$(dirname "$0")/rust-build-common.sh"
 
@@ -8,10 +8,10 @@ suite=audio
 crate=native
 out=$ROOT/build/mips-audio-check
 package=librespot-audio
-if [[ ${1:-} == --player || ${1:-} == --decoder ]]; then
+if [[ ${1:-} == --player || ${1:-} == --decoder || ${1:-} == --recovery ]]; then
   [[ $# == 1 ]] || { echo "$1 runs only in QEMU with no additional arguments" >&2; exit 2; }
   suite=${1#--}
-  if [[ $suite == player ]]; then package=disc-resident-service; else package=librespot-playback; fi
+  if [[ $suite == decoder ]]; then package=librespot-playback; else package=disc-resident-service; fi
   shift
 elif [[ ${1:-} == --receiver ]]; then
   suite=receiver
@@ -32,7 +32,7 @@ case "$#:$*" in
     ssh_args=(-T -S "$DISC_CONTROL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5)
     ssh "${ssh_args[@]}" -O check "$DISC_HOST"
     ;;
-  *) echo "usage: $0 [--seek | --receiver] [--device] | --player | --decoder" >&2; exit 2 ;;
+  *) echo "usage: $0 [--seek | --receiver] [--device] | --player | --decoder | --recovery" >&2; exit 2 ;;
 esac
 
 mkdir -p "$out"
@@ -48,7 +48,7 @@ if [ "$suite" = receiver ]; then
     set -- --test bridge
 else
     set -- -p disc-resident-service -Z panic-abort-tests
-    if [ "$suite" = player ]; then
+    if [ "$package" = disc-resident-service ]; then
         set -- "$@" --bin "$package"
     else
         set -- "$@" --lib -p "$package"
@@ -63,7 +63,7 @@ import json
 import shutil
 import sys
 
-target = sys.argv[1] if sys.argv[3] == "player" else sys.argv[1].replace("-", "_")
+target = sys.argv[1] if sys.argv[3] in ("player", "recovery") else sys.argv[1].replace("-", "_")
 with open("/out/artifacts.jsonl") as lines:
     binary, = (a["executable"] for a in map(json.loads, lines)
                if a["reason"] == "compiler-artifact" and a.get("executable")
@@ -157,6 +157,51 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
       *) set -- ;;
     esac
     set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process "$@"
+    if [ "$suite" = recovery ]; then
+      group=enrollment::session_recovery::
+      handoff=${group}wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls
+      timeout -k 3 15 "$@" --list "$group"
+      timeout -k 3 60 "$@" "$group" --skip "$handoff"
+      # The native test spawns itself for process-wide service settings.
+      # Under emulation, start that child here in a fresh QEMU process.
+      trace=$(mktemp ./wifi-recovery.XXXXXX)
+      DISC_WIFI_TEST_CHILD=1 DISC_PLAYBACK_DIAGNOSTIC=1 \
+        timeout -k 3 420 "$@" --exact "$handoff" --nocapture 2>"$trace" ||
+        { cat "$trace" >&2; rm -f "$trace"; exit 1; }
+      # Keep diagnostics out of the libtest inventory and reproduce the
+      # checks normally made by the native parent before reporting success.
+      python3 -I -B - "$trace" <<\PY
+import json, sys
+
+required = set("""
+    restore paused pause_load stop_load logout_load invalid metadata track_unavailable
+    scratch_memory network metadata_aborted audio_key_aborted audio_file_aborted
+    aborted_exhausted exhausted offline pause_offline stop_offline expiry_auth
+    expiry_load expiry_preflight expiry_publish long_restore unpause_expiry
+    unpause_timeout_late unpause_timeout_expired invalid_many auth_refusal
+    wake retry_now ended ended_late
+""".split())
+cases, contained = [], set()
+with open(sys.argv[1]) as trace:
+    for line in trace:
+        if line.startswith("Wi-Fi regression case: "):
+            cases.append(line.split(": ", 1)[1].strip())
+        if line.startswith("{"):
+            event = json.loads(line)
+            if event.get("event") == "disc_playback_contained_v1" and event.get("kind") == 10:
+                contained.add(event.get("phase"))
+missing = required.difference(cases)
+if missing:
+    sys.exit("Missing Wi-Fi recovery cases: " + ", ".join(sorted(missing)))
+if len(set(cases)) != len(cases) or "" in cases:
+    sys.exit("Duplicate or empty Wi-Fi recovery case")
+if not {"metadata", "audio_key", "audio_file"} <= contained:
+    sys.exit("Missing Wi-Fi recovery diagnostics")
+print(f"Verified {len(cases)} Wi-Fi scenarios and all three playback failure phases")
+PY
+      rm -f "$trace"
+      exit 0
+    fi
     if [ "$suite" = decoder ]; then
       timeout -k 3 15 "$@" --list
       timeout -k 3 90 "$@"
@@ -183,7 +228,7 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     DISC_SCRATCH_EPOCH_TEST=1 timeout -k 3 15 "$@" --exact "$epoch"
   ' fixtures "$suite" "${filters[@]}") || { printf '%s\n' "$qemu" >&2; exit 1; }
 printf '%s\n' "$qemu"
-if [[ $suite == decoder || $suite == player ]]; then
+if [[ $suite == decoder || $suite == player || $suite == recovery ]]; then
   # Compare each selected test with the compiled inventory. A passing
   # result from a different case in the same group cannot replace it.
   listed=$(awk '$2 == "test" && sub(/:$/, "", $1) {print $1}' <<<"$qemu" | LC_ALL=C sort -u)
@@ -218,6 +263,17 @@ if [[ $suite == decoder ]]; then
     }
     END { if (bad || n != 2) exit 1 }
   ' <<<"$qemu" || { echo "Incomplete MIPS stream measurements" >&2; exit 1; }
+  exit 0
+fi
+if [[ $suite == recovery ]]; then
+  handoff=enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls
+  grep -Fxq "$handoff" <<<"$listed" ||
+    { echo "Missing MIPS Wi-Fi service handoff" >&2; exit 1; }
+  ordinary=$(grep -Fxv "$handoff" <<<"$listed" || :)
+  for group in wifi_resume_tests boot_recovery_tests resilience_backoff_tests; do
+    grep -q "^enrollment::session_recovery::${group}::" <<<"$ordinary" ||
+      { echo "Missing MIPS recovery cases for $group" >&2; exit 1; }
+  done
   exit 0
 fi
 if [[ $suite == player ]]; then
