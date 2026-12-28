@@ -36,6 +36,24 @@ Host tests (no device, no Docker; needs a C compiler and Python with Pillow for 
 box against the round glass (≥8 px touch clearance, ≥6 px text clearance, ≥36 px targets).
 `scripts/render-ui.py` converts the frames to PNG contact sheets.
 
+### Compare the round UI on Linux and MIPS
+
+The DISC has a physically circular 360×360 display. Both runs check for targets at least 36 px wide and tall,
+at least 8 px of touch clearance and at least 6 px of text clearance from the glass edge.
+After the host suite above, exercise its file error handling and the frame comparison with
+
+    DISC_UI_TESTS="$PWD/build/ui-tests" python3 -I -B -m unittest discover -s scripts/tests -p test_ui_frames.py
+
+With the build image and the soft-float SDK volume described below, run
+
+    scripts/test-ui-mips.sh
+
+One offline container compiles the geometry test twice from the same source copy. It checks the static
+MIPS32r2 soft-float executable's ABI before running it under QEMU. The two runs must write a complete
+360×360 image for every reported scene. The names, pixels and three font-size touch maps must match.
+The temporary outputs disappear when the container exits. These tests use scripted catalog replies and
+headless LVGL input. Physical touch, display timing and audio still require the DISC.
+
 ### README pictures
 
 The pictures in the README come from `ui/tests/spotify/showcase.c`: the same screen code and scripted service as the
