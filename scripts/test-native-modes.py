@@ -1,11 +1,13 @@
 """Check the default service binary in the disposable, networkless test container."""
 import argparse
 from contextlib import ExitStack, contextmanager
+import hashlib
 import json
 from pathlib import Path
 import select
 import signal
 import socket
+from statistics import median
 import subprocess
 import tempfile
 import time
@@ -25,15 +27,19 @@ def check_artifact(path):
             raise AssertionError(f"host-only marker present in service: {marker!r}")
 
 
-def request(path, command):
+def exchange(path, wire):
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(2)
         client.connect(str(path))
-        client.sendall(json.dumps({"v": 8, "command": command}).encode() + b"\n")
+        client.sendall(wire)
         with client.makefile("rb") as stream:
-            response = json.loads(stream.readline(8192))
-        assert response["ok"]
-        return response
+            return stream.readline(8192)
+
+
+def request(path, command):
+    response = json.loads(exchange(path, json.dumps({"v": 8, "command": command}).encode() + b"\n"))
+    assert response["ok"]
+    return response
 
 
 def wait_ready(process, path, *, signed_out=True):
@@ -109,7 +115,7 @@ def check_logout(command, client, vault, catalog):
     print("Offline sign-out, failed erase, retry and restart passed", flush=True)
 
 
-def check_service(binary, root, pressure, logout_client):
+def service_config(root):
     vault = root / "vault"
     scratch = root / "scratch"
     catalog = root / "catalog.sock"
@@ -117,6 +123,12 @@ def check_service(binary, root, pressure, logout_client):
     scratch.mkdir(mode=0o700)
     args = ["--state-dir", root, "--vault-dir", vault, "--scratch-dir", scratch,
             "--catalog-socket", catalog, "--audio-socket", root / "audio.sock"]
+    return args, catalog, vault, scratch
+
+
+def check_service(binary, root, pressure, logout_client):
+    args, catalog, vault, scratch = service_config(root)
+    command = [*binary, "--resident-service", *args]
     checked = subprocess.check_output([*binary, "--check-service-config", *args], timeout=10)
     summary = json.loads(checked)
     assert summary == {
@@ -127,7 +139,6 @@ def check_service(binary, root, pressure, logout_client):
     assert not catalog.exists() and not list(vault.iterdir())
     # A crash between bind and chmod leaves mode 0700 under the boot umask.
     audio = root / "audio.sock"
-    command = [*binary, "--resident-service", *args]
     with socket.socket(socket.AF_UNIX) as orphan:
         orphan.bind(str(catalog))
         catalog.chmod(0o700)
@@ -184,6 +195,116 @@ def check_service(binary, root, pressure, logout_client):
         check_logout(command, [*binary[:-1], logout_client], vault, catalog)
 
 
+POLL_COMMANDS = {
+    "status": b'{"v":8,"command":"status","auth_reason":1,"detail":1}\n',
+    "queue_status": b'{"v":8,"command":"queue_status"}\n',
+}
+ROUNDS = 8
+SAMPLES = 3000
+
+
+def check_poll(name, wire, instance):
+    assert wire.endswith(b"\n")
+    reply = json.loads(wire)
+    assert (type(reply["v"]) is int and reply["v"] == 8 and reply["ok"] is True and reply["accepted"] is False
+            and reply["error"] is None)
+    if name == "status":
+        state = reply["state"]
+        assert state["phase"] == "signed_out" and state["grant_present"] is False
+        assert state["playback"]["phase"] == "idle"
+        # run_epoch selects a fresh catalog generation and instance for
+        # every launch. Both still have to match on every subsequent poll.
+        epoch = state.pop("generation")
+        assert type(epoch) is int and 2**52 <= epoch < 2**53
+    else:
+        queue = reply["queue"]
+        assert queue["instance_id"] == instance and queue["kind"] == "none"
+        assert queue["current"] is None and type(queue["generation"]) is int and queue["generation"] == 0
+        del queue["instance_id"]
+    # Comparing decoded dicts would treat False, 0 and 0.0 as equal.
+    return json.dumps(reply, sort_keys=True, allow_nan=False)
+
+
+def timed_polls(binary, reference):
+    with tempfile.TemporaryDirectory(prefix="disc-polls-", dir="/dev/shm") as directory:
+        root = Path(directory)
+        args, catalog, _, scratch = service_config(root)
+        command = [*binary, "--resident-service", *args]
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL) as process:
+            try:
+                instance = wait_ready(process, catalog)
+                assert instance
+                expected = {}
+                for name, request_data in POLL_COMMANDS.items():
+                    expected[name] = exchange(catalog, request_data)
+                    normalized = check_poll(name, expected[name], instance)
+                    assert reference.setdefault(name, normalized) == normalized, "service responses differ"
+                # Alternate the two v8 requests. Parse the reference
+                # once, then require every complete reply to match it exactly.
+                samples = {name: [] for name in POLL_COMMANDS}
+                for i in range(-64, SAMPLES):
+                    for name, request_data in POLL_COMMANDS.items():
+                        start = time.perf_counter_ns()
+                        wire = exchange(catalog, request_data)
+                        elapsed = time.perf_counter_ns() - start
+                        assert wire == expected[name], "signed-out response changed during measurement"
+                        if i >= 0:
+                            samples[name].append(elapsed)
+                process.terminate()
+                assert process.wait(timeout=10) == 0
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=10)
+        assert not catalog.exists() and not list(scratch.iterdir())
+        # Nearest-rank p95 within a single run.
+        return {name: (median(row) / 1000, sorted(row)[(95 * len(row) - 1) // 100] / 1000)
+                for name, row in samples.items()}
+
+
+def compare_polls(before, after, run=timed_polls):
+    trials = []
+    reference = {}
+    for i in range(ROUNDS):
+        order = (after, before) if i % 2 else (before, after)
+        pair = [run(binary, reference) for binary in order]
+        trials.append(pair[::-1] if i % 2 else pair)
+
+    def summarize(rows):
+        return dict(median_us=round(median(row[0] for row in rows), 3),
+                    p95_us=round(median(row[1] for row in rows), 3),
+                    max_run_median_us=round(max(row[0] for row in rows), 3))
+
+    report = {}
+    for name in POLL_COMMANDS:
+        old = [pair[0][name] for pair in trials]
+        new = [pair[1][name] for pair in trials]
+        a, b = summarize(old), summarize(new)
+        report[name] = dict(before=a, after=b, median_delta_us=round(b["median_us"] - a["median_us"], 3),
+                            faster_runs=sum(right[0] < left[0] for left, right in zip(old, new)))
+    return report
+
+
+def compare_builds(previous, binary):
+    def digest(build):
+        return hashlib.sha256(Path(build[-1]).read_bytes()).hexdigest()
+
+    def timeout(*_):
+        raise TimeoutError("poll comparison exceeded three minutes")
+
+    signal.signal(signal.SIGALRM, timeout)
+    signal.alarm(180)
+    hashes = [digest(previous), digest(binary)]
+    for build in (previous, binary):
+        check_artifact(build[-1])
+        check_commands(build)
+    results = compare_polls(previous, binary)
+    assert hashes == [digest(previous), digest(binary)], "build changed during comparison"
+    signal.alarm(0)
+    return dict(event="disc_signed_out_polls_v1", before=hashes[0][:12], after=hashes[1][:12],
+                pairs=ROUNDS, samples_per_command=SAMPLES, metrics=results)
+
+
 def check_commands(binary):
     for args in (["--fixture-entropy-ready"], ["--fixture-catalog"], [], ["--unknown"],
                  ["--qualification-run"], ["--benchmark-pcm-conversion"], [b"\xff"],
@@ -199,28 +320,39 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without Python optimization to enable assertions")
     parser = argparse.ArgumentParser()
-    parser.add_argument("--pressure", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pressure", action="store_true")
+    mode.add_argument("--compare")
     parser.add_argument("--logout-client")
     parser.add_argument("binary", nargs=argparse.REMAINDER)
     options = parser.parse_args()
     if not options.binary:
         parser.error("missing service executable")
+    if options.compare and options.logout_client:
+        parser.error("logout is separate from comparison")
     binary, pressure = options.binary, options.pressure
-    check_artifact(binary[-1])
-    check_commands(binary)
-    print("Default binary refused research modes and invalid arguments", flush=True)
-    # Keep the allocation live during all launches, including crash recovery.
-    if pressure:
+    if pressure or options.compare:
         cgroup = Path("/sys/fs/cgroup")
         assert (cgroup / "memory.max").read_text().strip() == str(128 * 1024 * 1024)
         assert (cgroup / "memory.swap.max").read_text().strip() == "0"
-        reserve = bytearray(88 * 1024 * 1024)
-        for offset in range(0, len(reserve), 4096):
-            reserve[offset] = 1
-    with tempfile.TemporaryDirectory(prefix="disc-modes-", dir="/dev/shm") as directory:
-        check_service(binary, Path(directory), pressure, options.logout_client)
-    if pressure:
+    if options.compare:
+        report = compare_builds([*binary[:-1], options.compare], binary)
+    else:
+        check_artifact(binary[-1])
+        check_commands(binary)
+        print("Default binary refused research modes and invalid arguments", flush=True)
+        if pressure:
+            # Keep the allocation live through all launches and crash recovery.
+            reserve = bytearray(88 * 1024 * 1024)
+            for offset in range(0, len(reserve), 4096):
+                reserve[offset] = 1
+        with tempfile.TemporaryDirectory(prefix="disc-modes-", dir="/dev/shm") as directory:
+            check_service(binary, Path(directory), pressure, options.logout_client)
+    if pressure or options.compare:
         events = (cgroup / "memory.events").read_text().splitlines()
         counters = dict(line.split() for line in events)
-        print(f"Memory events: {counters}", flush=True)
         assert int(counters["oom"]) == 0 and int(counters["oom_kill"]) == 0
+        if options.compare:
+            print(json.dumps(report))
+        else:
+            print(f"Memory events: {counters}", flush=True)
