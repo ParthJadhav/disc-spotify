@@ -18,6 +18,12 @@ def frames(root):
     files = {p.name for p in (root / "frames").glob("*.ppm")}
     if len(files) != int(counts[0]):
         raise ValueError(f"{root}: expected {counts[0]} frames, found {len(files)}")
+    for name in files:
+        if not re.fullmatch(r"[012]-.+\.ppm", name):
+            raise ValueError(f"{root}: invalid frame name: {name}")
+    missing = {f"{font}-{name[2:]}" for name in files for font in range(3)} - files
+    if missing:
+        raise ValueError(f"{root}: missing font variants: {sorted(missing)}")
     return files
 
 
@@ -70,8 +76,6 @@ def compare(host, mips, *, expected=()):
     if set(expected) - changes:
         raise ValueError(f"unchanged scenes: {sorted(set(expected) - changes)}")
     for font in range(3):
-        if not any(name.startswith(f"{font}-") for name in names):
-            raise ValueError(f"no frames at font size {font}")
         name = f"points-{font}.json"
         raw = (host / name).read_bytes()
         if raw != (mips / name).read_bytes():

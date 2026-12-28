@@ -82,6 +82,20 @@ class RoundFrames(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "1-query.ppm"):
             self.compare(self.host, self.target, expected=["query"])
 
+    def test_missing_font_in_baseline_is_not_a_scene_change(self):
+        self.add_scene()
+        for font in (0, 1):
+            frames = self.host / "frames"
+            (frames / f"{font}-query.ppm").write_bytes((frames / f"{font}-home.ppm").read_bytes())
+        (self.host / "geometry.log").write_text("scenes 5, checks 20, failures 0; summary\nPASS\n")
+        with self.assertRaisesRegex(ValueError, "2-query.ppm"):
+            self.compare(self.host, self.target, expected=["query"])
+        # The same incomplete set on both sides must also fail.
+        (self.target / "frames" / "2-query.ppm").unlink()
+        (self.target / "geometry.log").write_text("scenes 5, checks 20, failures 0; summary\nPASS\n")
+        with self.assertRaisesRegex(ValueError, "2-query.ppm"):
+            self.compare(self.host, self.target)
+
     def test_silent_write_failure_on_both_sides(self):
         # The geometry executable can still report all scenes and PASS.
         for root in (self.host, self.target):
