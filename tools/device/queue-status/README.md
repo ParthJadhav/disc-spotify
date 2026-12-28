@@ -189,6 +189,20 @@ samples. Gaps measure packet timing. First PCM ends when the helper
 acknowledges the first audio data. Neither measures sound at the
 headphones. Keep the reports private.
 
+When tracing a slow selection, compare these stages across identical workloads.
+
+| Metric | Interval |
+| --- | --- |
+| `before_prepare_ms` | Selection through the start of media preparation. Includes `selection_stop_ms` for stopping the previous track. The trial’s final Stop is `stop_ms`. |
+| `scratch_ms` | Waiting for the previous temporary audio file to be released. |
+| `load_decoded_ms` | Loading the prepared stream through the first decoded packet reaching the output. Includes starting the helper stream. |
+| `first_write_ms` | From that packet to the first helper acknowledgement, including `pacer_ms`. Calculated within each trial before taking medians. |
+
+The last two intervals make up `load_first_pcm_ms`. Storage resolution
+is part of `stream_ms` and can run alongside the audio key request.
+Adding all columns would double-count time. Builds without `resolve_ms`
+or `load_decoded_ms` still contribute the timings they recorded.
+
 For resource comparisons, `idle_*` is the candidate before Search and
 `stopped_*` is the same candidate after Stop. For example,
 `idle_ui_cpu_pct` averages UI CPU over the quiet window as a percentage

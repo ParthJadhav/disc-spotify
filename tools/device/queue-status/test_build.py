@@ -357,6 +357,20 @@ class BuildCheck(unittest.TestCase):
         self.assertFalse(result["success"])
         self.assertEqual(self.device.calls, [])
 
+    def test_first_pcm_stages_keep_only_optional_bounded_integers(self):
+        event = dict(event="disc_select_first_pcm_v1", select_ms=1315, metadata_ms=216,
+                     resolve_ms=126, stream_ms=410, key_ms=141, load_first_pcm_ms=360)
+        stages = dict(before_prepare_ms=6, stop_ms=1, scratch_ms=0, load_decoded_ms=359, pacer_ms=0)
+        raw = [event, dict(event, **stages, label="PRIVATE", ignored=123)]
+        for name, bad in zip(stages, [False, "PRIVATE", -1, 2 ** 32, 0.5]):
+            raw.append(dict(event, **{name: bad}))
+        self.assertEqual(trial.timings(b"\n".join(json.dumps(row).encode() for row in raw)),
+                         [event, dict(event, **stages)] + [event] * len(stages))
+        # Older native builds did not split storage resolution from opening the stream.
+        del event["resolve_ms"]
+        self.assertEqual(trial.timings(json.dumps(event).encode()), [event])
+        self.assertEqual(trial.timings(json.dumps(dict(event, **stages)).encode()), [dict(event, **stages)])
+
     def test_diagnostic_projection_includes_only_bounded_numbers(self):
         raw = b'\n'.join([
             b'{"event":"disc_audio_wait_v1","wait_us":61000,"private":"discard"}',
