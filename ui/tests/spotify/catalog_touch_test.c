@@ -136,6 +136,12 @@ static bool page_ready(uint32_t offset) {
 static bool first_page(void) { return page_ready(0); }
 static bool second_page(void) { return page_ready(PAGE); }
 static bool accepted(void) { return pick_accepted; }
+static void check_playing(void) {   /* the song is still loading: its title is up already, and the list is gone */
+    lv_point_t p; need(picks_asked == 1 && view == VIEW_PLAYING, "the selection did not open Now Playing");
+    need(lv_obj_has_flag(list, LV_OBJ_FLAG_HIDDEN) && !lv_obj_is_visible(rows[PICK]), "the list is still on the glass");
+    need(lv_obj_is_visible(now_panel) && aim(now_collapse, &p), "Now Playing is not on the glass");   /* and nothing covers it */
+    need(lv_obj_is_visible(now_title) && !strcmp(lv_label_get_text(now_title), "Synthetic paging track"), "Now Playing does not show the chosen song's title");
+}
 static void check_page(uint32_t offset) {   /* the fixture's rows: one title, ids counting from 1 in base62 */
     static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"; const cat_state *s = &client.state;
     need(client.page_size == PAGE && s->paging_qualified && s->has_more && !s->query[0], "not a full window of Liked Songs with more to come");
@@ -184,9 +190,10 @@ int main(int argc, char **argv) {
     tap("tap Show more", next);
     await("the second page", second_page); check_page(PAGE); need(pages_asked == 2, "Show more did not ask for exactly one page");
     tap("tap the third song", rows[PICK]);
-    await("the selection's reply", accepted); need(picks_asked == 1 && view == VIEW_PLAYING, "the selection did not open Now Playing");
-    /* the screen has begun its next poll: let that exchange end, and start no other, so the service sees no broken peer */
-    stage = "the last poll"; for(uint64_t end = sp_now_ms() + STAGE_MS; cat_busy(&client) && cat_step(&client, sp_now_ms()) == 0; usleep(1000)) need(sp_now_ms() < end, "timed out");
+    await("the selection's reply", accepted); check_playing();
+    /* an exchange the screen has already begun must end well too (watched_step stops on a failed or refused one), and no
+     * other starts, so the service sees no broken peer */
+    stage = "the last poll"; for(uint64_t end = sp_now_ms() + STAGE_MS; cat_busy(&client) && !watched_step(&client, sp_now_ms()); usleep(1000)) need(sp_now_ms() < end, "timed out");
     printf("catalog touch: Liked Songs, Show more and the third song, by finger: PASS\n");
     return 0;
 }
