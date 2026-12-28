@@ -461,6 +461,29 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(trial.timings(json.dumps(event).encode()), [event])
         self.assertEqual(trial.timings(json.dumps(dict(event, **stages)).encode()), [dict(event, **stages)])
 
+    def test_receiver_clocks_require_two_complete_start_stop_pairs(self):
+        start = dict(event="disc_managed_helper_report_v1", state=2, kind=0, start_phase=6,
+                     start_error=0, start_elapsed_ms=291, start_completed_ms=[2, 21, 102, 198, 290],
+                     secret="PRIVATE")
+        second = dict(start, start_elapsed_ms=322, start_completed_ms=[0, 0, 32, 296, 322])
+        data = dict(packets=220, max_gap_us=24600, over_30_ms=0)
+        stop = dict(event="disc_sender_timing_v1", state=4, sender=data)
+
+        def collect(*items):
+            return trial.timings(b"\n".join(json.dumps(row).encode() for row in items))
+
+        plain = dict(event=stop["event"], **data)
+        self.assertEqual(collect(start, stop, second, stop),
+                         [dict(plain, receiver_ms=[2, 21, 102, 198, 290, 291]),
+                          dict(plain, receiver_ms=[0, 0, 32, 296, 322, 322])])
+        for change in (dict(start_error=1), dict(start_phase=4), dict(start_elapsed_ms=4001),
+                       dict(start_elapsed_ms=200), dict(start_completed_ms=[2, 21, 9, 200, 290]),
+                       dict(start_completed_ms=[False, 1, 2, 3, 4]), dict(start_completed_ms="PRIVATE")):
+            self.assertEqual(collect(dict(start, **change), stop, second, stop), [plain, plain])
+        for events in ((stop, second, stop), (start, second, stop, stop),
+                       (start, stop, start, second, stop), (start, dict(stop, state=3), second, stop)):
+            self.assertEqual(collect(*events), [plain, plain])
+
     def test_diagnostic_projection_includes_only_bounded_numbers(self):
         raw = b'\n'.join([
             b'{"event":"disc_audio_wait_v1","wait_us":61000,"private":"discard"}',
