@@ -351,6 +351,31 @@ limit, no swap and 88 MiB occupied by the test driver. It checks 40 launches,
 temporary state directory. This is a process lifecycle test. The container
 includes emulator overhead and excludes the UI, audio helper and playback.
 
+To compare the cost of polling two MIPS release builds offline, point the
+same script at two directories containing `disc-resident-service`. Run the
+same binary on both sides first to estimate timing variation.
+
+```sh
+scripts/test-native-pressure.sh --compare build/before build/before
+scripts/test-native-pressure.sh --compare build/before build/native
+```
+
+This mode runs signed out with the same CPU, memory and network limits,
+without the extra 88 MiB reservation. It starts each build eight times,
+reversing order every pair. Each launch warms up for 64 pairs of requests,
+then alternates 3,000 detailed v8 STATUS and 3,000 v8 QUEUE_STATUS calls.
+It times a fresh local socket through reading the reply and closing the
+socket, including Python driver overhead. Within each launch every line must
+match the first reply for its command. Between launches the decoded replies
+must agree except for the catalog generation and service instance.
+
+The single JSON result identifies the builds by SHA-256 prefix. Each
+command reports the median of the eight run medians, median of the eight
+95th percentiles, slowest run median and number of pairs the new build won.
+The delta is after minus before, in microseconds. The three-minute limit
+applies to the comparison inside the container. These numbers describe
+the emulator and driver. Measure CPU and playback on the DISC separately.
+
 For a credential-free decoder comparison, the build image needs `qemu-user`
 (included in `Dockerfile.rust`; the retained historical image also has it):
 
