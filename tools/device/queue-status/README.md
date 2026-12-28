@@ -95,6 +95,19 @@ UI. The final report separates playback results from restoration. It can
 also include first PCM timing, slow input reads and per-window sender
 gaps when the build provides them.
 
+For a service change that works with the installed audio helper, add
+`--service-only` to the run command. This stages only the service in RAM.
+The UI stays running, so the runner skips the UI backup and both relaunches.
+The service still restarts the audio helper from the base installation.
+The report includes the hashes of the installed helper and UI. Use the same
+mode for both sides of a timing comparison.
+
+The runner checks the installed helper and UI binding again after upload,
+then checks the new service's helper argument, child process and executable
+before playback. A mismatched binding stops the trial. Recovery uses the
+mode in the receipt and never rebinds the UI in this mode. Use the default
+run for changes to the helper, or `--with-ui` to also test the UI.
+
 During startup the runner can wait up to two minutes for an empty,
 idle player to recover its session. Other busy states keep the 35 s
 limit. The report's `startup_wait_ms` measures the readiness check

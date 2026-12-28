@@ -2,18 +2,20 @@
 # Run a development player service (native + audio helper) on a DISC from RAM, replacing the running one.
 #   tools/device/run-native.sh LABEL NATIVE_BINARY HELPER_BINARY
 #   tools/device/run-native.sh --from-idle INSTALLED_SHA256 LABEL NATIVE_BINARY HELPER_BINARY
+#   check_build.py --service-only uses --from-idle INSTALLED_SHA256 --installed-helper SHA256 LABEL NATIVE_BINARY
 #   tools/device/run-native.sh --restore LABEL   # retire exactly this live test run and start the installed service
 # Stages both binaries in /tmp/disc-dev/LABEL (tmpfs, gone at reboot), stops the running disc-resident-service with
 # TERM (never KILL), and verifies that the staged process owns the catalog listener. Launches with the
 # shipping feature flags. Saved sign-in in /usr/data/disc-spotify/vault is reused. Env: DISC_HOST, DISC_CONTROL.
 set -euo pipefail
 BASE_SHA=-
-if [[ ${1:-} = --from-idle ]]; then
+if [[ $# = 6 && $1 = --from-idle && $3 = --installed-helper ]]; then
+  [[ $2 =~ ^[0-9a-f]{64}$ && $4 =~ ^[0-9a-f]{64}$ ]] || exit 2
+  MODE=service; BASE_SHA=$2; HSHA=$4; LABEL=$5; NATIVE=$6
+elif [[ ${1:-} = --from-idle ]]; then
   [[ $# = 5 && $2 =~ ^[0-9a-f]{64}$ ]] || { echo "expected installed SHA and build" >&2; exit 2; }
-  BASE_SHA=$2
-  shift 2
-fi
-if [[ $# = 2 && $1 = --restore ]]; then
+  MODE=run; BASE_SHA=$2; LABEL=$3; NATIVE=$4; HELPER=$5
+elif [[ $# = 2 && $1 = --restore ]]; then
   MODE=restore; LABEL=$2; NSHA=-; HSHA=-
 elif [[ $# = 3 && $1 != --restore ]]; then
   MODE=run; LABEL=$1; NATIVE=$2; HELPER=$3
@@ -23,13 +25,14 @@ else
 fi
 HOST=${DISC_HOST:-root@192.168.1.63}; CTL=${DISC_CONTROL:?set DISC_CONTROL to the ssh control socket}
 [[ $LABEL =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "bad label" >&2; exit 2; }
-if [[ $MODE = run ]]; then
+if [[ $MODE != restore ]]; then
   NSHA=$(shasum -a 256 "$NATIVE" | cut -d' ' -f1)
-  HSHA=$(shasum -a 256 "$HELPER" | cut -d' ' -f1)
+  if [[ $MODE = run ]]; then HSHA=$(shasum -a 256 "$HELPER" | cut -d' ' -f1); fi
 fi
 ssh_() { ssh -S "$CTL" -o BatchMode=yes -o ProxyCommand=false -o ConnectTimeout=5 "$HOST" "$@"; }
 D=/tmp/disc-dev/$LABEL
 TRIAL=${DISC_TRIAL_BOOT:--}
+[[ $MODE != service || $TRIAL != - ]] || exit 2
 if [[ $TRIAL != - ]]; then
   [[ $TRIAL =~ ^[0-9a-f]{64}$ && $LABEL =~ ^trial_[0-9a-f]{16}$ ]] || exit 2
   [[ $MODE = restore || $BASE_SHA != - ]] || exit 2
@@ -61,21 +64,23 @@ if [[ $TRIAL != - ]]; then
   unlock="${guard}rm /tmp/disc-dev/.upload"
 fi
 finish_upload() {
-  # Before launch both files belong exclusively to this transfer.
+  # Before launch the staged files belong exclusively to this transfer.
   if [ "$uploading" = 1 ]; then
     ssh_ "${guard}rm -rf '$D'" || echo partial_transfer_retained >&2
   fi
   ssh_ "$unlock" || echo staging_lock_retained >&2
 }
 trap finish_upload EXIT
-if [[ $MODE = run ]]; then
+if [[ $MODE != restore ]]; then
   if [[ $TRIAL != - ]]; then
     # Do not prune unrelated runs for an automatic trial. A private marker
     # survives retirement until the controller verifies the original owner.
-    need=$(( ($(wc -c < "$NATIVE") + $(wc -c < "$HELPER") + 1023) / 1024 ))
+    bytes=$(wc -c < "$NATIVE")
+    if [[ $MODE = run ]]; then bytes=$((bytes + $(wc -c < "$HELPER"))); fi
+    need=$(( (bytes + 1023) / 1024 ))
     ssh_ "need=$need sh -s" <<'SPACE'
 set -eu
-# /tmp shares physical memory. Budget the decompressed pair and leave
+# /tmp shares physical memory. Budget the decompressed files and leave
 # 20 MiB for the player and 4 MiB in tmpfs for probes and staging.
 grep -q ' /tmp tmpfs ' /proc/mounts &&
   [ "$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)" -ge "$((need + 20480))" ] &&
@@ -106,10 +111,10 @@ CLEAN
   # Stream into the final files. An extra compressed copy also costs RAM.
   if command -v gzip >/dev/null && ssh_ 'command -v gunzip >/dev/null'; then
     gzip -1c < "$NATIVE" | ssh_ "${guard}gunzip -c > $D/disc-resident-service"
-    gzip -1c < "$HELPER" | ssh_ "${guard}gunzip -c > $D/disc-audio"
+    if [[ $MODE = run ]]; then gzip -1c < "$HELPER" | ssh_ "${guard}gunzip -c > $D/disc-audio"; fi
   else
     ssh_ "${guard}cat > $D/disc-resident-service" < "$NATIVE"
-    ssh_ "${guard}cat > $D/disc-audio" < "$HELPER"
+    if [[ $MODE = run ]]; then ssh_ "${guard}cat > $D/disc-audio" < "$HELPER"; fi
   fi
   if [[ $BASE_SHA != - ]]; then
     # An upload can take several seconds. Recheck after it finishes, while
@@ -146,10 +151,19 @@ release_stage() {
   done
   rm -rf "$1"
 }
-if [ "$mode" = run ]; then
+audio=$d/disc-audio
+if [ "$mode" = run ] || [ "$mode" = service ]; then
   trap 'release_stage "$d" || echo stage_retained >&2' EXIT
-  [ "$(sha256sum $d/disc-resident-service | cut -d' ' -f1)" = "$2" ] && [ "$(sha256sum $d/disc-audio | cut -d' ' -f1)" = "$3" ] || { echo transfer_mismatch; exit 3; }
-  chmod 0500 $d/disc-resident-service $d/disc-audio
+  [ "$(sha256sum "$d/disc-resident-service" | cut -d' ' -f1)" = "$2" ] || { echo transfer_mismatch; exit 3; }
+  chmod 0500 "$d/disc-resident-service"
+  if [ "$mode" = service ]; then
+    [ "$trial" != - ] && [ "$5" != - ] && [ ! -e "$audio" ] && [ ! -L "$audio" ] || exit 3
+    audio=/opt/diskos/bin/disc-audio
+    [ -f "$audio" ] && [ ! -L "$audio" ] && [ -x "$audio" ] || exit 3
+  else
+    chmod 0500 "$audio"
+  fi
+  [ "$(sha256sum "$audio" | cut -d' ' -f1)" = "$3" ] || { echo transfer_mismatch; exit 3; }
   # Private RAM scratch; reject symlinks/non-private existing paths. The native
   # pins this directory and verifies tmpfs before admitting any streamed audio.
   awk '$2=="/run"&&$3=="tmpfs"{f=1}END{exit !f}' /proc/mounts || { echo scratch_refused; exit 4; }
@@ -266,6 +280,20 @@ if [ "${5:--}" != - ]; then
     [ "$(sha256sum "/proc/$pid/exe" | cut -d' ' -f1)" = "$5" ] ||
     { echo installed_owner_changed; exit 4; }
 fi
+if [ "$mode" = service ]; then
+  # The existing UI must still be guarding this exact helper inode.
+  ui=
+  for p in /proc/[0-9]*; do
+    [ "$(readlink "$p/exe" 2>/dev/null)" = /usr/data/mq_ui ] || continue
+    [ -z "$ui" ] || exit 4
+    ui=$p
+  done
+  alias=/tmp/disc-spotify-app
+  [ -n "$ui" ] && [ "$ui/exe" -ef /usr/data/mq_ui ] && [ "$alias/disc-audio" -ef "$audio" ] &&
+    [ "$(tr '\000' '\n' < "$ui/environ" | sed -n 's/^DISC_AUDIO_HELPER_PATH=//p')" = "$alias/disc-audio" ] &&
+    [ "$(tr '\000' '\n' < "$ui/environ" | sed -n 's/^DISC_SPOTIFY_ARTDEC_PATH=//p')" = "$alias/diskos-artdec" ] ||
+    { echo ui_binding_changed; exit 4; }
+fi
 
 # Carry the original init ownership through successive RAM runs. A machine
 # with no supervisor at the first swap must stay that way on failed launch.
@@ -287,12 +315,12 @@ fi
 trap - EXIT
 setsid sh -c '
   d=$1; umask 077
-  DISC_PLAYBACK_DIAGNOSTIC=1 DISC_SPOTIFY_ART=1 DISC_SPOTIFY_QUEUE=1 "$d/disc-resident-service" --resident-service --scratch-dir /run/disc-spotify/scratch --manage-audio-helper --audio-helper "$d/disc-audio" >"$d/native.stdout" 2>"$d/native.stderr" &
+  DISC_PLAYBACK_DIAGNOSTIC=1 DISC_SPOTIFY_ART=1 DISC_SPOTIFY_QUEUE=1 "$d/disc-resident-service" --resident-service --scratch-dir /run/disc-spotify/scratch --manage-audio-helper --audio-helper "$2" >"$d/native.stdout" 2>"$d/native.stderr" &
   child=$!
   if ! echo "$child" > "$d/native.pid"; then
     kill -TERM "$child"
   fi
-  wait "$child"; echo $? > "$d/native.exit"' sh "$d" 9<&- </dev/null >/dev/null 2>&1 &
+  wait "$child"; echo $? > "$d/native.exit"' sh "$d" "$audio" 9<&- </dev/null >/dev/null 2>&1 &
 n=0
 until stage_pid "$d" && owns_catalog; do
   if [ -f "$d/native.exit" ] || [ "$n" -ge 30 ]; then
@@ -311,6 +339,7 @@ until stage_pid "$d" && owns_catalog; do
   n=$((n+1))
 done
 echo "started native pid=$pid dir=$d"; free | sed -n 2p
+[ "$mode" != service ] || exit 0
 # the UI's receiver guard knows the helper by path: a UI bound to another run's helper sends local init when it next
 # leaves Spotify, tearing the receiver down mid-song. Redeploy the UI (deploy-ui.sh) after switching runs.
 for p in /proc/[0-9]*; do [ "$(readlink $p/exe 2>/dev/null)" = /usr/data/mq_ui ] || continue
