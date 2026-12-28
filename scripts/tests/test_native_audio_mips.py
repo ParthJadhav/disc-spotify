@@ -33,8 +33,8 @@ STREAM = "player::stream_seek::partial_download_seek_and_restore_match_replay"
 STREAM_ROWS = [
     "stream_fixture action=seek seconds=180 delay_ms=120 kib_s=4096 bytes=7066896 "
     "requests=7 target_ms=162042 landed_ms=162028 pcm_samples=6144 elapsed_us=2019000",
-    "stream_fixture action=restore seconds=60 delay_ms=180 kib_s=512 bytes=2354852 "
-    "requests=5 target_ms=54035 landed_ms=54021 pcm_samples=6144 elapsed_us=4800000",
+    "stream_fixture action=restore seconds=60 delay_ms=180 kib_s=512 bytes=2358060 "
+    "requests=5 target_ms=54000 landed_ms=53986 pcm_samples=6144 elapsed_us=4800000",
 ]
 
 
@@ -144,6 +144,10 @@ esac
         self.assertEqual(check([], []).returncode, 1)
         for bad in ([], STREAM_ROWS[:1], STREAM_ROWS * 2, STREAM_ROWS[::-1],
                     STREAM_ROWS[:1] * 2,
+                    [STREAM_ROWS[0].replace("162042", "18000").replace("162028", "17990"), STREAM_ROWS[1]],
+                    [STREAM_ROWS[0], STREAM_ROWS[1].replace("54000", "54105").replace("53986", "54103")],
+                    [row.replace("landed_ms=162028", "landed_ms=162017") for row in STREAM_ROWS],
+                    [row.replace("landed_ms=53986", "landed_ms=54001") for row in STREAM_ROWS],
                     [row.replace("requests=7", "requests=1") for row in STREAM_ROWS],
                     [row.replace("pcm_samples=6144", "pcm_samples=0") for row in STREAM_ROWS],
                     [row.replace("elapsed_us=2019000", "elapsed_us=-1") for row in STREAM_ROWS]):
