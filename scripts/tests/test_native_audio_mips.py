@@ -142,7 +142,9 @@ esac
         self.assertEqual(check(names[:-1]).returncode, 1)
         self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
         self.assertEqual(check(names[:-2], names[:-2]).returncode, 1)
-        self.assertEqual(check(names[2:], names[2:]).returncode, 1)
+        for index in (0, 1):
+            partial = names[:index] + names[index + 1:]
+            self.assertEqual(check(partial, partial).returncode, 1)
         self.assertNotEqual(self.run_check([], [], mode="player").returncode, 0)
 
     def test_decoder_requires_pcm_comparison_and_every_listed_case_offline(self):
