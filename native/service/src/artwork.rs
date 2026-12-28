@@ -3,7 +3,6 @@ use bytes::Bytes;
 use librespot_core::Session;
 use librespot_protocol::metadata::{ImageGroup, image::Size};
 use serde::Deserialize;
-use serde_json::Value;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -163,26 +162,7 @@ impl Request {
         }
     }
 }
-pub fn parse(raw: &[u8]) -> Option<ArtResult<Request>> {
-    if raw.len() > 511 {
-        return None;
-    }
-    let value: Value = serde_json::from_slice(raw).ok()?;
-    if !matches!(
-        value.get("command").and_then(Value::as_str),
-        Some("art_get" | "art_cancel")
-    ) {
-        return None;
-    }
-    Some(
-        serde_json::from_slice::<Request>(raw)
-            .map_err(|_| "invalid_request")
-            .and_then(|r| {
-                r.validate()?;
-                Ok(r)
-            }),
-    )
-}
+
 // A reply owns a shared slice of the cached bytes. Base64 and JSON encoding
 // happen after handing the player lock back to the actor.
 #[derive(serde::Serialize)]
@@ -316,9 +296,6 @@ impl Engine {
             selected: None,
         }
     }
-    pub fn epoch(&self) -> u64 {
-        self.epoch
-    }
     pub fn reset(&mut self) {
         self.cancel();
         self.refs.clear();
@@ -428,10 +405,6 @@ impl Engine {
         let value = Reference { pair, id };
         self.refs.push(value.clone());
         Some(value)
-    }
-    pub fn manifest(&mut self,generation:u64,rows:&[ImagePair],context:ImagePair,playback_generation:u64,active:bool,failed:bool)->Value {
-        let visible = self.refresh_visible(generation, rows.to_vec(), context, playback_generation, active, failed);
-        serde_json::to_value(self.manifest_snapshot(visible)).expect("manifest serialization")
     }
     // Every chunk needs a fresh authorization check. Only a manifest response
     // may create new handles, clone IDs or allocate the wire representation.
@@ -763,6 +736,25 @@ mod tests;
 
 #[cfg(test)]
 impl Engine {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(crate) fn manifest(
+        &mut self,
+        generation: u64,
+        rows: &[ImagePair],
+        context: ImagePair,
+        playback_generation: u64,
+        active: bool,
+        failed: bool,
+    ) -> serde_json::Value {
+        let visible = self.refresh_visible(
+            generation, rows.to_vec(), context, playback_generation, active, failed,
+        );
+        serde_json::to_value(self.manifest_snapshot(visible)).expect("manifest serialization")
+    }
+
     pub(crate) fn reference_count(&self) -> usize {
         self.refs.len()
     }

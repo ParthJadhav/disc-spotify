@@ -213,10 +213,6 @@ impl Queue {
         if !self.matches(ticket)||self.target(ticket)?.is_some()||self.more {return Err(Error::Invalid);}
         self.pending=None;self.armed=false;Ok(())
     }
-    pub fn fail(&mut self,ticket:Ticket)->Result<(),Error> {
-        if !self.matches(ticket) {return Err(Error::Stale);}
-        self.pending=None;self.armed=false;self.failed=true;Ok(())
-    }
     /// Actor calls only when its Stop/Logout/cancellation intent has been
     /// consumed. This disarms progression; it does not claim resources stopped.
     pub fn disarm(&mut self) {self.pending=None;self.armed=false;}

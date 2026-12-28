@@ -1,4 +1,4 @@
-//! Enrollment admission only. Synthetic metadata; no HTTP, account, socket or audio.
+//! Artwork admission with synthetic metadata and local socket pairs.
 use super::*;
 use librespot_protocol::metadata::{Image, ImageGroup, image::Size};
 fn pair() -> catalog::artwork::ImagePair {
@@ -19,58 +19,101 @@ fn state() -> State {
     s.phase = "ready";
     s
 }
-fn request(instance: &str, generation: u64) -> catalog::artwork::Request {
-    catalog::artwork::parse(&serde_json::to_vec(&json!({"v":7,"command":"art_get","instance_id":instance,"generation":generation,"art_epoch":1,"image_id":"b".repeat(32),"size":64,"offset":0,"request_id":0})).unwrap()).unwrap().unwrap()
+fn request(instance: &str, generation: u64) -> Value {
+    json!({
+        "v": 7, "command": "art_get", "instance_id": instance, "generation": generation,
+        "art_epoch": 1, "image_id": "b".repeat(32), "size": 64, "offset": 0, "request_id": 0
+    })
 }
-fn art_value(request: catalog::artwork::Request, shared: &Shared) -> Value {
+fn art_value(value: Value, shared: &Shared) -> Value {
+    let raw = serde_json::to_vec(&value).unwrap();
+    let Incoming::Art(request) = parse_incoming(&raw).unwrap() else {
+        panic!("expected artwork request")
+    };
     serde_json::from_slice(&artwork_reply(request, shared).encode().unwrap()).unwrap()
 }
-fn info(enabled: bool) -> Value {
+async fn info(version: u8, enabled: bool) -> Value {
     let mut state = state();
+    // The queue actor tests cover the combined capabilities.
+    state.queue.enabled = false;
     state.artwork = catalog::artwork::Engine::new(enabled);
-    let shared = Arc::new(Mutex::new(state));
-    let (jobs, mut rx) = mpsc::channel(1);
-    let (controls, _) = mpsc::channel(1);
-    let (cancel, _) = watch::channel(None);
-    let response = dispatch(
-        serde_json::from_value(json!({"v":7,"command":"info"})).unwrap(),
-        &shared,
-        &jobs,
-        &controls,
-        &cancel,
-        &Arc::new(Mutex::new(Stats::default())),
-    );
-    assert!(rx.try_recv().is_err());
-    response
+    qualification::info_reply(version, state).await
 }
-#[test]
-fn disabled_art_preserves_base_capabilities_without_art() {
+
+#[tokio::test]
+async fn disabled_art_preserves_base_capabilities_without_art() {
     assert_eq!(
-        info(false),
+        info(7, false).await,
         json!({"v":7,"ok":true,"accepted":false,"error":null,
         "info":{"client_id":CLIENT,"pairing_url":crate::protocol::PAIRING_URL,
         "backend":"native","instance_id":"a".repeat(32),"capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1}}})
     );
 }
-#[test]
-fn enabled_art_merges_its_capability_with_v8() {
-    let response = info(true);
-    assert_eq!(response["info"].as_object().unwrap().len(), 5);
-    let mut expected = info(false);
-    expected["info"]["capabilities"] = json!({"art":1,"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1});
-    assert_eq!(response, expected);
+
+#[tokio::test]
+async fn enabled_art_only_adds_its_capability_to_v7_and_v8() {
+    for v in [7, 8] {
+        let mut expected = info(v, false).await;
+        assert_eq!(expected["v"], v);
+        assert_eq!(expected["info"].as_object().unwrap().len(), 5);
+        let caps = &mut expected["info"]["capabilities"];
+        assert_eq!(caps.get("auth_recovery").is_some(), v == 8);
+        assert!(caps.get("art").is_none());
+        caps["art"] = json!(1);
+        assert_eq!(info(v, true).await, expected);
+    }
 }
-#[test]
-fn malformed_art_rpc_has_closed_reply_without_account_state() {
-    let shared = Arc::new(Mutex::new(state()));
-    let mut invalid = request(&"a".repeat(32), 7);
-    invalid.v = 6;
-    let response = art_value(invalid, &shared);
+
+async fn expect_art_error(request: &Value, version: u8, error: &str) {
+    let raw = serde_json::to_vec(request).unwrap();
     assert_eq!(
-        response,
-        json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","art":null})
+        qualification::wire_reply(&raw).await.unwrap(),
+        json!({"v":version,"ok":false,"accepted":false,"error":error,"art":null}),
+        "{request}"
     );
-    assert!(response.get("state").is_none());
+}
+
+#[tokio::test]
+async fn malformed_art_rpc_has_closed_reply_without_account_state() {
+    let mut invalid = request(&"a".repeat(32), 7);
+    invalid["v"] = json!(6);
+    expect_art_error(&invalid, 7, "invalid_request").await;
+}
+
+#[tokio::test]
+async fn strict_rpc_rejects_paths_urls_nulls_and_unknown_fields() {
+    for v in [7, 8] {
+        // A well-formed request reaches the generation check without needing a session.
+        let mut get = request(&"a".repeat(32), 6);
+        get["v"] = json!(v);
+        expect_art_error(&get, v, "stale_catalog").await;
+        for (key, value) in [
+            ("path", json!("/tmp/x")),
+            ("url", json!("https://example.test")),
+            ("size", Value::Null),
+            ("image_id", json!("../x")),
+            ("offset", json!(1)),
+            ("size", json!(640)),
+            ("request_id", Value::Null),
+        ] {
+            let mut invalid = get.clone();
+            invalid[key] = value;
+            expect_art_error(&invalid, v, "invalid_request").await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancellation_shape_is_fixed_and_never_accepts_image_fields() {
+    for v in [7, 8] {
+        let mut cancel = json!({
+            "v":v, "command":"art_cancel", "instance_id":"a".repeat(32),
+            "generation":6, "art_epoch":1, "request_id":1
+        });
+        expect_art_error(&cancel, v, "stale_catalog").await;
+        cancel["image_id"] = json!("b".repeat(32));
+        expect_art_error(&cancel, v, "invalid_request").await;
+    }
 }
 #[test]
 fn art_rpc_refuses_stale_bindings_and_absent_session_before_download() {
@@ -183,13 +226,11 @@ async fn chunk_reads_only_use_advertised_handles_and_retire_hidden_rows() {
         artwork_manifest(&mut s).unwrap()["rows"][0]["image_id"].as_str().unwrap().to_owned()
     };
     let get = |offset, token| {
-        let mut value = json!({"v":7,"command":"art_get","generation":7,"art_epoch":1,
-            "instance_id":"a".repeat(32),"size":64,"offset":offset,"request_id":token});
+        let mut value = request(&"a".repeat(32), 7);
         value["image_id"] = id.clone().into();
-        let Incoming::Art(r) = parse_incoming(&serde_json::to_vec(&value).unwrap()).unwrap() else {
-            panic!("art request")
-        };
-        art_value(r, &shared)
+        value["offset"] = json!(offset);
+        value["request_id"] = json!(token);
+        art_value(value, &shared)
     };
     let first = get(0, 0);
     assert_eq!(first["art"]["data_b64"], openssl::base64::encode_block(&[7; 3072]));

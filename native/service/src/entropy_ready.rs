@@ -23,6 +23,7 @@ pub(crate) enum WaitError {
     ShortRead,
     ClockFault,
     InvalidBudget,
+    #[cfg(any(not(target_os = "linux"), test, feature = "qualification"))]
     UnsupportedPlatform,
 }
 

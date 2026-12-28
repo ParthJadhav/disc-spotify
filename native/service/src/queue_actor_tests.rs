@@ -17,8 +17,21 @@ fn spotify_queue_next_checks_generation_instance_and_one_pending_owner(){let mut
 fn spotify_queue_provider_failure_keeps_auth_catalog_and_truthful_output(){let shared=Arc::new(Mutex::new(state()));let before=serde_json::to_value(&*shared.lock().unwrap()).unwrap();let result=Err(Failure::new("queue_radio",7));finish(&shared,&result);let s=shared.lock().unwrap();let after=serde_json::to_value(&*s).unwrap();for key in ["tracks","generation","grant_present","query","playback"]{assert_eq!(before[key],after[key]);}assert_eq!(s.queue.error,Some("radio_unavailable"));assert!(!s.queue.owner.as_ref().unwrap().model.view().auto_enabled);}
 #[test]
 fn spotify_queue_failure_preserves_sink_and_pending_ownership(){let mut s=state();s.playback.sink_running=true;s.playback.control_pending=true;s.playback.load_pending=true;s.playback_failed();assert!(s.playback.sink_running&&s.playback.control_pending&&s.playback.load_pending);assert!(s.queue.owner.as_ref().unwrap().model.view().failed);let(tx,_)=mpsc::channel(1);assert!(admit(&req("next",10),&mut s,&tx).is_err());}
-#[test]
-fn spotify_queue_capability_is_conditional_and_merges_art(){for enabled in [false,true]{let mut s=state();s.queue.enabled=enabled;s.artwork=catalog::artwork::Engine::new(true);let shared=Arc::new(Mutex::new(s));let(tx,_)=mpsc::channel(1);let(cx,_)=mpsc::channel(1);let(cancel,_)=watch::channel(None);let info=dispatch(serde_json::from_value(json!({"v":7,"command":"info"})).unwrap(),&shared,&tx,&cx,&cancel,&Arc::new(Mutex::new(Stats::default())));assert_eq!(info["info"]["capabilities"]["art"],1);assert_eq!(info["info"]["capabilities"].get("queue").is_some(),enabled);}}
+#[tokio::test]
+async fn spotify_queue_capability_is_conditional_and_merges_art() {
+    for v in [7, 8] {
+        for enabled in [false, true] {
+            let mut s = state();
+            s.queue.enabled = enabled;
+            s.artwork = catalog::artwork::Engine::new(true);
+            let info = qualification::info_reply(v, s).await;
+            assert_eq!(info["v"], v);
+            let caps = &info["info"]["capabilities"];
+            assert_eq!(caps["art"], 1);
+            assert_eq!(caps.get("queue").is_some(), enabled);
+        }
+    }
+}
 #[tokio::test(flavor="current_thread")]
 async fn spotify_queue_priority_stop_drops_held_fetch_and_disarms(){let shared=Arc::new(Mutex::new(state()));{let mut s=shared.lock().unwrap();s.work=WorkKind::Select;s.control_queued=true;}let(tx,mut rx)=mpsc::channel(1);tx.send(Control{kind:ControlKind::Stop,generation:10}).await.ok().unwrap();let(_stop,stop)=watch::channel(false);let(_cancel,cancel)=watch::channel(None);let result=during(std::future::pending::<Result<()>>(),true,None,&shared,&Arc::new(Mutex::new(Stats::default())),&mut rx,&stop,&cancel,None).await;assert!(matches!(result,Ok(Operation::Stopped)));let s=shared.lock().unwrap();assert!(!s.queue.owner.as_ref().unwrap().model.view().auto_enabled);assert!(s.grant_present&&!s.control_queued);}
 #[test]

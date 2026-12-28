@@ -13,7 +13,15 @@ fn spotify_queue_completion_requires_every_native_proof(){for absent in 0..8{let
 #[test]
 fn spotify_queue_ended_is_not_qualified_stopped(){let mut q=queue(false);assert!(q.natural(Playback{phase:Phase::Ended,..stopped()},completed()).is_err());let t=q.natural(stopped(),completed()).unwrap();assert!(!t.stop_required);assert!(q.natural(stopped(),completed()).is_err());}
 #[test]
-fn spotify_queue_failure_never_retries(){let mut q=queue(false);let t=q.natural(stopped(),completed()).unwrap();q.fail(t).unwrap();assert!(q.natural(stopped(),completed()).is_err());assert!(q.manual(Direction::Next,stopped()).is_err());assert!(!q.view().auto_enabled);}
+fn spotify_queue_failure_never_retries() {
+    let mut q = queue(false);
+    let ticket = q.natural(stopped(), completed()).unwrap();
+    q.failed();
+    assert_eq!(q.target(ticket), Err(Error::Stale));
+    assert_eq!(q.natural(stopped(), completed()), Err(Error::Failed));
+    assert_eq!(q.manual(Direction::Next, stopped()), Err(Error::Failed));
+    assert!(!q.view().auto_enabled);
+}
 #[test]
 fn spotify_queue_stop_disarms_natural_but_explicit_next_works(){let mut q=queue(false);q.disarm();assert!(q.natural(stopped(),completed()).is_err());assert!(q.manual(Direction::Next,stopped()).is_ok());}
 #[test]
@@ -36,7 +44,9 @@ fn spotify_queue_outage_boundary_makes_the_reserved_next_current_without_a_start
     // a replacement session's load rebinds it (restored), and progression continues from there
     let mut r=b.clone();assert!(r.restored(10).is_err());r.restored(12).unwrap();assert!(r.view().can_previous);
     // a failed live step leaves the snapshot intact
-    q.fail(t).unwrap();assert!(q.boundary(t).is_err());assert_eq!(b.current(),uri(2));
+    q.failed();
+    assert!(q.boundary(t).is_err());
+    assert_eq!(b.current(), uri(2));
     // repeat-one replays the same occurrence
     let mut q=queue(false);q.settings(live(),None,Some(Repeat::Track)).unwrap();let t=q.natural(stopped(),completed()).unwrap();
     assert_eq!(t.target,Target::Replay);assert_eq!(q.boundary(t).unwrap().current(),uri(1));
