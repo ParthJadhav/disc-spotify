@@ -190,6 +190,19 @@ class BuildCheck(unittest.TestCase):
             self.assertNotIn("workload_id", result)
         self.assertTrue(self.series_run("again")["success"])
 
+    def test_series_must_exist_before_the_trial_directory_is_created(self):
+        new = self.root / "fresh"
+        result = self.series_run("fresh", series=new)
+        self.assertFalse(result["success"])
+        self.assertEqual(self.device.calls, [])
+        self.assertFalse(new.exists())
+        loop = self.root / "PRIVATE"
+        loop.symlink_to(loop)
+        result = self.series_run("under-loop", series=loop / "child")
+        self.assertFalse(result["success"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertEqual(self.device.calls, [])
+
     def test_series_rejects_incomplete_identity_and_unsafe_or_busy_storage(self):
         for i, uri in enumerate(("", None, "spotify:episode:" + "A" * 22, "playlist")):
             result = self.series_run(f"bad-{i}", row={"uri":uri})

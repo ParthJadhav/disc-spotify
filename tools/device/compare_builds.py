@@ -164,7 +164,9 @@ def compare(before, after):
             if "workload_id" in report or "requested_seconds" in report:
                 identifier = report["workload_id"]
                 require(type(identifier) is str and re.fullmatch("[0-9a-f]{64}", identifier))
-                workload = (identifier, integer(report["requested_seconds"], 3, 10))
+                # Both playing windows have already passed the same resource checks.
+                profile = "start_available_kib" in values
+                workload = (identifier, integer(report["requested_seconds"], 3, 10), profile)
             workloads.add(workload)
             require(len(workloads) == 1, "mixed_workloads")
             require(not build or build == current, "mixed_builds")

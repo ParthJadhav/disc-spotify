@@ -74,6 +74,18 @@ class Compare(unittest.TestCase):
                  self.save("long-b", dict(newer, requested_seconds=4))]
         self.assertEqual(self.run_compare(later[:1], later[1:])["reason"], "incompatible_windows")
 
+    def test_series_must_agree_on_profile_presence(self):
+        first = dict(fixture(), workload_id="8" * 64, requested_seconds=3)
+        second = dict(fixture("d"), workload_id="8" * 64, requested_seconds=3)
+        for phase in ("start", "resume"):
+            second["playback"][phase].update(cpu_percent_one_core=dict(ui=2, native=8, audio=1, player=4),
+                rss_kib=dict(ui=8000, native=12000, audio=4800, player=9100), available_kib=32123)
+        left, right = self.save("a", first), self.save("b", second)
+        self.assertEqual(self.run_compare([left], [right])["reason"], "mixed_workloads")
+        first["playback"] = second["playback"]
+        result = self.run_compare([self.save("a", first)], [right], ok=True)
+        self.assertTrue(result["workload_verified"])
+
     def test_comparisons_require_the_same_ui_restart_policy(self):
         first = self.save("service-old", dict(fixture(), service_only=True))
         second = self.save("service-new", dict(fixture("d", 615), service_only=True))

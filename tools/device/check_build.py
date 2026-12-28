@@ -1,6 +1,6 @@
 """Try a MIPS build from RAM, play two short windows, then restore the base install."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
@@ -182,15 +182,24 @@ def restore(device, directory, record, report):
     report["restored"] = True
 
 
+def outside_checkout(folder):
+    require(folder.is_absolute() and not folder.is_symlink(), "private_directory_required")
+    try:
+        folder = folder.resolve()
+    except RuntimeError:
+        # Older Python versions raise RuntimeError for a symlink loop.
+        raise Refused("private_directory_required") from None
+    require(folder != ROOT and ROOT not in folder.parents, "outside_checkout_required")
+    return folder
+
+
 @contextmanager
 def workload_series(args, folder):
     """Pin one public Search result across restarts without saving the query or track."""
     if folder is None:
         yield None
         return
-    require(folder.is_absolute() and not folder.is_symlink(), "private_directory_required")
-    folder = folder.resolve()
-    require(folder != ROOT and ROOT not in folder.parents, "outside_checkout_required")
+    folder = outside_checkout(folder)
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         st = os.fstat(fd)
@@ -327,16 +336,15 @@ def execute(args, device):
     event = "disc_build_inspect_v1" if args.action == "inspect" else "disc_build_check_v1"
     report = dict(event=event, success=False, restored=False)
     try:
-        directory = args.directory
-        require(directory.is_absolute() and not directory.is_symlink(), "private_directory_required")
-        args.directory = directory = directory.resolve()
-        require(directory != ROOT and ROOT not in directory.parents, "outside_checkout_required")
-        if args.action == "run":
-            directory.mkdir(mode=0o700)
-        st = directory.stat()
-        require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
-                "private_directory_required")
-        with (directory / "lock").open("rb" if args.action == "inspect" else "a") as lock:
+        args.directory = directory = outside_checkout(args.directory)
+        with ExitStack() as stack:
+            if args.action == "run":
+                match = stack.enter_context(workload_series(args, args.series))
+                directory.mkdir(mode=0o700)
+            st = directory.stat()
+            require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
+                    "private_directory_required")
+            lock = stack.enter_context((directory / "lock").open("rb" if args.action == "inspect" else "a"))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.action == "inspect":
                 inspect_install(device, json.loads((directory / "receipt.json").read_bytes()), report)
@@ -344,7 +352,7 @@ def execute(args, device):
             if args.action == "restore":
                 restore(device, directory, json.loads((directory / "receipt.json").read_bytes()), report)
             else:
-                with workload_series(args, args.series) as match, tempfile.TemporaryDirectory(dir=directory) as work:
+                with tempfile.TemporaryDirectory(dir=directory) as work:
                     run(device, args, Path(work), report, match)
             report["success"] = report["restored"] and "restore_error" not in report
     except ERRORS as error:
