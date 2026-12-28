@@ -36,6 +36,27 @@ Host tests (no device, no Docker; needs a C compiler and Python with Pillow for 
 box against the round glass (≥8 px touch clearance, ≥6 px text clearance, ≥36 px targets).
 `scripts/render-ui.py` converts the frames to PNG contact sheets.
 
+### Catch unexpected changes between UI revisions
+
+Two builds can agree on the same visual bug. Compare the candidate with
+the last good revision as well. Build each revision into a fresh directory.
+Run the first two commands before editing and the next two after editing,
+using the same compiler and fonts.
+
+    make -C ui/tests/spotify -j8 OUT="$PWD/build/before" "$PWD/build/before/geometry_test"
+    (cd build/before && ./geometry_test > geometry.log)
+    make -C ui/tests/spotify -j8 OUT="$PWD/build/after" "$PWD/build/after/geometry_test"
+    (cd build/after && ./geometry_test > geometry.log)
+    python3 -I -B scripts/check-ui-frames.py build/before build/after --expect-scenes V9-search-categories
+
+Use each exact scene name without the font number or `.ppm`. The example
+permits only the Search category screen to change. Each named scene must
+change or be added, and must render at all three font sizes. A removed
+frame, incomplete output or changed touch map always fails. Unexpected
+pixel changes include the top left and bottom right corners of the
+changed area in 360×360 coordinates. Omit `--expect-scenes` for an exact
+comparison. The Linux and MIPS check always requires an exact match.
+
 ### Compare the round UI on Linux and MIPS
 
 The DISC has a physically circular 360×360 display. Both runs check for targets at least 36 px wide and tall,
