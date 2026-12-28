@@ -565,6 +565,20 @@ def parse_snapshot(raw):
     return dict(zip(("source", "binding", "boot", "native", "helper", "ui", "art"), fields))
 
 
+def receiver_clock(report):
+    """Project the successful START checkpoints, without the helper report."""
+    for key, expected in (("state", 2), ("kind", 0), ("start_phase", 6), ("start_error", 0)):
+        if type(report.get(key)) is not int or report[key] != expected:
+            return None
+    steps = report.get("start_completed_ms")
+    if type(steps) is not list or len(steps) != 5:
+        return None
+    times = steps + [report.get("start_elapsed_ms")]
+    if all(type(t) is int and 0 <= t <= 4000 for t in times) and times == sorted(times):
+        return times
+    return None
+
+
 def timings(raw):
     """Older builds can lack these events. Never print raw diagnostic fields."""
     fields = {"disc_select_first_pcm_v1": ("select_ms", "metadata_ms", "key_ms",
@@ -572,10 +586,17 @@ def timings(raw):
               "disc_sender_timing_v1": ("packets", "max_gap_us", "over_30_ms"),
               "disc_audio_wait_v1": ("wait_us",)}
     result = []
-    for line in raw.splitlines()[-16:]:
+    trace = []
+    lines = raw.splitlines()
+    for line in lines[-20:]:
         try:
             obj = json.loads(line)
             event = obj["event"]
+            if event == "disc_managed_helper_report_v1":
+                trace.append(("start", receiver_clock(obj)))
+                continue
+            if event == "disc_sender_timing_v1":
+                trace.append(("stop", None))
             data = obj.get("sender", obj) if event == "disc_sender_timing_v1" else obj
             values = {key: data[key] for key in fields[event]}
             if all(type(v) is int and 0 <= v < 2 ** 32 for v in values.values()):
@@ -587,9 +608,18 @@ def timings(raw):
                         if type(value) is int and 0 <= value < 2 ** 32:
                             values[key] = value
                 result.append(dict(event=event, **values))
+                if event == "disc_sender_timing_v1" and type(obj.get("state")) is int and obj["state"] == 4:
+                    trace[-1] = ("stop", result[-1])
         except (KeyError, TypeError, ValueError, RecursionError):
             continue
-    return result
+    # A flush, extra start, malformed report or truncated tail makes
+    # attribution ambiguous. Keep the existing packet metrics in that case.
+    if (len(lines) < 20 and len(result) <= 16 and
+            [kind for kind, _ in trace] == ["start", "stop", "start", "stop"] and
+            all(value is not None for _, value in trace)):
+        for (_, clock), (_, sender) in zip(trace[::2], trace[1::2]):
+            sender["receiver_ms"] = clock
+    return result[-16:]
 
 
 class Device:
@@ -645,7 +675,7 @@ class Device:
         return timings(self.shell(r"""
 file=/tmp/disc-dev/$1/native.stderr
 [ -f "$file" ] && [ ! -L "$file" ] || exit 0
-grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16 | cut -c1-2048
+grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1|disc_managed_helper_report_v1","state":2,' "$file" | tail -20 | cut -c1-2048
 """, label))
 
     def original(self):

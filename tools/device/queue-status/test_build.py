@@ -484,6 +484,29 @@ class BuildCheck(unittest.TestCase):
                        (start, stop, start, second, stop), (start, dict(stop, state=3), second, stop)):
             self.assertEqual(collect(*events), [plain, plain])
 
+        # Exercise the device's actual filter locally. Real helper reports
+        # repeat the startup trace at Stop and when returning to Listening.
+        device = trial.Device("example.invalid", "dummy")
+        label = "trial_" + "c" * 16
+        private = self.root / label
+        private.mkdir()
+        log = private / "native.stderr"
+
+        def local(script, arg):
+            script = script.replace("/tmp/disc-dev/", "./")
+            return subprocess.check_output(["sh", "-s", "--", arg], cwd=self.root, input=script.encode())
+
+        def write(events):
+            log.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in events))
+
+        with patch.object(device, "shell", local):
+            write([start, dict(start, state=4), stop, dict(start, state=1), second, dict(second, state=4), stop])
+            self.assertEqual(device.timings(label), collect(start, stop, second, stop))
+            write([dict(event="disc_audio_wait_v1", wait_us=5000)] * 20 + [start, stop, second, stop])
+            bounded = device.timings(label)
+            self.assertEqual(len(bounded), 16)
+            self.assertNotIn("receiver_ms", str(bounded))
+
     def test_diagnostic_projection_includes_only_bounded_numbers(self):
         raw = b'\n'.join([
             b'{"event":"disc_audio_wait_v1","wait_us":61000,"private":"discard"}',

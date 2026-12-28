@@ -220,6 +220,30 @@ is part of `stream_ms` and can run alongside the audio key request.
 Adding all columns would double-count time. Builds without `resolve_ms`
 or `load_decoded_ms` still contribute the timings they recorded.
 
+For slow starts, check `receiver_start_ms` and `receiver_resume_ms`.
+These measure how long the helper spent opening the receiver for the
+selection and the later resume. Receiver startup is already part of the
+wait for playback. Do not add it to the first PCM time.
+
+The helper reports five cumulative checkpoints and a total in milliseconds.
+The controller pairs the two successful starts with their Stop reports.
+It keeps only those six numbers per handshake. The comparator subtracts
+successive timestamps within each run before taking medians.
+
+| Example metric | Work in this interval |
+| --- | --- |
+| `receiver_start_ready_connect_ms` | Wake the receiver, wait for readiness, connect and open local sockets |
+| `receiver_start_options_ms` | Check receiver support |
+| `receiver_start_announce_ms` | Describe the stream |
+| `receiver_start_setup_ms` | Set up and validate transport |
+| `receiver_start_record_ms` | Start the stream |
+| `receiver_start_volume_ms` | Set initial volume and finish setup |
+
+Replace `start` with `resume` for the second handshake. If the bounded
+log tail fills, a trace is incomplete, or a flush or extra start makes
+pairing ambiguous, the controller omits these measurements. A missing
+measurement is different from a step that took less than one millisecond.
+
 For resource comparisons, `idle_*` is the candidate before Search and
 `stopped_*` is the same candidate after Stop. For example,
 `idle_ui_cpu_pct` averages UI CPU over the quiet window as a percentage
