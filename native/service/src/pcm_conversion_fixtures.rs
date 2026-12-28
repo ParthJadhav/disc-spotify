@@ -136,3 +136,20 @@ pub fn timing()->Result<TimingProof,()> {
         checksum_per_round:expected.0.wrapping_mul(PASSES as u64),nonzero_per_round:expected.1*PASSES as u64,
         elapsed_ms:u64::try_from(clock.last.checked_duration_since(clock.start).ok_or(())?.as_millis()).map_err(|_|())?})
 }
+
+#[test]
+fn rounded_packets_match_the_reference() {
+    let proof = checks().expect("S16 conversion or helper sink bytes changed");
+    assert_eq!((proof.comparisons, proof.mismatches), (475_286, 0));
+    assert_eq!(proof.dither_comparisons, 4_096);
+    assert_eq!((proof.sink_cases, proof.sink_checks), (4, 24));
+    assert_eq!(proof.sink_admitted_samples, 8_194 + 2_050);
+    assert_eq!(proof.sink_compared_bytes, proof.sink_admitted_samples * 2);
+}
+
+#[test]
+#[ignore = "explicit timing run with generated samples"]
+fn measure_s16_packing() {
+    let result = timing().expect("generated packets must match before timing");
+    println!("pcm_fixture {}", serde_json::to_string(&result).unwrap());
+}

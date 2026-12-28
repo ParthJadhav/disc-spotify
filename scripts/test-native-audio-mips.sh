@@ -99,7 +99,7 @@ check_seeks() {
 # Restrict the service harness to in-process fixtures with no live account.
 filters=(catalog::collection:: catalog::queue_provider:: enrollment::queue_actor::
   enrollment::v8_fixtures:: enrollment::lyrics_seek:: playback::selection_lookup_tests::
-  resident_player::seek_tests::)
+  pcm_conversion_fixtures::rounded_packets_match_the_reference resident_player::seek_tests::)
 
 # Only the listed synthetic peers can run on the DISC. The integration
 # binary also contains unrelated DACP tests which spawn subprocesses.
