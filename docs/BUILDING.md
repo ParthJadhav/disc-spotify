@@ -55,6 +55,7 @@ scripts/test-native-audio-mips.sh # MIPS audio tests under QEMU, no DISC require
 scripts/test-native-audio-mips.sh --seek # Compare buffered seeks on a synthetic 12-minute track
 scripts/test-native-audio-mips.sh --decoder # Check decoded samples and seek positions against full replay
 scripts/test-native-audio-mips.sh --player # Queue, controls and recovery with the MIPS service tests
+scripts/test-native-audio-mips.sh --recovery # Simulate Wi-Fi drops, reconnects and late controls
 scripts/test-native-audio-mips.sh --receiver # Audio helper with synthetic loopback peers
 ```
 
@@ -92,6 +93,16 @@ default service features and checks search, artist pages, collection, queue
 provider and actor, v8, lyrics, selection lookup, PCM conversion and resident
 seeks. Each group must be present, and every selected test must pass by name.
 The queue snapshot and PCM packing benchmarks remain opt-in.
+
+The `--recovery` pass runs only in QEMU. It checks every compiled
+session recovery test by name, including Wi-Fi resume, boot readiness and
+retry delays. The service handoff test gets a fresh process for its private
+settings and synthetic state. It covers 32 scenarios, including Pause and
+Stop during reconnect, a track ending offline and a delayed restore. The
+runner also verifies the expected failure reports for metadata, audio key
+and file requests. Allow several minutes for the real retry intervals.
+The container has no external network access. This checks recovery logic
+without changing the DISC or measuring its Wi-Fi hardware.
 
 The PCM check compares 475,286 generated inputs with the reference conversion,
 including both neighbors of every half step, and checks 4,096 dithered samples.

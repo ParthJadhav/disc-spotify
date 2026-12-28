@@ -1,4 +1,5 @@
 """Replay MIPS runner output offline with synthetic observations."""
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -30,6 +31,8 @@ ROWS = [
     for i, percent in enumerate((90, 80, 90, 80, 90, 80, 90))
 ]
 STREAM = "player::stream_seek::partial_download_seek_and_restore_match_replay"
+RECOVERY = "enrollment::session_recovery::"
+HANDOFF = RECOVERY + "wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls"
 STREAM_ROWS = [
     "stream_fixture action=seek seconds=180 delay_ms=120 kib_s=4096 bytes=7066896 "
     "requests=7 target_ms=162042 landed_ms=162028 pcm_samples=6144 elapsed_us=2019000",
@@ -39,7 +42,7 @@ STREAM_ROWS = [
 
 
 class MipsReports(unittest.TestCase):
-    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek", inventory=()):
+    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek", inventory=(), diagnostics=()):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "runner").write_bytes(RUNNER.read_bytes())
@@ -55,7 +58,7 @@ DISC_CONTROL=unused
 run_mips_builder() {
     [[ $1 != helper || $suite == receiver ]] || return 3
     [[ $suite != decoder || $package == librespot-playback ]] || return 3
-    [[ $suite != player || $package == disc-resident-service ]] || return 3
+    [[ $suite != player && $suite != recovery || $package == disc-resident-service ]] || return 3
     printf fixture > "$2/disc-$suite-fixtures"
 }
 docker() {
@@ -64,7 +67,7 @@ docker() {
     PATH="$ROOT:$PATH" "$@"
 }
 ssh() {
-    if [[ $suite == decoder || $suite == player ]]; then echo unexpected-ssh >> order; return 3; fi
+    if [[ $suite == decoder || $suite == player || $suite == recovery ]]; then echo unexpected-ssh >> order; return 3; fi
     if [[ $* == *"-O check"* ]]; then return 0; fi
     echo upload >> order
     printf '%s' "${!#}" > command
@@ -77,6 +80,14 @@ ssh() {
             timer.write_text("""#!/bin/sh
 printf '%s' "$*" > emulator
 case " $* " in
+  *" --list enrollment::session_recovery:: "*) echo recovery-list >> order; cat inventory ;;
+  *" enrollment::session_recovery:: --skip enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls "*)
+    test -z "$DISC_WIFI_TEST_CHILD" || exit 3
+    echo recovery-unit >> order; grep '^test ' local | grep -v '::wifi_real_epoch_' || : ;;
+  *" --exact enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls --nocapture "*)
+    test "$DISC_WIFI_TEST_CHILD" = 1 && test "$DISC_PLAYBACK_DIAGNOSTIC" = 1 || exit 3
+    echo recovery-flow >> order; grep '^test .*::wifi_real_epoch_' local || :
+    cat trace >&2 ;;
   *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
   *" --list "*) echo list >> order; cat inventory ;;
   *" --exact player::stream_seek::partial_download_seek_and_restore_match_replay "*)
@@ -91,6 +102,7 @@ esac
             timer.chmod(0o700)
             (root / "local").write_text("\n".join(local) + "\n")
             (root / "inventory").write_text("\n".join(inventory) + "\n")
+            (root / "trace").write_text("\n".join(diagnostics) + "\n")
             args = ["bash", "runner"]
             if mode != "audio":
                 args.append("--" + mode)
@@ -98,7 +110,7 @@ esac
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
-            if mode in ("decoder", "player") and remote is not None:
+            if mode in ("decoder", "player", "recovery") and remote is not None:
                 self.assertFalse((root / "order").exists())
                 return result
             expected = ["checks"]
@@ -108,6 +120,8 @@ esac
                 expected = ["list", "checks", "stream"]
             elif mode == "player":
                 expected = ["list", "checks"]
+            elif mode == "recovery":
+                expected = ["recovery-list", "recovery-unit", "recovery-flow"]
             elif mode == "audio":
                 expected = ["list", "checks", "scratch"]
             if expect_upload:
@@ -146,6 +160,29 @@ esac
             partial = names[:index] + names[index + 1:]
             self.assertEqual(check(partial, partial).returncode, 1)
         self.assertNotEqual(self.run_check([], [], mode="player").returncode, 0)
+
+    def test_recovery_requires_its_own_process_inventory_and_containment_diagnostics(self):
+        names = [RECOVERY + group + "::example" for group in (
+            "wifi_resume_tests", "boot_recovery_tests", "resilience_backoff_tests",
+        )] + [HANDOFF]
+        phases = [json.dumps(dict(event="disc_playback_contained_v1", phase=p, kind=10))
+                  for p in ("audio_file", "metadata", "audio_key")]
+        cases = [f"Wi-Fi regression case: scenario_{n}" for n in range(32)]
+
+        def check(rows=names, listed=names, trace=cases + phases):
+            return self.run_check([f"test {name} ... ok" for name in rows], mode="recovery",
+                                  inventory=[f"{name}: test" for name in listed], diagnostics=trace)
+
+        self.assertEqual(check().returncode, 0)
+        self.assertEqual(check(names[:-1]).returncode, 1)
+        self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
+        self.assertEqual(check(names[1:], names[1:]).returncode, 1)
+        self.assertEqual(check(names[:-1], names[:-1]).returncode, 1)
+        self.assertEqual(check(trace=cases[:-1] + cases[:1] + phases).returncode, 1)
+        for phase in phases:
+            wrong = [p.replace("10", "1") if p == phase else p for p in phases]
+            self.assertEqual(check(trace=cases + wrong).returncode, 1)
+        self.assertEqual(self.run_check([], [], mode="recovery").returncode, 2)
 
     def test_decoder_requires_pcm_comparison_and_every_listed_case_offline(self):
         prefix = "decoder::symphonia_decoder::native_envelope_tests::"
