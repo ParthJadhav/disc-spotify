@@ -10,6 +10,7 @@ mod owned_credentials;
 #[cfg(any(test, feature = "qualification"))]
 mod qualification;
 mod diagnostics;
+mod dscp_socket;
 mod dscp_wire;
 mod helper_timing;
 use diagnostics::RecoveryReason;
