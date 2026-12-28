@@ -32,43 +32,38 @@ fn art_value(value: Value, shared: &Shared) -> Value {
     };
     serde_json::from_slice(&artwork_reply(request, shared).encode().unwrap()).unwrap()
 }
-fn info(enabled: bool) -> Value {
+async fn info(version: u8, enabled: bool) -> Value {
     let mut state = state();
     // The queue actor tests cover the combined capabilities.
     state.queue.enabled = false;
     state.artwork = catalog::artwork::Engine::new(enabled);
-    let shared = Arc::new(Mutex::new(state));
-    let (jobs, mut rx) = mpsc::channel(1);
-    let (controls, _) = mpsc::channel(1);
-    let (cancel, _) = watch::channel(None);
-    let response = dispatch(
-        serde_json::from_value(json!({"v":7,"command":"info"})).unwrap(),
-        &shared,
-        &jobs,
-        &controls,
-        &cancel,
-        &Arc::new(Mutex::new(Stats::default())),
-    );
-    assert!(rx.try_recv().is_err());
-    response
+    qualification::info_reply(version, state).await
 }
-#[test]
-fn disabled_art_preserves_base_capabilities_without_art() {
+
+#[tokio::test]
+async fn disabled_art_preserves_base_capabilities_without_art() {
     assert_eq!(
-        info(false),
+        info(7, false).await,
         json!({"v":7,"ok":true,"accepted":false,"error":null,
         "info":{"client_id":CLIENT,"pairing_url":crate::protocol::PAIRING_URL,
         "backend":"native","instance_id":"a".repeat(32),"capabilities":{"page":20,"position":1,"search_categories":1,"recent":1,"filter":1,"lyrics":1,"seek":1}}})
     );
 }
-#[test]
-fn enabled_art_merges_its_capability_with_v8() {
-    let response = info(true);
-    assert_eq!(response["info"].as_object().unwrap().len(), 5);
-    let mut expected = info(false);
-    expected["info"]["capabilities"]["art"] = json!(1);
-    assert_eq!(response, expected);
+
+#[tokio::test]
+async fn enabled_art_only_adds_its_capability_to_v7_and_v8() {
+    for v in [7, 8] {
+        let mut expected = info(v, false).await;
+        assert_eq!(expected["v"], v);
+        assert_eq!(expected["info"].as_object().unwrap().len(), 5);
+        let caps = &mut expected["info"]["capabilities"];
+        assert_eq!(caps.get("auth_recovery").is_some(), v == 8);
+        assert!(caps.get("art").is_none());
+        caps["art"] = json!(1);
+        assert_eq!(info(v, true).await, expected);
+    }
 }
+
 async fn expect_art_error(request: &Value, version: u8, error: &str) {
     let raw = serde_json::to_vec(request).unwrap();
     assert_eq!(

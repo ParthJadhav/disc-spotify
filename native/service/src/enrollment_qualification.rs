@@ -124,8 +124,18 @@ async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
 // Send the original bytes through the normal handler. Parsing into Value first
 // would silently discard duplicate keys.
 pub(super) async fn wire_reply(raw: &[u8]) -> std::io::Result<Value> {
+    wire_reply_with_state(raw, State::new("a".repeat(32), 7)).await
+}
+
+#[cfg(test)]
+pub(super) async fn info_reply(version: u8, state: State) -> Value {
+    let raw = serde_json::to_vec(&json!({"v": version, "command": "info"})).unwrap();
+    wire_reply_with_state(&raw, state).await.unwrap()
+}
+
+async fn wire_reply_with_state(raw: &[u8], state: State) -> std::io::Result<Value> {
     let (mut client, stream) = UnixStream::pair()?;
-    let state = Arc::new(Mutex::new(State::new("a".repeat(32), 7)));
+    let state = Arc::new(Mutex::new(state));
     let counts = Arc::new(Mutex::new(Stats::default()));
     let (jobs, queued) = mpsc::channel(1);
     let (controls, pending) = mpsc::channel(1);
