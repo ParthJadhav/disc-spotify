@@ -129,6 +129,7 @@ def measurements(report):
 
 def compare(before, after):
     seen = set()
+    modes = set()
 
     def group(paths):
         require(paths)
@@ -137,6 +138,12 @@ def compare(before, after):
         for path in paths:
             report = load(path)
             current, values = measurements(report)
+            # Older reports always restarted the UI. Its startup work can
+            # dominate CPU use even with identical helper and UI binaries.
+            service_only = report.setdefault("service_only", False)
+            require(type(service_only) is bool)
+            modes.add(service_only)
+            require(len(modes) == 1, "mixed_trial_modes")
             require(not build or build == current, "mixed_builds")
             build = current
             key = json.dumps(report, sort_keys=True, allow_nan=False)
@@ -165,7 +172,7 @@ def compare(before, after):
         if left["n"] == len(a) and right["n"] == len(b):
             delta = round(right["median"] - left["median"], 3)
         metrics[field] = dict(before=left, after=right, median_delta=delta)
-    return dict(before=old, after=new, changed=[k for k in ROLES if old[k] != new[k]],
+    return dict(before=old, after=new, service_only=True in modes, changed=[k for k in ROLES if old[k] != new[k]],
                 before_runs=len(a), after_runs=len(b), workload_verified=False, metrics=metrics)
 
 

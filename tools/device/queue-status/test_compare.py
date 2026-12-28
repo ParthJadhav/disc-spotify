@@ -52,6 +52,20 @@ class Compare(unittest.TestCase):
             self.assertEqual(set(output), {"event", "success", "reason"})
         return output
 
+    def test_comparisons_require_the_same_ui_restart_policy(self):
+        first = self.save("service-old", dict(fixture(), service_only=True))
+        second = self.save("service-new", dict(fixture("d", 615), service_only=True))
+        self.assertEqual(self.run_compare([first], [self.after])["reason"], "mixed_trial_modes")
+        self.assertEqual(self.run_compare([self.before], [self.after, second])["reason"], "mixed_trial_modes")
+        self.assertTrue(self.run_compare([first], [second], ok=True)["service_only"])
+        self.assertFalse(self.run_compare([self.before], [self.after], ok=True)["service_only"])
+        legacy_copy = self.save("explicit-default", dict(fixture(), service_only=False))
+        duplicate = self.run_compare([self.before, legacy_copy], [self.after])
+        self.assertEqual(duplicate["reason"], "duplicate_report")
+        for value in (1, "true", None):
+            malformed = self.save("malformed", dict(fixture(), service_only=value))
+            self.assertEqual(self.run_compare([malformed], [second])["reason"], "invalid_report")
+
     def test_medians_keep_outliers_and_omit_incomplete_diagnostic_deltas(self):
         last = fixture("d", 608)
         last["timings"] = last["timings"][:2]

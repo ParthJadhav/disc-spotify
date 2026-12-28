@@ -95,6 +95,22 @@ UI. The final report separates playback results from restoration. It can
 also include first PCM timing, slow input reads and per-window sender
 gaps when the build provides them.
 
+For a service change that works with the installed audio helper, add
+`--service-only` to the run command. This stages only the service in RAM.
+The UI stays running, so the runner skips the UI backup and both relaunches.
+The service still restarts the audio helper from the base installation.
+The report includes the hashes of the installed helper and UI. The comparison
+tool refuses to mix these runs with runs that restart the UI, even if both
+used identical files. Reports from before this option always restarted the UI.
+The controller compares the UI process ID and start time across all three
+idle checks. A UI restart invalidates the run. Recovery can still succeed.
+
+The runner checks the installed helper and UI binding again after upload,
+then checks the new service's helper argument, child process and executable
+before playback. A mismatched binding stops the trial. Recovery uses the
+mode in the receipt and never rebinds the UI in this mode. Use the default
+run for changes to the helper, or `--with-ui` to also test the UI.
+
 Add `--profile` to `check_build.py run` to measure the cost of playback.
 Rebuild the device tools first. The same guard samples CPU and memory
 once at each end of the two playing windows. The controller passes

@@ -30,11 +30,12 @@ class Device:
         self.calls = []
         self.live = dict(BASE, boot="5" * 64, source="base", binding="base")
         self.phase = "idle"
+        self.ui_identity = (701, 87654321)
         self.generation = 0
         self.fault = None
         self.stages = []
 
-    def snapshot(self, label, *, recovering=False):
+    def snapshot(self, label, *, recovering=False, service_only=False):
         return self.live.copy()
 
     def original(self):
@@ -55,11 +56,15 @@ class Device:
     def reconcile(self, label, boot, base):
         trial.require(self.live["boot"] == boot, "different_boot")
 
-    def native(self, label, boot, binaries=None, expected=None):
+    def native(self, label, boot, binaries=None, expected=None, installed_helper=None):
         if binaries:
             self.calls.append("stage")
-            self.live.update(source="ram", native=digest(binaries["native"].read_bytes()),
-                             helper=digest(binaries["helper"].read_bytes()))
+            self.live.update(source="ram", native=digest(binaries["native"].read_bytes()))
+            if installed_helper:
+                trial.require(set(binaries) == {"native"} and installed_helper == self.live["helper"],
+                              "unexpected_helper")
+            else:
+                self.live.update(helper=digest(binaries["helper"].read_bytes()))
             if self.fault == "after_stage":
                 raise trial.Refused("native_uncertain")
         else:
@@ -148,12 +153,114 @@ class BuildCheck(unittest.TestCase):
         self.assertNotIn(INSTANCE, json.dumps(result))
         self.assertNotIn("PUBLIC_TEST", json.dumps(result))
 
-    def test_native_only_uses_original_bytes_for_both_bindings(self):
+    def test_service_and_helper_use_original_ui_for_both_bindings(self):
         self.args.with_ui = False
         (self.build / "ui" / trial.BINARIES["ui"]).unlink()
         result = trial.execute(self.args, self.device)
         self.assertEqual(result["build"]["ui"], BASE["ui"][:12])
         self.assertTrue(result["success"])
+
+    def service_trial(self):
+        return trial.parse(["run", str(self.work), "--service-only", "--search", "PUBLIC_TEST",
+                            "--select-row", "2"])
+
+    def test_service_only_keeps_the_installed_files_and_never_rebinds(self):
+        for role in ("helper", "ui"):
+            (self.build / role / trial.BINARIES[role]).unlink()
+        with patch.object(self.device, "original", side_effect=AssertionError("backup")):
+            result = trial.execute(self.service_trial(), self.device)
+        self.assertTrue(result["success"], result)
+        self.assertIs(result["service_only"], True)
+        for role in ("helper", "ui"):
+            self.assertEqual(result["build"][role], BASE[role][:12])
+        self.assertEqual(self.device.calls, ["stage", "qualify", "restore", "cleanup"])
+        self.assertFalse((self.work / "original-ui").exists())
+        self.assertEqual(json.loads((self.work / "receipt.json").read_bytes())["ui_stages"], [])
+
+    def test_service_only_refuses_changed_binding_then_recovers_without_ui_work(self):
+        def interrupted(*args):
+            self.device.live["binding"] = "ram"
+            raise trial.Refused("lost_connection")
+        with patch.object(self.device, "play", interrupted):
+            result = trial.execute(self.service_trial(), self.device)
+        self.assertFalse(result["success"])
+        self.assertFalse(result["restored"])
+        self.assertEqual(self.device.calls, ["stage"])
+        retry = trial.parse(["restore", str(self.work)])
+        self.device.live["binding"] = "base"
+        self.device.live["helper"] = "8" * 64
+        self.assertFalse(trial.execute(retry, self.device)["success"])
+        self.assertEqual(self.device.calls, ["stage"])
+        self.device.live["helper"] = BASE["helper"]
+        self.assertTrue(trial.execute(retry, self.device)["success"])
+        self.assertEqual(self.device.calls, ["stage", "restore", "cleanup"])
+
+    def test_service_only_refuses_restarted_ui_without_skipping_restoration(self):
+        for early in (True, False):
+            device = Device()
+            args = self.service_trial()
+            args.directory = self.work.with_name("restart-" + str(early))
+            observe = device.observe
+
+            def restarted(phase, selection=None):
+                if ("stage" if early else "restore") in device.calls:
+                    device.ui_identity = (701, 87654322)  # PID was recycled.
+                return observe(phase, selection)
+
+            with self.subTest(early=early), patch.object(device, "observe", restarted):
+                result = trial.execute(args, device)
+                self.assertTrue(result["restored"], result)
+                self.assertFalse(result["success"])
+                self.assertEqual(result["reason"], "ui_restarted")
+                self.assertEqual("qualify" in device.calls, not early)
+                self.assertEqual(device.calls[-2:], ["restore", "cleanup"])
+                self.assertNotIn("8765432", json.dumps(result) + (args.directory / "receipt.json").read_text())
+
+    def test_service_only_deployment_rejects_mixed_modes(self):
+        self.assertTrue(trial.parse(["run", str(self.work), "--service-only", "--profile",
+                                     "--search", "PUBLIC_TEST", "--select-row", "2"]).profile)
+        with patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+            trial.parse(["run", str(self.work), "--with-ui", "--service-only", "--search", "PUBLIC_TEST",
+                         "--select-row", "2"])
+
+    def test_service_only_inspection_of_a_live_trial_uses_its_original_mode(self):
+        self.device.fault = "playing"
+        self.assertFalse(trial.execute(self.service_trial(), self.device)["restored"])
+        args = trial.parse(["inspect", str(self.work)])
+        def installed_helper(label, *, service_only=False):
+            if self.device.live["source"] == "ram" and not service_only:
+                raise trial.Refused("unexpected_executable")
+            return self.device.live.copy()
+        with patch.object(self.device, "snapshot", installed_helper):
+            result = trial.execute(args, self.device)
+        self.assertEqual(result["reason"], "trial_service_active")
+        self.assertTrue(result["same_boot"])
+        self.assertEqual(self.device.calls, ["stage", "qualify"])
+
+    def test_service_only_launch_and_restore_bind_the_same_boot(self):
+        device = trial.Device("example.invalid", "dummy")
+        label, boot = "trial_" + "1" * 16, "2" * 64
+        path = self.build / "native" / trial.BINARIES["native"]
+        with patch.object(device, "launch") as launch:
+            device.native(label, boot, {"native": path}, BASE["native"], installed_helper=BASE["helper"])
+            launch.assert_called_once_with("run-native.sh", "--from-idle", BASE["native"],
+                                           "--installed-helper", BASE["helper"], label, path, boot=boot)
+            device.native(label, boot)
+            launch.assert_called_with("run-native.sh", "--restore", label, boot=boot)
+
+    def test_service_only_cannot_release_ui_stages_or_replace_the_helper(self):
+        self.device.fault = "playing"
+        result = trial.execute(self.service_trial(), self.device)
+        self.assertFalse(result["restored"])
+        retry = trial.parse(["restore", str(self.work)])
+        self.device.phase = "paused"
+        record = json.loads((self.work / "receipt.json").read_bytes())
+        for altered in (dict(record, ui_stages=[record["label"] + "_" + "0" * 16]),
+                        dict(record, ram=dict(record["ram"], helper="7" * 64))):
+            trial.save_record(self.work, altered)
+            with patch.object(self.device, "reconcile", side_effect=AssertionError):
+                self.assertEqual(trial.execute(retry, self.device)["reason"], "invalid_receipt")
+        self.assertEqual(self.device.calls, ["stage", "qualify"])
 
     def test_recovery_fails_closed_before_using_a_changed_backup(self):
         self.device.fault = "playing"
@@ -513,6 +620,10 @@ class TrialShell(unittest.TestCase):
         result = self.script(trial.INSPECT)
         self.assertEqual(result.returncode, 0, result)
         self.assertEqual(trial.parse_snapshot(result.stdout.encode())["source"], "base")
+        stat = (helper / "stat").read_bytes()
+        (helper / "stat").write_text("430 (disc-audio) S 1\n")
+        self.assertEqual(self.script(trial.INSPECT).returncode, 6)
+        (helper / "stat").write_bytes(stat)
         for name in ("native.owner", "native.watch"):
             record = self.run / name
             valid = record.read_bytes()
@@ -547,6 +658,33 @@ class TrialShell(unittest.TestCase):
         foreign = self.process(430, 420, "disc-audio", self.base / "disc-audio")
         (foreign / "cmdline").write_bytes(b"disc-audio\0")
         self.assertNotEqual(self.script(trial.INSPECT, "recover").returncode, 0)
+
+    def test_service_only_requires_the_actual_installed_helper_child_and_launch_path(self):
+        live = self.root / "usr/data/mq_ui"
+        live.write_bytes(b"fixture")
+        ui = self.process(400, 1, "mq_ui", live)
+        alias = self.root / "tmp/disc-spotify-app"
+        (ui / "environ").write_bytes((f"DISC_AUDIO_HELPER_PATH={alias}/disc-audio\0"
+                                      f"DISC_SPOTIFY_ARTDEC_PATH={alias}/diskos-artdec\0").encode())
+        (self.stage / "disc-resident-service").write_bytes(b"fixture")
+        (self.stage / "native.pid").write_text("420\n")
+        service = self.process(420, 1, "resident", self.stage / "disc-resident-service")
+        path = self.base / "disc-audio"
+        (service / "cmdline").write_bytes(f"native\0--audio-helper\0{path}\0".encode())
+        self.assertNotEqual(self.script(trial.INSPECT, "verify", "service").returncode, 0)
+        self.assertEqual(self.script(trial.INSPECT, "recover", "service").returncode, 0)
+        helper = self.process(430, 420, "disc-audio", path)
+        (helper / "cmdline").write_bytes(b"disc-audio\0")
+        result = self.script(trial.INSPECT, "verify", "service")
+        self.assertEqual(result.returncode, 0, result)
+        actual = trial.parse_snapshot(result.stdout.encode())
+        self.assertEqual((actual["source"], actual["binding"], actual["helper"]), ("ram", "base", self.pin))
+        self.assertNotEqual(self.script(trial.INSPECT, "verify").returncode, 0)
+        (helper / "stat").write_text("430 (disc-audio) S 1\n")
+        self.assertNotEqual(self.script(trial.INSPECT, "recover", "service").returncode, 0)
+        (helper / "stat").write_text("430 (disc-audio) S 420\n")
+        (service / "cmdline").write_bytes(f"native\0--other\0{path}\0".encode())
+        self.assertNotEqual(self.script(trial.INSPECT, "verify", "service").returncode, 0)
 
 
 class Retirement(unittest.TestCase):

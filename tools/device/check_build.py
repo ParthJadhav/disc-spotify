@@ -52,10 +52,10 @@ def require_quiet(playback, queue, ticket):
             "unowned_playback")
 
 
-def stage_build(work, with_ui):
+def stage_build(work, with_ui, service_only=False):
     files = {}
     for role, name in BINARIES.items():
-        if role == "ui" and not with_ui:
+        if (role == "ui" and not with_ui) or (role == "helper" and service_only):
             continue
         base = BUILD / role
         receipt = json.loads((base / f"build-{role}.json").read_bytes())
@@ -73,6 +73,8 @@ def verify(record, current):
     source = current["source"]
     require(source in ("base", "ram") and current["binding"] in ("base", "ram"),
             "unrecognized_installation")
+    if record.get("service_only"):
+        require(current["binding"] == "base", "unexpected_ui_binding")
     require(all(current[key] == record[source][key] for key in ("native", "helper")) and
             current["art"] == record["base"]["art"] and
             current["ui"] in (record["base"]["ui"], record["ram"]["ui"]), "build_changed")
@@ -80,7 +82,8 @@ def verify(record, current):
 
 def matched(record, current, source):
     verify(record, current)
-    return (current["source"] == source == current["binding"] and
+    binding = "base" if record.get("service_only") else source
+    return (current["source"] == source and current["binding"] == binding and
             current["ui"] == record[source]["ui"])
 
 
@@ -88,7 +91,8 @@ def inspect_install(device, record, report):
     """Observe the original installation without granting authority over a new boot."""
     label = record["label"]
     require(LABEL.fullmatch(label) and DIGEST.fullmatch(record["boot"]), "invalid_receipt")
-    before = device.snapshot(label)
+    service_only = record.get("service_only", False)
+    before = device.snapshot(label, service_only=service_only)
     report["same_boot"] = before["boot"] == record["boot"]
     require(before["source"] == "base", "trial_service_active")
     require(before["binding"] == "base", "trial_ui_binding")
@@ -96,7 +100,7 @@ def inspect_install(device, record, report):
             "build_changed")
     device.quiet(None)
     idle = device.observe("idle")
-    after = device.snapshot(label)
+    after = device.snapshot(label, service_only=service_only)
     report["same_boot"] = before["boot"] == after["boot"] == record["boot"]
     require(after == before, "base_changed")
     report["installed"] = idle
@@ -127,12 +131,18 @@ def restore(device, directory, record, report):
     label = record["label"]
     require(LABEL.fullmatch(label), "invalid_label")
     original = directory / "original-ui"
-    require(not original.is_symlink() and sha(original.read_bytes()) == record["base"]["ui"],
-            "invalid_backup")
+    service_only = record.get("service_only", False)
+    if service_only:
+        require(service_only is True and record["ui_stages"] == [] and
+                all(record["ram"][k] == record["base"][k] for k in ("helper", "ui")),
+                "invalid_receipt")
+    else:
+        require(not original.is_symlink() and sha(original.read_bytes()) == record["base"]["ui"],
+                "invalid_backup")
     report["restore_step"] = "reconcile"
     device.reconcile(label, record["boot"], record["base"])
     report["restore_step"] = "inspect_owner"
-    current = device.snapshot(label, recovering=True)
+    current = device.snapshot(label, recovering=True, service_only=service_only)
     verify(record, current)
     if current["source"] == "ram":
         report["restore_step"] = "check_playback"
@@ -148,6 +158,7 @@ def restore(device, directory, record, report):
     report["restore_step"] = "wait_for_install"
     device.quiet(None)
     if not matched(record, current, "base"):
+        require(not service_only, "unexpected_ui_binding")
         report["restore_step"] = "restore_ui"
         rebind(device, directory, record, original)
     report["restore_step"] = "verify_ui"
@@ -162,47 +173,59 @@ def restore(device, directory, record, report):
     for stage in record["ui_stages"]:
         require(re.fullmatch(label + "_[0-9a-f]{16}", stage), "invalid_stage")
         device.release_ui(stage, record["base"]["ui"], record["ram"]["ui"])
-    report["restore_step"] = "release_backup"
-    original.unlink()
+    if not service_only:
+        report["restore_step"] = "release_backup"
+        original.unlink()
     del report["restore_step"]
     report["restored"] = True
 
 
 def run(device, args, work, report):
     directory = args.directory
-    files = stage_build(work, args.with_ui)
+    files = stage_build(work, args.with_ui, args.service_only)
     label = "trial_" + os.urandom(8).hex()
     initial = device.snapshot(label)
     require(initial["source"] == initial["binding"] == "base", "base_install_required")
     report["before"] = device.observe("idle")
-    original = directory / "original-ui"
-    data = device.original()
-    require(0 < len(data) <= 16 * 1024 * 1024 and sha(data) == initial["ui"], "invalid_backup")
-    with original.open("xb") as handle:
-        handle.write(data)
-        handle.flush()
-        os.fsync(handle.fileno())
-    files.setdefault("ui", original)
+    original_ui = device.ui_identity if args.service_only else None
     base = {key: initial[key] for key in ("ui", "native", "helper", "art")}
     ram = {key: sha(path.read_bytes()) for key, path in files.items()}
-    if ram["ui"] != base["ui"]:
-        device.check_space(len(data), files["ui"].stat().st_size)
-    record = dict(label=label, boot=initial["boot"], base=base, ram=ram, ticket=None, ui_stages=[])
+    if args.service_only:
+        ram.update(helper=base["helper"], ui=base["ui"])
+    else:
+        original = directory / "original-ui"
+        data = device.original()
+        require(0 < len(data) <= 16 * 1024 * 1024 and sha(data) == initial["ui"], "invalid_backup")
+        with original.open("xb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        files.setdefault("ui", original)
+        if ram.setdefault("ui", base["ui"]) != base["ui"]:
+            device.check_space(len(data), files["ui"].stat().st_size)
+    record = dict(label=label, boot=initial["boot"], base=base, ram=ram, ticket=None,
+                  ui_stages=[], service_only=args.service_only)
+    report["service_only"] = args.service_only
     report["build"] = {role: digest[:12] for role, digest in ram.items()}
     save_record(directory, record)
     require(matched(record, device.snapshot(label), "base"), "base_changed")
     device.quiet(None)
     try:
-        device.native(label, record["boot"], files, base["native"])
-        current = device.snapshot(label)
+        device.native(label, record["boot"], files, base["native"],
+                      installed_helper=base["helper"] if args.service_only else None)
+        current = device.snapshot(label, service_only=args.service_only)
         verify(record, current)
         require(current["source"] == "ram", "unexpected_owner")
         started = time.monotonic()
         device.quiet(None)
         report["startup_wait_ms"] = int((time.monotonic() - started) * 1000)
-        rebind(device, directory, record, files["ui"])
-        require(matched(record, device.snapshot(label), "ram"), "unexpected_owner")
+        if not args.service_only:
+            rebind(device, directory, record, files["ui"])
+        require(matched(record, device.snapshot(label, service_only=args.service_only), "ram"),
+                "unexpected_owner")
         report["candidate"] = device.observe("idle")
+        if args.service_only:
+            require(device.ui_identity == original_ui, "ui_restarted")
         row, identity = device.prepare(args)
         require(row[2] == 0, "unexpected_playback")
         record["ticket"] = selection_ticket(row[0], row[4], identity)
@@ -214,13 +237,18 @@ def run(device, args, work, report):
                 record["ticket"] = None
                 save_record(directory, record)
             raise
-        require(matched(record, device.snapshot(label), "ram"), "unexpected_owner")
+        require(matched(record, device.snapshot(label, service_only=args.service_only), "ram"),
+                "unexpected_owner")
         report["timings"] = device.timings(label)
     finally:
         try:
             restore(device, directory, record, report)
         except ERRORS as error:
             report["restore_error"] = reason(error)
+    # The installed idle check refreshed the process identities. A restart
+    # invalidates this comparison even when the restoration itself succeeded.
+    if args.service_only and report.get("restored"):
+        require(device.ui_identity == original_ui, "ui_restarted")
 
 
 ERRORS = (Refused, OSError, ValueError, TypeError, KeyError, OverflowError, IndexError,
@@ -269,7 +297,10 @@ def parse(argv):
     run.add_argument("--search", required=True, help="public search phrase")
     run.add_argument("--select-row", type=int, choices=range(1, 21), required=True)
     run.add_argument("--seconds", type=int, choices=range(3, 11), default=3)
-    run.add_argument("--with-ui", action="store_true", help="also test the built UI")
+    modes = run.add_mutually_exclusive_group()
+    modes.add_argument("--with-ui", action="store_true", help="also test the built UI")
+    modes.add_argument("--service-only", action="store_true",
+                       help="use the installed audio helper and leave the UI running")
     run.add_argument("--profile", action="store_true", help="measure CPU and memory during both playing windows")
     recovery = commands.add_parser("restore", help="finish an interrupted restore, without playback")
     recovery.add_argument("directory", type=Path)
@@ -333,12 +364,24 @@ case "$(readlink "$n/exe")" in
   *) exit 5;;
 esac
 [ "$n/exe" -ef "$root/disc-resident-service" ] && [ "$u/exe" -ef /usr/data/mq_ui ] || exit 6
+if [ "$source" = ram ] && [ "${3:-}" = service ]; then
+    # The installed helper can have the same hash as a staged one. Check
+    # the launch argument, actual child and inode, including during recovery.
+    [ ! -e "$d/disc-audio" ] && [ ! -L "$d/disc-audio" ] &&
+      tr '\000' '\n' < "$n/cmdline" | awk -v h="$base/disc-audio" '
+        prev=="--audio-helper" {count++; if ($0==h) ok=1}
+        {prev=$0}
+        END {exit !(count==1 && ok)}
+      ' || exit 6
+    root=$base
+fi
 if [ -n "$h" ]; then
     helper=$h/exe
-    [ "$helper" -ef "$root/disc-audio" ] || exit 6
+    [ "$helper" -ef "$root/disc-audio" ] &&
+      [ "/proc/$(awk '{sub(/^.*\) /,"");print $2}' "$h/stat")" = "$n" ] || exit 6
 else
     # A managed helper may fail before accepting its first request.
-    # Only retirement can use the private staged file as identity proof.
+    # Only retirement can use the expected file as identity proof.
     [ "$source" = ram ] && [ "${2:-}" = recover ] || exit 4
     helper=$root/disc-audio
     [ -f "$helper" ] && [ ! -L "$helper" ] || exit 6
@@ -473,7 +516,14 @@ def timings(raw):
 class Device:
     def __init__(self, host, control, *, profile=False):
         self.host, self.control = host, control
-        self.watch = [] if profile else None
+        self.profile = profile
+        self.watch = []
+
+    @property
+    def ui_identity(self):
+        require(len(self.watch) == 2 * len(player.ROLES), "profile_unavailable")
+        index = 2 * player.ROLES.index("ui")
+        return self.watch[index], self.watch[index + 1]
 
     def shell(self, script, *args, timeout=12):
         proc = subprocess.run(["ssh", "-T", "-S", self.control, "-o", "BatchMode=yes",
@@ -487,9 +537,10 @@ class Device:
         require(not proc.returncode, "device_refused")
         return proc.stdout
 
-    def snapshot(self, label, *, recovering=False):
+    def snapshot(self, label, *, recovering=False, service_only=False):
         require(LABEL.fullmatch(label), "invalid_label")
-        return parse_snapshot(self.shell(INSPECT, label, "recover" if recovering else "verify"))
+        return parse_snapshot(self.shell(INSPECT, label, "recover" if recovering else "verify",
+                                         "service" if service_only else "pair"))
 
     def reconcile(self, label, boot, base):
         require(LABEL.fullmatch(label) and all(DIGEST.fullmatch(v) for v in
@@ -528,9 +579,12 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16
                               stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
         require(not proc.returncode, "native_handoff" if tool == "run-native.sh" else "ui_handoff")
 
-    def native(self, label, boot, binaries=None, expected=None):
+    def native(self, label, boot, binaries=None, expected=None, installed_helper=None):
         if binaries is None:
             self.launch("run-native.sh", "--restore", label, boot=boot)
+        elif installed_helper is not None:
+            self.launch("run-native.sh", "--from-idle", expected, "--installed-helper", installed_helper,
+                        label, binaries["native"], boot=boot)
         else:
             self.launch("run-native.sh", "--from-idle", expected, label, binaries["native"], binaries["helper"],
                         boot=boot)
@@ -575,11 +629,11 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16
                                  2 * args.seconds + 10, with_row=True)
 
     def play(self, args, row):
-        if self.watch is not None:
+        if self.profile:
             require(len(self.watch) == 2 * len(player.ROLES), "profile_unavailable")
             row = (*row, *self.watch)
         raw = player.run_probe(self.host, self.control, args.seconds, mode="qualify", args=row)
-        public, generation, epoch = player.qualification(raw, args.seconds, row[2], profile=self.watch is not None)
+        public, generation, epoch = player.qualification(raw, args.seconds, row[2], profile=self.profile)
         public["post_stop"] = self.observe("stopped", (row[0], generation, epoch))
         return public
 

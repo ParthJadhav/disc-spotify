@@ -19,6 +19,7 @@ free() { :; }
 # macOS adds an xattr marker where BusyBox prints just the mode.
 ls() { command ls "$@" | sed 's/^drwx------@/drwx------/'; }
 setsid() {
+    if [ "$MODE" = service ]; then echo "helper $6" >>calls; fi
     echo launch >>calls
     mkdir -p proc/421/fd
     ln -s "$d/disc-resident-service" proc/421/exe
@@ -61,6 +62,7 @@ class Upload(unittest.TestCase):
             ssh = root / 'ssh'
             ssh.write_text(r'''#!/bin/sh
 case "$*" in
+    *"rm /tmp/disc-dev/.upload"*) echo unlock >>calls;;
     *"command -v gunzip"*) [ "$UPLOAD_CASE" != plain ];;
     *"gunzip -c > "*)
         echo compressed >>calls
@@ -80,7 +82,12 @@ esac
             (root/'native').write_bytes(payload)
             (root/'helper').write_bytes(b'helper')
             args = ['--restore', 'test'] if mode == 'restore' else ['test', 'native', 'helper']
-            if mode in ('trial', 'active'):
+            boot = '-'
+            if mode == 'service':
+                boot = '3' * 64
+                args = ['--installed-helper', '2' * 64, 'trial_' + '1' * 16, 'native']
+                (root/'helper').unlink()
+            if mode in ('trial', 'active', 'service'):
                 args = ['--from-idle', '1' * 64, *args]
                 probe = root/'python3'
                 probe.write_text('''#!/bin/sh
@@ -90,11 +97,14 @@ case "$*" in *"check_player.py idle 3") echo idle >>calls;; *) exit 9;; esac
                 probe.chmod(0o700)
             result = subprocess.run(['bash', SCRIPT, *args], cwd=root, capture_output=True,
                                     env=dict(os.environ, UPLOAD_CASE=mode, DISC_CONTROL='/tmp/test',
+                                             DISC_TRIAL_BOOT=boot,
                                              DISC_HOST='root@fixture', PATH=directory + ':' + os.environ['PATH']),
                                     timeout=6)
             self.assertEqual(result.returncode == 0, mode not in ('interrupted', 'active'), result)
             if mode in ('compressed', 'plain'):
                 self.assertEqual((root/'received').read_bytes(), payload + b'helper')
+            if mode == 'service':
+                self.assertEqual((root/'received').read_bytes(), payload)
             return (root/'calls').read_text().splitlines()
 
     def test_only_uploads_for_run_and_discards_a_partial_transfer(self):
@@ -108,6 +118,7 @@ case "$*" in *"check_player.py idle 3") echo idle >>calls;; *) exit 9;; esac
         sent = ['create', 'compressed', 'compressed', 'idle']
         self.assertEqual(self.invoke('trial'), sent + ['run', 'unlock'])
         self.assertEqual(self.invoke('active'), sent + ['discard', 'unlock'])
+        self.assertEqual(self.invoke('service'), ['create', 'compressed', 'idle', 'service', 'unlock'])
 
     def test_trial_needs_both_decompressed_capacity_and_memory_headroom(self):
         check = SCRIPT.read_text().split("<<'SPACE'\n", 1)[1].split("\nSPACE\n", 1)[0]
@@ -191,6 +202,39 @@ class NativeSwap(unittest.TestCase):
                     (stage/name).write_bytes(b'fixture')
             digest = hashlib.sha256(b'fixture').hexdigest()
             shell = REMOTE
+            service = mode in ('service', 'wrong_helper', 'wrong_binding', 'absent_ui',
+                               'orphan_helper', 'absent_helper')
+            trial = '-'
+            if service:
+                (stage/'disc-audio').unlink()
+                (binaries/'disc-audio').write_bytes(b'wrong' if mode == 'wrong_helper' else b'fixture')
+                (binaries/'disc-audio').chmod(0o755)
+                if mode != 'absent_helper':
+                    child = root/'proc/423'
+                    child.mkdir()
+                    (child/'exe').symlink_to(binaries/'disc-audio')
+                    (child/'cmdline').write_bytes(b'disc-audio\0')
+                    parent = 1 if mode == 'orphan_helper' else 420
+                    (child/'stat').write_text(f'423 (disc-audio) S {parent}\n')
+                publisher = root/'proc/424'
+                publisher.mkdir()
+                (publisher/'exe').symlink_to(binaries/'disc-audio')
+                (publisher/'cmdline').write_bytes(b'disc-audio\0--dacp-publish\0')
+                (root/'usr/data/mq_ui').touch()
+                if mode != 'absent_ui':
+                    ui = root/'proc/419'
+                    ui.mkdir()
+                    (ui/'exe').symlink_to(root/'usr/data/mq_ui')
+                    alias = root/'tmp/disc-spotify-app'
+                    path = stage if mode == 'wrong_binding' else alias
+                    (ui/'environ').write_bytes((f'DISC_AUDIO_HELPER_PATH={path}/disc-audio\0'
+                                                f'DISC_SPOTIFY_ARTDEC_PATH={alias}/diskos-artdec\0').encode())
+                trial = digest
+                (stage/'trial').write_text(trial + '\n')
+                (stage.parent/'.upload').write_text(str(stage) + '\n')
+                (root/'proc/sys/kernel/random').mkdir(parents=True)
+                (root/'proc/sys/kernel/random/boot_id').write_bytes(b'fixture')
+                shell = 'flock() { :; }\n' + shell
             if mode == 'bad_transfer':
                 digest = '0' * 64
             for prefix in ['/tmp/disc-dev', '/tmp/disc-spotify-app', '/tmp/.diskos_ready', '/opt/diskos/bin',
@@ -199,7 +243,7 @@ class NativeSwap(unittest.TestCase):
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.bind(str(catalog))
                 result = subprocess.run(['/bin/sh', '-s', '--', stage, digest, digest,
-                                         'restore' if restore else 'run', expected],
+                                         'restore' if restore else 'service' if service else 'run', expected, trial],
                                         cwd=root, text=True, input=STUB+shell, capture_output=True,
                                         env=dict(os.environ, MODE=mode), timeout=6)
             if mode == 'staged' and result.returncode == 0:
@@ -210,7 +254,12 @@ class NativeSwap(unittest.TestCase):
             if restore and result.returncode != 0 and mode in ('staged', 'wrong_pid', 'unselected', 'not_ready', 'updated'):
                 self.assertTrue((prior/'disc-resident-service').exists())
             elif not restore and result.returncode != 0:
-                self.assertEqual(stage.exists(), mode == 'unpublished', result)
+                self.assertEqual(stage.exists(), service or mode == 'unpublished', result)
+            if service:
+                self.assertFalse((stage/'disc-audio').exists())
+                self.assertEqual((binaries/'disc-audio').stat().st_mode & 0o777, 0o755)
+                if result.returncode == 0:
+                    self.assertIn(f'helper {binaries}/disc-audio', (root/'calls').read_text().splitlines())
             if not restore and result.returncode == 0:
                 self.assertEqual((stage/'restore-init').exists(),
                                  inherited if mode in ('bound', 'staged') else installed or watching)
@@ -222,6 +271,17 @@ class NativeSwap(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result)
             self.assertEqual(calls, ['init stop', 'launch'])
             self.assertIn('started native pid=421', result.stdout)
+
+    def test_service_trial_pins_the_helper_and_live_ui_before_stopping_init(self):
+        expected = hashlib.sha256(b"").hexdigest()
+        for mode in ('wrong_helper', 'wrong_binding', 'absent_ui', 'orphan_helper', 'absent_helper'):
+            result, calls = self.invoke(mode, expected=expected)
+            self.assertNotEqual(result.returncode, 0, result)
+            self.assertEqual(calls, [])
+        result, calls = self.invoke('service', expected=expected)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertEqual(calls[0], 'init stop')
+        self.assertEqual(calls[-1], 'launch')
 
     def test_trial_requires_exact_installed_owner_after_upload(self):
         digest = hashlib.sha256(b"").hexdigest()

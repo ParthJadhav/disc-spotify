@@ -84,7 +84,9 @@ class PlayerWindow(unittest.TestCase):
         stopped = observation("stopped", generation=1, queue=dict(instance_id=row[0], epoch=3, kind="radio"))
         with mock.patch.object(measure, "run_probe", side_effect=[old, observation("idle"), receipt, stopped]) as run:
             device.observe("idle")
+            self.assertEqual(device.ui_identity, (501, 50))
             device.observe("idle")
+            self.assertEqual(device.ui_identity, (100, 10))
             report = device.play(args, row)
         self.assertEqual(run.call_args_list[2].kwargs["args"], (*row, 100, 10, 101, 10, 102, 10, 103, 10))
         self.assertEqual(report["start"]["rss_kib"]["native"], 13500)
