@@ -55,6 +55,7 @@ DISC_CONTROL=unused
 run_mips_builder() {
     [[ $1 != helper || $suite == receiver ]] || return 3
     [[ $suite != decoder || $package == librespot-playback ]] || return 3
+    [[ $suite != player || $package == disc-resident-service ]] || return 3
     printf fixture > "$2/disc-$suite-fixtures"
 }
 docker() {
@@ -63,7 +64,7 @@ docker() {
     PATH="$ROOT:$PATH" "$@"
 }
 ssh() {
-    if [[ $suite == decoder ]]; then echo unexpected-ssh >> order; return 3; fi
+    if [[ $suite == decoder || $suite == player ]]; then echo unexpected-ssh >> order; return 3; fi
     if [[ $* == *"-O check"* ]]; then return 0; fi
     echo upload >> order
     printf '%s' "${!#}" > command
@@ -97,7 +98,7 @@ esac
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
-            if mode == "decoder" and remote is not None:
+            if mode in ("decoder", "player") and remote is not None:
                 self.assertFalse((root / "order").exists())
                 return result
             expected = ["checks"]
@@ -105,6 +106,8 @@ esac
                 expected.append("measurements")
             elif mode == "decoder":
                 expected = ["list", "checks", "stream"]
+            elif mode == "player":
+                expected = ["list", "checks"]
             elif mode == "audio":
                 expected = ["list", "checks", "scratch"]
             if expect_upload:
@@ -122,6 +125,27 @@ esac
                     self.assertIn("set -- --exact $receiver_tests", command)
                     self.assertCountEqual(re.findall(r"performance_tests::(\w+)", command), names)
             return result
+
+    def test_player_checks_search_pcm_and_all_selected_cases_offline(self):
+        names = [group + "::example" for group in (
+            "catalog::collection", "catalog::library_browser::discovery_tests",
+            "catalog::queue_provider", "enrollment::queue_actor", "enrollment::v8_fixtures",
+            "enrollment::lyrics_seek", "playback::selection_lookup_tests", "resident_player::seek_tests",
+        )] + ["pcm_conversion_fixtures::rounded_packets_match_the_reference",
+             "enrollment::queue_actor::another_example"]
+
+        def check(rows, included=names):
+            return self.run_check([f"test {name} ... ok" for name in rows], mode="player",
+                                  inventory=[f"{name}: test" for name in included])
+
+        self.assertEqual(check(names[::-1]).returncode, 0)
+        self.assertEqual(check(names[:-1]).returncode, 1)
+        self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
+        self.assertEqual(check(names[:-2], names[:-2]).returncode, 1)
+        for index in (0, 1):
+            partial = names[:index] + names[index + 1:]
+            self.assertEqual(check(partial, partial).returncode, 1)
+        self.assertNotEqual(self.run_check([], [], mode="player").returncode, 0)
 
     def test_decoder_requires_pcm_comparison_and_every_listed_case_offline(self):
         prefix = "decoder::symphonia_decoder::native_envelope_tests::"

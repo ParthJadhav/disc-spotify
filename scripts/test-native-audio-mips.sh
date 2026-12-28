@@ -97,9 +97,10 @@ check_seeks() {
 }
 
 # Restrict the service harness to in-process fixtures with no live account.
-filters=(catalog::collection:: catalog::queue_provider:: enrollment::queue_actor::
+filters=(catalog::library_browser::discovery_tests:: catalog::collection::
+  catalog::queue_provider:: enrollment::queue_actor::
   enrollment::v8_fixtures:: enrollment::lyrics_seek:: playback::selection_lookup_tests::
-  resident_player::seek_tests::)
+  pcm_conversion_fixtures::rounded_packets_match_the_reference resident_player::seek_tests::)
 
 # Only the listed synthetic peers can run on the DISC. The integration
 # binary also contains unrelated DACP tests which spawn subprocesses.
@@ -149,7 +150,10 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     shift
     case "$suite" in
       receiver) set -- --exact "$@" ;;
-      player) ;;
+      player)
+        # This opt-in queue snapshot benchmark is the only ignored case
+        # in the selected groups. Use the same exclusion for both calls.
+        set -- "$@" --skip catalog::queue_provider::spotify_queue_tests::queue_metadata_snapshot_cost ;;
       *) set -- ;;
     esac
     set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process "$@"
@@ -163,6 +167,7 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
       exit 0
     fi
     if [ "$suite" = player ] || [ "$suite" = receiver ]; then
+      if [ "$suite" = player ]; then timeout -k 3 15 "$@" --list; fi
       timeout -k 3 150 "$@"
       exit 0
     fi
@@ -178,12 +183,14 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     DISC_SCRATCH_EPOCH_TEST=1 timeout -k 3 15 "$@" --exact "$epoch"
   ' fixtures "$suite" "${filters[@]}") || { printf '%s\n' "$qemu" >&2; exit 1; }
 printf '%s\n' "$qemu"
-if [[ $suite == decoder ]]; then
-  # Check the compiled suite, including the player lifecycle tests in the
-  # same library. A filter or omitted feature must not silently lose PCM checks.
+if [[ $suite == decoder || $suite == player ]]; then
+  # Compare each selected test with the compiled inventory. A passing
+  # result from a different case in the same group cannot replace it.
   listed=$(awk '$2 == "test" && sub(/:$/, "", $1) {print $1}' <<<"$qemu" | LC_ALL=C sort -u)
   passed=$(awk '$1 == "test" && $3 == "..." && $4 == "ok" {print $2}' <<<"$qemu" | LC_ALL=C sort)
-  [[ $listed == "$passed" ]] || { echo "Incomplete MIPS decoder results" >&2; exit 1; }
+  [[ $listed == "$passed" ]] || { echo "Incomplete MIPS $suite results" >&2; exit 1; }
+fi
+if [[ $suite == decoder ]]; then
   for guard in native_forward_and_reverse_seeks_match_full_replay_pcm_and_evidence \
                long_track_seek_and_initial_position_restore_decode_at_ninety_percent \
                native_envelope_rejects_nonzero_or_oversized_suffix_and_exact_stays_exact; do
@@ -214,6 +221,8 @@ if [[ $suite == decoder ]]; then
   exit 0
 fi
 if [[ $suite == player ]]; then
+  grep -Fxq 'pcm_conversion_fixtures::rounded_packets_match_the_reference' <<<"$listed" ||
+    { echo "Missing MIPS PCM conversion case" >&2; exit 1; }
   for group in "${filters[@]}"; do
     grep -q "^test $group.* \.\.\. ok$" <<<"$qemu" ||
       { echo "Missing MIPS player cases for $group" >&2; exit 1; }

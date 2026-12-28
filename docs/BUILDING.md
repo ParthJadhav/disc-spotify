@@ -87,13 +87,18 @@ and SSH prerequisites as the [transfer checks](../tools/device/queue-status/READ
 All 20 tests use synthetic sockets, with receiver activation replaced
 by a test callback. They neither change the output mode nor play music.
 
-The `--player` pass runs only in QEMU and rejects `--device`. It builds
-the service test harness with the default features and runs the collection,
-queue provider, queue actor, v8, lyrics and seek, selection lookup, and
-resident seek fixtures. Each group must report passing tests. The queue
-snapshot microbenchmark remains opt-in. These fixtures use temporary
-synthetic state inside a network-isolated container. No test harness
-is installed on the DISC or added to the shipping build.
+The `--player` pass runs only in QEMU and rejects `--device`. It uses the
+default service features and checks search, artist pages, collection, queue
+provider and actor, v8, lyrics, selection lookup, PCM conversion and resident
+seeks. Each group must be present, and every selected test must pass by name.
+The queue snapshot and PCM packing benchmarks remain opt-in.
+
+The PCM check compares 475,286 generated inputs with the reference conversion,
+including both neighbors of every half step, and checks 4,096 dithered samples.
+It sends 20,488 bytes of PCM through the helper sink to a synthetic peer and
+checks every byte. Invalid packets must produce no audio data. The fixtures
+run inside a network-isolated container. The test harness stays out of the
+shipping build and off the DISC.
 
 The `--decoder` pass checks the samples produced after forward and
 reverse seeks against full replay. It also checks opening at 90% of long
