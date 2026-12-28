@@ -90,7 +90,7 @@ $(OUT)/artdec-base: $(UP)/diskos_artdec.c
 theme: $(OUT)/theme_pass_test
 	cd $(OUT) && ./theme_pass_test
 
-$(OUT)/theme_pass_test: $(HERE)/theme_pass_test.c $(HERE)/host_seams.h $(OVL)/spotify_catalog.c $(PARTS) $(OVL)/spotify_keyboard.c $(OVL)/spotify_keyboard.h $(OVL)/spotify_art.h $(OVL)/catalog_ipc.h $(UI)/theme_kit.c $(LVGL_OBJS)
+$(OUT)/theme_pass_test: $(HERE)/theme_pass_test.c $(HERE)/host_seams.c $(OVL)/spotify_catalog.c $(PARTS) $(OVL)/spotify_keyboard.c $(OVL)/spotify_keyboard.h $(OVL)/spotify_art.h $(OVL)/catalog_ipc.h $(UI)/theme_kit.c $(LVGL_OBJS)
 	@$(CC) $(CFLAGS) -o $@ $(HERE)/theme_pass_test.c $(UI)/theme_kit.c $(LVGL_OBJS) -lm
 # Static: every local/output/source entry point gates on Spotify ownership before its first stock side effect.
 gates:
@@ -195,7 +195,7 @@ touch: $(OUT)/catalog_touch_test
 	  $(OUT)/catalog_touch_test $$bad 2>/dev/null; test $$? = 2 || { echo "FAIL: catalog_touch_test accepted '$$bad'"; exit 1; }; done
 	@echo "catalog touch client: built, refuses bad arguments: PASS"
 
-$(OUT)/catalog_touch_test: $(HERE)/catalog_touch_test.c $(HERE)/host_seams.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(PARTS) $(OVL)/spotify_art.h $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h $(UI)/theme_kit.c $(HERE)/lv_conf.h $(LVGL_OBJS)
+$(OUT)/catalog_touch_test: $(HERE)/catalog_touch_test.c $(HERE)/host_seams.c $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(PARTS) $(OVL)/spotify_art.h $(OVL)/catalog_ipc.c $(OVL)/catalog_ipc.h $(UI)/theme_kit.c $(HERE)/lv_conf.h $(LVGL_OBJS)
 	@$(CC) $(CFLAGS) $(CAT_IPC) -o $@ $(HERE)/catalog_touch_test.c $(OVL)/catalog_ipc.c $(UI)/theme_kit.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) -lm
 all: touch
 .PHONY: touch

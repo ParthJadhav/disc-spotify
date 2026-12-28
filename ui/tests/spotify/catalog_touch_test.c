@@ -30,7 +30,7 @@ static int watched_step(cat_client *c, uint64_t now);
 #define cat_step watched_step
 #include "spotify_catalog.c"
 #undef cat_step
-#include "host_seams.h"
+#include "host_seams.c"
 
 /* theme.c's Default faces at the default size, and no kit: theme_kit.c is linked for ui_on() and its real tap guard */
 LV_FONT_DECLARE(font_icons_20); LV_FONT_DECLARE(font_icons_28);
