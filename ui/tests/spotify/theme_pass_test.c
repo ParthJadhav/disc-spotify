@@ -5,26 +5,16 @@
  * pass is allowed to touch shows it. Build-3 on the device showed exactly this failure (texture + cleared Search).
  * PHYSICALLY CIRCULAR 360x360; nothing connects to a socket, device or account. */
 #include "spotify_catalog.c"
-#include <stdlib.h>
+#include "host_seams.h"
 
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if(!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while(0)
 
-/* ---- theme seams the pass and the screen read (theme.c / ui.c / screenmgr.c) ---- */
-int theme_font_size(void) { return 1; }
-const lv_font_t *theme_font_base(int px) { return px >= 28 ? &lv_font_montserrat_28 : px >= 26 ? &lv_font_montserrat_26 : px >= 24 ? &lv_font_montserrat_24 : px >= 22 ? &lv_font_montserrat_22 : px >= 20 ? &lv_font_montserrat_20 : px >= 18 ? &lv_font_montserrat_18 : px >= 16 ? &lv_font_montserrat_16 : &lv_font_montserrat_14; }
-const lv_font_t *ui_text_font(int px) { return theme_font_base(px > 20 ? 20 : px); }
+/* ---- theme seams the pass reads (theme.c / screenmgr.c); the inert rest is host_seams.h ---- */
 const lv_font_t *theme_font(theme_font_role_t role) { (void)role; return &lv_font_montserrat_12; }   /* the theme's "pixel" face */
 const lv_font_t *theme_font_substitute(const lv_font_t *f) { return f == &lv_font_montserrat_12 ? NULL : &lv_font_montserrat_12; }
-const lv_font_t *theme_font_smaller(const lv_font_t *f) { (void)f; return NULL; }
-const char theme_title_tag = 0;
-lv_color_t theme_color(theme_color_role_t role) { (void)role; return lv_color_hex(0x808080); }
-lv_color_t theme_color_from_rgb(uint32_t rgb) { return lv_color_hex(rgb & 0xFFFFFFu); }
-void theme_screen_solid(lv_obj_t *root) { if(root) lv_obj_set_style_bg_image_src(root, NULL, 0); }   /* theme.c, verbatim */
 static lv_obj_t *screen_root;
-int screen_current(void) { return 0; }
 lv_obj_t *screen_get_root(int which) { (void)which; return screen_root; }
-lv_obj_t *kit_default_header(lv_obj_t *root, const char *title, lv_event_cb_t back_cb) { (void)root; (void)title; (void)back_cb; return NULL; }
 /* the flat-list kit */
 static int styled, styled_spotify;
 static lv_obj_t *outsider;
@@ -41,11 +31,7 @@ static void flat_style(lv_obj_t *o, kit_role_t r) {
 }
 static theme_kit_t flat_kit = { .id = "flat-test", .style = flat_style };
 const theme_kit_t *theme_kit_for_active(void) { return &flat_kit; }
-/* ---- the screen's other seams (as geometry_test.c) ---- */
-void ui_toast(const char *msg) { (void)msg; }
-void ui_toast_route(int (*show)(const char *msg)) { (void)show; }
-void kbinput_open(const char *title, const char *initial, kbinput_done_cb_t cb) { (void)title; (void)initial; (void)cb; }
-void screen_back(void) {}
+/* ---- the catalog client, scripted off ---- */
 uint64_t sp_now_ms(void) { return 1000000; }
 void cat_init(cat_client *c) { memset(c, 0, sizeof *c); c->fd = -1; }
 void cat_cancel(cat_client *c) { c->fd = -1; }
@@ -67,23 +53,6 @@ int cat_begin_save(cat_client *c, const char *p, const char *i, uint64_t g, bool
 int cat_begin_shuffle(cat_client *c, const char *p, const char *i, uint64_t g, bool on, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)on; (void)n; return -1; }
 int cat_begin_repeat(cat_client *c, const char *p, const char *i, uint64_t g, cat_repeat m, uint64_t n) { (void)c; (void)p; (void)i; (void)g; (void)m; (void)n; return -1; }
 int cat_begin_recovery_retry(cat_client *c, const char *p, const char *i, uint64_t n) { (void)c; (void)p; (void)i; (void)n; return -1; }
-bool spotify_art_submit(const spotify_art_job *job) { (void)job; return true; }
-void spotify_art_cancel(void) {}
-bool spotify_art_take(spotify_art_result *out) { (void)out; return false; }
-void spotify_art_free(uint8_t *pixels) { free(pixels); }
-/* r4 global seams: inert here (this test is about the styling pass only) */
-void home_set_now_playing(const char *t, const char *a, lv_color_t c, bool p) { (void)t; (void)a; (void)c; (void)p; }
-void home_set_art_src(const void *src) { (void)src; }
-void home_set_backdrop(const char *src) { (void)src; }
-void quicksettings_refresh(int playing) { (void)playing; }
-void screen_show(int which) { (void)which; }
-void wifi_open(void) {}
-void ui_stock_now_playing_resync(void) {}
-bool ui_local_audio_playing(void) { return false; }
-int ui_local_pause(void) { return 0; }
-bool ui_spotify_source_ok(void) { return true; }
-void ui_local_intent_ready(uint64_t serial) { (void)serial; }
-void ui_local_intent_cancel(uint64_t serial, const char *why) { (void)serial; (void)why; }
 
 static void flush_dummy_cb(lv_event_t *e) { (void)e; }
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px) { (void)a; (void)px; lv_display_flush_ready(d); }
