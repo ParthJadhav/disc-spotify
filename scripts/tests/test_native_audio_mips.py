@@ -1,4 +1,5 @@
 """Replay MIPS runner output offline with synthetic observations."""
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -30,6 +31,16 @@ ROWS = [
     for i, percent in enumerate((90, 80, 90, 80, 90, 80, 90))
 ]
 STREAM = "player::stream_seek::partial_download_seek_and_restore_match_replay"
+RECOVERY = "enrollment::session_recovery::"
+HANDOFF = RECOVERY + "wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls"
+
+
+def recovery_cases():
+    source = (RUNNER.parents[1] / "native/service/src/session_recovery.rs").read_text()
+    handoff = source.split("async fn " + HANDOFF.split("::")[-1] + "()", 1)[1]
+    return re.findall(r'"([a-z0-9_]+)"', handoff.split("for case in [", 1)[1].split("]", 1)[0])
+
+
 STREAM_ROWS = [
     "stream_fixture action=seek seconds=180 delay_ms=120 kib_s=4096 bytes=7066896 "
     "requests=7 target_ms=162042 landed_ms=162028 pcm_samples=6144 elapsed_us=2019000",
@@ -39,7 +50,7 @@ STREAM_ROWS = [
 
 
 class MipsReports(unittest.TestCase):
-    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek", inventory=()):
+    def run_check(self, local, remote=None, *, expect_upload=False, mode="seek", inventory=(), diagnostics=()):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "runner").write_bytes(RUNNER.read_bytes())
@@ -55,6 +66,7 @@ DISC_CONTROL=unused
 run_mips_builder() {
     [[ $1 != helper || $suite == receiver ]] || return 3
     [[ $suite != decoder || $package == librespot-playback ]] || return 3
+    [[ $suite != player && $suite != recovery || $package == disc-resident-service ]] || return 3
     printf fixture > "$2/disc-$suite-fixtures"
 }
 docker() {
@@ -63,7 +75,7 @@ docker() {
     PATH="$ROOT:$PATH" "$@"
 }
 ssh() {
-    if [[ $suite == decoder ]]; then echo unexpected-ssh >> order; return 3; fi
+    if [[ $suite == decoder || $suite == player || $suite == recovery ]]; then echo unexpected-ssh >> order; return 3; fi
     if [[ $* == *"-O check"* ]]; then return 0; fi
     echo upload >> order
     printf '%s' "${!#}" > command
@@ -76,6 +88,14 @@ ssh() {
             timer.write_text("""#!/bin/sh
 printf '%s' "$*" > emulator
 case " $* " in
+  *" --list enrollment::session_recovery:: "*) echo recovery-list >> order; cat inventory ;;
+  *" enrollment::session_recovery:: --skip enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls "*)
+    test -z "$DISC_WIFI_TEST_CHILD" || exit 3
+    echo recovery-unit >> order; grep '^test ' local | grep -v '::wifi_real_epoch_' || : ;;
+  *" --exact enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls --nocapture "*)
+    test "$DISC_WIFI_TEST_CHILD" = 1 && test "$DISC_PLAYBACK_DIAGNOSTIC" = 1 || exit 3
+    echo recovery-flow >> order; grep '^test .*::wifi_real_epoch_' local || :
+    cat trace >&2 ;;
   *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
   *" --list "*) echo list >> order; cat inventory ;;
   *" --exact player::stream_seek::partial_download_seek_and_restore_match_replay "*)
@@ -90,6 +110,7 @@ esac
             timer.chmod(0o700)
             (root / "local").write_text("\n".join(local) + "\n")
             (root / "inventory").write_text("\n".join(inventory) + "\n")
+            (root / "trace").write_text("\n".join(diagnostics) + "\n")
             args = ["bash", "runner"]
             if mode != "audio":
                 args.append("--" + mode)
@@ -97,7 +118,7 @@ esac
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
             result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
-            if mode == "decoder" and remote is not None:
+            if mode in ("decoder", "player", "recovery") and remote is not None:
                 self.assertFalse((root / "order").exists())
                 return result
             expected = ["checks"]
@@ -105,6 +126,10 @@ esac
                 expected.append("measurements")
             elif mode == "decoder":
                 expected = ["list", "checks", "stream"]
+            elif mode == "player":
+                expected = ["list", "checks"]
+            elif mode == "recovery":
+                expected = ["recovery-list", "recovery-unit", "recovery-flow"]
             elif mode == "audio":
                 expected = ["list", "checks", "scratch"]
             if expect_upload:
@@ -122,6 +147,52 @@ esac
                     self.assertIn("set -- --exact $receiver_tests", command)
                     self.assertCountEqual(re.findall(r"performance_tests::(\w+)", command), names)
             return result
+
+    def test_player_checks_search_pcm_and_all_selected_cases_offline(self):
+        names = [group + "::example" for group in (
+            "catalog::collection", "catalog::library_browser::discovery_tests",
+            "catalog::queue_provider", "enrollment::queue_actor", "enrollment::v8_fixtures",
+            "enrollment::lyrics_seek", "playback::selection_lookup_tests", "resident_player::seek_tests",
+        )] + ["pcm_conversion_fixtures::rounded_packets_match_the_reference",
+             "enrollment::queue_actor::another_example"]
+
+        def check(rows, included=names):
+            return self.run_check([f"test {name} ... ok" for name in rows], mode="player",
+                                  inventory=[f"{name}: test" for name in included])
+
+        self.assertEqual(check(names[::-1]).returncode, 0)
+        self.assertEqual(check(names[:-1]).returncode, 1)
+        self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
+        self.assertEqual(check(names[:-2], names[:-2]).returncode, 1)
+        for index in (0, 1):
+            partial = names[:index] + names[index + 1:]
+            self.assertEqual(check(partial, partial).returncode, 1)
+        self.assertNotEqual(self.run_check([], [], mode="player").returncode, 0)
+
+    def test_recovery_requires_its_own_process_inventory_and_containment_diagnostics(self):
+        names = [RECOVERY + group + "::example" for group in (
+            "wifi_resume_tests", "boot_recovery_tests", "resilience_backoff_tests",
+        )] + [HANDOFF]
+        phases = [json.dumps(dict(event="disc_playback_contained_v1", phase=p, kind=10))
+                  for p in ("audio_file", "metadata", "audio_key")]
+        cases = [f"Wi-Fi regression case: {name}" for name in recovery_cases()]
+
+        def check(rows=names, listed=names, trace=cases + phases):
+            return self.run_check([f"test {name} ... ok" for name in rows], mode="recovery",
+                                  inventory=[f"{name}: test" for name in listed], diagnostics=trace)
+
+        self.assertEqual(check().returncode, 0)
+        self.assertEqual(check(names[:-1]).returncode, 1)
+        self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
+        self.assertEqual(check(names[1:], names[1:]).returncode, 1)
+        self.assertEqual(check(names[:-1], names[:-1]).returncode, 1)
+        self.assertEqual(check(trace=cases[:-1] + cases[:1] + phases).returncode, 1)
+        wrong_case = [case.replace("pause_offline", "unrelated_case") for case in cases]
+        self.assertEqual(check(trace=wrong_case + phases).returncode, 1)
+        for phase in phases:
+            wrong = [p.replace("10", "1") if p == phase else p for p in phases]
+            self.assertEqual(check(trace=cases + wrong).returncode, 1)
+        self.assertEqual(self.run_check([], [], mode="recovery").returncode, 2)
 
     def test_decoder_requires_pcm_comparison_and_every_listed_case_offline(self):
         prefix = "decoder::symphonia_decoder::native_envelope_tests::"

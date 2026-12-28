@@ -108,6 +108,15 @@ before playback. A mismatched binding stops the trial. Recovery uses the
 mode in the receipt and never rebinds the UI in this mode. Use the default
 run for changes to the helper, or `--with-ui` to also test the UI.
 
+Add `--profile` to `check_build.py run` to measure the cost of playback.
+Rebuild the device tools first. The same guard samples CPU and memory
+once at each end of the two playing windows. The controller passes
+the process IDs and start times from the candidate idle check to the
+guard. They stay out of the report and the restore receipt. Stale
+processes before selection prevent playback. A missing reading or a
+replaced process during playback invalidates the measurements after
+the guard finishes its normal Pause and Stop checks.
+
 During startup the runner can wait up to two minutes for an empty,
 idle player to recover its session. Other busy states keep the 35 s
 limit. The report's `startup_wait_ms` measures the readiness check
@@ -176,6 +185,29 @@ delta null. Sender summaries need two windows covering the observed
 samples. Gaps measure packet timing. First PCM ends when the helper
 acknowledges the first audio data. Neither measures sound at the
 headphones. Keep the reports private.
+
+For resource comparisons, `idle_*` is the candidate before Search and
+`stopped_*` is the same candidate after Stop. For example,
+`idle_ui_cpu_pct` averages UI CPU over the quiet window as a percentage
+of one core. Its delta is in percentage points. `stopped_native_rss_kib`
+and `stopped_available_kib` are the service's resident memory and the
+device's available memory at the end of that window. The player and
+audio helper are separate processes. The publisher is optional. Its
+delta is available only when it appears in that phase of every trial
+on both sides.
+
+With `--profile`, `start_*` covers the first playing window and
+`resume_*` covers playback after the paused seek. For example,
+`resume_native_cpu_pct` measures CPU used by the service between
+the two samples. The four tracked processes are the UI, native
+service, audio helper and system player. The optional publisher is
+excluded from the two playing windows. Memory readings describe the
+end of each window. They do not measure peak usage.
+
+These short samples can include startup work. Compare like phases
+across repeated runs. Older reports without resource samples still
+contribute timing data. A partial sample or an unrecognized process
+invalidates the run.
 
 ## Run a complete playback check
 

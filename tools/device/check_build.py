@@ -293,6 +293,7 @@ def parse(argv):
     modes.add_argument("--with-ui", action="store_true", help="also test the built UI")
     modes.add_argument("--service-only", action="store_true",
                        help="use the installed audio helper and leave the UI running")
+    run.add_argument("--profile", action="store_true", help="measure CPU and memory during both playing windows")
     recovery = commands.add_parser("restore", help="finish an interrupted restore, without playback")
     recovery.add_argument("directory", type=Path)
     inspect = commands.add_parser("inspect", help="check the installed build and idle state without restoring")
@@ -505,8 +506,9 @@ def timings(raw):
 
 
 class Device:
-    def __init__(self, host, control):
+    def __init__(self, host, control, *, profile=False):
         self.host, self.control = host, control
+        self.watch = [] if profile else None
 
     def shell(self, script, *args, timeout=12):
         proc = subprocess.run(["ssh", "-T", "-S", self.control, "-o", "BatchMode=yes",
@@ -604,15 +606,19 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16
         require_quiet(pb, queue, ticket)
 
     def observe(self, phase, selection=None):
-        return player.observe(self.host, self.control, phase, 3, selection=selection)
+        return player.observe(self.host, self.control, phase, 3, selection=selection,
+                              watch=self.watch if phase == "idle" else None)
 
     def prepare(self, args):
         return player.search_row(self.host, self.control, args.search, args.select_row - 1,
                                  2 * args.seconds + 10, with_row=True)
 
     def play(self, args, row):
+        if self.watch is not None:
+            require(len(self.watch) == 2 * len(player.ROLES), "profile_unavailable")
+            row = (*row, *self.watch)
         raw = player.run_probe(self.host, self.control, args.seconds, mode="qualify", args=row)
-        public, generation, epoch = player.qualification(raw, args.seconds, row[2])
+        public, generation, epoch = player.qualification(raw, args.seconds, row[2], profile=self.watch is not None)
         public["post_stop"] = self.observe("stopped", (row[0], generation, epoch))
         return public
 
@@ -622,7 +628,7 @@ def main():
     host, control = os.environ.get("DISC_HOST", ""), os.environ.get("DISC_CONTROL", "")
     if not re.fullmatch(r"root@[a-zA-Z0-9.-]+", host) or not control:
         sys.exit("Set DISC_HOST to root@host and DISC_CONTROL to its authenticated SSH master.")
-    report = execute(args, Device(host, control))
+    report = execute(args, Device(host, control, profile=args.action == "run" and args.profile))
     print(json.dumps(report, separators=(",", ":")))
     return 0 if report["success"] else 1
 

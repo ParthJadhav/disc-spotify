@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_catalog_status import fixture, queued, wire
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_player as measure
+import check_build as build
 
 
 def resources(tick, boot="a" * 32):
@@ -44,6 +45,52 @@ def observation(phase="playing", *, generation=3, queue=None):
 
 
 class PlayerWindow(unittest.TestCase):
+    def test_profile_uses_validated_process_identities_privately(self):
+        row = ("a" * 32, 5, 0, 1, 180000)
+        ids = []
+        report = measure.evaluate(observation("idle"), "idle", 3, watch=ids)
+        self.assertEqual(ids, [100, 10, 101, 10, 102, 10, 103, 10])
+        self.assertNotIn("100", json.dumps(report))
+        cmd = measure.remote_command(b"probe", 3, "qualify", (*row, *ids))
+        self.assertIn("--profile-row", cmd)
+        self.assertNotIn("--profile-row", measure.remote_command(b"probe", 3, "qualify", row))
+
+    def test_playing_profile_requires_both_windows_without_leaking_input(self):
+        raw = b"qualified 900 3000 264600 121 8 350 3100 273420 80 8 2\n"
+        usage = b"usage 100 31000 18 4000 60 13500 3 5020 0 6200 33500 0 4100 31 13400 2 5000 9 6000\n"
+        report, generation, epoch = measure.qualification(raw + usage, 3, 7, profile=True)
+        self.assertEqual((generation, epoch), (8, 2))
+        self.assertEqual(report["start"]["cpu_percent_one_core"], dict(ui=6, native=20, audio=1, player=0))
+        self.assertEqual(report["resume"]["cpu_percent_one_core"]["native"], 10)
+        self.assertEqual(report["resume"]["rss_kib"]["player"], 6000)
+        self.assertEqual(report["start"]["available_kib"], 31000)
+        for extra in (b"", usage + b"PRIVATE", usage.replace(b"100 ", b"0 ", 1),
+                      usage.replace(b"6200 ", b"0 "), usage.replace(b"3 5020", b"3 PRIVATE"),
+                      usage.replace(b"31000", b"4294967296"), usage[:-10] + b"\n"):
+            with self.assertRaisesRegex(measure.CheckFailed, "^invalid_profile$"):
+                measure.qualification(raw + extra, 3, 7, profile=True)
+        with self.assertRaises(measure.CheckFailed):
+            measure.qualification(raw + usage, 3, 7)
+
+    def test_trial_profile_uses_the_candidate_pids_and_verifies_stop(self):
+        args = build.parse(["run", "/tmp/example", "--profile", "--search", "test", "--select-row", "2"])
+        device = build.Device("test", "fixture", profile=args.profile)
+        row = ("c" * 32, 8, 0, 1, 180000)
+        with self.assertRaisesRegex(measure.CheckFailed, "^profile_unavailable$"):
+            device.play(args, row)
+        old = observation("idle").replace(b"ui 100 10", b"ui 501 50")
+        receipt = (b"qualified 1350 3050 269010 142 12 390 3100 273420 71 1 3\n"
+                   b"usage 100 31000 18 4000 60 13500 3 5020 0 6200 33500 0 4100 31 13400 2 5000 9 6000\n")
+        stopped = observation("stopped", generation=1, queue=dict(instance_id=row[0], epoch=3, kind="radio"))
+        with mock.patch.object(measure, "run_probe", side_effect=[old, observation("idle"), receipt, stopped]) as run:
+            device.observe("idle")
+            device.observe("idle")
+            report = device.play(args, row)
+        self.assertEqual(run.call_args_list[2].kwargs["args"], (*row, 100, 10, 101, 10, 102, 10, 103, 10))
+        self.assertEqual(report["start"]["rss_kib"]["native"], 13500)
+        self.assertEqual(report["post_stop"]["pcm_delta"], 0)
+        self.assertNotIn(row[0], json.dumps(report))
+
     def test_helper_can_have_a_separate_dacp_publisher(self):
         raw = observation().replace(b"end\n", b"publisher 180 20 10 1024\nend\n")
         self.assertEqual(measure.evaluate(raw, "playing", 3)["rss_kib"]["publisher"], 1024)

@@ -95,7 +95,8 @@ fn v8_full_window_serialization_bound_includes_escaping_art_and_utf8() {
         value["art"]=json!({"epoch":u64::MAX,"rows":(0..20).map(|index|{let mut r=reference.clone();r["index"]=index.into();r}).collect::<Vec<_>>(),"context":reference,"now":now});
         let bytes=serde_json::to_vec(&json!({"v":8,"ok":true,"accepted":false,"error":null,"state":value})).unwrap();
         assert!(bytes.len()<16384);assert!(bytes.len()<=catalog::RESPONSE_MAX);
-        librespot_core::disc_println!("v8 full-window fixture JSON bytes {}",bytes.len());
+        // Let libtest capture the diagnostic so it cannot interrupt a test result.
+        println!("v8 full-window fixture JSON bytes {}", bytes.len());
     }
 }
 

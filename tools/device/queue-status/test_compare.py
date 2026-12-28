@@ -1,4 +1,5 @@
 """Offline comparisons are built only from complete, distinct trial reports."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -72,6 +73,77 @@ class Compare(unittest.TestCase):
         self.assertIsNone(gap["median_delta"])
         self.assertEqual(trial["metrics"]["sender_gaps_over_30_ms"]["before"]["median"], 1)
         self.assertEqual(trial["metrics"]["sender_packets"]["before"]["median"], 820)
+
+    def test_resource_windows_preserve_units_and_missing_observations(self):
+        first, second, third = fixture(), fixture("d", 608), fixture("d", 615)
+        for report, percent, available in ((first, 44.06, 48068), (second, 31.01, 47892), (third, 0.8, 48120)):
+            for window, value in ((report["candidate"], percent), (report["playback"]["post_stop"], 2.5)):
+                window["cpu_percent_one_core"] = dict(ui=value, native=0.28, player=0, audio=0.3)
+                window["rss_kib"] = dict(ui=7780, native=10148, player=15388, audio=3048)
+                window["available_kib"] = available
+        third["candidate"]["cpu_percent_one_core"]["publisher"] = 0.4
+        third["candidate"]["rss_kib"]["publisher"] = 423
+        third["candidate"]["cpu_percent_one_core"]["player"] = 105.25
+        data = self.run_compare([self.save("high", first)],
+                                [self.save("middle", second), self.save("low", third)], ok=True)["metrics"]
+        self.assertEqual(data["idle_ui_cpu_pct"]["after"], dict(n=2, min=0.8, median=15.905, max=31.01))
+        self.assertEqual(data["idle_ui_cpu_pct"]["median_delta"], -28.155)
+        self.assertEqual(data["stopped_ui_cpu_pct"]["median_delta"], 0)
+        self.assertEqual(data["idle_available_kib"]["before"]["median"], 48068)
+        self.assertEqual(data["stopped_native_rss_kib"]["after"]["min"], 10148)
+        self.assertEqual(data["idle_publisher_rss_kib"]["after"]["n"], 1)
+        self.assertIsNone(data["idle_publisher_rss_kib"]["median_delta"])
+        self.assertEqual(data["idle_player_cpu_pct"]["after"]["max"], 105.25)
+        partial = self.run_compare([self.before], [self.save("recent", second)], ok=True)["metrics"]
+        self.assertEqual(partial["stopped_player_cpu_pct"]["before"], dict(n=0))
+        self.assertIsNone(partial["stopped_player_cpu_pct"]["median_delta"])
+        first["candidate"]["cpu_percent_one_core"]["publisher"] = 0.35
+        first["candidate"]["rss_kib"]["publisher"] = 449
+        complete = self.run_compare([self.save("pub-a", first)], [self.save("pub-b", third)], ok=True)
+        self.assertEqual(complete["metrics"]["idle_publisher_cpu_pct"]["median_delta"], 0.05)
+        self.assertEqual(complete["metrics"]["idle_publisher_rss_kib"]["median_delta"], -26)
+
+    def test_playing_windows_keep_start_and_resume_separate(self):
+        first, second = fixture(), fixture("d")
+        for run, start, resume in ((first, 8, 10), (second, 11, 9.5)):
+            for phase, cpu in (("start", start), ("resume", resume)):
+                run["playback"][phase].update(cpu_percent_one_core=dict(ui=2, native=cpu, audio=1, player=4),
+                    rss_kib=dict(ui=8000, native=12000, audio=4800, player=9100), available_kib=32123)
+        left, right = self.save("a", first), self.save("b", second)
+        data = self.run_compare([left], [right], ok=True)["metrics"]
+        self.assertEqual(data["start_native_cpu_pct"]["median_delta"], 3)
+        self.assertEqual(data["resume_native_cpu_pct"]["median_delta"], -0.5)
+        self.assertEqual(data["resume_available_kib"]["after"]["min"], 32123)
+        self.assertNotIn("stopped_player_cpu_pct", data)
+        mixed = self.run_compare([self.before], [right], ok=True)["metrics"]
+        self.assertIsNone(mixed["resume_audio_rss_kib"]["median_delta"])
+        for phase in ("start", "resume"):
+            extra = deepcopy(second)
+            extra["playback"][phase]["cpu_percent_one_core"]["publisher"] = 2
+            extra["playback"][phase]["rss_kib"]["publisher"] = 421
+            self.run_compare([left], [self.save("extra-role", extra)])
+        del second["playback"]["resume"]["cpu_percent_one_core"]
+        del second["playback"]["resume"]["rss_kib"]
+        del second["playback"]["resume"]["available_kib"]
+        self.run_compare([left], [self.save("half", second)])
+
+    def test_partial_or_invalid_resources_do_not_silently_pass(self):
+        for field, role, value in (("available_kib", None, -1), ("rss_kib", "ui", 0),
+                                   ("cpu_percent_one_core", "ui", True), ("rss_kib", "PRIVATE", 1),
+                                   ("cpu_percent_one_core", "ui", float("nan")),
+                                   ("cpu_percent_one_core", "ui", -0.1), ("rss_kib", "publisher", 7)):
+            report = fixture("d")
+            sample = report["playback"]["post_stop"]
+            sample.update(available_kib=48000, rss_kib=dict(ui=11, native=22, player=33, audio=44),
+                          cpu_percent_one_core=dict(ui=40, native=1, player=1, audio=0))
+            if role:
+                sample[field][role] = value
+            else:
+                sample[field] = value
+            self.run_compare([self.before], [self.save("bad", report)])
+        report = fixture("d")
+        report["candidate"]["available_kib"] = 36000
+        self.run_compare([self.before], [self.save("partial", report)])
 
     def test_failed_unsafe_or_non_playback_reports_cannot_contribute(self):
         for location, key, value in [
