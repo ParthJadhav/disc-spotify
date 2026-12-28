@@ -36,6 +36,10 @@ case "$#:$*" in
 esac
 
 mkdir -p "$out"
+# Several suites share the SDK checks, Cargo output and artifact list.
+# The shell keeps this file description open until it has a private copy.
+exec 9>>"$out/.build.lock"
+python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX)'
 if [[ ${DISC_SKIP_FETCH:-0} != 1 ]]; then fetch_crate "$crate" "$out"; fi
 # Keep the test harness out of the shipping build. Include the service package
 # for the vendored TLS dependency used for cross compilation. Cargo's JSON
@@ -74,7 +78,11 @@ PY
 python3 /source/scripts/check-mips-elf.py --float "$DISC_FLOAT" "$binary"
 BUILD
 )" fixture "$package" "$suite"
-binary=$out/disc-$suite-fixtures
+run=$(mktemp -d "$out/run.XXXXXXXX")
+binary=$run/disc-$suite-fixtures
+trap 'rm -f "$binary"; rmdir "$run"' EXIT
+cp -p "$out/disc-$suite-fixtures" "$binary"
+exec 9>&-
 sha=$(shasum -a 256 "$binary" | cut -d' ' -f1)
 echo "MIPS $suite fixture $sha"
 

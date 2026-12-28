@@ -74,6 +74,10 @@ itself on a different host architecture. The optional
 [device pass](../tools/device/queue-status/README.md#interrupted-transfers)
 uses the same executable for synthetic transfers on a real DISC.
 
+Concurrent checks take turns building in a shared output directory. Each
+run keeps its own copy of the executable from hashing through emulation
+and any device check. Another build can start as soon as that copy exists.
+
 The `--receiver` pass checks 18 helper cases, including delayed receiver
 replies, packet timing, partial frames and backpressure. The helper must
 use its own release profile with unwinding. Two more refusal checks run
