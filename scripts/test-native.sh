@@ -39,14 +39,20 @@ docker_run --network none --cap-drop ALL --security-opt no-new-privileges:true \
     mkdir -m 700 /private /vault /scratch
     # Verify the shipped C parser and request builder against the service actor.
     cc -O1 -D_GNU_SOURCE -I/source/ui /source/scripts/test-native-paging.c /source/ui/catalog_ipc.c -o /private/paging-client
-    timeout -k 5 90 cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test \
+    ui_out=$(mktemp -d)
+    make -C /source/ui/tests/spotify -j2 OUT="$ui_out" "$ui_out/catalog_touch_test"
+    mv "$ui_out/catalog_touch_test" /private/catalog_touch_test
+    # Exercise the same capability flags as S99disc_spotify, including the
+    # queue read that follows STATUS while the user scrolls.
+    DISC_SPOTIFY_QUEUE=1 DISC_SPOTIFY_ART=1 \
+      timeout -k 5 90 cargo test --offline --locked -p disc-resident-service --features offline-native-catalog-test \
       --bin disc-resident-service -- --ignored --exact enrollment::paging_fixtures::catalog_client_round_trip > /private/paging.log || {
         cat /private/paging.log
         exit 1
       }
     cat /private/paging.log
     grep -Fq "test result: ok. 1 passed;" /private/paging.log
-    rm /private/paging-client /private/paging.log
+    rm /private/paging-client /private/catalog_touch_test /private/paging.log
     for mode in logout-state catalog-paging session-recovery playback native-adapter; do
       timeout -k 5 90 "$CARGO_TARGET_DIR/debug/disc-resident-service" --fixture-"$mode"
     done

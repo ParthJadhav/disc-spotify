@@ -55,8 +55,11 @@ Use `scripts/test-native.sh` for offline verification. In the network-isolated
 Linux container, the suite connects the UI's C catalog client to the service
 over a private Unix socket. It walks a generated catalog in both directions,
 checks that a stale tap is refused and the next tap selects the right row,
-then reconnects to stop the pending selection and sign out. Authentication
-and catalog data are synthetic. Audio and touch still need a device check.
+then reconnects to stop the pending selection and sign out. A second session
+uses pointer events on the headless LVGL screen to open Liked Songs, turn
+the page and select its third row. The service checks the actual track ID
+and row index in both sessions. Authentication and catalog data are synthetic.
+Audio and physical touch still need a device check.
 
 Feature flags are enabled only by the exact value `1`:
 
