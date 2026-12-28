@@ -69,12 +69,6 @@ impl MemoryAuthorization {
     pub(super) fn verification_uri(&self) -> &str {
         &self.grant.verification_uri
     }
-    pub(super) fn remaining_ms(&self) -> u64 {
-        self.deadline
-            .saturating_duration_since(Instant::now())
-            .as_millis()
-            .min(240000) as u64
-    }
 }
 
 pub(super) async fn authorize_memory(

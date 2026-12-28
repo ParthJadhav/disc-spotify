@@ -45,11 +45,6 @@ pub struct CatalogRow {
     pub artist: String,
     pub duration_ms: Option<u32>,
 }
-#[cfg(any(test, feature = "qualification"))]
-pub struct CatalogRows {
-    pub search: Vec<CatalogRow>,
-    pub collection: Vec<CatalogRow>,
-}
 
 #[derive(Default)]
 struct Stats {
@@ -534,22 +529,12 @@ async fn metadata_request(
     hydrate(&body, uris, stats)
 }
 
-#[cfg(any(test, feature = "qualification"))]
-async fn one(
+async fn fetch_rows(
     session: &Session,
     mode: &str,
     context: &str,
     cancellation: &mut Cancellation,
-) -> Result<Vec<CatalogRow>> {
-    one_inner(session, mode, context, cancellation, true).await
-}
-
-async fn one_inner(
-    session: &Session,
-    mode: &str,
-    context: &str,
-    cancellation: &mut Cancellation,
-    emit: bool,
+    emit_diagnostics: bool,
 ) -> Result<Vec<CatalogRow>> {
     let phase = if mode == "search" {
         "catalog_search"
@@ -578,7 +563,7 @@ async fn one_inner(
         .await
     }
     .await;
-    if emit {
+    if emit_diagnostics {
         if let Err(failure) = &result {
             librespot_core::disc_println!("{}", stats.diagnostic(mode, failure));
         }
@@ -606,26 +591,28 @@ fn qualify_context(mode: &str, stats: &mut Stats) -> Result<()> {
 }
 
 #[cfg(any(test, feature = "qualification"))]
-pub async fn probe(session: &Session, cancellation: &mut Cancellation) -> Result<CatalogRows> {
+pub async fn probe(session: &Session, cancellation: &mut Cancellation) -> Result<()> {
     let username = Zeroizing::new(session.username());
     if !account::valid_native_username(&username) {
         return Err(fail("catalog_collection", 9));
     }
-    let search = one(
+    fetch_rows(
         session,
         "search",
         &format!("spotify:search:{}", component(SEARCH)),
         cancellation,
+        true,
     )
     .await?;
-    let collection = one(
+    fetch_rows(
         session,
         "collection",
         &format!("spotify:user:{}:collection", component(&username)),
         cancellation,
+        true,
     )
     .await?;
-    Ok(CatalogRows { search, collection })
+    Ok(())
 }
 
 pub async fn search(
@@ -636,7 +623,7 @@ pub async fn search(
     if query.trim().is_empty() || query.len() > 96 || query.chars().any(char::is_control) {
         return Err(fail("catalog_search", 3));
     }
-    one_inner(
+    fetch_rows(
         session,
         "search",
         &format!("spotify:search:{}", component(query)),
@@ -654,7 +641,7 @@ pub async fn collection(
     if !account::valid_native_username(&username) {
         return Err(fail("catalog_collection", 9));
     }
-    one_inner(
+    fetch_rows(
         session,
         "collection",
         &format!("spotify:user:{}:collection", component(&username)),

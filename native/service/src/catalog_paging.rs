@@ -696,7 +696,6 @@ pub async fn fixture_checks()->Result<u32> {
     let shrunk=generated(&mut source,root.clone(),instance.clone(),generation+1,Some(&pager),Some(generation),140,&mut cancel).await;
     check(shrunk.as_ref().is_err_and(|error|error.phase=="catalog_page_replay_changed"&&error.kind==9))?;
     check(pager.offset==160&&pager.binding.generation==generation)?;
-    source.total=360;
     let mut empty=Generated{empty:true,..Default::default()};
     let result=generated(&mut empty,root.clone(),instance.clone(),1,None,None,0,&mut cancel).await?;
     check(result.rows.is_empty()&&!result.has_more)?;
