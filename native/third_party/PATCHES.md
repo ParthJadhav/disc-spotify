@@ -76,6 +76,8 @@ dependencies are omitted; the always-compiled upstream pipe/subprocess remain.
   natural-EOF `finish` and seek `flush` hooks (final native-eos-finish overlay).
   `convert.rs` adds scalar integer S16 conversion; `config.rs` retains the
   normalization-report hook. PCM is sent through the service sink.
+  The mixer registry keeps the software mixer. The unused ALSA mixer source
+  and registration were removed to match the dependencies in this fork.
   `Player::new` now returns an I/O result. The dedicated decoder and loader
   threads enter the active service runtime while it drives network I/O and
   timers. A refused thread start fails playback. A sole owner can take the

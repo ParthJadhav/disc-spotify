@@ -21,7 +21,7 @@ use std::{
 use crate::decoder::PassthroughDecoder;
 use crate::{
     audio::{
-        AudioDecrypt, AudioFetchParams, AudioFile, LoadCancellation, StreamLoaderController,
+        AudioDecrypt, AudioFile, LoadCancellation, StreamLoaderController,
         WeakLoadCancellation,
     },
     audio_backend::{Sink, SinkResult},
@@ -1271,16 +1271,8 @@ impl PlayerState {
         }
     }
 
-    #[allow(dead_code)]
     fn is_stopped(&self) -> bool {
-        use self::PlayerState::*;
-        matches!(self, Stopped)
-    }
-
-    #[allow(dead_code)]
-    fn is_loading(&self) -> bool {
-        use self::PlayerState::*;
-        matches!(self, Loading { .. })
+        matches!(self, Self::Stopped)
     }
 
     fn decoder(&mut self) -> Option<&mut Decoder> {
@@ -3271,29 +3263,17 @@ impl PlayerInternal {
             PlayerCommand::EmitFilterExplicitContentChangedEvent(filter) => {
                 self.send_event(PlayerEvent::FilterExplicitContentChanged { filter });
 
-                if filter {
-                    if let PlayerState::Playing {
-                        ref track_id,
-                        play_request_id,
-                        is_explicit,
-                        ..
-                    }
-                    | PlayerState::Paused {
-                        ref track_id,
-                        play_request_id,
-                        is_explicit,
-                        ..
-                    } = self.state
-                    {
-                        let track_id = track_id.clone();
-
-                        if is_explicit {
-                            warn!(
-                                "Currently loaded track is explicit, which client setting forbids -- skipping to next track."
-                            );
-                            self.finish_track(TerminalReason::ExplicitSkip);
-                        }
-                    }
+                if filter
+                    && matches!(
+                        self.state,
+                        PlayerState::Playing { is_explicit: true, .. }
+                            | PlayerState::Paused { is_explicit: true, .. }
+                    )
+                {
+                    warn!(
+                        "Currently loaded track is explicit, which client setting forbids -- skipping to next track."
+                    );
+                    self.finish_track(TerminalReason::ExplicitSkip);
                 }
             }
         };
