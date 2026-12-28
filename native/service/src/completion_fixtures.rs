@@ -515,7 +515,7 @@ pub async fn checks(path:&Path)->Result<Proof> {
     race(true,true,&mut count).await?;
     // Scripted exhaustion provides no strict structural evidence and must stay negative.
     negative(15,Reply::Normal,2,Step::Exhausted,"read_failure",true,&mut count).await?;
-    let completion_wire_checks=crate::enrollment::completion_wire_fixture_checks()?;
+    let completion_wire_checks = crate::enrollment::completion_wire_fixture_checks().await?;
     count=count.checked_add(completion_wire_checks).ok_or_else(fail)?;
     Ok(Proof {checks:count,cases:15,external_streams:2,external_synthetic_frames,external_samples:crate::strict_ogg_fixtures::SHORT_FRAMES*4,
         failed_terminal_cases:10,stop_ack_refusals:4,stop_race_cases:1,completion_wire_checks,

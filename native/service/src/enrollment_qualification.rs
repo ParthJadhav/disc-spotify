@@ -121,7 +121,56 @@ async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
     result.unwrap_or(cleanup)
 }
 
-pub(crate) fn completion_wire_fixture_checks() -> Result<u32> {
+// Send the original bytes through the normal handler. Parsing into Value first
+// would silently discard duplicate keys.
+async fn wire_reply(raw: &[u8]) -> std::io::Result<Value> {
+    let (mut client, stream) = UnixStream::pair()?;
+    let state = Arc::new(Mutex::new(State::new("a".repeat(32), 7)));
+    let counts = Arc::new(Mutex::new(Stats::default()));
+    let (jobs, queued) = mpsc::channel(1);
+    let (controls, pending) = mpsc::channel(1);
+    let (cancel, cancellation) = watch::channel(None);
+    client.write_all(raw).await?;
+    client.write_all(b"\n").await?;
+    handle(stream, state, jobs, controls, cancel, counts, false).await;
+    if !queued.is_empty() || !pending.is_empty() || cancellation.borrow().is_some() {
+        return Err(std::io::Error::other("malformed request triggered work"));
+    }
+    let mut reply = Vec::new();
+    client.read_to_end(&mut reply).await?;
+    let line = reply.strip_suffix(b"\n").ok_or(std::io::ErrorKind::UnexpectedEof)?;
+    Ok(serde_json::from_slice(line)?)
+}
+
+#[tokio::test]
+async fn malformed_reads_expose_no_catalog_state() {
+    for v in [7, 8] {
+        for command in ["track_durations", "catalog_geometry", "completion"] {
+            for key in ["generation", "offset", "query", "unknown"] {
+                let mut request = json!({
+                    "v": v, "command": command, "instance_id": "a".repeat(32),
+                    "generation": 7, "offset": 5
+                });
+                request[key] = Value::Null;
+                let raw = serde_json::to_vec(&request).unwrap();
+                assert!(serde_json::from_slice::<Request>(&raw).is_err());
+                let expected = json!({
+                    "v": v, "ok": false, "accepted": false, "error": "invalid_request", (command): null
+                });
+                assert_eq!(wire_reply(&raw).await.unwrap(), expected, "{request}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn completion_wire_contract() {
+    if let Err(error) = completion_wire_fixture_checks().await {
+        panic!("{} failed with code {}", error.phase, error.kind);
+    }
+}
+
+pub(crate) async fn completion_wire_fixture_checks() -> Result<u32> {
     let mut checks = 0;
     let mut check = |passed: bool| -> Result<()> {
         if !passed { return Err(Failure::new("enrollment_fixture",13)); }
@@ -139,7 +188,12 @@ pub(crate) fn completion_wire_fixture_checks() -> Result<u32> {
     // must not consume jobs, manufacture authorization or queue Player controls.
     {
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-        s.mutations_closed = true;s.jobs = MAX_JOBS;s.busy = true;
+        // This fixture checks the base v7 INFO capabilities regardless of the runner's environment.
+        s.queue.enabled = false;
+        s.artwork.enabled = false;
+        s.mutations_closed = true;
+        s.jobs = MAX_JOBS;
+        s.busy = true;
     }
     let before = serde_json::to_value(&*state.lock().unwrap_or_else(|e| e.into_inner()))
         .map_err(|_| Failure::new("enrollment_fixture",13))?;
@@ -191,9 +245,14 @@ pub(crate) fn completion_wire_fixture_checks() -> Result<u32> {
         br#"{"v":7,"v":7,"command":"completion"}"#,
     ] {
         check(serde_json::from_slice::<Request>(raw).is_err())?;
-        check(completion_parse_error(raw)==Some(completion_reply(Err("invalid_request"))))?;
+        let reply = wire_reply(raw).await.map_err(|_| Failure::new("enrollment_fixture", 13))?;
+        check(reply == json!({
+            "v": 7, "ok": false, "accepted": false, "error": "invalid_request", "completion": null
+        }))?;
     }
-    check(completion_parse_error(br#"{"v":7,"command":"status","unknown":1}"#).is_none())?;
+    let status = wire_reply(br#"{"v":7,"command":"status","unknown":1}"#).await
+        .map_err(|_| Failure::new("enrollment_fixture", 13))?;
+    check(status["error"] == "invalid_request" && status.get("completion").is_none() && status["state"].is_object())?;
     // Field sets stay exact: INFO4, state14 with the next-link witness, playback9, root5.
     for command in ["info","status"] {
         let response=dispatch(request(json!({"v":7,"command":command}))?,
