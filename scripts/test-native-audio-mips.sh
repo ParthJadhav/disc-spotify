@@ -173,6 +173,14 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
       python3 -I -B - "$trace" <<\PY
 import json, sys
 
+required = set("""
+    restore paused pause_load stop_load logout_load invalid metadata track_unavailable
+    scratch_memory network metadata_aborted audio_key_aborted audio_file_aborted
+    aborted_exhausted exhausted offline pause_offline stop_offline expiry_auth
+    expiry_load expiry_preflight expiry_publish long_restore unpause_expiry
+    unpause_timeout_late unpause_timeout_expired invalid_many auth_refusal
+    wake retry_now ended ended_late
+""".split())
 cases, contained = [], set()
 with open(sys.argv[1]) as trace:
     for line in trace:
@@ -182,8 +190,11 @@ with open(sys.argv[1]) as trace:
             event = json.loads(line)
             if event.get("event") == "disc_playback_contained_v1" and event.get("kind") == 10:
                 contained.add(event.get("phase"))
-if len(set(cases)) < 32 or len(set(cases)) != len(cases) or "" in cases:
-    sys.exit("Incomplete Wi-Fi recovery cases")
+missing = required.difference(cases)
+if missing:
+    sys.exit("Missing Wi-Fi recovery cases: " + ", ".join(sorted(missing)))
+if len(set(cases)) != len(cases) or "" in cases:
+    sys.exit("Duplicate or empty Wi-Fi recovery case")
 if not {"metadata", "audio_key", "audio_file"} <= contained:
     sys.exit("Missing Wi-Fi recovery diagnostics")
 print(f"Verified {len(cases)} Wi-Fi scenarios and all three playback failure phases")

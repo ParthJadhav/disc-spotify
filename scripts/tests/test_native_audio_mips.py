@@ -33,6 +33,14 @@ ROWS = [
 STREAM = "player::stream_seek::partial_download_seek_and_restore_match_replay"
 RECOVERY = "enrollment::session_recovery::"
 HANDOFF = RECOVERY + "wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls"
+
+
+def recovery_cases():
+    source = (RUNNER.parents[1] / "native/service/src/session_recovery.rs").read_text()
+    handoff = source.split("async fn " + HANDOFF.split("::")[-1] + "()", 1)[1]
+    return re.findall(r'"([a-z0-9_]+)"', handoff.split("for case in [", 1)[1].split("]", 1)[0])
+
+
 STREAM_ROWS = [
     "stream_fixture action=seek seconds=180 delay_ms=120 kib_s=4096 bytes=7066896 "
     "requests=7 target_ms=162042 landed_ms=162028 pcm_samples=6144 elapsed_us=2019000",
@@ -167,7 +175,7 @@ esac
         )] + [HANDOFF]
         phases = [json.dumps(dict(event="disc_playback_contained_v1", phase=p, kind=10))
                   for p in ("audio_file", "metadata", "audio_key")]
-        cases = [f"Wi-Fi regression case: scenario_{n}" for n in range(32)]
+        cases = [f"Wi-Fi regression case: {name}" for name in recovery_cases()]
 
         def check(rows=names, listed=names, trace=cases + phases):
             return self.run_check([f"test {name} ... ok" for name in rows], mode="recovery",
@@ -179,6 +187,8 @@ esac
         self.assertEqual(check(names[1:], names[1:]).returncode, 1)
         self.assertEqual(check(names[:-1], names[:-1]).returncode, 1)
         self.assertEqual(check(trace=cases[:-1] + cases[:1] + phases).returncode, 1)
+        wrong_case = [case.replace("pause_offline", "unrelated_case") for case in cases]
+        self.assertEqual(check(trace=wrong_case + phases).returncode, 1)
         for phase in phases:
             wrong = [p.replace("10", "1") if p == phase else p for p in phases]
             self.assertEqual(check(trace=cases + wrong).returncode, 1)
