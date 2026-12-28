@@ -99,8 +99,9 @@ For a service change that works with the installed audio helper, add
 `--service-only` to the run command. This stages only the service in RAM.
 The UI stays running, so the runner skips the UI backup and both relaunches.
 The service still restarts the audio helper from the base installation.
-The report includes the hashes of the installed helper and UI. Use the same
-mode for both sides of a timing comparison.
+The report includes the hashes of the installed helper and UI. The comparison
+tool refuses to mix these runs with runs that restart the UI, even if both
+used identical files. Reports from before this option always restarted the UI.
 
 The runner checks the installed helper and UI binding again after upload,
 then checks the new service's helper argument, child process and executable

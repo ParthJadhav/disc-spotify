@@ -169,6 +169,7 @@ class BuildCheck(unittest.TestCase):
         with patch.object(self.device, "original", side_effect=AssertionError("backup")):
             result = trial.execute(self.service_trial(), self.device)
         self.assertTrue(result["success"], result)
+        self.assertIs(result["service_only"], True)
         for role in ("helper", "ui"):
             self.assertEqual(result["build"][role], BASE[role][:12])
         self.assertEqual(self.device.calls, ["stage", "qualify", "restore", "cleanup"])
@@ -194,6 +195,8 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(self.device.calls, ["stage", "restore", "cleanup"])
 
     def test_service_only_deployment_rejects_mixed_modes(self):
+        self.assertTrue(trial.parse(["run", str(self.work), "--service-only", "--profile",
+                                     "--search", "PUBLIC_TEST", "--select-row", "2"]).profile)
         with patch.object(sys, "stderr"), self.assertRaises(SystemExit):
             trial.parse(["run", str(self.work), "--with-ui", "--service-only", "--search", "PUBLIC_TEST",
                          "--select-row", "2"])

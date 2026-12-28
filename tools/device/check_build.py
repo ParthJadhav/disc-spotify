@@ -204,6 +204,7 @@ def run(device, args, work, report):
             device.check_space(len(data), files["ui"].stat().st_size)
     record = dict(label=label, boot=initial["boot"], base=base, ram=ram, ticket=None,
                   ui_stages=[], service_only=args.service_only)
+    report["service_only"] = args.service_only
     report["build"] = {role: digest[:12] for role, digest in ram.items()}
     save_record(directory, record)
     require(matched(record, device.snapshot(label), "base"), "base_changed")
