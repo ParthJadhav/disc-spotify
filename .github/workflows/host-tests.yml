@@ -12,6 +12,8 @@ jobs:
         run: python3 -I -B -m unittest discover -s tools/device/queue-status
       - name: UI host tests (geometry against the round glass, parser, art, guards)
         run: make -C ui/tests/spotify all OUT=$PWD/build/ui-tests -j4
+      - name: Detect missing frames, failed writes and differences between renders
+        run: DISC_UI_TESTS="$PWD/build/ui-tests" python3 -I -B -m unittest discover -s scripts/tests -p test_ui_frames.py
       - name: Contact sheet of every Spotify screen
         if: always()
         run: python3 scripts/render-ui.py build/ui-tests/frames build/ui-png '1-*'

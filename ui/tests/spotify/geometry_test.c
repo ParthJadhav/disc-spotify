@@ -6,10 +6,13 @@
  * C source is what this test measures. Names are synthetic. Frames (PPM, glass-masked) go to ./frames,
  * touch centres to ./points-<font>.json. */
 #include "spotify_catalog.c"
+#include <errno.h>
 #include <math.h>
+#include <stdarg.h>
 #include "lvgl/src/misc/lv_timer_private.h"
 #include "lvgl/src/core/lv_obj_private.h"
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* ---------------- fixtures for the screen's few external calls ---------------- */
 static int failures, checks; static bool check_quiet;   /* check_quiet: a probe expected to fail (radial_rule) prints nothing */
@@ -395,21 +398,41 @@ static void no_fake_progress(const char *scene, lv_obj_t *o) {
     }
     for(uint32_t i = 0; i < lv_obj_get_child_count(o); i++) no_fake_progress(scene, lv_obj_get_child(o, i));
 }
+/* The frames and points files are what this program is run for: one that cannot be written whole ends the run at once,
+ * naming it, instead of a PASS with missing or cut files. Short files sit in stdio's buffer until fclose, so that is
+ * checked too. */
+typedef struct { FILE *f; const char *path; } output;   /* path: the caller's, kept while the file is open */
+static void output_failed(const output *out, const char *step) {
+    int why = errno; char cwd[1024];
+    printf("FAIL: cannot %s %s: %s (working directory %s)\n", step, out->path, strerror(why), getcwd(cwd, sizeof cwd) ? cwd : "unknown");
+    exit(1);
+}
+static output output_open(const char *path) {
+    output out = { fopen(path, "wb"), path }; if(!out.f) output_failed(&out, "open");
+    return out;
+}
+static void output_write(output *out, const void *data, size_t size) { if(fwrite(data, 1, size, out->f) != size) output_failed(out, "write"); }
+static void output_print(output *out, const char *format, ...) {
+    va_list args; va_start(args, format); int n = vfprintf(out->f, format, args); va_end(args);
+    if(n < 0) output_failed(out, "write");
+}
+static void output_close(output *out) { bool bad = ferror(out->f); if(fclose(out->f) || bad) output_failed(out, "finish writing"); }
 static void write_frame(const char *scene) {
     lv_obj_invalidate(screen); lv_refr_now(NULL);
     lv_display_t *d = lv_display_get_default();
     lv_draw_buf_t *b = lv_display_get_buf_active(d);
     memcpy(frame, b->data, sizeof frame);
     char path[160]; snprintf(path, sizeof path, "frames/%d-%s.ppm", font_size_setting, scene);
-    FILE *f = fopen(path, "wb"); if(!f) return;
-    fprintf(f, "P6\n360 360\n255\n");
-    for(int y = 0; y < 360; y++) for(int x = 0; x < 360; x++) {
+    output out = output_open(path);
+    output_print(&out, "P6\n360 360\n255\n");
+    static unsigned char pixels[360 * 360 * 3]; unsigned char *rgb = pixels;   /* one write a frame, off the stack */
+    for(int y = 0; y < 360; y++) for(int x = 0; x < 360; x++, rgb += 3) {
         const uint8_t *p = frame + (y * 360 + x) * 4; double dx = x + .5 - 180, dy = y + .5 - 180;
         bool glass = dx * dx + dy * dy <= 180.0 * 180.0;
-        unsigned char rgb[3] = { glass ? p[2] : 40, glass ? p[1] : 16, glass ? p[0] : 16 };
-        fwrite(rgb, 1, 3, f);
+        rgb[0] = glass ? p[2] : 40; rgb[1] = glass ? p[1] : 16; rgb[2] = glass ? p[0] : 16;
     }
-    fclose(f);
+    output_write(&out, pixels, sizeof pixels);
+    output_close(&out);
 }
 static int scenes;
 static void scene(const char *name) {
@@ -429,10 +452,10 @@ static bool fully_visible(lv_obj_t *o) {
 static int rows_fully_visible(void) { int n = 0; for(unsigned i = 0; i < 5; i++) if(shown(rows[i]) && fully_visible(rows[i])) n++; return n; }
 /* the exact text the screen set (a dotted label's own buffer holds the truncation) */
 static const char *text(lv_obj_t *label) { const char *t = lv_obj_get_user_data(label); return t ? t : lv_label_get_text(label); }
-static void point(FILE *f, const char *name, lv_obj_t *o, bool *first) {
+static void point(output *f, const char *name, lv_obj_t *o, bool *first) {
     render(); lv_obj_update_layout(screen);
     lv_area_t a; if(!shown(o) || !visible_area(o, &a)) { printf("note: %s not on screen for points\n", name); return; }
-    fprintf(f, "%s\n \"%s\":[%d,%d]", *first ? "" : ",", name, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2); *first = false;
+    output_print(f, "%s\n \"%s\":[%d,%d]", *first ? "" : ",", name, (a.x1 + a.x2) / 2, (a.y1 + a.y2) / 2); *first = false;
 }
 
 /* ---------------- flows ---------------- */
@@ -3865,9 +3888,9 @@ static void pass(void) {
 
     /* points for ROOT's touch automation (screen coordinates, this font size) */
     char path[64]; snprintf(path, sizeof path, "points-%d.json", font_size_setting);
-    FILE *f = fopen(path, "w");
-    if(f) {
-        bool first = true; fprintf(f, "{");
+    output points = output_open(path), *f = &points;
+    {
+        bool first = true; output_print(f, "{");
         cat_state s = base_state(); with_tracks(&s, 5, 0, true, NULL); status(&s); view = VIEW_HOME; sheet = SHEET_NONE; render();
         point(f, "back", back_button, &first); point(f, "search", home_search, &first); point(f, "liked", home_liked, &first);
         point(f, "albums", home_albums, &first); point(f, "playlists", home_playlists, &first); point(f, "settings", home_settings, &first);
@@ -3891,7 +3914,7 @@ static void pass(void) {
         view = VIEW_PLAYING; render();
         point(f, "np_collapse", now_collapse, &first); point(f, "np_stop", stop_button, &first); point(f, "np_pause", pause_button, &first); point(f, "np_list", now_list, &first);
         view = VIEW_HOME; render(); point(f, "home_card", home_card, &first); point(f, "home_toggle", card_toggle, &first);
-        fprintf(f, "\n}\n"); fclose(f);
+        output_print(f, "\n}\n"); output_close(f);
     }
     boot_recovery_flows();
     wifi_resume_flows();
