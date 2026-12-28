@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Everything around the Spotify screen that a host test does not exercise, inert: the theme's plain faces and colours,
- * the stock player, its other screens, and the artwork decoder. Include once, after spotify_catalog.c. */
-#ifndef SPOTIFY_HOST_SEAMS_H
-#define SPOTIFY_HOST_SEAMS_H
+/* Include once after spotify_catalog.c for the host tests.
+ * Stub out the theme, stock player, other screens and artwork decoder. */
 #include <stdlib.h>
 /* theme.c / ui.c */
 int theme_font_size(void) { return 1; }
@@ -37,4 +35,3 @@ int ui_local_pause(void) { return 0; }
 bool ui_spotify_source_ok(void) { return true; }
 void ui_local_intent_ready(uint64_t serial) { (void)serial; }
 void ui_local_intent_cancel(uint64_t serial, const char *why) { (void)serial; (void)why; }
-#endif

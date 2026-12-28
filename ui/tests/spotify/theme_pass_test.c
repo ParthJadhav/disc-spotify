@@ -5,12 +5,12 @@
  * pass is allowed to touch shows it. Build-3 on the device showed exactly this failure (texture + cleared Search).
  * PHYSICALLY CIRCULAR 360x360; nothing connects to a socket, device or account. */
 #include "spotify_catalog.c"
-#include "host_seams.h"
+#include "host_seams.c"
 
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if(!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while(0)
 
-/* ---- theme seams the pass reads (theme.c / screenmgr.c); the inert rest is host_seams.h ---- */
+/* The remaining theme stubs live in host_seams.c. */
 const lv_font_t *theme_font(theme_font_role_t role) { (void)role; return &lv_font_montserrat_12; }   /* the theme's "pixel" face */
 const lv_font_t *theme_font_substitute(const lv_font_t *f) { return f == &lv_font_montserrat_12 ? NULL : &lv_font_montserrat_12; }
 static lv_obj_t *screen_root;
