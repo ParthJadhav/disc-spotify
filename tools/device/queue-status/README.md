@@ -80,10 +80,11 @@ A new player may reserve a generation before loading. On a lost Select reply,
 the guard waits up to 90 s plus socket timeouts for the selection and tries
 to pause it. Select fences only the catalog, so exclusive control matters.
 
-`qualify` pauses after the first window, checks stationary counters, seeks
-10 s forward within 250 ms, resumes once, measures the second window, pauses
-and stops. The host then requires three quiet seconds on the same service,
-generation and queue. A valid Stop receipt can survive a failed final check.
+`qualify` pauses after the first window, checks stationary counters and seeks
+10 s forward. The seek has 12 s to finish with at most 250 ms of position
+error. The guard resumes once, measures the second window, pauses and stops.
+The host then requires three quiet seconds on the same service, generation
+and queue. A valid Stop receipt can survive a failed final check.
 **Only a successful report passes.**
 
 `cycle` samples every half second, checks rate and nonzero PCM growth, then
