@@ -1445,5 +1445,27 @@ pub fn cancellation_fixture_checks() -> Result<u32, Error> {
     Ok(checks)
 }
 
+#[cfg(feature = "loopback-fixture")]
+impl AudioFile {
+    // A playback test owns the listener. Keep the address fixed to
+    // loopback and construct an unauthenticated session for each run.
+    #[doc(hidden)]
+    pub async fn loopback_fixture(
+        port: u16,
+        bytes_per_second: usize,
+    ) -> Result<(Self, oneshot::Receiver<ScratchFile>), Error> {
+        let (tx, rx) = oneshot::channel();
+        let url = format!("http://127.0.0.1:{port}/fixture");
+        let stream = AudioFileStreaming::open_urls(
+            Session::new(Default::default(), None),
+            &[&url],
+            tx,
+            bytes_per_second,
+            LoadCancellation::new(),
+        ).await?;
+        Ok((Self::Streaming(stream), rx))
+    }
+}
+
 #[cfg(test)]
 mod tests;

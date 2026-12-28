@@ -64,3 +64,6 @@ rand_distr = "0.5"
 
 # Local file handling
 form_urlencoded = "1.2.2"
+
+[dev-dependencies]
+librespot-audio = { version = "0.8.0", path = "../audio", default-features = false, features = ["loopback-fixture"] }

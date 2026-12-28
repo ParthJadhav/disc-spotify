@@ -84,7 +84,7 @@ case " $* " in
   *" --exact scratch::"*) echo scratch >> order; grep '^test scratch::' local || : ;;
   *" --skip scratch::"*) echo checks >> order; grep '^test fetch::' local || : ;;
   *" --ignored "*) echo measurements >> order; grep '^seek_fixture ' local ;;
-  *) echo checks >> order; grep '^test ' local ;;
+  *) echo checks >> order; grep '^test ' local || : ;;
 esac
 """)
             timer.chmod(0o700)

@@ -11,6 +11,7 @@ edition = "2024"
 [features]
 # Refer to the workspace Cargo.toml for the list of features
 default = ["native-tls"]
+loopback-fixture = []
 
 # TLS backend propagation
 native-tls = ["librespot-core/native-tls"]
