@@ -1,11 +1,11 @@
-// SOURCE CANDIDATE: resident stock-owned DSCP bridge; ROOT alone builds/runs.
-// Derived from retained noncapture bridge-v1.rs. No diagnostic FD194/195 use.
-// No private key, Spotify, decoder, physical device or complete adapter-health claim.
+// The supervised audio helper accepts PCM over DSCP and sends it to the stock receiver.
 #[cfg(not(target_os = "linux"))]
 compile_error!("The confined sender profile requires Linux.");
 
 #[path = "airplay_crypto.rs"]
 mod airplay_crypto;
+#[path = "../../native/service/src/dscp_socket.rs"]
+mod dscp_socket;
 #[path = "../../native/service/src/dscp_wire.rs"]
 mod dscp_wire;
 #[path = "../../native/service/src/helper_timing.rs"]
@@ -290,14 +290,25 @@ mod control {
 }
 
 
-use std::{
-    ffi::{CString, c_int, c_void}, fs::File, io,
-    os::{fd::{AsRawFd, FromRawFd}, unix::{ffi::OsStrExt, net::{UnixListener, UnixStream}}},
-    panic::{catch_unwind, AssertUnwindSafe}, path::{Component, Path, PathBuf},
-    sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant},
-};
 use airplay_crypto::{ReceiverKey, ReceiverKeyEncoding, Session};
-use dscp_wire::{START, DATA, FLUSH, STOP};
+use dscp_socket::{identity, private_parent, socket_stat, stat_at, stat_fd};
+use dscp_wire::{DATA, FLUSH, START, STOP};
+use std::{
+    ffi::{CString, c_int, c_void},
+    fs::File,
+    io,
+    os::{
+        fd::AsRawFd,
+        unix::net::{UnixListener, UnixStream},
+    },
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
 const FRAMES: usize = 352;
 const ALAC_PCM_BYTES: usize = 1408;
@@ -334,7 +345,6 @@ impl Fault {
         }
     }
 }
-fn error(kind: io::ErrorKind) -> io::Error { io::Error::from(kind) }
 extern "C" fn cancelled(_: c_int) { CANCEL.store(true, Ordering::Relaxed); dacp::wake::signal(); }
 fn install_signals() -> Result<()> {
     dacp::wake::init().map_err(|_|Fault::Io)?;
@@ -536,81 +546,6 @@ fn entropy() -> Result<()> {
     if n != 32 { return Err(Fault::Entropy); }
     Ok(())
 }
-fn stat_fd(fd: i32) -> io::Result<libc::stat> {
-    let mut s = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut s) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(s)
-}
-fn private_parent(path: &Path) -> io::Result<(File, CString, libc::stat)> {
-    if !path.is_absolute() {
-        return Err(error(io::ErrorKind::InvalidInput));
-    }
-    let mut components = path.components().peekable();
-    if components.next() != Some(Component::RootDir) {
-        return Err(error(io::ErrorKind::InvalidInput));
-    }
-    let root = CString::new("/").unwrap();
-    let fd = unsafe {
-        libc::open(
-            root.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut directory = unsafe { File::from_raw_fd(fd) };
-    loop {
-        let Some(Component::Normal(name)) = components.next() else {
-            return Err(error(io::ErrorKind::InvalidInput));
-        };
-        let name = CString::new(name.as_bytes()).map_err(|_| error(io::ErrorKind::InvalidInput))?;
-        if components.peek().is_none() {
-            let s = stat_fd(directory.as_raw_fd())?;
-            if s.st_uid != unsafe { libc::geteuid() } || s.st_mode & 0o7777 != 0o700 {
-                return Err(error(io::ErrorKind::PermissionDenied));
-            }
-            return Ok((directory, name, s));
-        }
-        let fd = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        directory = unsafe { File::from_raw_fd(fd) };
-    }
-}
-fn socket_stat(directory: &File, name: &CString) -> io::Result<libc::stat> {
-    let mut s: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe {
-        libc::fstatat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            &mut s,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if s.st_mode & libc::S_IFMT != libc::S_IFSOCK
-        || s.st_uid != unsafe { libc::geteuid() }
-        || s.st_mode & 0o7777 != 0o600
-    {
-        return Err(error(io::ErrorKind::PermissionDenied));
-    }
-    Ok(s)
-}
-fn identity(a: &libc::stat, b: &libc::stat) -> bool {
-    a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_uid == b.st_uid && a.st_mode == b.st_mode
-}
 
 struct Config {
     peer_pid: libc::pid_t, peer_uid: libc::uid_t, generation: u64,
@@ -649,57 +584,93 @@ fn config() -> Result<Config> {
         listen:Duration::from_millis(u64::from(listen_ms)),
         auth:Duration::from_millis(u64::from(auth_ms)), path:PathBuf::from(name), pem })
 }
-// The ROOT private parent remains ROOT-owned. Only this new socket inode is ours.
-struct OwnedSocket { directory: File, leaf: CString, parent: libc::stat, socket: libc::stat, path:PathBuf }
+
+// The supervisor owns the directory. Only the socket we bound may be removed.
+struct OwnedSocket {
+    directory: File,
+    leaf: CString,
+    parent: libc::stat,
+    socket: libc::stat,
+    path: PathBuf,
+}
+
 impl OwnedSocket {
     fn bind(path: &Path) -> Result<(Self, UnixListener)> {
-        let (directory, leaf, parent) = private_parent(path).map_err(|_|Fault::Ownership)?;
-        if leaf.as_bytes().len()>64 { return Err(Fault::Ownership); }
-        let pinned = format!("/proc/self/fd/{}/{}", directory.as_raw_fd(),
-            leaf.to_str().map_err(|_|Fault::Ownership)?);
-        // bind is exclusive: an existing leaf fails and is never removed.
-        let listener = UnixListener::bind(&pinned).map_err(|_|Fault::Ownership)?;
-        let mut before: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstatat(directory.as_raw_fd(),leaf.as_ptr(),&mut before,libc::AT_SYMLINK_NOFOLLOW) } != 0
-            || before.st_mode & libc::S_IFMT != libc::S_IFSOCK
-            || before.st_uid != unsafe { libc::geteuid() } || before.st_nlink != 1 {
+        let (directory, leaf, parent) = private_parent(path).map_err(|_| Fault::Ownership)?;
+        if leaf.as_bytes().len() > 64 {
             return Err(Fault::Ownership);
         }
-        let mut owner = Self { directory, leaf, parent, socket:before, path:path.to_path_buf() };
-        let prepared = (|| {
-            if unsafe { libc::fchmodat(owner.directory.as_raw_fd(),owner.leaf.as_ptr(),0o600,0) } != 0 {
-                return Err(Fault::Ownership);
-            }
-            let current = socket_stat(&owner.directory,&owner.leaf).map_err(|_|Fault::Ownership)?;
-            if current.st_dev!=before.st_dev || current.st_ino!=before.st_ino || current.st_nlink!=1 {
-                return Err(Fault::Ownership);
-            }
-            owner.socket=current;
-            listener.set_nonblocking(true).map_err(|_|Fault::Io)
-        })();
-        if let Err(e)=prepared { drop(listener); let _=owner.cleanup(); return Err(e); }
-        Ok((owner,listener))
+        let pinned = format!(
+            "/proc/self/fd/{}/{}",
+            directory.as_raw_fd(),
+            leaf.to_str().map_err(|_| Fault::Ownership)?
+        );
+        // Exclusive bind leaves a pre-existing entry untouched.
+        let listener = UnixListener::bind(&pinned).map_err(|_| Fault::Ownership)?;
+        // The socket only acquires its final mode after fchmodat.
+        let before = stat_at(&directory, &leaf).map_err(|_| Fault::Ownership)?;
+        if before.st_mode & libc::S_IFMT != libc::S_IFSOCK
+            || before.st_uid != unsafe { libc::geteuid() }
+            || before.st_nlink != 1
+        {
+            return Err(Fault::Ownership);
+        }
+        let mut owner = Self {
+            directory,
+            leaf,
+            parent,
+            socket: before,
+            path: path.to_path_buf(),
+        };
+        if let Err(error) = owner.prepare(&listener) {
+            drop(listener);
+            let _ = owner.cleanup();
+            return Err(error);
+        }
+        Ok((owner, listener))
     }
+
+    fn prepare(&mut self, listener: &UnixListener) -> Result<()> {
+        if unsafe { libc::fchmodat(self.directory.as_raw_fd(), self.leaf.as_ptr(), 0o600, 0) } != 0
+        {
+            return Err(Fault::Ownership);
+        }
+        let current = socket_stat(&self.directory, &self.leaf).map_err(|_| Fault::Ownership)?;
+        if current.st_dev != self.socket.st_dev
+            || current.st_ino != self.socket.st_ino
+            || current.st_nlink != 1
+        {
+            return Err(Fault::Ownership);
+        }
+        self.socket = current;
+        listener.set_nonblocking(true).map_err(|_| Fault::Io)
+    }
+
     fn current(&self) -> Result<()> {
-        let parent=stat_fd(self.directory.as_raw_fd()).map_err(|_|Fault::Ownership)?;
-        let (_,leaf,named_parent)=private_parent(&self.path).map_err(|_|Fault::Ownership)?;
-        if leaf!=self.leaf || !identity(&named_parent,&self.parent) {return Err(Fault::Ownership);}
-        let mut node:libc::stat=unsafe{std::mem::zeroed()};
-        if !identity(&parent,&self.parent)
-            || unsafe{libc::fstatat(self.directory.as_raw_fd(),self.leaf.as_ptr(),&mut node,libc::AT_SYMLINK_NOFOLLOW)}!=0
-            || !identity(&node,&self.socket) || node.st_nlink!=1 {
+        let parent = stat_fd(self.directory.as_raw_fd()).map_err(|_| Fault::Ownership)?;
+        let (_, leaf, named_parent) = private_parent(&self.path).map_err(|_| Fault::Ownership)?;
+        if leaf != self.leaf
+            || !identity(&named_parent, &self.parent)
+            || !identity(&parent, &self.parent)
+        {
+            return Err(Fault::Ownership);
+        }
+        let node = stat_at(&self.directory, &self.leaf).map_err(|_| Fault::Ownership)?;
+        if !identity(&node, &self.socket) || node.st_nlink != 1 {
             return Err(Fault::Ownership);
         }
         Ok(())
     }
+
     fn cleanup(self) -> Result<()> {
         self.current()?;
-        if unsafe{libc::unlinkat(self.directory.as_raw_fd(),self.leaf.as_ptr(),0)}!=0 {
+        if unsafe { libc::unlinkat(self.directory.as_raw_fd(), self.leaf.as_ptr(), 0) } != 0 {
             return Err(Fault::Ownership);
         }
         Ok(())
     }
 }
+
 #[derive(Clone, Default)]
 struct PacketTiming {
     last: Option<Instant>,

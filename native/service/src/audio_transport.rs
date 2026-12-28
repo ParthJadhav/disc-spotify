@@ -1,15 +1,16 @@
 //! DSCP v2 transport. DATA is admitted only after the matching helper ACK.
 //! No DAC claim, v1 fallback, PCM files, reconnect retry, or unbounded PCM queue.
+use crate::dscp_socket::{identity, private_parent, socket_stat};
+use crate::dscp_wire::HEADER;
+pub use crate::dscp_wire::{DATA, FLUSH, PCM_BYTES, START, STOP, header};
 use crate::managed_audio::ReadyHelper;
 use std::{
-    ffi::CString,
-    fs::File,
     io,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{ffi::OsStrExt, net::UnixStream},
+        unix::net::UnixStream,
     },
-    path::{Component, Path},
+    path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -17,13 +18,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const PCM_BYTES: usize = crate::dscp_wire::PCM_BYTES;
-const HEADER: usize = crate::dscp_wire::HEADER;
-pub const START: u8 = crate::dscp_wire::START;
-pub const DATA: u8 = crate::dscp_wire::DATA;
-pub const FLUSH: u8 = crate::dscp_wire::FLUSH;
-pub const STOP: u8 = crate::dscp_wire::STOP;
-pub fn header(op: u8, length: usize) -> [u8; HEADER] { crate::dscp_wire::header(op, length) }
 const TIMEOUT: Duration = Duration::from_millis(750);
 // Receiver initialization is distinct from steady-state packet/control exchange.
 const START_TIMEOUT: Duration = Duration::from_secs(5);
@@ -202,81 +196,7 @@ fn exchange(
     }
     Ok(())
 }
-fn stat_fd(fd: i32) -> io::Result<libc::stat> {
-    let mut s = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(fd, &mut s) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(s)
-}
-fn private_parent(path: &Path) -> io::Result<(File, CString, libc::stat)> {
-    if !path.is_absolute() {
-        return Err(error(io::ErrorKind::InvalidInput));
-    }
-    let mut components = path.components().peekable();
-    if components.next() != Some(Component::RootDir) {
-        return Err(error(io::ErrorKind::InvalidInput));
-    }
-    let root = CString::new("/").unwrap();
-    let fd = unsafe {
-        libc::open(
-            root.as_ptr(),
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut directory = unsafe { File::from_raw_fd(fd) };
-    loop {
-        let Some(Component::Normal(name)) = components.next() else {
-            return Err(error(io::ErrorKind::InvalidInput));
-        };
-        let name = CString::new(name.as_bytes()).map_err(|_| error(io::ErrorKind::InvalidInput))?;
-        if components.peek().is_none() {
-            let s = stat_fd(directory.as_raw_fd())?;
-            if s.st_uid != unsafe { libc::geteuid() } || s.st_mode & 0o7777 != 0o700 {
-                return Err(error(io::ErrorKind::PermissionDenied));
-            }
-            return Ok((directory, name, s));
-        }
-        let fd = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        directory = unsafe { File::from_raw_fd(fd) };
-    }
-}
-fn socket_stat(directory: &File, name: &CString) -> io::Result<libc::stat> {
-    let mut s: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe {
-        libc::fstatat(
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            &mut s,
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if s.st_mode & libc::S_IFMT != libc::S_IFSOCK
-        || s.st_uid != unsafe { libc::geteuid() }
-        || s.st_mode & 0o7777 != 0o600
-    {
-        return Err(error(io::ErrorKind::PermissionDenied));
-    }
-    Ok(s)
-}
-fn identity(a: &libc::stat, b: &libc::stat) -> bool {
-    a.st_dev == b.st_dev && a.st_ino == b.st_ino && a.st_uid == b.st_uid && a.st_mode == b.st_mode
-}
+
 // Once the supervised child accepts a stream, every exit except an
 // acknowledged STOP is fatal to that helper (including cancellation).
 struct Connection {
