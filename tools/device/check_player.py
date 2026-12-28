@@ -1,9 +1,9 @@
 """Observe a DISC over SSH. Start, qualify, cycle and advance play audio."""
 import argparse
 import hashlib
-import os
 import json
 import math
+import os
 from pathlib import Path
 import re
 import shlex
@@ -87,6 +87,47 @@ def resources(lines):
     return boot, ticks, cores, available, processes
 
 
+def playback_sample(lines, expected, queue):
+    now = float(next(lines))
+    status = project(next(lines), require_ready=True)
+    state, player = status["state"], status["playback"]
+    if state["busy"] or not state["grant_present"] or state["load_queued"]:
+        raise CheckFailed("service_not_ready")
+    if (player["phase"] != expected or player["failed"] or player["control_pending"]
+            or player["load_pending"] or player["sink_running"] != (expected == "playing")):
+        raise CheckFailed("unexpected_playback")
+    if queue["current_present"] and player["generation"] != queue["generation"]:
+        raise CheckFailed("queue_playback_mismatch")
+    if not math.isfinite(now) or now < 0:
+        raise CheckFailed("invalid_uptime")
+    return now, player
+
+
+def check_progress(previous, current, playing):
+    then, older = previous
+    now, newer = current
+    if not 0.95 <= now - then <= 2 or older["generation"] != newer["generation"]:
+        raise CheckFailed("discontinuous_window")
+    if playing:
+        if newer["pcm_samples"] <= older["pcm_samples"] or newer["pcm_nonzero"] < older["pcm_nonzero"]:
+            raise CheckFailed("pcm_stalled")
+    elif newer["pcm_samples"] != older["pcm_samples"] or newer["pcm_nonzero"] != older["pcm_nonzero"]:
+        raise CheckFailed("unexpected_pcm")
+
+
+def cpu_usage(before, after, cores, elapsed_ticks):
+    cpu = {}
+    if before.keys() != after.keys():
+        raise CheckFailed("process_changed")
+    for role in before:
+        pid, started, ticks, _ = before[role]
+        current_pid, current_start, current_ticks, _ = after[role]
+        if (pid, started) != (current_pid, current_start) or current_ticks < ticks:
+            raise CheckFailed("process_changed")
+        cpu[role] = round(100 * cores * (current_ticks - ticks) / elapsed_ticks, 2)
+    return cpu
+
+
 def evaluate(raw, expected, seconds, *, selection=None, watch=None):
     lines = iter(raw.splitlines(keepends=True))
     boot, ticks, cores, _, before = resources(lines)
@@ -101,31 +142,11 @@ def evaluate(raw, expected, seconds, *, selection=None, watch=None):
             (expected == "stopped" and queue["auto_enabled"]) or
             (queue["current_present"] and not queue["generation"])):
         raise CheckFailed("queue_not_ready")
-    samples = []
-    for _ in range(seconds + 1):
-        now = float(next(lines))
-        status = project(next(lines), require_ready=True)
-        state, player = status["state"], status["playback"]
-        if state["busy"] or not state["grant_present"] or state["load_queued"]:
-            raise CheckFailed("service_not_ready")
-        if (player["phase"] != expected or player["failed"] or player["control_pending"]
-                or player["load_pending"] or player["sink_running"] != (expected == "playing")):
-            raise CheckFailed("unexpected_playback")
-        if queue["current_present"] and player["generation"] != queue["generation"]:
-            raise CheckFailed("queue_playback_mismatch")
-        if not math.isfinite(now) or now < 0:
-            raise CheckFailed("invalid_uptime")
-        current = (now, player["pcm_samples"], player["pcm_nonzero"], player["generation"])
-        if samples:
-            old = samples[-1]
-            if not 0.95 <= now - old[0] <= 2 or old[3] != current[3]:
-                raise CheckFailed("discontinuous_window")
-            if expected == "playing":
-                if current[1] <= old[1] or current[2] < old[2]:
-                    raise CheckFailed("pcm_stalled")
-            elif current[1:3] != old[1:3]:
-                raise CheckFailed("unexpected_pcm")
-        samples.append(current)
+    first_sample = last_sample = playback_sample(lines, expected, queue)
+    for _ in range(seconds):
+        current = playback_sample(lines, expected, queue)
+        check_progress(last_sample, current, expected == "playing")
+        last_sample = current
     # Compare the full validated replies privately. Settings and instance
     # changes do not necessarily advance either generation or epoch.
     last = next(lines)
@@ -135,23 +156,19 @@ def evaluate(raw, expected, seconds, *, selection=None, watch=None):
     end_boot, end_ticks, end_cores, available, after = resources(lines)
     if next(lines, None) is not None or boot != end_boot or cores != end_cores or end_ticks <= ticks:
         raise CheckFailed("invalid_window")
-    cpu = {}
-    if before.keys() != after.keys():
-        raise CheckFailed("process_changed")
-    for role in before:
-        if before[role][:2] != after[role][:2] or after[role][2] < before[role][2]:
-            raise CheckFailed("process_changed")
-        cpu[role] = round(100 * cores * (after[role][2] - before[role][2]) / (end_ticks - ticks), 2)
-    duration = samples[-1][0] - samples[0][0]
-    pcm_delta = samples[-1][1] - samples[0][1]
+    cpu = cpu_usage(before, after, cores, end_ticks - ticks)
+    started, initial = first_sample
+    ended, final = last_sample
+    duration = ended - started
+    pcm_delta = final["pcm_samples"] - initial["pcm_samples"]
     if expected == "playing" and not 0.90 <= pcm_delta / (88200 * duration) <= 1.10:
         raise CheckFailed("pcm_rate")
     if watch is not None:
         # Only the running controller needs these PID/start tick pairs.
         # Do not write them into a report or the restore receipt.
         watch[:] = [v for role in ROLES for v in after[role][:2]]
-    return {"seconds": round(duration, 2), "samples": len(samples), "pcm_delta": pcm_delta,
-            "nonzero_delta": samples[-1][2] - samples[0][2], "cpu_percent_one_core": cpu,
+    return {"seconds": round(duration, 2), "samples": seconds + 1, "pcm_delta": pcm_delta,
+            "nonzero_delta": final["pcm_nonzero"] - initial["pcm_nonzero"], "cpu_percent_one_core": cpu,
             "rss_kib": {role: after[role][3] for role in after}, "available_kib": available}
 
 
@@ -224,6 +241,31 @@ def observe(host, control, expected, seconds, *, selection=None, watch=None):
     return evaluate(run_probe(host, control, seconds), expected, seconds, selection=selection, watch=watch)
 
 
+def valid_query(query):
+    return bool(query) and query.isprintable() and query.strip() == query and len(query.encode()) <= 96
+
+
+def quiet_generation(state):
+    playback = state["playback"]
+    if (not state["grant_present"] or state["authorization"]["phase"] != "complete" or
+            state["busy"] or state["error"] or state["load_queued"] or state.get("reconnecting") or
+            playback["phase"] not in ("idle", "stopped") or playback["failed"] or
+            playback["control_pending"] or playback["load_pending"] or playback["sink_running"]):
+        raise CheckFailed("refused")
+    return playback["generation"]
+
+
+def track_duration(page, data, index, seconds):
+    rows = data["rows"]
+    if (data["schema_version"] != 1 or data["generation"] != page["generation"] or data["offset"] or
+            len(rows) != len(page["tracks"]) or not 0 <= index < len(rows) or rows[index]["index"] != index):
+        raise CheckFailed("catalog_changed")
+    duration = rows[index]["duration_ms"]
+    if type(duration) is not int or duration < seconds * 1000 + 30000:
+        raise CheckFailed("duration_unavailable")
+    return duration
+
+
 def search_row(host, control, query, index, seconds, *, with_row=False):
     """Resolve a public search result. No client on the laptop sends SELECT."""
     def request(command, **fields):
@@ -236,20 +278,11 @@ def search_row(host, control, query, index, seconds, *, with_row=False):
             raise CheckFailed("catalog_refused")
         return reply
 
-    def quiet(state):
-        playback = state["playback"]
-        if (not state["grant_present"] or state["authorization"]["phase"] != "complete" or
-                state["busy"] or state["error"] or state["load_queued"] or state.get("reconnecting") or
-                playback["phase"] not in ("idle", "stopped") or playback["failed"] or
-                playback["control_pending"] or playback["load_pending"] or playback["sink_running"]):
-            raise CheckFailed("refused")
-        return playback["generation"]
-
     instance = request("info")["info"]["instance_id"]
     if not re.fullmatch(r"[0-9a-f]{32}", instance):
         raise CheckFailed("invalid_instance")
     state = request("status")["state"]
-    before = quiet(state)
+    before = quiet_generation(state)
 
     def navigate(previous, command, view, **fields):
         generation = previous["generation"]
@@ -261,7 +294,7 @@ def search_row(host, control, query, index, seconds, *, with_row=False):
             if current["busy"]:
                 continue
             library = current["library"]
-            if (quiet(current) != before or current["generation"] != generation + 1 or
+            if (quiet_generation(current) != before or current["generation"] != generation + 1 or
                     current["phase"] != "ready" or current["offset"] or
                     library["view"] != view or library["scanning"]):
                 raise CheckFailed("catalog_changed")
@@ -274,15 +307,16 @@ def search_row(host, control, query, index, seconds, *, with_row=False):
     page = navigate(groups, "library_open", "tracks", index=0)
     generation = page["generation"]
     data = request("track_durations", instance_id=instance, generation=generation, offset=0)["track_durations"]
-    rows = data["rows"]
-    if (data["schema_version"] != 1 or data["generation"] != generation or data["offset"] or
-            len(rows) != len(page["tracks"]) or not 0 <= index < len(rows) or rows[index]["index"] != index):
-        raise CheckFailed("catalog_changed")
-    duration = rows[index]["duration_ms"]
-    if type(duration) is not int or duration < seconds * 1000 + 30000:
-        raise CheckFailed("duration_unavailable")
+    duration = track_duration(page, data, index, seconds)
     arguments = instance, generation, before, index, duration
     return (arguments, page["tracks"][index]) if with_row else arguments
+
+
+def segment(seconds, elapsed, delta, mode):
+    if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
+            not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
+        raise CheckFailed("invalid_" + mode)
+    return {"seconds": elapsed / 1000, "pcm_delta": delta}
 
 
 def exercise(host, control, seconds, mode, args=()):
@@ -291,10 +325,7 @@ def exercise(host, control, seconds, mode, args=()):
     if not match:
         raise CheckFailed("invalid_" + mode)
     elapsed, delta = map(int, match.groups())
-    if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
-            not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
-        raise CheckFailed("invalid_" + mode)
-    return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
+    return {**segment(seconds, elapsed, delta, mode), "paused": True}
 
 
 def qualification(raw, seconds, before, *, profile=False):
@@ -316,14 +347,12 @@ def qualification(raw, seconds, before, *, profile=False):
             0 < generation - before <= 2 and generation < 2**64 and 0 < epoch < 2**64):
         raise CheckFailed("invalid_qualify")
 
-    def segment(ready, elapsed, delta):
-        if (not seconds * 1000 <= elapsed < seconds * 1000 + 2000 or
-                not 0.90 <= delta / (88200 * elapsed / 1000) <= 1.10):
-            raise CheckFailed("invalid_qualify")
-        return dict(ready_ms=ready, seconds=elapsed / 1000, pcm_delta=delta)
-
-    public = dict(start=segment(start, first_ms, first_pcm), seek_ms=seek, seek_error_ms=error,
-                  resume=segment(resume, second_ms, second_pcm), stop_ms=stop, stopped=True)
+    public = {
+        "start": {"ready_ms": start, **segment(seconds, first_ms, first_pcm, "qualify")},
+        "seek_ms": seek, "seek_error_ms": error,
+        "resume": {"ready_ms": resume, **segment(seconds, second_ms, second_pcm, "qualify")},
+        "stop_ms": stop, "stopped": True,
+    }
     if profile:
         for phase, ms, sample in (("start", first_ms, data[:9]), ("resume", second_ms, data[9:])):
             available, *pairs = sample
@@ -336,7 +365,20 @@ def qualification(raw, seconds, before, *, profile=False):
     return public, generation, epoch
 
 
-def main():
+def qualify(report, host, control, seconds, row, *, watch=None):
+    """Run the guarded selection, then verify the same selection has stopped."""
+    if watch is not None:
+        if len(watch) != 2 * len(ROLES):
+            raise CheckFailed("profile_unavailable")
+        row = (*row, *watch)
+    raw = run_probe(host, control, seconds, mode="qualify", args=row)
+    public, generation, epoch = qualification(raw, seconds, row[2], profile=watch is not None)
+    # The standalone check reports completed windows even if final verification fails.
+    report.update(public)
+    report["post_stop"] = observe(host, control, "stopped", 3, selection=(row[0], generation, epoch))
+
+
+def parse_args():
     p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("expect", choices=("idle", "playing", "paused", "stopped", "cycle", "advance", "start", "qualify"))
     p.add_argument("seconds", type=int, nargs="?", default=10)
@@ -349,8 +391,7 @@ def main():
         p.error("use --resume-paused only and always with cycle or advance")
     selecting = a.expect in ("start", "qualify")
     if selecting:
-        if (not a.search or not a.search.isprintable() or a.search.strip() != a.search or
-                len(a.search.encode()) > 96 or a.select_row not in range(1, 21)):
+        if not valid_query(a.search) or a.select_row not in range(1, 21):
             p.error("start and qualify require --search (1–96 printable bytes) and --select-row (1–20)")
     elif a.search is not None or a.select_row is not None:
         p.error("only start and qualify accept --search and --select-row")
@@ -363,22 +404,25 @@ def main():
     host, control = os.environ.get("DISC_HOST", ""), os.environ.get("DISC_CONTROL", "")
     if not re.fullmatch(r"root@[a-zA-Z0-9.-]+", host) or not control:
         p.error("set DISC_HOST to root@host and DISC_CONTROL to the matching SSH master")
-    result = {"event": "disc_player_window_v1", "expect": a.expect, "success": False}
+    return a, host, control
+
+
+def main():
+    a, host, control = parse_args()
+    selecting = a.expect in ("start", "qualify")
+    action = a.expect if selecting or a.resume_paused else "window"
+    result = {"event": f"disc_player_{action}_v1", "expect": a.expect, "success": False}
     try:
-        if a.resume_paused or selecting:
-            result["event"] = f"disc_player_{a.expect}_v1"
-            duration = 2 * a.seconds + 10 if a.expect == "qualify" else a.seconds
-            args = search_row(host, control, a.search, a.select_row - 1, duration) if selecting else ()
-            if a.expect == "qualify":
-                raw = run_probe(host, control, a.seconds, mode=a.expect, args=args)
-                public, generation, epoch = qualification(raw, a.seconds, args[2])
-                result.update(public)
-                result["post_stop"] = observe(host, control, "stopped", 3,
-                                              selection=(args[0], generation, epoch))
-            else:
-                result.update(exercise(host, control, a.seconds, a.expect, args))
-        else:
+        row = ()
+        if selecting:
+            duration = 2 * a.seconds + 10 if action == "qualify" else a.seconds
+            row = search_row(host, control, a.search, a.select_row - 1, duration)
+        if action == "window":
             result.update(observe(host, control, a.expect, a.seconds))
+        elif action == "qualify":
+            qualify(result, host, control, a.seconds, row)
+        else:
+            result.update(exercise(host, control, a.seconds, action, row))
         result["success"] = True
     except CheckFailed as exc:
         result["reason"] = str(exc)

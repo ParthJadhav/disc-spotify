@@ -34,6 +34,7 @@ class Device:
         self.ui_identity = (701, 87654321)
         self.generation = 0
         self.fault = None
+        self.restart_ui_after = None
         self.stages = []
 
     def snapshot(self, label, *, recovering=False, service_only=False):
@@ -50,6 +51,8 @@ class Device:
                             queue, ticket)
 
     def observe(self, phase, selection=None):
+        if self.restart_ui_after in self.calls:
+            self.ui_identity = (701, 87654322)  # PID was recycled.
         if self.phase != phase:
             raise trial.Refused("unexpected_playback")
         return {"pcm_delta": 0}
@@ -290,14 +293,8 @@ class BuildCheck(unittest.TestCase):
             device = Device()
             args = self.service_trial()
             args.directory = self.work.with_name("restart-" + str(early))
-            observe = device.observe
-
-            def restarted(phase, selection=None):
-                if ("stage" if early else "restore") in device.calls:
-                    device.ui_identity = (701, 87654322)  # PID was recycled.
-                return observe(phase, selection)
-
-            with self.subTest(early=early), patch.object(device, "observe", restarted):
+            device.restart_ui_after = "stage" if early else "restore"
+            with self.subTest(early=early):
                 result = trial.execute(args, device)
                 self.assertTrue(result["restored"], result)
                 self.assertFalse(result["success"])
@@ -622,25 +619,28 @@ class BuildCheck(unittest.TestCase):
         for operation, step in [("snapshot", "verify_ui"), ("cleanup", "release_native"),
                                 ("observe", "verify_idle"), ("release_ui", "release_ui")]:
             with self.subTest(step=step):
-                self.args.directory = self.root / operation
-                device = Device()
-                original = getattr(device, operation)
+                self.check_return_refusal(operation, step)
 
-                def refused_on_return(*args, **kwargs):
-                    if "bind-base" in device.calls:
-                        raise trial.Refused("device_refused")
-                    return original(*args, **kwargs)
+    def check_return_refusal(self, operation, step):
+        self.args.directory = self.root / operation
+        device = Device()
+        original = getattr(device, operation)
 
-                with patch.object(device, operation, refused_on_return):
-                    result = trial.execute(self.args, device)
-                self.assertEqual(result["restore_error"], "device_refused")
-                self.assertEqual(result["restore_step"], step)
-                self.assertTrue(result["playback"]["stopped"])
-                self.assertFalse(result["success"] or result["restored"])
-                self.assertTrue((self.args.directory / "original-ui").is_file())
-                retry = trial.parse(["restore", str(self.args.directory)])
-                self.assertTrue(trial.execute(retry, device)["success"])
-                self.assertEqual(device.calls.count("qualify"), 1)
+        def refused_on_return(*args, **kwargs):
+            if "bind-base" in device.calls:
+                raise trial.Refused("device_refused")
+            return original(*args, **kwargs)
+
+        with patch.object(device, operation, refused_on_return):
+            result = trial.execute(self.args, device)
+        self.assertEqual(result["restore_error"], "device_refused")
+        self.assertEqual(result["restore_step"], step)
+        self.assertTrue(result["playback"]["stopped"])
+        self.assertFalse(result["success"] or result["restored"])
+        self.assertTrue((self.args.directory / "original-ui").is_file())
+        retry = trial.parse(["restore", str(self.args.directory)])
+        self.assertTrue(trial.execute(retry, device)["success"])
+        self.assertEqual(device.calls.count("qualify"), 1)
 
     def test_inspection_failure_reports_only_a_fixed_reason(self):
         device = trial.Device("test", "fixture")
