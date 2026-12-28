@@ -30,6 +30,7 @@ class Device:
         self.calls = []
         self.live = dict(BASE, boot="5" * 64, source="base", binding="base")
         self.phase = "idle"
+        self.ui_identity = (701, 87654321)
         self.generation = 0
         self.fault = None
         self.stages = []
@@ -193,6 +194,27 @@ class BuildCheck(unittest.TestCase):
         self.device.live["helper"] = BASE["helper"]
         self.assertTrue(trial.execute(retry, self.device)["success"])
         self.assertEqual(self.device.calls, ["stage", "restore", "cleanup"])
+
+    def test_service_only_refuses_restarted_ui_without_skipping_restoration(self):
+        for early in (True, False):
+            device = Device()
+            args = self.service_trial()
+            args.directory = self.work.with_name("restart-" + str(early))
+            observe = device.observe
+
+            def restarted(phase, selection=None):
+                if ("stage" if early else "restore") in device.calls:
+                    device.ui_identity = (701, 87654322)  # PID was recycled.
+                return observe(phase, selection)
+
+            with self.subTest(early=early), patch.object(device, "observe", restarted):
+                result = trial.execute(args, device)
+                self.assertTrue(result["restored"], result)
+                self.assertFalse(result["success"])
+                self.assertEqual(result["reason"], "ui_restarted")
+                self.assertEqual("qualify" in device.calls, not early)
+                self.assertEqual(device.calls[-2:], ["restore", "cleanup"])
+                self.assertNotIn("8765432", json.dumps(result) + (args.directory / "receipt.json").read_text())
 
     def test_service_only_deployment_rejects_mixed_modes(self):
         self.assertTrue(trial.parse(["run", str(self.work), "--service-only", "--profile",

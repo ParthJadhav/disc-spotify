@@ -59,6 +59,9 @@ class Compare(unittest.TestCase):
         self.assertEqual(self.run_compare([self.before], [self.after, second])["reason"], "mixed_trial_modes")
         self.assertTrue(self.run_compare([first], [second], ok=True)["service_only"])
         self.assertFalse(self.run_compare([self.before], [self.after], ok=True)["service_only"])
+        legacy_copy = self.save("explicit-default", dict(fixture(), service_only=False))
+        duplicate = self.run_compare([self.before, legacy_copy], [self.after])
+        self.assertEqual(duplicate["reason"], "duplicate_report")
         for value in (1, "true", None):
             malformed = self.save("malformed", dict(fixture(), service_only=value))
             self.assertEqual(self.run_compare([malformed], [second])["reason"], "invalid_report")
