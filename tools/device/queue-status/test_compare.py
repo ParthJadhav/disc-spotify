@@ -96,6 +96,11 @@ class Compare(unittest.TestCase):
         partial = self.run_compare([self.before], [self.save("recent", second)], ok=True)["metrics"]
         self.assertEqual(partial["stopped_player_cpu_pct"]["before"], dict(n=0))
         self.assertIsNone(partial["stopped_player_cpu_pct"]["median_delta"])
+        first["candidate"]["cpu_percent_one_core"]["publisher"] = 0.35
+        first["candidate"]["rss_kib"]["publisher"] = 449
+        complete = self.run_compare([self.save("pub-a", first)], [self.save("pub-b", third)], ok=True)
+        self.assertEqual(complete["metrics"]["idle_publisher_cpu_pct"]["median_delta"], 0.05)
+        self.assertEqual(complete["metrics"]["idle_publisher_rss_kib"]["median_delta"], -26)
 
     def test_partial_or_invalid_resources_do_not_silently_pass(self):
         for field, role, value in (("available_kib", None, -1), ("rss_kib", "ui", 0),

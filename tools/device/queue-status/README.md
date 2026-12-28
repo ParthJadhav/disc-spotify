@@ -170,7 +170,9 @@ For resource comparisons, `idle_*` is the candidate before Search and
 of one core. Its delta is in percentage points. `stopped_native_rss_kib`
 and `stopped_available_kib` are the service's resident memory and the
 device's available memory at the end of that window. The player and
-audio helper are separate processes. The publisher is optional.
+audio helper are separate processes. The publisher is optional. Its
+delta is available only when it appears in that phase of every trial
+on both sides.
 
 These short samples can include startup work. Compare like phases
 across repeated runs. They do not measure active playback or peak
