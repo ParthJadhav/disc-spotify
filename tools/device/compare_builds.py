@@ -113,12 +113,20 @@ def packet_metrics(event, phase):
     # Different durations require distinct intervals. A post-OPTIONS
     # interval can coincide with the peak or the padded packet. Two equal
     # peaks are certain only if padding tied an earlier packet.
-    observed = list({gap, padding, after})
+    observed = list({gap, padding, after} - {0})
     if peak < packets and padding == gap:
         observed.append(padding)
     gaps_over_30 = event["over_30_ms"]
-    require(sum(v > 30000 for v in observed) <= gaps_over_30)
-    require(sum(v > 100000 for v in observed) <= long_gaps)
+    for threshold, count in ((30000, gaps_over_30), (100000, long_gaps)):
+        require(sum(v > threshold for v in observed) <= count)
+        require(count <= packets - 1 - sum(v < threshold for v in observed))
+        if gap == threshold:
+            # Only the first peak and later ties can have crossed the
+            # threshold before truncation. A shorter final gap cannot.
+            slots = packets - peak + 1
+            if 0 < padding < gap:
+                slots -= 1
+            require(count <= slots)
     # Exact thresholds may have lost a fractional microsecond.
     require(sum(30000 < v < 100000 for v in observed) <= gaps_over_30 - long_gaps)
     return values

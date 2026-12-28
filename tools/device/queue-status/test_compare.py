@@ -143,6 +143,23 @@ class Compare(unittest.TestCase):
             data["timings"][2]["packet_detail"]["max_after_keepalive_us"] = same
             self.run_compare([after], [self.save("same", data)], ok=True)
 
+    def test_packet_counts_at_the_first_truncated_peak(self):
+        for threshold in (30000, 100000):
+            data = self.packet_trial()
+            event = data["timings"][2]
+            event.update(max_gap_us=threshold, over_30_ms=2 if threshold == 30000 else 3)
+            details = event["packet_detail"]
+            details.update(padded_stop_gap_us=threshold, max_gap_packet=410,
+                           over_100_ms=0 if threshold == 30000 else 2,
+                           max_after_keepalive_us=9000 if threshold == 30000 else 66000)
+            self.run_compare([self.before], [self.save("last", data)])
+            # Two intervals can reach this threshold if the first peak is
+            # one packet earlier and the padded last packet ties it.
+            details["max_gap_packet"] = 409
+            self.run_compare([self.before], [self.save("penultimate", data)], ok=True)
+            details["padded_stop_gap_us"] = 7000
+            self.run_compare([self.before], [self.save("shorter", data)])
+
     def test_packet_details_reject_inconsistent_clocks_and_partial_pairs(self):
         for index, update in ((1, dict(max_gap_packet=True)), (1, dict(max_gap_packet=1)),
                               (1, dict(max_gap_packet=411)), (1, dict(padded_stop_gap_us=106001)),
