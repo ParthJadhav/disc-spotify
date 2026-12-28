@@ -226,25 +226,45 @@ PY
     if [ "$suite" = player ]; then
       key=playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics
       timeout -k 3 15 "$@" --list
-      timeout -k 3 150 "$@" --skip "$key"
+      # disc_log writes directly, even during a captured test. JSON keeps
+      # each result on its own line. Append from both writers since disc_log
+      # reopens stdout and advances a separate file offset.
+      results=$(mktemp ./player.XXXXXX)
+      player_status=0
+      timeout -k 3 150 "$@" --skip "$key" --format json >>"$results" 2>&1 || player_status=$?
       # The native parent launches a second copy of itself and inspects
       # its output. Under QEMU run only that child in a fresh process.
       trace=$(mktemp ./key-diagnostics.XXXXXX)
       DISC_KEY_DIAGNOSTIC_TEST_CHILD=1 timeout -k 3 20 qemu-mipsel -cpu P5600 /tests \
         --test-threads=1 -Z unstable-options --force-run-in-process \
-        --exact "$key" --nocapture --format json >"$trace" 2>&1 ||
+        --exact "$key" --nocapture --format json >>"$trace" 2>&1 ||
         { echo "MIPS audio key fixture failed" >&2; exit 1; }
-      python3 -I -B - "$trace" "$key" <<\PY
+      python3 -I -B - "$trace" "$key" "$results" "$player_status" <<\PY
 import json, sys
 from pathlib import Path
-text = Path(sys.argv[1]).read_text()
-if "SYNTHETIC-SECRET-NOT-FOR-OUTPUT" in text:
-    sys.exit("Private fixture text in audio key diagnostics")
-causes, passed = set(), []
-for line in text.splitlines():
-    if not line.startswith("{"):
+
+
+def events(path):
+    text = Path(path).read_text()
+    if "SYNTHETIC-SECRET-NOT-FOR-OUTPUT" in text:
+        sys.exit("Private fixture text in player diagnostics")
+    for line in text.splitlines():
+        if line.startswith("{"):
+            yield json.loads(line)
+
+
+for event in events(sys.argv[3]):
+    if event.get("type") != "test":
         continue
-    event = json.loads(line)
+    if event.get("event") in ("failed", "ignored"):
+        sys.exit("MIPS player test did not pass: " + event["name"])
+    if event.get("event") == "ok":
+        print("test", event["name"], "... ok")
+if sys.argv[4] != "0":
+    sys.exit("MIPS player fixtures exited with status " + sys.argv[4])
+
+causes, passed = set(), []
+for event in events(sys.argv[1]):
     if event.get("type") == "test" and event.get("event") == "ok":
         passed.append(event["name"])
     if event.get("event") == "qualification_audio_key_diagnostic" and event.get("kind") == 10:
@@ -253,7 +273,7 @@ if passed != [sys.argv[2]] or not {"timeout", "channel", "other_core_error"} <= 
     sys.exit("Incomplete MIPS audio key diagnostics")
 print(f"test {passed[0]} ... ok")
 PY
-      rm -f "$trace"
+      rm -f "$trace" "$results"
       exit 0
     fi
     if [ "$suite" = receiver ]; then

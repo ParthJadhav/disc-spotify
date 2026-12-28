@@ -124,12 +124,17 @@ case " $* " in
     cat trace >&2 ;;
   *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
   *" --list "*) echo list >> order; cat inventory ;;
-  *" --skip playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics "*)
+  *" --skip playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics --format json "*)
     test -z "$DISC_KEY_DIAGNOSTIC_TEST_CHILD" || exit 3
-    echo checks >> order; grep '^test ' local | grep -v '::restore_preflight_emits_safe_key_failure_diagnostics ' || : ;;
+    echo checks >> order; cat local
+    if grep -q "^timeout$" local; then exit 124; fi ;;
   *" --exact playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics --nocapture --format json "*)
     test "$DISC_KEY_DIAGNOSTIC_TEST_CHILD" = 1 || exit 3
-    echo key >> order; cat trace ;;
+    echo key >> order
+    # Player diagnostics append through a separate descriptor. The next
+    # libtest event must not overwrite them at an earlier file offset.
+    python3 -I -B -c 'import fcntl, os; assert fcntl.fcntl(1, fcntl.F_GETFL) & os.O_APPEND' || exit 3
+    cat trace ;;
   *" --exact player::stream_seek::partial_download_seek_and_restore_match_replay "*)
     test "$DISC_MIPS_STREAM_TIMING" = 1 || exit 3
     echo stream >> order; grep '^stream_fixture ' local || : ;;
@@ -199,11 +204,21 @@ esac
                   for cause in ("timeout", "channel", "other_core_error")]
         summary = json.dumps(dict(type="test", event="ok", name=KEY_TEST))
 
-        def check(rows, included=names, trace=causes + [summary]):
-            return self.run_check([f"test {name} ... ok" for name in rows], mode="player",
+        def check(rows, included=names, trace=causes + [summary], extra=()):
+            events = [json.dumps(dict(type="test", event="ok", name=name))
+                      for name in rows if name != KEY_TEST]
+            return self.run_check([causes[0], *events, *extra], mode="player",
                                   inventory=[f"{name}: test" for name in included], diagnostics=trace)
 
-        self.assertEqual(check(names[::-1]).returncode, 0)
+        ok = check(names[::-1])
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertNotIn("qualification_audio_key_diagnostic", ok.stdout + ok.stderr)
+        self.assertNotEqual(check(names, extra=["timeout"]).returncode, 0)
+        failure = check(names, extra=[json.dumps(dict(type="test", event="failed", name=names[-1]))])
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn(names[-1], failure.stderr)
+        self.assertNotEqual(check(names[:-1], extra=[json.dumps(dict(
+            type="test", event="ignored", name=names[-1]))]).returncode, 0)
         self.assertEqual(check(names[:-1]).returncode, 1)
         self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
         self.assertEqual(check(names[:-2], names[:-2]).returncode, 1)
