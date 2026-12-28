@@ -111,10 +111,14 @@ All 20 tests use synthetic sockets, with receiver activation replaced
 by a test callback. They neither change the output mode nor play music.
 
 The `--player` pass runs only in QEMU and rejects `--device`. It uses the
-default service features and checks search, artist pages, collection, queue
-provider and actor, v8, lyrics, selection lookup, PCM conversion and resident
-seeks. Each group must be present, and every selected test must pass by name.
-The queue snapshot and PCM packing benchmarks remain opt-in.
+default service features to check Search, library filtering, page navigation,
+collection, queue, v8 controls, lyrics, selection and PCM conversion. It also
+checks unplayable tracks, interrupted commands, pacing, seeks and decoder
+position after a reconnect. Each group must be present and every selected
+test must pass by name. The audio key diagnostic gets a fresh QEMU process
+so the runner can verify its failure categories without printing its output.
+The synthetic HTTP service stays on the host. Queue and pager snapshot
+timings and PCM packing benchmarks remain opt-in.
 
 The `--recovery` pass runs only in QEMU. It checks every compiled
 session recovery test by name, including Wi-Fi resume, boot readiness and

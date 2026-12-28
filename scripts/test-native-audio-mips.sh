@@ -105,9 +105,13 @@ check_seeks() {
 }
 
 # Restrict the service harness to in-process fixtures with no live account.
-filters=(catalog::library_browser::discovery_tests:: catalog::collection::
-  catalog::queue_provider:: enrollment::queue_actor::
+filters=(catalog::library_browser::discovery_tests:: catalog::library_browser::filter_tests::
+  catalog::library_browser::tests:: catalog::paging:: catalog::collection::
+  catalog::queue_provider:: enrollment::queue_actor:: enrollment::library_browser_fixtures::
   enrollment::v8_fixtures:: enrollment::lyrics_seek:: playback::selection_lookup_tests::
+  playback::unplayable_tests:: enrollment::audio_containment:: resident_player::audio_containment::
+  native_player::resilience_tests:: resident_player::resilience_tests::
+  resident_player::wifi_resume_decoder_tests:: resident_player::v8_position_tests:: pacing::immediate_tests::
   pcm_conversion_fixtures::rounded_packets_match_the_reference resident_player::seek_tests::)
 
 # Only the listed synthetic peers can run on the DISC. The integration
@@ -159,9 +163,9 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     case "$suite" in
       receiver) set -- --exact "$@" ;;
       player)
-        # This opt-in queue snapshot benchmark is the only ignored case
-        # in the selected groups. Use the same exclusion for both calls.
-        set -- "$@" --skip catalog::queue_provider::spotify_queue_tests::queue_metadata_snapshot_cost ;;
+        # Keep opt-in snapshot timings out of both the inventory and the run.
+        set -- "$@" --skip catalog::queue_provider::spotify_queue_tests::queue_metadata_snapshot_cost \
+          --skip catalog::paging::replay_bound_tests::deep_pager_snapshot_cost ;;
       *) set -- ;;
     esac
     set -- qemu-mipsel -cpu P5600 /tests --test-threads=1 -Z unstable-options --force-run-in-process "$@"
@@ -219,8 +223,59 @@ PY
         --exact player::stream_seek::partial_download_seek_and_restore_match_replay
       exit 0
     fi
-    if [ "$suite" = player ] || [ "$suite" = receiver ]; then
-      if [ "$suite" = player ]; then timeout -k 3 15 "$@" --list; fi
+    if [ "$suite" = player ]; then
+      key=playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics
+      timeout -k 3 15 "$@" --list
+      # disc_log writes directly, even during a captured test. JSON keeps
+      # each result on its own line. Append from both writers since disc_log
+      # reopens stdout and advances a separate file offset.
+      results=$(mktemp ./player.XXXXXX)
+      player_status=0
+      timeout -k 3 150 "$@" --skip "$key" --format json >>"$results" 2>&1 || player_status=$?
+      # The native parent launches a second copy of itself and inspects
+      # its output. Under QEMU run only that child in a fresh process.
+      trace=$(mktemp ./key-diagnostics.XXXXXX)
+      DISC_KEY_DIAGNOSTIC_TEST_CHILD=1 timeout -k 3 20 qemu-mipsel -cpu P5600 /tests \
+        --test-threads=1 -Z unstable-options --force-run-in-process \
+        --exact "$key" --nocapture --format json >>"$trace" 2>&1 ||
+        { echo "MIPS audio key fixture failed" >&2; exit 1; }
+      python3 -I -B - "$trace" "$key" "$results" "$player_status" <<\PY
+import json, sys
+from pathlib import Path
+
+
+def events(path):
+    text = Path(path).read_text()
+    if "SYNTHETIC-SECRET-NOT-FOR-OUTPUT" in text:
+        sys.exit("Private fixture text in player diagnostics")
+    for line in text.splitlines():
+        if line.startswith("{"):
+            event = json.loads(line)
+            if event.get("type") in ("test", "suite") and event.get("event") in ("failed", "ignored"):
+                sys.exit("MIPS player test did not pass: " + event.get("name", "suite"))
+            yield event
+
+
+for event in events(sys.argv[3]):
+    if event.get("type") == "test" and event.get("event") == "ok":
+        print("test", event["name"], "... ok")
+if sys.argv[4] != "0":
+    sys.exit("MIPS player fixtures exited with status " + sys.argv[4])
+
+causes, passed = set(), []
+for event in events(sys.argv[1]):
+    if event.get("type") == "test" and event.get("event") == "ok":
+        passed.append(event["name"])
+    if event.get("event") == "qualification_audio_key_diagnostic" and event.get("kind") == 10:
+        causes.add(event.get("cause"))
+if passed != [sys.argv[2]] or not {"timeout", "channel", "other_core_error"} <= causes:
+    sys.exit("Incomplete MIPS audio key diagnostics")
+print(f"test {passed[0]} ... ok")
+PY
+      rm -f "$trace" "$results"
+      exit 0
+    fi
+    if [ "$suite" = receiver ]; then
       timeout -k 3 150 "$@"
       exit 0
     fi

@@ -33,6 +33,7 @@ ROWS = [
 STREAM = "player::stream_seek::partial_download_seek_and_restore_match_replay"
 RECOVERY = "enrollment::session_recovery::"
 HANDOFF = RECOVERY + "wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls"
+KEY_TEST = "playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics"
 
 
 def recovery_cases():
@@ -123,6 +124,17 @@ case " $* " in
     cat trace >&2 ;;
   *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
   *" --list "*) echo list >> order; cat inventory ;;
+  *" --skip playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics --format json "*)
+    test -z "$DISC_KEY_DIAGNOSTIC_TEST_CHILD" || exit 3
+    echo checks >> order; cat local
+    if grep -q "^timeout$" local; then exit 124; fi ;;
+  *" --exact playback::unplayable_tests::restore_preflight_emits_safe_key_failure_diagnostics --nocapture --format json "*)
+    test "$DISC_KEY_DIAGNOSTIC_TEST_CHILD" = 1 || exit 3
+    echo key >> order
+    # Player diagnostics append through a separate descriptor. The next
+    # libtest event must not overwrite them at an earlier file offset.
+    python3 -I -B -c 'import fcntl, os; assert fcntl.fcntl(1, fcntl.F_GETFL) & os.O_APPEND' || exit 3
+    cat trace ;;
   *" --exact player::stream_seek::partial_download_seek_and_restore_match_replay "*)
     test "$DISC_MIPS_STREAM_TIMING" = 1 || exit 3
     echo stream >> order; grep '^stream_fixture ' local || : ;;
@@ -155,7 +167,7 @@ esac
             elif mode == "decoder":
                 expected = ["list", "checks", "stream"]
             elif mode == "player":
-                expected = ["list", "checks"]
+                expected = ["list", "checks", "key"]
             elif mode == "recovery":
                 expected = ["recovery-list", "recovery-unit", "recovery-flow"]
             elif mode == "audio":
@@ -181,20 +193,49 @@ esac
             "catalog::collection", "catalog::library_browser::discovery_tests",
             "catalog::queue_provider", "enrollment::queue_actor", "enrollment::v8_fixtures",
             "enrollment::lyrics_seek", "playback::selection_lookup_tests", "resident_player::seek_tests",
-        )] + ["pcm_conversion_fixtures::rounded_packets_match_the_reference",
+            "catalog::library_browser::tests", "catalog::library_browser::filter_tests",
+            "catalog::paging", "enrollment::library_browser_fixtures", "enrollment::audio_containment",
+            "resident_player::audio_containment", "resident_player::wifi_resume_decoder_tests",
+            "native_player::resilience_tests", "resident_player::resilience_tests",
+            "pacing::immediate_tests", "resident_player::v8_position_tests", "playback::unplayable_tests",
+        )] + [KEY_TEST, "pcm_conversion_fixtures::rounded_packets_match_the_reference",
              "enrollment::queue_actor::another_example"]
+        causes = [json.dumps(dict(event="qualification_audio_key_diagnostic", cause=cause, kind=10))
+                  for cause in ("timeout", "channel", "other_core_error")]
+        summary = json.dumps(dict(type="test", event="ok", name=KEY_TEST))
 
-        def check(rows, included=names):
-            return self.run_check([f"test {name} ... ok" for name in rows], mode="player",
-                                  inventory=[f"{name}: test" for name in included])
+        def check(rows, included=names, trace=causes + [summary], extra=()):
+            events = [json.dumps(dict(type="test", event="ok", name=name))
+                      for name in rows if name != KEY_TEST]
+            return self.run_check([causes[0], *events, *extra], mode="player",
+                                  inventory=[f"{name}: test" for name in included], diagnostics=trace)
 
-        self.assertEqual(check(names[::-1]).returncode, 0)
+        ok = check(names[::-1])
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertNotIn("qualification_audio_key_diagnostic", ok.stdout + ok.stderr)
+        self.assertNotEqual(check(names, extra=["timeout"]).returncode, 0)
+        failure = check(names, extra=[json.dumps(dict(type="test", event="failed", name=names[-1]))])
+        self.assertNotEqual(failure.returncode, 0)
+        self.assertIn(names[-1], failure.stderr)
+        failed_suite = json.dumps(dict(type="suite", event="failed"))
+        self.assertNotEqual(check(names, extra=[failed_suite]).returncode, 0)
+        for conflict in (failed_suite, summary.replace('"ok"', '"ignored"'),
+                         summary.replace('"ok"', '"failed"')):
+            self.assertNotEqual(check(names, trace=causes + [summary, conflict]).returncode, 0)
+        self.assertNotEqual(check(names[:-1], extra=[json.dumps(dict(
+            type="test", event="ignored", name=names[-1]))]).returncode, 0)
         self.assertEqual(check(names[:-1]).returncode, 1)
         self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
         self.assertEqual(check(names[:-2], names[:-2]).returncode, 1)
-        for index in (0, 1):
-            partial = names[:index] + names[index + 1:]
+        for missing in (names[0], names[1], names[8], names[12], names[15], KEY_TEST):
+            partial = [name for name in names if name != missing]
             self.assertEqual(check(partial, partial).returncode, 1)
+        for bad in (causes, causes[1:] + [summary], causes + [summary.replace(KEY_TEST, "other")],
+                    causes + [summary, summary], causes + [summary.replace('"ok"', '"ignored"')],
+                    causes + ["SYNTHETIC-SECRET-NOT-FOR-OUTPUT", summary]):
+            result = check(names, trace=bad)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("SYNTHETIC-SECRET", result.stdout + result.stderr)
         self.assertNotEqual(self.run_check([], [], mode="player").returncode, 0)
 
     def test_recovery_requires_its_own_process_inventory_and_containment_diagnostics(self):
