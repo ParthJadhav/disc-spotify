@@ -10,6 +10,9 @@
 #include <string.h>
 #include <time.h>
 
+static bool number(const char *text, uint64_t *out);
+#include "playback_usage.h"
+
 #ifndef PLAYER_SOCKET
 #define PLAYER_SOCKET "/usr/data/disc-spotify/catalog.sock"
 #endif
@@ -205,12 +208,14 @@ static bool advance_track(unsigned window) {
 
 struct window_result {
     uint64_t began, ready_ms, elapsed, delta;
+    struct usage usage;
 };
 
 static bool observe(unsigned window, struct window_result *result) {
     if (!await_playing()) return false;
     uint64_t start = now_ms(), first = player->pcm_samples, nonzero = player->pcm_nonzero;
     result->ready_ms = start - result->began;
+    if (ticks_per_second) result->usage.valid = sample_usage(&result->usage, false);
     do {
         uint64_t previous = player->pcm_samples;
         delay_ms(500);
@@ -218,6 +223,7 @@ static bool observe(unsigned window, struct window_result *result) {
             player->pcm_samples <= previous) return false;
         result->elapsed = now_ms() - start;
     } while (result->elapsed < window);
+    if (result->usage.valid) result->usage.valid = sample_usage(&result->usage, true);
     result->delta = player->pcm_samples - first;
     uint64_t expected = 88200 * result->elapsed / 1000;
     return result->elapsed < window + 2000 && result->delta >= expected * 9 / 10 &&
@@ -390,15 +396,27 @@ static int qualify_rest(unsigned window, const struct window_result *first) {
         puts("stop_unconfirmed");
         return 1;
     }
+    /* A lost sample must never prevent the normal Pause and Stop. */
+    if (ticks_per_second && (!first->usage.valid || !second.usage.valid)) {
+        puts("profile_unavailable");
+        return 1;
+    }
     printf("qualified %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64
            " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
            first->ready_ms, first->elapsed, first->delta, seek_ms, error_ms,
            second.ready_ms, second.elapsed, second.delta, stop_ms, generation, epoch);
+    if (ticks_per_second) {
+        printf("usage %ld", ticks_per_second);
+        print_usage(&first->usage);
+        print_usage(&second.usage);
+        putchar('\n');
+    }
     return 0;
 }
 
 int main(int argc, char **argv) {
-    bool qualify = argc == 8 && !strcmp(argv[1], "--qualify-row");
+    bool profile = argc == 8 + 2 * WATCH_COUNT && !strcmp(argv[1], "--profile-row");
+    bool qualify = profile || (argc == 8 && !strcmp(argv[1], "--qualify-row"));
     bool select = qualify || (argc == 8 && !strcmp(argv[1], "--select-row"));
     if ((!select && argc != 3) || strlen(argv[2]) > 2 ||
         strspn(argv[2], "0123456789") != strlen(argv[2])) return 2;
@@ -410,6 +428,10 @@ int main(int argc, char **argv) {
     signal(SIGINT, interrupt);
     signal(SIGHUP, interrupt);
     signal(SIGTERM, interrupt);
+    if (profile && !watch_processes(argv + 8)) {
+        puts("refused");
+        return 1;
+    }
     cat_init(&client);
     unsigned window = seconds * 1000;
     bool clean;

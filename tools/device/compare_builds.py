@@ -96,6 +96,10 @@ def measurements(report):
                   resume_window_ms=segment(resume), stop_ms=integer(playback["stop_ms"], 1, 5000))
     values.update(resources(report["candidate"], "idle"))
     values.update(resources(playback["post_stop"], "stopped"))
+    start_usage, resume_usage = resources(start, "start"), resources(resume, "resume")
+    require(bool(start_usage) == bool(resume_usage), "incomplete_profile")
+    values.update(start_usage)
+    values.update(resume_usage)
     if "startup_wait_ms" in report:
         values["startup_wait_ms"] = integer(report["startup_wait_ms"])
     events = report["timings"]

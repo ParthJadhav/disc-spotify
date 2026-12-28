@@ -87,7 +87,7 @@ def resources(lines):
     return boot, ticks, cores, available, processes
 
 
-def evaluate(raw, expected, seconds, *, selection=None):
+def evaluate(raw, expected, seconds, *, selection=None, watch=None):
     lines = iter(raw.splitlines(keepends=True))
     boot, ticks, cores, _, before = resources(lines)
     first = next(lines)
@@ -146,6 +146,10 @@ def evaluate(raw, expected, seconds, *, selection=None):
     pcm_delta = samples[-1][1] - samples[0][1]
     if expected == "playing" and not 0.90 <= pcm_delta / (88200 * duration) <= 1.10:
         raise CheckFailed("pcm_rate")
+    if watch is not None:
+        # Only the running controller needs these PID/start tick pairs.
+        # Do not write them into a report or the restore receipt.
+        watch[:] = [v for role in ROLES for v in after[role][:2]]
     return {"seconds": round(duration, 2), "samples": len(samples), "pcm_delta": pcm_delta,
             "nonzero_delta": samples[-1][2] - samples[0][2], "cpu_percent_one_core": cpu,
             "rss_kib": {role: after[role][3] for role in after}, "available_kib": available}
@@ -178,7 +182,8 @@ set -- /proc/self/fd/9 "$@"
     action = {None: SAMPLE, "cycle": 'exec "$1" --resume-paused "$2"',
               "advance": 'exec "$1" --advance-paused "$2"',
               "catalog": 'exec "$1" "$3"',
-              "qualify": 'exec "$1" --qualify-row "$2" "$3" "$4" "$5" "$6" "$7"',
+              "qualify": ('probe=$1; shift; exec "$probe" --profile-row "$@"' if len(args) == 13 else
+                          'exec "$1" --qualify-row "$2" "$3" "$4" "$5" "$6" "$7"'),
               "start": 'exec "$1" --select-row "$2" "$3" "$4" "$5" "$6" "$7"'}[mode]
     return shlex.join(["sh", "-c", prepare + action, "disc-check", digest, str(seconds), *map(str, args)])
 
@@ -206,6 +211,7 @@ def run_probe(host, control, seconds, *, mode=None, args=()):
     if proc.returncode:
         if mode and proc.returncode == 1:
             reasons = {b"refused\n": "refused", b"paused\n": "failed_paused",
+                       b"profile_unavailable\n": "profile_unavailable",
                        b"resume_refused\n": "resume_refused",
                        b"unconfirmed\n": "pause_unconfirmed", b"seek_unconfirmed\n": "seek_unconfirmed",
                        b"stop_unconfirmed\n": "stop_unconfirmed"}
@@ -214,8 +220,8 @@ def run_probe(host, control, seconds, *, mode=None, args=()):
     return proc.stdout
 
 
-def observe(host, control, expected, seconds, *, selection=None):
-    return evaluate(run_probe(host, control, seconds), expected, seconds, selection=selection)
+def observe(host, control, expected, seconds, *, selection=None, watch=None):
+    return evaluate(run_probe(host, control, seconds), expected, seconds, selection=selection, watch=watch)
 
 
 def search_row(host, control, query, index, seconds, *, with_row=False):
@@ -291,8 +297,16 @@ def exercise(host, control, seconds, mode, args=()):
     return {"seconds": elapsed / 1000, "pcm_delta": delta, "paused": True}
 
 
-def qualification(raw, seconds, before):
+def qualification(raw, seconds, before, *, profile=False):
     """Accept only the numeric receipt from the single device-side control process."""
+    if profile:
+        receipt, _, usage = raw.partition(b"\n")
+        raw = receipt + b"\n"
+        if not re.fullmatch(rb"usage(?: [0-9]{1,10}){19}\n", usage):
+            raise CheckFailed("invalid_profile")
+        hz, *data = map(int, usage.split()[1:])
+        if not 1 <= hz <= 1000000 or max(data) > 2**32 - 1:
+            raise CheckFailed("invalid_profile")
     if not re.fullmatch(rb"qualified(?: [0-9]{1,8}){9}(?: [0-9]{1,20}){2}\n", raw):
         raise CheckFailed("invalid_qualify")
     fields = list(map(int, raw.split()[1:]))
@@ -310,6 +324,15 @@ def qualification(raw, seconds, before):
 
     public = dict(start=segment(start, first_ms, first_pcm), seek_ms=seek, seek_error_ms=error,
                   resume=segment(resume, second_ms, second_pcm), stop_ms=stop, stopped=True)
+    if profile:
+        for phase, ms, sample in (("start", first_ms, data[:9]), ("resume", second_ms, data[9:])):
+            available, *pairs = sample
+            if not all(pairs[1::2]):
+                raise CheckFailed("invalid_profile")
+            cpu = {role: round(100000 * ticks / (hz * ms), 2)
+                   for role, ticks in zip(ROLES, pairs[::2])}
+            public[phase].update(available_kib=available, cpu_percent_one_core=cpu,
+                                 rss_kib=dict(zip(ROLES, pairs[1::2])))
     return public, generation, epoch
 
 
