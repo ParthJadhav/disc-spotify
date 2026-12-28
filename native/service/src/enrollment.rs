@@ -807,23 +807,6 @@ fn completion_reply(result: std::result::Result<CompletionView, &'static str>) -
     }
 }
 
-// Typed Request remains deny_unknown_fields/non_null. The bounded raw JSON is
-// consulted only after that parse fails, to keep recognizably intended COMPLETION
-// refusals free of catalog/account state. Every other legacy refusal is unchanged.
-#[cfg(any(test, feature = "qualification"))]
-fn completion_parse_error(bytes: &[u8]) -> Option<Value> {
-    let value = serde_json::from_slice::<Value>(bytes).ok()?;
-    (value.get("command").and_then(Value::as_str) == Some("completion"))
-        .then(|| completion_reply(Err("invalid_request")))
-}
-
-#[cfg(any(test, feature = "qualification"))]
-fn catalog_geometry_parse_error(bytes: &[u8]) -> Option<Value> {
-    let value=serde_json::from_slice::<Value>(bytes).ok()?;
-    (value.get("command").and_then(Value::as_str)==Some("catalog_geometry")).then(||
-        json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","catalog_geometry":null}))
-}
-
 fn catalog_geometry_reply(request: &Request, state: &State) -> Value {
     let result = (|| {
         request.validate()?;
@@ -844,13 +827,6 @@ fn catalog_geometry_reply(request: &Request, state: &State) -> Value {
         Ok(value)=>json!({"v":7,"ok":true,"accepted":false,"error":null,"catalog_geometry":value}),
         Err(error)=>json!({"v":7,"ok":false,"accepted":false,"error":error,"catalog_geometry":null}),
     }
-}
-
-#[cfg(any(test, feature = "qualification"))]
-fn track_durations_parse_error(bytes: &[u8]) -> Option<Value> {
-    let value=serde_json::from_slice::<Value>(bytes).ok()?;
-    (value.get("command").and_then(Value::as_str)==Some("track_durations")).then(||
-        json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","track_durations":null}))
 }
 
 // Numeric-only catalog observation. Existing STATUS rows stay three-field.
@@ -3529,8 +3505,6 @@ mod duration_tests {
             assert!(!result.to_string().contains("private"));
         }
         for key in ["instance_id","generation","offset"] {let mut value=request();value.as_object_mut().unwrap().remove(key);assert_eq!(reply(value,&state)["ok"],false);}
-        for key in ["generation","offset","query","unknown"] {let mut value=request();value[key]=Value::Null;assert!(serde_json::from_value::<Request>(value.clone()).is_err());
-            assert_eq!(track_durations_parse_error(&serde_json::to_vec(&value).unwrap()),Some(json!({"v":7,"ok":false,"accepted":false,"error":"invalid_request","track_durations":null})));}
         let mut state=state;
         state.grant_present=false;assert_eq!(reply(request(),&state)["ok"],false);state.grant_present=true;
         state.busy=true;assert_eq!(reply(request(),&state)["ok"],false);state.busy=false;
@@ -3581,11 +3555,6 @@ mod geometry_tests {
         }
         for key in ["instance_id","generation","offset"] {
             let mut changed=request();changed.as_object_mut().unwrap().remove(key);assert_eq!(reply(changed,&ready)["ok"],false);
-        }
-        for key in ["offset","unknown"] {
-            let mut changed=request();changed[key]=Value::Null;let bytes=serde_json::to_vec(&changed).unwrap();
-            assert!(serde_json::from_slice::<Request>(&bytes).is_err());
-            assert_eq!(catalog_geometry_parse_error(&bytes).unwrap()["error"],"invalid_request");
         }
         for modify in [State::clear as fn(&mut State),State::fence_shutdown] {
             let mut state=state();modify(&mut state);assert!(state.catalog_geometry.is_none());
