@@ -196,10 +196,16 @@ if [[ $suite == decoder ]]; then
     $1 == "stream_fixture" {
       if (!n) spec = "action=seek seconds=180 delay_ms=120 kib_s=4096"
       else spec = "action=restore seconds=60 delay_ms=180 kib_s=512"
+      # The final page rounds duration up by less than 5120/44100 s.
+      # At 90% this adds at most 104 ms to the nominal target.
+      nominal = n ? 54000 : 162000
+      target = substr($8,11) + 0
+      landing = substr($9,11) + 0
       if (NF != 11 || ($2 " " $3 " " $4 " " $5) != spec ||
           $6 !~ /^bytes=[1-9][0-9]*$/ || substr($6,7) + 0 <= 245760 ||
           $7 !~ /^requests=[1-9][0-9]*$/ || substr($7,10) + 0 < 2 ||
           $8 !~ /^target_ms=[1-9][0-9]*$/ || $9 !~ /^landed_ms=[1-9][0-9]*$/ ||
+          target < nominal || target > nominal + 104 || landing > target || target - landing > 24 ||
           $10 !~ /^pcm_samples=[1-9][0-9]*$/ || $11 !~ /^elapsed_us=[1-9][0-9]*$/) bad = 1
       n++
     }
