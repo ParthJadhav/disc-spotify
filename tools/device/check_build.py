@@ -21,6 +21,20 @@ import check_player as player
 from check_player import CheckFailed as Refused
 
 BINARIES = {"native": "disc-resident-service", "helper": "disc-audio", "ui": "mq_ui"}
+
+TRIAL_SCRIPTS = HERE / "trial"
+INSPECT = (TRIAL_SCRIPTS / "inspect.sh").read_text()
+RECONCILE = (TRIAL_SCRIPTS / "reconcile.sh").read_text()
+RELEASE = (TRIAL_SCRIPTS / "release-native.sh").read_text()
+RELEASE_UI = (TRIAL_SCRIPTS / "release-ui.sh").read_text()
+
+# Distinguish an absent process from a changed installation or binding.
+# These codes belong to INSPECT only. Other scripts reuse exit statuses.
+INSPECTION_ERRORS = {
+    2: "unexpected_installation", 3: "duplicate_process", 4: "missing_process",
+    5: "unexpected_owner", 6: "unexpected_executable", 7: "unexpected_ui_binding",
+}
+
 SERIES_FILE = ".riffnook-workload-v1"
 DIGEST = re.compile("[0-9a-f]{64}")
 LABEL = re.compile("trial_[0-9a-f]{16}")
@@ -379,183 +393,9 @@ def parse(argv):
     inspect = commands.add_parser("inspect", help="check the installed build and idle state without restoring")
     inspect.add_argument("directory", type=Path)
     args = p.parse_args(argv)
-    if args.action == "run" and (not args.search.isprintable() or args.search.strip() != args.search
-                                 or not 1 <= len(args.search.encode()) <= 96):
+    if args.action == "run" and not player.valid_query(args.search):
         p.error("use a public query of 1–96 printable bytes with no outer spaces")
     return args
-
-
-# Return only known roles and digests. Reject other stages, updater-selected
-# installations, stale executable labels and unknown UI helper bindings.
-INSPECT = r"""
-set -eu
-d=/tmp/disc-dev/$1
-base=/opt/diskos/bin
-alias=/tmp/disc-spotify-app
-run=/run/disc-spotify
-[ "$(readlink "$alias")" = "$base" ] || exit 2
-[ ! -e /tmp/.disc_spotify_selection ] && [ ! -L /tmp/.disc_spotify_selection ] &&
-    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] && "$base/diskos-selected" || exit 2
-n= u= h=
-for p in /proc/[0-9]*; do
-    path=$(readlink "$p/exe" 2>/dev/null) || continue
-    case "$path" in
-      */disc-resident-service) [ -z "$n" ] || exit 3; n=$p;;
-      */disc-audio)
-        if tr '\000' '\n' < "$p/cmdline" | grep -Fxq -- --dacp-publish; then continue; fi
-        [ -z "$h" ] || exit 3; h=$p;;
-      /usr/data/mq_ui) [ -z "$u" ] || exit 3; u=$p;;
-    esac
-done
-[ -n "$n" ] && [ -n "$u" ] || exit 4
-case "$(readlink "$n/exe")" in
-  "$base/disc-resident-service")
-    source=base
-    root=$base
-    [ ! -e "$run/native.stop" ] && [ -f "$run/native.owner" ] || exit 5
-    read -r pid start inode < "$run/native.owner" || exit 5
-    [ "$n" = "/proc/$pid" ] && [ "$(cat "$run/native.pid")" = "$pid" ] &&
-    [ "$(ls -diL "$n/exe" | awk '{print $1}')" = "$inode" ] &&
-    [ "$(awk '{sub(/^.*\) /,"");print $20}' "$n/stat")" = "$start" ] || exit 5
-    [ -f "$run/native.watch" ] && read -r watcher since < "$run/native.watch" || exit 5
-    case "$watcher:$since" in *[!0-9:]*|:*|*:) exit 5;; esac
-    parent=$(awk '{sub(/^.*\) /,"");print $2}' "$n/stat") || exit 5
-    # BusyBox can leave the supervisor's shell between the recorded
-    # watch process and the resident child. Accept only the same init script.
-    if [ "$parent" != "$watcher" ]; then
-        [ "$(cat "/proc/$parent/comm")" = S99disc_spotify ] &&
-          [ "$(awk '{sub(/^.*\) /,"");print $2}' "/proc/$parent/stat")" = "$watcher" ] || exit 5
-    fi
-    [ "$(cat "/proc/$watcher/comm")" = S99disc_spotify ] &&
-      [ "$(awk '{sub(/^.*\) /,"");print $20}' "/proc/$watcher/stat")" = "$since" ] || exit 5;;
-  "$d/disc-resident-service")
-    source=ram
-    root=$d
-    [ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ -f "$d/restore-init" ] &&
-    [ "$n" = "/proc/$(cat "$d/native.pid")" ] || exit 5;;
-  *) exit 5;;
-esac
-[ "$n/exe" -ef "$root/disc-resident-service" ] && [ "$u/exe" -ef /usr/data/mq_ui ] || exit 6
-if [ "$source" = ram ] && [ "${3:-}" = service ]; then
-    # The installed helper can have the same hash as a staged one. Check
-    # the launch argument, actual child and inode, including during recovery.
-    [ ! -e "$d/disc-audio" ] && [ ! -L "$d/disc-audio" ] &&
-      tr '\000' '\n' < "$n/cmdline" | awk -v h="$base/disc-audio" '
-        prev=="--audio-helper" {count++; if ($0==h) ok=1}
-        {prev=$0}
-        END {exit !(count==1 && ok)}
-      ' || exit 6
-    root=$base
-fi
-if [ -n "$h" ]; then
-    helper=$h/exe
-    [ "$helper" -ef "$root/disc-audio" ] &&
-      [ "/proc/$(awk '{sub(/^.*\) /,"");print $2}' "$h/stat")" = "$n" ] || exit 6
-else
-    # A managed helper may fail before accepting its first request.
-    # Only retirement can use the expected file as identity proof.
-    [ "$source" = ram ] && [ "${2:-}" = recover ] || exit 4
-    helper=$root/disc-audio
-    [ -f "$helper" ] && [ ! -L "$helper" ] || exit 6
-fi
-value() { tr '\000' '\n' < "$u/environ" | sed -n "s/^$1=//p"; }
-case "$(value DISC_AUDIO_HELPER_PATH)" in
-  "$alias/disc-audio") binding=base;;
-  "$d/disc-audio") binding=ram;;
-  *) exit 7;;
-esac
-[ "$(value DISC_SPOTIFY_ARTDEC_PATH)" = "$alias/diskos-artdec" ] || exit 7
-echo "$source $binding"
-for file in /proc/sys/kernel/random/boot_id "$n/exe" "$helper" "$u/exe" "$base/diskos-artdec"; do
-    sha256sum "$file" | cut -d' ' -f1
-done
-"""
-
-# Distinguish an absent process from a changed installation or binding.
-# These codes belong to INSPECT only. Other scripts reuse exit statuses.
-INSPECTION_ERRORS = {
-    2: "unexpected_installation", 3: "duplicate_process", 4: "missing_process",
-    5: "unexpected_owner", 6: "unexpected_executable", 7: "unexpected_ui_binding",
-}
-
-# Only the recorded boot and owner may release a stranded lock. flock
-# distinguishes a stale transfer from one still running after host loss.
-# With no resident or helper left, an empty init stop record and trial
-# restoration marker are evidence that our handoff needs to restart init.
-RECONCILE = r"""
-set -eu
-d=/tmp/disc-dev/$1
-lock=/tmp/disc-dev/.upload
-run=/run/disc-spotify
-base=/opt/diskos/bin
-[ "$(sha256sum /proc/sys/kernel/random/boot_id | cut -d' ' -f1)" = "$2" ] &&
-    [ "$(readlink /tmp/disc-spotify-app)" = "$base" ] &&
-    [ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ ! -L "$lock" ] || exit 2
-if [ -e "$lock" ]; then
-    [ -f "$lock" ] || exit 3
-    exec 9<"$lock"
-    flock -n 9 && [ /proc/self/fd/9 -ef "$lock" ] && [ "$(cat "$lock")" = "$d" ] || exit 3
-    trap 'if [ /proc/self/fd/9 -ef "$lock" ]; then rm -f "$lock"; fi' EXIT
-fi
-helper=0
-for p in /proc/[0-9]*; do
-    case "$(readlink "$p/exe" 2>/dev/null)" in
-      */disc-resident-service) exit 0;;
-      */disc-audio) helper=1;;
-    esac
-done
-[ "$helper" = 0 ] && [ -f "$d/restore-init" ] && [ "$(cat "$d/trial")" = "$2" ] &&
-    [ -f "$run/native.stop" ] && [ ! -L "$run/native.stop" ] && [ ! -s "$run/native.stop" ] &&
-    [ ! -e "$run/native.owner" ] && [ ! -e "$run/native.pid" ] && [ ! -e "$run/control.lock" ] &&
-    [ ! -e /tmp/.disc_spotify_selection ] && [ ! -L /tmp/.disc_spotify_selection ] &&
-    [ -f /tmp/.diskos_ready ] && [ ! -L /tmp/.diskos_ready ] && "$base/diskos-selected" &&
-    [ "$(sha256sum "$base/disc-resident-service" | cut -d' ' -f1)" = "$3" ] &&
-    [ "$(sha256sum "$base/disc-audio" | cut -d' ' -f1)" = "$4" ] || exit 4
-if [ -f "$run/native.watch" ]; then
-    read -r w since < "$run/native.watch"
-    case "$w" in ''|*[!0-9]*) exit 4;; esac
-    [ ! -e "/proc/$w" ] || exit 4
-fi
-DISC_SPOTIFY_START=ui /etc/init.d/S99disc_spotify start 9<&- >/dev/null
-"""
-
-# run-native --restore retains the helper until the UI has been rebound.
-# Remove only this run's known files after checking all live references.
-RELEASE = r"""
-set -eu
-d=/tmp/disc-dev/$1
-[ ! -L /tmp/disc-dev ] && [ ! -L "$d" ] && [ ! -e /tmp/disc-dev/.upload ] || exit 2
-[ -d "$d" ] || exit 0
-[ ! -L "$d/trial" ] && [ "$(cat "$d/trial")" = "$2" ] || exit 3
-for p in /proc/[0-9]*; do
-    case "$(readlink "$p/exe" 2>/dev/null)" in
-      "$d/"*) exit 4;;
-      /usr/data/mq_ui) if tr '\000' '\n' < "$p/environ" | grep -Fq "$d/"; then exit 4; fi;;
-    esac
-done
-rm -f "$d/disc-resident-service" "$d/disc-audio" "$d/native.exit" "$d/native.pid" "$d/native.stderr" "$d/native.stdout" "$d/restore-init" "$d/trial"
-rmdir "$d"
-"""
-
-
-RELEASE_UI = r"""
-set -eu
-for root in /usr/data /tmp; do
-    d=$root/.disc-ui-hotreplace-$1
-    [ ! -L "$root" ] && [ ! -L "$d" ] || exit 1
-    [ -d "$d" ] || continue
-    [ "$(ls -ldn "$d" | awk '{print $1,$3,$4}')" = "drwx------ 0 0" ] || exit 2
-    for file in "$d/previous" "$d/restore" "$d/candidate"; do
-        [ ! -L "$file" ] || exit 3
-        [ -e "$file" ] || continue
-        [ -f "$file" ] || exit 3
-        digest=$(sha256sum "$file" | cut -d' ' -f1)
-        [ "$digest" = "$2" ] || [ "$digest" = "$3" ] || exit 3
-    done
-    rm -f "$d/launch" "$d/previous" "$d/candidate" "$d/restore"
-    rmdir "$d"
-done
-"""
 
 
 def parse_snapshot(raw):
@@ -579,6 +419,10 @@ def receiver_clock(report):
     return None
 
 
+def is_counter(value):
+    return type(value) is int and 0 <= value < 2**32
+
+
 def packet_detail(data):
     """Keep only counters from a helper that can locate its peak interval."""
     fields = ("max_gap_packet", "padded_stop_gap_us", "over_100_ms")
@@ -586,7 +430,7 @@ def packet_detail(data):
     result = {key: data.get(key) for key in fields}
     if any(key in data for key in options):
         result.update((key, data.get(key)) for key in options)
-    if not all(type(v) is int and 0 <= v < 2 ** 32 for v in result.values()):
+    if not all(is_counter(v) for v in result.values()):
         return None
     if result["max_gap_packet"] < 2:
         return None
@@ -597,61 +441,68 @@ def packet_detail(data):
     return result
 
 
+SELECT = "disc_select_first_pcm_v1"
+SENDER = "disc_sender_timing_v1"
+TIMING_FIELDS = {
+    SELECT: ("select_ms", "metadata_ms", "key_ms", "stream_ms", "load_first_pcm_ms"),
+    SENDER: ("packets", "max_gap_us", "over_30_ms"),
+    "disc_audio_wait_v1": ("wait_us",),
+}
+OPTIONAL_STAGES = ("resolve_ms", "before_prepare_ms", "stop_ms", "scratch_ms", "load_decoded_ms", "pacer_ms")
+
+
+def timing_counters(event, data):
+    """Only allow named, bounded integers out of a private diagnostic."""
+    values = {key: data[key] for key in TIMING_FIELDS[event]}
+    if not all(is_counter(v) for v in values.values()):
+        return None
+    if event == SELECT:
+        values.update((k, data[k]) for k in OPTIONAL_STAGES if is_counter(data.get(k)))
+    return {"event": event, **values}
+
+
+def attach_receiver_timings(starts, stops):
+    """Only compare complete pairs. Older helpers may lack packet details."""
+    if len(starts) != 2 or len(stops) != 2 or not all(starts):
+        return
+    have_details = all(detail for _, detail in stops)
+    for clock, (sender, detail) in zip(starts, stops):
+        sender["receiver_ms"] = clock
+        if have_details:
+            sender["packet_detail"] = detail
+
+
 def timings(raw):
-    """Older builds can lack these events. Never print raw diagnostic fields."""
-    fields = {"disc_select_first_pcm_v1": ("select_ms", "metadata_ms", "key_ms",
-                                          "stream_ms", "load_first_pcm_ms"),
-              "disc_sender_timing_v1": ("packets", "max_gap_us", "over_30_ms"),
-              "disc_audio_wait_v1": ("wait_us",)}
-    result = []
-    trace = []
-    details = []
+    """A truncated or interrupted trace can still supply anonymous counters."""
     lines = raw.splitlines()
     complete = len(lines) < 20
+    result, starts, stops = [], [], []
     for line in lines[-20:]:
         try:
             obj = json.loads(line)
             event = obj["event"]
+            state = obj.get("state")
             if event == "disc_managed_helper_report_v1":
-                state = obj.get("state")
-                if state == 2:
-                    trace.append(("start", receiver_clock(obj)))
-                elif type(state) is not int or state not in (1, 4, 6):
-                    # Even a flush without a packet summary splits a window.
+                # A flush, fault or malformed START has no clock. Keep its
+                # place so the next STOP cannot match an earlier START.
+                if type(state) is not int or state not in (1, 4, 6):
+                    starts.append(receiver_clock(obj))
+                continue
+            data = obj.get("sender", obj) if event == SENDER else obj
+            row = timing_counters(event, data)
+            if row is not None:
+                result.append(row)
+            if event == SENDER:
+                if row is None or type(state) is not int or state != 4 or len(starts) != len(stops) + 1:
                     complete = False
-                continue
-            if event in ("disc_log_dropped_v1", "disc_sender_fault_v1"):
-                complete = False
-                continue
-            if event == "disc_sender_timing_v1":
-                trace.append(("stop", None))
-            data = obj.get("sender", obj) if event == "disc_sender_timing_v1" else obj
-            values = {key: data[key] for key in fields[event]}
-            if all(type(v) is int and 0 <= v < 2 ** 32 for v in values.values()):
-                if event == "disc_select_first_pcm_v1":
-                    # Resolution and decode timing were introduced separately.
-                    for key in ("resolve_ms", "before_prepare_ms", "stop_ms", "scratch_ms",
-                                "load_decoded_ms", "pacer_ms"):
-                        value = data.get(key)
-                        if type(value) is int and 0 <= value < 2 ** 32:
-                            values[key] = value
-                result.append(dict(event=event, **values))
-                if event == "disc_sender_timing_v1" and type(obj.get("state")) is int and obj["state"] == 4:
-                    trace[-1] = ("stop", result[-1])
-                    details.append(packet_detail(data))
+                else:
+                    stops.append((row, packet_detail(data)))
         except (KeyError, TypeError, ValueError, RecursionError):
+            # Includes unrecognized events, dropped logs and sender faults.
             complete = False
-            continue
-    # A flush, extra start, malformed report or truncated tail makes
-    # attribution ambiguous. Keep the existing packet metrics in that case.
-    if (complete and len(result) <= 16 and
-            [kind for kind, _ in trace] == ["start", "stop", "start", "stop"] and
-            all(value is not None for _, value in trace)):
-        have_details = all(details)
-        for (_, clock), (_, sender), detail in zip(trace[::2], trace[1::2], details):
-            sender["receiver_ms"] = clock
-            if have_details:
-                sender["packet_detail"] = detail
+
+    if complete and len(result) <= 16:
+        attach_receiver_timings(starts, stops)
     return result[-16:]
 
 
@@ -771,13 +622,10 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait|managed_helper_report|l
                                  2 * args.seconds + 10, with_row=True)
 
     def play(self, args, row):
-        if self.profile:
-            require(len(self.watch) == 2 * len(player.ROLES), "profile_unavailable")
-            row = (*row, *self.watch)
-        raw = player.run_probe(self.host, self.control, args.seconds, mode="qualify", args=row)
-        public, generation, epoch = player.qualification(raw, args.seconds, row[2], profile=self.profile)
-        public["post_stop"] = self.observe("stopped", (row[0], generation, epoch))
-        return public
+        report = {}
+        player.qualify(report, self.host, self.control, args.seconds, row,
+                       watch=self.watch if self.profile else None)
+        return report
 
 
 def main():

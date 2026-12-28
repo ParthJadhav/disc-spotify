@@ -2,11 +2,11 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
-import os
-import signal
 import tempfile
 import unittest
 from unittest import mock
@@ -16,6 +16,13 @@ from test_catalog_status import fixture, queued, wire
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_player as measure
 import check_build as build
+
+
+INSTANCE = "c" * 32
+
+
+def remote_result(raw=b"", code=0):
+    return subprocess.CompletedProcess([], code, raw, b"PRIVATE")
 
 
 def resources(tick, boot="a" * 32):
@@ -42,6 +49,26 @@ def observation(phase="playing", *, generation=3, queue=None):
                                  sink_running=phase == "playing", generation=0 if phase == "idle" else generation)
         lines.extend([f"{20 + i}.00\n".encode(), wire(dict(fixture(), state=state))])
     return b"".join([*lines, wire(q), resources(13)])
+
+
+def search_state(commands, case):
+    search = "search_categories" in commands
+    tracks = "library_open" in commands
+    state = dict(phase="ready", busy=False, grant_present=True, error=None,
+                 load_queued=False, offset=0, generation=6 + search + tracks,
+                 authorization=dict(phase="complete"),
+                 playback=dict(phase="paused" if case == "paused" else "idle", generation=9,
+                               control_pending=False, load_pending=False, failed=False,
+                               sink_running=False))
+    if search:
+        state["library"] = dict(view="tracks" if tracks else "search", scanning=False,
+                                title="other" if case == "mismatch" else "test",
+                                entries=[] if tracks else [dict(kind="tracks")])
+    if tracks:
+        state["tracks"] = [dict(title="PRIVATE")] * 2
+        if case == "changed":
+            state["generation"] += 1
+    return state
 
 
 class PlayerWindow(unittest.TestCase):
@@ -75,7 +102,7 @@ class PlayerWindow(unittest.TestCase):
     def test_trial_profile_uses_the_candidate_pids_and_verifies_stop(self):
         args = build.parse(["run", "/tmp/example", "--profile", "--search", "test", "--select-row", "2"])
         device = build.Device("test", "fixture", profile=args.profile)
-        row = ("c" * 32, 8, 0, 1, 180000)
+        row = (INSTANCE, 8, 0, 1, 180000)
         with self.assertRaisesRegex(measure.CheckFailed, "^profile_unavailable$"):
             device.play(args, row)
         old = observation("idle").replace(b"ui 100 10", b"ui 501 50")
@@ -203,72 +230,69 @@ class PlayerWindow(unittest.TestCase):
                 measure.main()
             run.assert_not_called()
 
+    def run_check(self, *args, success=True):
+        out = io.StringIO()
+        with mock.patch("sys.argv", ["measure", *args]), \
+                mock.patch.dict(os.environ, DISC_HOST="root@test", DISC_CONTROL="/socket"), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(measure.main(), 0 if success else 1)
+        self.assertNotIn("PRIVATE", out.getvalue())
+        self.assertNotIn(INSTANCE, out.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertIs(report["success"], success)
+        return report
+
+    def run_ssh_check(self, responses, *args, success=True):
+        with mock.patch.object(Path, "read_bytes", return_value=b"probe"), \
+                mock.patch.object(subprocess, "run", side_effect=responses) as run:
+            report = self.run_check(*args, success=success)
+        return report, run
+
     def test_start_resolves_a_search_row_and_leaves_selection_to_the_guard(self):
-        identity = "c" * 32
         for case in ("ok", "short", "stale", "changed", "unknown", "missing", "paused", "mismatch"):
-            commands = []
+            with self.subTest(case=case):
+                self.check_start(case)
 
-            def remote(host, control, seconds, *, mode, args):
-                if mode == "start":
-                    commands.append(mode)
-                    self.assertEqual(args, (identity, 8, 9, 1, 180000))
-                    return b"ok 3050 269010\n"
-                self.assertEqual(mode, "catalog")
-                req = json.loads(args[0])
-                cmd = req["command"]
-                commands.append(cmd)
-                response = dict(ok=True, error=None, accepted=False)
-                if cmd == "info":
-                    response["info"] = dict(instance_id=identity)
-                elif cmd == "status":
-                    search = "search_categories" in commands
-                    tracks = "library_open" in commands
-                    state = dict(phase="ready", busy=False, grant_present=True, error=None,
-                                 load_queued=False, offset=0, generation=6 + search + tracks,
-                                 authorization=dict(phase="complete"),
-                                 playback=dict(phase="paused" if case == "paused" else "idle", generation=9,
-                                               control_pending=False, load_pending=False, failed=False,
-                                               sink_running=False))
-                    if search:
-                        state["library"] = dict(view="tracks" if tracks else "search", scanning=False,
-                                                title="other" if case == "mismatch" else "test",
-                                                entries=[] if tracks else [dict(kind="tracks")])
-                    if tracks:
-                        state["tracks"] = [dict(title="PRIVATE")] * 2
-                        if case == "changed":
-                            state["generation"] += 1
-                    response["state"] = state
-                elif cmd in ("library_open", "search_categories"):
-                    self.assertEqual(req["instance_id"], identity)
-                    self.assertEqual(req["generation"], 6 if cmd == "search_categories" else 7)
-                    response["accepted"] = True
-                elif cmd == "track_durations":
-                    self.assertEqual(req["generation"], 8)
-                    duration = 21000 if case == "short" else None if case == "unknown" else 180000
-                    rows = [dict(index=0, duration_ms=180000), dict(index=1, duration_ms=duration)]
-                    response["track_durations"] = dict(schema_version=1, generation=7 if case == "stale" else 8,
-                                                       offset=0, rows=[] if case == "missing" else rows)
-                else:
-                    self.fail(cmd)
-                return json.dumps(response).encode()
+    def check_start(self, case):
+        commands = []
 
-            out = io.StringIO()
-            with self.subTest(case=case), mock.patch("sys.argv", [
-                    "measure", "start", "3", "--search", "test", "--select-row", "2"]), \
-                    mock.patch.dict(os.environ, DISC_HOST="root@test", DISC_CONTROL="/socket"), \
-                    mock.patch.object(measure, "run_probe", side_effect=remote), \
-                    mock.patch("time.sleep"), contextlib.redirect_stdout(out):
-                self.assertEqual(measure.main(), int(case != "ok"))
-                self.assertEqual("start" in commands, case == "ok")
-                self.assertNotIn("PRIVATE", out.getvalue())
-                self.assertNotIn(identity, out.getvalue())
-                if case == "ok":
-                    self.assertEqual(json.loads(out.getvalue()), dict(event="disc_player_start_v1",
-                                     expect="start", success=True, seconds=3.05, pcm_delta=269010, paused=True))
+        def remote(host, control, seconds, *, mode, args):
+            if mode == "start":
+                commands.append(mode)
+                self.assertEqual(args, (INSTANCE, 8, 9, 1, 180000))
+                return b"ok 3050 269010\n"
+            self.assertEqual(mode, "catalog")
+            req = json.loads(args[0])
+            cmd = req["command"]
+            commands.append(cmd)
+            response = dict(ok=True, error=None, accepted=False)
+            if cmd == "info":
+                response["info"] = dict(instance_id=INSTANCE)
+            elif cmd == "status":
+                response["state"] = search_state(commands, case)
+            elif cmd in ("library_open", "search_categories"):
+                self.assertEqual(req["instance_id"], INSTANCE)
+                self.assertEqual(req["generation"], 6 if cmd == "search_categories" else 7)
+                response["accepted"] = True
+            elif cmd == "track_durations":
+                self.assertEqual(req["generation"], 8)
+                duration = 21000 if case == "short" else None if case == "unknown" else 180000
+                rows = [dict(index=0, duration_ms=180000), dict(index=1, duration_ms=duration)]
+                response["track_durations"] = dict(schema_version=1, generation=7 if case == "stale" else 8,
+                                                   offset=0, rows=[] if case == "missing" else rows)
+            else:
+                self.fail(cmd)
+            return json.dumps(response).encode()
+
+        with mock.patch.object(measure, "run_probe", side_effect=remote), mock.patch("time.sleep"):
+            report = self.run_check("start", "3", "--search", "test", "--select-row", "2", success=case == "ok")
+        self.assertEqual("start" in commands, case == "ok")
+        if case == "ok":
+            self.assertEqual(report, dict(event="disc_player_start_v1", expect="start", success=True,
+                                          seconds=3.05, pcm_delta=269010, paused=True))
 
     def test_qualify_uses_one_control_process_and_checks_stopped_resources(self):
-        identity = "c" * 32
-        args = (identity, 8, 9, 1, 180000)
+        args = (INSTANCE, 8, 9, 1, 180000)
         receipt = b"qualified 1350 3050 269010 142 12 390 3100 273420 71 10 3\n"
         for case, raw in [
             ("ok", receipt),
@@ -286,28 +310,19 @@ class PlayerWindow(unittest.TestCase):
             ("wrong_kind", receipt),
             ("empty", receipt),
         ]:
-            queue = dict(instance_id="a" * 32 if case == "changed_instance" else identity,
+            queue = dict(instance_id="a" * 32 if case == "changed_instance" else INSTANCE,
                          epoch=4 if case == "changed_epoch" else 3,
                          kind="playlist" if case == "wrong_kind" else "radio")
             if case == "empty":
                 queue.update(epoch=0, generation=0, kind="none", current=None, can_next=False)
             responses = [raw, observation("paused" if case == "wrong_end" else "stopped",
                                          generation=11 if case == "changed_generation" else 10, queue=queue)]
-            out = io.StringIO()
-            with self.subTest(case=case), mock.patch("sys.argv", [
-                    "measure", "qualify", "3", "--search", "test", "--select-row", "2"]), \
-                    mock.patch.dict(os.environ, DISC_HOST="root@test", DISC_CONTROL="/socket"), \
-                    mock.patch.object(measure, "search_row", return_value=args) as resolve, \
-                    mock.patch.object(measure, "run_probe", side_effect=responses) as run, \
-                    contextlib.redirect_stdout(out):
-                self.assertEqual(measure.main(), int(case != "ok"))
+            with self.subTest(case=case), mock.patch.object(measure, "search_row", return_value=args) as resolve, \
+                    mock.patch.object(measure, "run_probe", side_effect=responses) as run:
+                data = self.run_check("qualify", "3", "--search", "test", "--select-row", "2", success=case == "ok")
                 resolve.assert_called_once_with("root@test", "/socket", "test", 1, 16)
                 self.assertEqual(run.call_args_list[0], mock.call("root@test", "/socket", 3, mode="qualify", args=args))
-                self.assertNotIn("PRIVATE", out.getvalue())
-                self.assertNotIn(identity, out.getvalue())
-                data = json.loads(out.getvalue())
                 self.assertEqual(data["event"], "disc_player_qualify_v1")
-                self.assertEqual(data["success"], case == "ok")
                 if case == "ok":
                     self.assertEqual(data["start"], dict(ready_ms=1350, seconds=3.05, pcm_delta=269010))
                     self.assertEqual((data["seek_ms"], data["seek_error_ms"]), (142, 12))
@@ -318,24 +333,22 @@ class PlayerWindow(unittest.TestCase):
                 elif raw != receipt:
                     self.assertEqual(data["reason"], "invalid_qualify")
                     self.assertEqual(run.call_count, 1)
-                elif case != "wrong_end":
-                    self.assertEqual(data["reason"], "selection_changed")
+                else:
+                    # The receipt was valid. Keep it when the independent stop check fails.
+                    self.assertTrue(data["stopped"])
+                    self.assertNotIn("post_stop", data)
+                    if case != "wrong_end":
+                        self.assertEqual(data["reason"], "selection_changed")
         command = measure.remote_command(b"probe", 3, "qualify", args)
         self.assertIn('--qualify-row "$2" "$3" "$4" "$5" "$6" "$7"', command)
 
     def test_advance_uses_a_distinct_guard_and_reports_successor_progress(self):
-        out = io.StringIO()
-        responses = [subprocess.CompletedProcess([], 0, raw, b"PRIVATE")
-                     for raw in (b"", b"ok 3050 269010\n")]
-        with mock.patch("sys.argv", ["measure", "advance", "3", "--resume-paused"]), \
-                mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
-                mock.patch.object(Path, "read_bytes", return_value=b"probe"), contextlib.redirect_stdout(out), \
-                mock.patch("subprocess.run", side_effect=responses) as run:
-            self.assertEqual(measure.main(), 0)
-            self.assertIn("--advance-paused", run.call_args.args[0][-1])
-            self.assertGreaterEqual(run.call_args.kwargs["timeout"], 300)
-            self.assertEqual(json.loads(out.getvalue()), dict(event="disc_player_advance_v1",
-                             expect="advance", success=True, seconds=3.05, pcm_delta=269010, paused=True))
+        responses = [remote_result(), remote_result(b"ok 3050 269010\n")]
+        report, run = self.run_ssh_check(responses, "advance", "3", "--resume-paused")
+        self.assertIn("--advance-paused", run.call_args.args[0][-1])
+        self.assertGreaterEqual(run.call_args.kwargs["timeout"], 300)
+        self.assertEqual(report, dict(event="disc_player_advance_v1", expect="advance", success=True,
+                                      seconds=3.05, pcm_delta=269010, paused=True))
 
     def test_cycle_requires_exit_status_and_sanitized_progress(self):
         for code, raw, reason in ((0, b"ok 3050 269010\n", None),
@@ -345,40 +358,25 @@ class PlayerWindow(unittest.TestCase):
                                   (1, b"refused\n", "refused"),
                                   (1, b"unconfirmed\n", "pause_unconfirmed"),
                                   (1, b"ok 3050 269010\n", "remote_failure")):
-            def ok(data=b""):
-                return subprocess.CompletedProcess([], 0, data, b"PRIVATE")
-
-            responses = [ok(), subprocess.CompletedProcess([], code, raw, b"PRIVATE")]
-            out = io.StringIO()
-            with self.subTest(reason=reason), mock.patch("sys.argv", ["measure", "cycle", "3", "--resume-paused"]), \
-                    mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
-                    mock.patch.object(Path, "read_bytes", return_value=b"probe"), contextlib.redirect_stdout(out), \
-                    mock.patch.object(subprocess, "run", side_effect=responses) as run:
-                self.assertEqual(measure.main(), int(reason is not None))
+            responses = [remote_result(), remote_result(raw, code)]
+            with self.subTest(reason=reason):
+                report, run = self.run_ssh_check(responses, "cycle", "3", "--resume-paused", success=reason is None)
                 self.assertIn("--resume-paused", run.call_args.args[0][-1])
                 self.assertNotIn("PRIVATE", run.call_args.args[0][-1])
                 self.assertEqual(run.call_count, 2)
-                self.assertEqual(json.loads(out.getvalue()).get("reason"), reason)
-                self.assertNotIn("PRIVATE", out.getvalue())
+                self.assertEqual(report.get("reason"), reason)
 
     def test_bounded_ssh_and_cleanup_without_private_output(self):
-        def ok(raw=b""):
-            return subprocess.CompletedProcess([], 0, raw, b"PRIVATE")
-
         for fail in (None, 0, 1, "malformed", "exit"):
-            responses = [ok(), ok(observation())]
+            responses = [remote_result(), remote_result(observation())]
             if isinstance(fail, int):
                 responses[fail] = subprocess.TimeoutExpired(["PRIVATE"], 5, output=b"PRIVATE")
             if fail == "malformed":
-                responses[1] = ok(b"PRIVATE\n")
+                responses[1] = remote_result(b"PRIVATE\n")
             if fail == "exit":
-                responses[1] = subprocess.CompletedProcess([], 1, observation(), b"PRIVATE")
-            out = io.StringIO()
-            with self.subTest(fail=fail), mock.patch("sys.argv", ["measure", "playing", "3"]), \
-                    mock.patch.dict(os.environ, DISC_HOST="root@device", DISC_CONTROL="/private/tmp/ctl"), \
-                    mock.patch.object(Path, "read_bytes", return_value=b"probe"), contextlib.redirect_stdout(out), \
-                    mock.patch.object(subprocess, "run", side_effect=responses) as run:
-                self.assertEqual(measure.main(), int(fail is not None))
+                responses[1] = remote_result(observation(), 1)
+            with self.subTest(fail=fail):
+                _, run = self.run_ssh_check(responses, "playing", "3", success=fail is None)
                 for call in run.call_args_list:
                     self.assertIn("ProxyCommand=false", call.args[0])
                     self.assertLessEqual(call.kwargs["timeout"], 18)
@@ -391,8 +389,6 @@ class PlayerWindow(unittest.TestCase):
                     self.assertIn("/proc/self/fd/", command)
                     self.assertNotIn("--resume-paused", command)
                     self.assertEqual(run.call_args.kwargs["input"], b"probe")
-                self.assertEqual(json.loads(out.getvalue())["success"], fail is None)
-                self.assertNotIn("PRIVATE", out.getvalue())
 
 
 if __name__ == "__main__":

@@ -12,6 +12,8 @@ import sys
 
 ROLES = ("native", "helper", "ui")
 PROCESSES = ("ui", "native", "audio", "player")
+PHASES = ("start", "resume")
+RECEIVER_STAGES = ("ready_connect", "options", "announce", "setup", "record", "volume")
 MAX_BYTES = 64 * 1024
 
 
@@ -132,6 +134,71 @@ def packet_metrics(event, phase):
     return values
 
 
+def selection_metrics(timing):
+    total = integer(timing["select_ms"])
+    values = {"select_to_pcm_ms": total}
+    for field in ("metadata_ms", "key_ms", "stream_ms", "load_first_pcm_ms"):
+        values[field] = integer(timing[field], high=total)
+    load = values["load_first_pcm_ms"]
+    for field, limit in (("resolve_ms", values["stream_ms"]), ("before_prepare_ms", total),
+                         ("scratch_ms", total), ("load_decoded_ms", load), ("pacer_ms", load)):
+        if field in timing:
+            values[field] = integer(timing[field], high=limit)
+    if "stop_ms" in timing:
+        # The trial's final Stop has a separate clock and value.
+        limit = values.get("before_prepare_ms", total)
+        values["selection_stop_ms"] = integer(timing["stop_ms"], high=limit)
+    if "load_decoded_ms" in values:
+        # Both timestamps start when the service queues this load.
+        write = load - values["load_decoded_ms"]
+        require(write >= values.get("pacer_ms", 0))
+        values["first_write_ms"] = write
+    return values
+
+
+def receiver_metrics(times, phase, limit):
+    require(type(times) is list and len(times) == len(RECEIVER_STAGES))
+    values = {}
+    previous = 0
+    for stage, timestamp in zip(RECEIVER_STAGES, times):
+        elapsed = integer(timestamp, previous, 4000)
+        values[f"receiver_{phase}_{stage}_ms"] = elapsed - previous
+        previous = elapsed
+    require(previous <= limit)
+    values[f"receiver_{phase}_ms"] = previous
+    return values
+
+
+def sender_metrics(events, playback, first_pcm_ms):
+    # Older reports may contain a partial tail. Attributed clocks and
+    # packet details, when present, must cover both playing windows.
+    clocks = any("receiver_ms" in event for event in events)
+    detailed = any("packet_detail" in event for event in events)
+    if len(events) != len(PHASES):
+        require(not clocks and not detailed)
+        return {}
+
+    values = {}
+    for phase, event in zip(PHASES, events):
+        if clocks:
+            limit = playback[phase]["ready_ms"]
+            if phase == "start" and first_pcm_ms is not None:
+                limit = min(limit, first_pcm_ms)
+            values.update(receiver_metrics(event.get("receiver_ms"), phase, limit))
+        # 352 stereo frames per packet. Allow one trailing fragment.
+        packets = integer(event["packets"], playback[phase]["pcm_delta"] // 704)
+        gaps = integer(event["over_30_ms"], 0, packets - 1)
+        gap = integer(event["max_gap_us"])
+        # Gap samples truncate to whole microseconds after counting.
+        require(gap >= 30000 if gaps else gap <= 30000)
+        if detailed:
+            values.update(packet_metrics(event, phase))
+    values["max_sender_gap_us"] = max(e["max_gap_us"] for e in events)
+    values["sender_gaps_over_30_ms"] = sum(e["over_30_ms"] for e in events)
+    values["sender_packets"] = sum(e["packets"] for e in events)
+    return values
+
+
 def measurements(report):
     require(type(report) is dict and report.get("event") == "disc_build_check_v1")
     require(report.get("success") is True and report.get("restored") is True and
@@ -161,120 +228,77 @@ def measurements(report):
     require(type(events) is list and len(events) <= 16)
     pcm = [e for e in events if e["event"] == "disc_select_first_pcm_v1"]
     sender = [e for e in events if e["event"] == "disc_sender_timing_v1"]
-    # Diagnostics are optional and the controller only retains a bounded tail.
-    # Do not compare a partial sender trace with two complete playing windows.
     if len(pcm) == 1:
-        timing = pcm[0]
-        total = values["select_to_pcm_ms"] = integer(timing["select_ms"])
-        for field in ("metadata_ms", "key_ms", "stream_ms", "load_first_pcm_ms"):
-            values[field] = integer(timing[field], high=total)
-        load = values["load_first_pcm_ms"]
-        for field, limit in (("resolve_ms", values["stream_ms"]), ("before_prepare_ms", total),
-                             ("scratch_ms", total), ("load_decoded_ms", load), ("pacer_ms", load)):
-            if field in timing:
-                values[field] = integer(timing[field], high=limit)
-        if "stop_ms" in timing:
-            # The trial's final Stop has a separate clock and value.
-            limit = values.get("before_prepare_ms", total)
-            values["selection_stop_ms"] = integer(timing["stop_ms"], high=limit)
-        if "load_decoded_ms" in values:
-            # Both timestamps start when the service queues this load.
-            write = load - values["load_decoded_ms"]
-            require(write >= values.get("pacer_ms", 0))
-            values["first_write_ms"] = write
-    if any("receiver_ms" in event for event in sender):
-        require(len(sender) == 2)
-        stages = ("ready_connect", "options", "announce", "setup", "record", "volume")
-        for phase, event in zip(("start", "resume"), sender):
-            times = event.get("receiver_ms")
-            require(type(times) is list and len(times) == len(stages))
-            previous = 0
-            for stage, timestamp in zip(stages, times):
-                elapsed = integer(timestamp, previous, 4000)
-                values[f"receiver_{phase}_{stage}_ms"] = elapsed - previous
-                previous = elapsed
-            require(previous <= values[f"{phase}_ready_ms"])
-            if phase == "start" and "load_first_pcm_ms" in values:
-                require(previous <= values["load_first_pcm_ms"])
-            values[f"receiver_{phase}_ms"] = previous
-    detailed = any("packet_detail" in event for event in sender)
-    if detailed:
-        require(len(sender) == 2)
-    if len(sender) == 2:
-        for phase, event, window in zip(("start", "resume"), sender, (start, resume)):
-            # 352 stereo frames per packet. Allow one trailing fragment.
-            packets = integer(event["packets"], window["pcm_delta"] // 704)
-            gaps = integer(event["over_30_ms"], 0, packets - 1)
-            gap = integer(event["max_gap_us"])
-            # Gap samples truncate to whole microseconds after counting.
-            require(gap >= 30000 if gaps else gap <= 30000)
-            if detailed:
-                values.update(packet_metrics(event, phase))
-        values["max_sender_gap_us"] = max(e["max_gap_us"] for e in sender)
-        values["sender_gaps_over_30_ms"] = sum(e["over_30_ms"] for e in sender)
-        values["sender_packets"] = sum(e["packets"] for e in sender)
+        values.update(selection_metrics(pcm[0]))
+    values.update(sender_metrics(sender, playback, values.get("load_first_pcm_ms")))
     return {k: build[k] for k in ROLES}, values
+
+
+def workload(report, values):
+    if "workload_id" not in report and "requested_seconds" not in report:
+        return None
+    identifier = report["workload_id"]
+    require(type(identifier) is str and re.fullmatch("[0-9a-f]{64}", identifier))
+    # Both playing windows have already passed the same resource checks.
+    return identifier, integer(report["requested_seconds"], 3, 10), "start_available_kib" in values
+
+
+def check_windows(runs, requested_seconds):
+    # Allow the controller's two seconds of overrun. Legacy reports omit
+    # the request, so all windows must fit one possible integer duration.
+    windows = [run[key] for run in runs for key in ("start_window_ms", "resume_window_ms")]
+    shortest, longest = min(windows), max(windows)
+    durations = (requested_seconds,) if requested_seconds is not None else range(3, 11)
+    require(any(1000 * s <= shortest and longest < 1000 * (s + 2)
+                for s in durations), "incompatible_windows")
+
+
+def stats(runs, field):
+    sample = [row[field] for row in runs if field in row]
+    if not sample:
+        return {"n": 0}
+    return {"n": len(sample), "min": min(sample), "median": round(median(sample), 3), "max": max(sample)}
 
 
 def compare(before, after):
     seen = set()
-    modes = set()
-    workloads = set()
-
-    def group(paths):
+    groups = []
+    for paths in (before, after):
         require(paths)
         runs = []
         build = None
         for path in paths:
             report = load(path)
             current, values = measurements(report)
-            # Older reports always restarted the UI. Its startup work can
-            # dominate CPU use even with identical helper and UI binaries.
-            service_only = report.setdefault("service_only", False)
-            require(type(service_only) is bool)
-            modes.add(service_only)
-            require(len(modes) == 1, "mixed_trial_modes")
-            workload = None
-            if "workload_id" in report or "requested_seconds" in report:
-                identifier = report["workload_id"]
-                require(type(identifier) is str and re.fullmatch("[0-9a-f]{64}", identifier))
-                # Both playing windows have already passed the same resource checks.
-                profile = "start_available_kib" in values
-                workload = (identifier, integer(report["requested_seconds"], 3, 10), profile)
-            workloads.add(workload)
-            require(len(workloads) == 1, "mixed_workloads")
-            require(not build or build == current, "mixed_builds")
+            # Older reports always restarted the UI. Set the default before
+            # fingerprinting so an explicit false cannot disguise a duplicate.
+            mode = report.setdefault("service_only", False)
+            require(type(mode) is bool)
+            if not seen:
+                service_only = mode
+                expected = workload(report, values)
+            else:
+                require(mode == service_only, "mixed_trial_modes")
+                require(workload(report, values) == expected, "mixed_workloads")
+            require(build is None or build == current, "mixed_builds")
             build = current
             key = json.dumps(report, sort_keys=True, allow_nan=False)
             require(key not in seen, "duplicate_report")
             seen.add(key)
             runs.append(values)
-        return build, runs
+        groups.append((build, runs))
 
-    old, a = group(before)
-    new, b = group(after)
-    windows = [row[key] for row in a + b for key in ("start_window_ms", "resume_window_ms")]
-    # The controller allows up to two seconds of overrun. Reject runs that
-    # cannot all have come from one integer workload between 3 and 10 seconds.
-    workload, = workloads
-    durations = (workload[1],) if workload else range(3, 11)
-    require(any(1000 * s <= min(windows) and max(windows) < 1000 * (s + 2)
-                for s in durations), "incompatible_windows")
+    (old, a), (new, b) = groups
+    check_windows(a + b, expected[1] if expected else None)
     metrics = {}
-    for field in sorted(set().union(*(row.keys() for row in a + b))):
-        def stats(runs):
-            sample = [row[field] for row in runs if field in row]
-            if not sample:
-                return dict(n=0)
-            return dict(n=len(sample), min=min(sample), median=round(median(sample), 3), max=max(sample))
-
-        left, right = stats(a), stats(b)
+    for field in sorted({key for row in a + b for key in row}):
+        left, right = stats(a, field), stats(b, field)
         delta = None
         if left["n"] == len(a) and right["n"] == len(b):
             delta = round(right["median"] - left["median"], 3)
         metrics[field] = dict(before=left, after=right, median_delta=delta)
-    return dict(before=old, after=new, service_only=True in modes, changed=[k for k in ROLES if old[k] != new[k]],
-                before_runs=len(a), after_runs=len(b), workload_verified=workload is not None, metrics=metrics)
+    return dict(before=old, after=new, service_only=service_only, changed=[k for k in ROLES if old[k] != new[k]],
+                before_runs=len(a), after_runs=len(b), workload_verified=expected is not None, metrics=metrics)
 
 
 def main(argv=None):
