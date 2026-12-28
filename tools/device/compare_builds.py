@@ -65,7 +65,8 @@ def resources(window, phase):
         return {}
     cpu, rss = window["cpu_percent_one_core"], window["rss_kib"]
     require(type(cpu) is dict and type(rss) is dict and cpu.keys() == rss.keys())
-    require(set(PROCESSES) <= cpu.keys() <= {*PROCESSES, "publisher"})
+    allowed = {*PROCESSES, "publisher"} if phase in ("idle", "stopped") else set(PROCESSES)
+    require(set(PROCESSES) <= cpu.keys() <= allowed)
     result = {f"{phase}_available_kib": integer(window["available_kib"])}
     for role in cpu:
         value = number(cpu[role])

@@ -219,6 +219,8 @@ class Exercise(unittest.TestCase):
                                          can_back=True, scanning=False))
                         if not actions and case != "start paused":
                             player.update(phase="stopped")
+                        if not actions and case == "qualify profile before select" and cmd == "status":
+                            self.profile_sample(0, replaced=True)
                         if not actions and case == "start cold":
                             player.update(phase="idle", position_ms=0, duration_ms=None, pcm_samples=0, pcm_nonzero=0)
                         if case == "start signal" and playing and elapsed < 700:
@@ -237,6 +239,9 @@ class Exercise(unittest.TestCase):
         self.assertEqual((code, actions), (0, ["select", "pause", "seek", "resume", "pause", "stop"]), out)
         self.assertRegex(out, rb"^qualified \d+ \d+ \d+ \d+ 7 \d+ \d+ \d+ \d+ \d+ 4\n$")
         self.assertEqual(int(out.split()[-2]), GENERATION + 1)
+
+    def test_profile_fences_process_replacement_during_selection(self):
+        self.assertEqual(self.run_case("qualify profile before select"), (1, b"refused\n", []))
 
     def test_profile_samples_only_playing_windows_and_still_stops_on_identity_loss(self):
         code, out, actions = self.run_case("qualify profile")

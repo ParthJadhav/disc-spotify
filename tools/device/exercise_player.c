@@ -285,7 +285,7 @@ static bool selected(const cat_track *row, uint64_t duration, bool *clean) {
     return false;
 }
 
-static int select_row(char **args, unsigned window, bool qualify, bool *clean) {
+static int select_row(char **args, unsigned window, bool qualify, bool profile, bool *clean) {
     uint64_t catalog, index, duration;
     if (!number(args[1], &catalog) || !catalog || !number(args[2], &generation) ||
         !number(args[3], &index) || index >= CAT_PAGE_MAX ||
@@ -295,7 +295,8 @@ static int select_row(char **args, unsigned window, bool qualify, bool *clean) {
         !client.queue_capable || strcmp(client.native_instance, args[0])) return 0;
     memcpy(instance, client.native_instance, sizeof instance);
     if (!request(CAT_QUEUE_STATUS) || !client.queue.enabled || client.queue.pending ||
-        !selectable(catalog, generation, (unsigned)index) || interrupted) return 0;
+        !selectable(catalog, generation, (unsigned)index) ||
+        (profile && !watch_processes(args + 5)) || interrupted) return 0;
     epoch = client.queue.epoch;
     cat_track row = client.state.tracks[index];
     int rc = cat_begin(&client, PLAYER_SOCKET, CAT_SELECT, NULL, 0, catalog, (unsigned)index, now_ms());
@@ -428,16 +429,12 @@ int main(int argc, char **argv) {
     signal(SIGINT, interrupt);
     signal(SIGHUP, interrupt);
     signal(SIGTERM, interrupt);
-    if (profile && !watch_processes(argv + 8)) {
-        puts("refused");
-        return 1;
-    }
     cat_init(&client);
     unsigned window = seconds * 1000;
     bool clean;
     struct window_result first = { .began = now_ms() };
     if (select) {
-        int result = select_row(argv + 3, window, qualify, &clean);
+        int result = select_row(argv + 3, window, qualify, profile, &clean);
         if (result != 1) {
             puts(result ? "unconfirmed" : "refused");
             return 1;

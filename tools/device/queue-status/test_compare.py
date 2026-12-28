@@ -1,4 +1,5 @@
 """Offline comparisons are built only from complete, distinct trial reports."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -116,6 +117,11 @@ class Compare(unittest.TestCase):
         self.assertNotIn("stopped_player_cpu_pct", data)
         mixed = self.run_compare([self.before], [right], ok=True)["metrics"]
         self.assertIsNone(mixed["resume_audio_rss_kib"]["median_delta"])
+        for phase in ("start", "resume"):
+            extra = deepcopy(second)
+            extra["playback"][phase]["cpu_percent_one_core"]["publisher"] = 2
+            extra["playback"][phase]["rss_kib"]["publisher"] = 421
+            self.run_compare([left], [self.save("extra-role", extra)])
         del second["playback"]["resume"]["cpu_percent_one_core"]
         del second["playback"]["resume"]["rss_kib"]
         del second["playback"]["resume"]["available_kib"]
