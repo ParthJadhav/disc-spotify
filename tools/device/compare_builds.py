@@ -78,6 +78,42 @@ def resources(window, phase):
     return result
 
 
+def packet_metrics(event, phase):
+    # The peak is the first largest interval, ending at a one-based packet
+    # number. A later padded packet can tie that peak after rounding.
+    detail = event.get("packet_detail")
+    require(type(detail) is dict and "receiver_ms" in event)
+    gap, packets = event["max_gap_us"], event["packets"]
+    peak = integer(detail["max_gap_packet"], 2, packets)
+    padding = integer(detail["padded_stop_gap_us"], high=gap)
+    long_gaps = integer(detail["over_100_ms"], high=event["over_30_ms"])
+    require(gap >= 100000 if long_gaps else gap <= 100000)
+    if padding and peak == packets:
+        require(padding == gap)
+    if peak < packets:
+        require(padding <= 30000 or event["over_30_ms"] >= 2)
+        require(padding <= 100000 or long_gaps >= 2)
+
+    # An OPTIONS exchange can overlap many packets. Only the interval
+    # ending at the next packet is bounded by the maximum sender gap.
+    count = integer(detail["keepalives"])
+    exchange = integer(detail["max_keepalive_us"])
+    after = integer(detail["max_after_keepalive_us"], high=gap)
+    integer(detail["keepalive_error"], high=0)
+    require(count or not (exchange or after))
+    prefix = f"sender_{phase}_"
+    values = {prefix + "packets": packets, prefix + "max_gap_us": gap,
+              prefix + "max_gap_packet": peak, prefix + "gaps_over_100_ms": long_gaps,
+              prefix + "keepalives": count}
+    if padding:
+        values[prefix + "padded_stop_gap_us"] = padding
+    if count:
+        values[prefix + "max_keepalive_us"] = exchange
+    if after:
+        values[prefix + "max_after_keepalive_us"] = after
+    return values
+
+
 def measurements(report):
     require(type(report) is dict and report.get("event") == "disc_build_check_v1")
     require(report.get("success") is True and report.get("restored") is True and
@@ -143,14 +179,19 @@ def measurements(report):
             if phase == "start" and "load_first_pcm_ms" in values:
                 require(previous <= values["load_first_pcm_ms"])
             values[f"receiver_{phase}_ms"] = previous
+    detailed = any("packet_detail" in event for event in sender)
+    if detailed:
+        require(len(sender) == 2)
     if len(sender) == 2:
-        for event, window in zip(sender, (start, resume)):
+        for phase, event, window in zip(("start", "resume"), sender, (start, resume)):
             # 352 stereo frames per packet. Allow one trailing fragment.
             packets = integer(event["packets"], window["pcm_delta"] // 704)
             gaps = integer(event["over_30_ms"], 0, packets - 1)
             gap = integer(event["max_gap_us"])
             # Gap samples truncate to whole microseconds after counting.
             require(gap >= 30000 if gaps else gap <= 30000)
+            if detailed:
+                values.update(packet_metrics(event, phase))
         values["max_sender_gap_us"] = max(e["max_gap_us"] for e in sender)
         values["sender_gaps_over_30_ms"] = sum(e["over_30_ms"] for e in sender)
         values["sender_packets"] = sum(e["packets"] for e in sender)

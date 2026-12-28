@@ -206,6 +206,27 @@ samples. Gaps measure packet timing. First PCM ends when the helper
 acknowledges the first audio data. Neither measures sound at the
 headphones. Keep the reports private.
 
+### Locate a long packet gap
+
+Look at the individual run for each outlier. With two complete receiver
+sessions and packet counters from both, the comparison also breaks out
+`sender_start_*` and `sender_resume_*`. Read each phase separately.
+
+- Compare `max_gap_packet` with `packets`. The former is the one-based
+  number of the packet ending the first longest interval. If it is the
+  final packet and `padded_stop_gap_us` equals `max_gap_us`, the peak
+  ended at Stop's padded packet. An earlier packet can tie that interval.
+  All gaps still count toward the totals.
+- Check `gaps_over_100_ms` for other long intervals. `keepalives` counts
+  periodic OPTIONS requests. `max_keepalive_us` measures an exchange,
+  while `max_after_keepalive_us` measures a gap ending at the first
+  packet after a successful reply. Audio can flow during the exchange.
+  These maxima can come from different requests.
+
+Missing padding and post-reply intervals are omitted. Older helpers or
+ambiguous traces still give the available totals. Avoid matching packet
+numbers to timings by comparing medians across different trials.
+
 When tracing a slow selection, compare these stages across identical workloads.
 
 | Metric | Interval |

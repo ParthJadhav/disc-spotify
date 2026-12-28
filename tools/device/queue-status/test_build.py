@@ -461,6 +461,33 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(trial.timings(json.dumps(event).encode()), [event])
         self.assertEqual(trial.timings(json.dumps(dict(event, **stages)).encode()), [dict(event, **stages)])
 
+    def test_packet_details_need_two_unambiguous_summaries_and_no_private_fields(self):
+        start = dict(event="disc_managed_helper_report_v1", state=2, kind=0, start_phase=6,
+                     start_error=0, start_elapsed_ms=25, start_completed_ms=[1, 5, 12, 17, 21])
+        detail = dict(max_gap_packet=76, padded_stop_gap_us=0, over_100_ms=1,
+                      keepalives=1, max_keepalive_us=132000, keepalive_error=0, max_after_keepalive_us=9000)
+        base = dict(packets=402, max_gap_us=106000, over_30_ms=1)
+        first = dict(event="disc_sender_timing_v1", state=4, sender=dict(base, **detail, name="PRIVATE"))
+        last = dict(first, sender=dict(first["sender"], max_gap_packet=402, padded_stop_gap_us=106000))
+
+        def collect(*events):
+            return trial.timings(b"\n".join(json.dumps(e).encode() for e in events))
+
+        a, b = collect(start, first, start, last)
+        self.assertEqual(a["packet_detail"], detail)
+        self.assertEqual(b["packet_detail"], dict(detail, max_gap_packet=402, padded_stop_gap_us=106000))
+        self.assertNotIn("PRIVATE", json.dumps([a, b]))
+        for invalid in (base, dict(first["sender"], keepalives=False)):
+            pair = collect(start, first, start, dict(last, sender=invalid))
+            self.assertTrue(all("packet_detail" not in e and "receiver_ms" in e for e in pair))
+        for change in (dict(max_gap_packet=0), dict(over_100_ms=-1), dict(padded_stop_gap_us=2**32),
+                       dict(max_after_keepalive_us="PRIVATE"), dict(max_keepalive_us=0.5)):
+            pair = collect(start, first, start, dict(last, sender=dict(last["sender"], **change)))
+            self.assertTrue(all("packet_detail" not in e for e in pair))
+        for events in ((first, last), (start, first, dict(event="disc_log_dropped_v1"), start, last),
+                       (start, first, start, dict(last, state=3))):
+            self.assertEqual(collect(*events), [dict(event=first["event"], **base)] * 2)
+
     def test_receiver_clocks_require_two_complete_start_stop_pairs(self):
         start = dict(event="disc_managed_helper_report_v1", state=2, kind=0, start_phase=6,
                      start_error=0, start_elapsed_ms=291, start_completed_ms=[2, 21, 102, 198, 290],

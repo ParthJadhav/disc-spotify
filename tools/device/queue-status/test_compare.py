@@ -100,6 +100,57 @@ class Compare(unittest.TestCase):
             malformed = self.save("malformed", dict(fixture(), service_only=value))
             self.assertEqual(self.run_compare([malformed], [second])["reason"], "invalid_report")
 
+    def packet_trial(self):
+        value = fixture("d")
+        detail = dict(max_gap_packet=76, padded_stop_gap_us=0, over_100_ms=1,
+                      keepalives=0, max_keepalive_us=0, keepalive_error=0, max_after_keepalive_us=0)
+        start, resume = value["timings"][1:]
+        start.update(max_gap_us=106000, over_30_ms=1, receiver_ms=[1, 5, 10, 11, 12, 13],
+                     packet_detail=detail)
+        resume.update(max_gap_us=107000, over_30_ms=1, receiver_ms=[1, 3, 5, 9, 14, 14],
+                      packet_detail=dict(detail, max_gap_packet=410, padded_stop_gap_us=107000,
+                                         keepalives=1, max_keepalive_us=132000, max_after_keepalive_us=8800))
+        return value
+
+    def test_packet_positions_distinguish_stop_padding_and_after_options(self):
+        data = self.packet_trial()
+        after = self.save("d", data)
+        metrics = self.run_compare([self.before], [after], ok=True)["metrics"]
+        self.assertEqual(metrics["sender_gaps_over_30_ms"]["after"]["median"], 2)
+        self.assertEqual(metrics["max_sender_gap_us"]["after"]["median"], 107000)
+        for field, expected in (("start_packets", 410), ("start_max_gap_us", 106000),
+                                ("start_max_gap_packet", 76), ("resume_max_gap_packet", 410),
+                                ("resume_padded_stop_gap_us", 107000), ("resume_max_keepalive_us", 132000),
+                                ("resume_max_after_keepalive_us", 8800), ("start_keepalives", 0),
+                                ("resume_keepalives", 1), ("resume_gaps_over_100_ms", 1)):
+            metric = metrics["sender_" + field]
+            self.assertEqual(metric["after"]["median"], expected)
+            self.assertIsNone(metric["median_delta"])
+        for absent in ("start_padded_stop_gap_us", "start_max_keepalive_us", "start_max_after_keepalive_us"):
+            self.assertNotIn("sender_" + absent, metrics)
+        # Equal, truncated gaps keep the first peak. The last packet can tie it.
+        data["timings"][2]["packet_detail"].update(max_gap_packet=80, over_100_ms=2)
+        data["timings"][2]["over_30_ms"] = 2
+        metrics = self.run_compare([after], [self.save("tie", data)], ok=True)["metrics"]
+        self.assertEqual(metrics["sender_resume_max_gap_packet"]["median_delta"], -330)
+
+    def test_packet_details_reject_inconsistent_clocks_and_partial_pairs(self):
+        for index, update in ((1, dict(max_gap_packet=True)), (1, dict(max_gap_packet=1)),
+                              (1, dict(max_gap_packet=411)), (1, dict(padded_stop_gap_us=106001)),
+                              (1, dict(over_100_ms=0)), (1, dict(over_100_ms=2)),
+                              (1, dict(max_keepalive_us=1)), (1, dict(max_after_keepalive_us=10)),
+                              (2, dict(keepalive_error=4)), (2, dict(keepalives=-1)),
+                              (2, dict(max_after_keepalive_us=107001)), (2, dict(padded_stop_gap_us=8)),
+                              (2, dict(max_gap_packet=408)),
+                              (2, dict(keepalives="PRIVATE"))):
+            data = self.packet_trial()
+            data["timings"][index]["packet_detail"].update(update)
+            self.run_compare([self.before], [self.save("bad", data)])
+        for key in ("packet_detail", "receiver_ms"):
+            data = self.packet_trial()
+            del data["timings"][2][key]
+            self.run_compare([self.before], [self.save("half", data)])
+
     def test_receiver_steps_use_one_clock_per_start_and_resume(self):
         def save(name, build, connected, options):
             data = fixture(build)
