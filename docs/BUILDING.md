@@ -103,6 +103,17 @@ tracks and a network-isolated QEMU process. It rejects `--device` and
 does not test the output hardware. With dependencies already cached,
 set `DISC_SKIP_FETCH=1` to skip the initial network fetch as well.
 
+After those checks the same executable runs two timed transfers over
+loopback. A generated 320 kbps file starts with 120 KiB sent and the first
+response held open. The decoder seeks to 90% of a three-minute track or
+restores at 90% of a one-minute track. The server paces the remaining
+bytes at 4,096 or 512 KiB/s and delays each subsequent response by 120 or
+180 ms, respectively. Each `stream_fixture` row gives the request count
+for the whole file and microseconds from releasing the initial response
+through four decoded packets. Packet times and samples must match full
+replay. The stored bytes and end-of-stream evidence are checked after
+timing. This excludes the initial connection, decryption and audio output.
+
 The `--seek` pass runs the Ogg tests under QEMU, including split packets,
 seek limits and replay equivalence. A separate process then compares full
 replay and indexed reads on a 12-minute stream made from the 320 kbps fixture.

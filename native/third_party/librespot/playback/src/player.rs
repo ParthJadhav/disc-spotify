@@ -3718,6 +3718,9 @@ pub fn eos_finish_dispatch_fixture_checks()->Result<u32,()> {
 }
 
 #[cfg(test)]
+mod stream_seek;
+
+#[cfg(test)]
 mod native_envelope_tests {
     #[test]
     fn native_envelope_selection_requires_keyed_streaming_vorbis() {

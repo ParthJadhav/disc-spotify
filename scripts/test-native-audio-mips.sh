@@ -156,6 +156,10 @@ qemu=$(docker --context "$DOCKER_CONTEXT" run --rm --network none --cpus 1 \
     if [ "$suite" = decoder ]; then
       timeout -k 3 15 "$@" --list
       timeout -k 3 90 "$@"
+      # Keep the paced loopback and the correctness pass in separate
+      # processes. Only the two known transfer profiles emit measurements.
+      DISC_MIPS_STREAM_TIMING=1 timeout -k 3 60 "$@" --nocapture --format terse \
+        --exact player::stream_seek::partial_download_seek_and_restore_match_replay
       exit 0
     fi
     if [ "$suite" = player ] || [ "$suite" = receiver ]; then
@@ -186,6 +190,27 @@ if [[ $suite == decoder ]]; then
     grep -Fxq "decoder::symphonia_decoder::native_envelope_tests::$guard" <<<"$listed" ||
       { echo "Missing MIPS decoder check for $guard" >&2; exit 1; }
   done
+  grep -Fxq "player::stream_seek::partial_download_seek_and_restore_match_replay" <<<"$listed" ||
+    { echo "Missing MIPS partial download check" >&2; exit 1; }
+  awk '
+    $1 == "stream_fixture" {
+      if (!n) spec = "action=seek seconds=180 delay_ms=120 kib_s=4096"
+      else spec = "action=restore seconds=60 delay_ms=180 kib_s=512"
+      # The final page rounds duration up by less than 5120/44100 s.
+      # At 90% this adds at most 104 ms to the nominal target.
+      nominal = n ? 54000 : 162000
+      target = substr($8,11) + 0
+      landing = substr($9,11) + 0
+      if (NF != 11 || ($2 " " $3 " " $4 " " $5) != spec ||
+          $6 !~ /^bytes=[1-9][0-9]*$/ || substr($6,7) + 0 <= 245760 ||
+          $7 !~ /^requests=[1-9][0-9]*$/ || substr($7,10) + 0 < 2 ||
+          $8 !~ /^target_ms=[1-9][0-9]*$/ || $9 !~ /^landed_ms=[1-9][0-9]*$/ ||
+          target < nominal || target > nominal + 104 || landing > target || target - landing > 24 ||
+          $10 !~ /^pcm_samples=[1-9][0-9]*$/ || $11 !~ /^elapsed_us=[1-9][0-9]*$/) bad = 1
+      n++
+    }
+    END { if (bad || n != 2) exit 1 }
+  ' <<<"$qemu" || { echo "Incomplete MIPS stream measurements" >&2; exit 1; }
   exit 0
 fi
 if [[ $suite == player ]]; then

@@ -29,6 +29,13 @@ ROWS = [
     for profile in ("Exact", "SpotifyZeroAlign4V1")
     for i, percent in enumerate((90, 80, 90, 80, 90, 80, 90))
 ]
+STREAM = "player::stream_seek::partial_download_seek_and_restore_match_replay"
+STREAM_ROWS = [
+    "stream_fixture action=seek seconds=180 delay_ms=120 kib_s=4096 bytes=7066896 "
+    "requests=7 target_ms=162042 landed_ms=162028 pcm_samples=6144 elapsed_us=2019000",
+    "stream_fixture action=restore seconds=60 delay_ms=180 kib_s=512 bytes=2358060 "
+    "requests=5 target_ms=54000 landed_ms=53986 pcm_samples=6144 elapsed_us=4800000",
+]
 
 
 class MipsReports(unittest.TestCase):
@@ -71,10 +78,13 @@ printf '%s' "$*" > emulator
 case " $* " in
   *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
   *" --list "*) echo list >> order; cat inventory ;;
+  *" --exact player::stream_seek::partial_download_seek_and_restore_match_replay "*)
+    test "$DISC_MIPS_STREAM_TIMING" = 1 || exit 3
+    echo stream >> order; grep '^stream_fixture ' local || : ;;
   *" --exact scratch::"*) echo scratch >> order; grep '^test scratch::' local || : ;;
   *" --skip scratch::"*) echo checks >> order; grep '^test fetch::' local || : ;;
   *" --ignored "*) echo measurements >> order; grep '^seek_fixture ' local ;;
-  *) echo checks >> order; grep '^test ' local ;;
+  *) echo checks >> order; grep '^test ' local || : ;;
 esac
 """)
             timer.chmod(0o700)
@@ -94,7 +104,7 @@ esac
             if mode == "seek":
                 expected.append("measurements")
             elif mode == "decoder":
-                expected = ["list", "checks"]
+                expected = ["list", "checks", "stream"]
             elif mode == "audio":
                 expected = ["list", "checks", "scratch"]
             if expect_upload:
@@ -119,18 +129,30 @@ esac
             "native_forward_and_reverse_seeks_match_full_replay_pcm_and_evidence",
             "long_track_seek_and_initial_position_restore_decode_at_ninety_percent",
             "native_envelope_rejects_nonzero_or_oversized_suffix_and_exact_stays_exact",
-        )] + ["player::tests::another_case"]
+        )] + [STREAM, "player::tests::another_case"]
         tests = [f"test {name} ... ok" for name in names]
         inventory = [f"{name}: test" for name in names]
 
-        def check(rows, listed=inventory):
-            return self.run_check(rows, inventory=listed, mode="decoder")
+        def check(rows, listed=inventory, timing=STREAM_ROWS):
+            return self.run_check(rows + timing, inventory=listed, mode="decoder")
 
         self.assertEqual(check(tests[::-1]).returncode, 0)
         self.assertEqual(check(tests[:-1]).returncode, 1)
         self.assertEqual(check(tests[:-1] + tests[:1]).returncode, 1)
         self.assertEqual(check(tests[1:], inventory[1:]).returncode, 1)
+        self.assertEqual(check(tests[:-2], inventory[:-2]).returncode, 1)
         self.assertEqual(check([], []).returncode, 1)
+        for bad in ([], STREAM_ROWS[:1], STREAM_ROWS * 2, STREAM_ROWS[::-1],
+                    STREAM_ROWS[:1] * 2,
+                    [STREAM_ROWS[0].replace("162042", "18000").replace("162028", "17990"), STREAM_ROWS[1]],
+                    [STREAM_ROWS[0], STREAM_ROWS[1].replace("54000", "54105").replace("53986", "54103")],
+                    [row.replace("landed_ms=162028", "landed_ms=162017") for row in STREAM_ROWS],
+                    [row.replace("landed_ms=53986", "landed_ms=54001") for row in STREAM_ROWS],
+                    [row.replace("requests=7", "requests=1") for row in STREAM_ROWS],
+                    [row.replace("pcm_samples=6144", "pcm_samples=0") for row in STREAM_ROWS],
+                    [row.replace("elapsed_us=2019000", "elapsed_us=-1") for row in STREAM_ROWS]):
+            with self.subTest(timing=bad):
+                self.assertEqual(check(tests, timing=bad).returncode, 1)
         self.assertEqual(self.run_check(tests, tests, mode="decoder").returncode, 2)
 
     def test_compiled_transfers_must_match_both_runs_by_name(self):
