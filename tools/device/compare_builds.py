@@ -90,27 +90,37 @@ def packet_metrics(event, phase):
     require(gap >= 100000 if long_gaps else gap <= 100000)
     if padding and peak == packets:
         require(padding == gap)
-    if peak < packets:
-        require(padding <= 30000 or event["over_30_ms"] >= 2)
-        require(padding <= 100000 or long_gaps >= 2)
-
-    # An OPTIONS exchange can overlap many packets. Only the interval
-    # ending at the next packet is bounded by the maximum sender gap.
-    count = integer(detail["keepalives"])
-    exchange = integer(detail["max_keepalive_us"])
-    after = integer(detail["max_after_keepalive_us"], high=gap)
-    integer(detail["keepalive_error"], high=0)
-    require(count or not (exchange or after))
     prefix = f"sender_{phase}_"
     values = {prefix + "packets": packets, prefix + "max_gap_us": gap,
-              prefix + "max_gap_packet": peak, prefix + "gaps_over_100_ms": long_gaps,
-              prefix + "keepalives": count}
+              prefix + "max_gap_packet": peak, prefix + "gaps_over_100_ms": long_gaps}
     if padding:
         values[prefix + "padded_stop_gap_us"] = padding
-    if count:
-        values[prefix + "max_keepalive_us"] = exchange
-    if after:
-        values[prefix + "max_after_keepalive_us"] = after
+    # An OPTIONS exchange can overlap many packets. Only the interval
+    # ending at the next packet is bounded by the maximum sender gap.
+    after = 0
+    if any(key in detail for key in ("keepalives", "max_keepalive_us", "keepalive_error", "max_after_keepalive_us")):
+        count = integer(detail["keepalives"])
+        exchange = integer(detail["max_keepalive_us"])
+        after = integer(detail["max_after_keepalive_us"], high=gap)
+        integer(detail["keepalive_error"], high=0)
+        require(count or not (exchange or after))
+        if count:
+            values[prefix + "keepalives"] = count
+            values[prefix + "max_keepalive_us"] = exchange
+        if after:
+            values[prefix + "max_after_keepalive_us"] = after
+
+    # Different durations require distinct intervals. A post-OPTIONS
+    # interval can coincide with the peak or the padded packet. Two equal
+    # peaks are certain only if padding tied an earlier packet.
+    observed = list({gap, padding, after})
+    if peak < packets and padding == gap:
+        observed.append(padding)
+    gaps_over_30 = event["over_30_ms"]
+    require(sum(v > 30000 for v in observed) <= gaps_over_30)
+    require(sum(v > 100000 for v in observed) <= long_gaps)
+    # Exact thresholds may have lost a fractional microsecond.
+    require(sum(30000 < v < 100000 for v in observed) <= gaps_over_30 - long_gaps)
     return values
 
 

@@ -223,9 +223,11 @@ sessions and packet counters from both, the comparison also breaks out
   packet after a successful reply. Audio can flow during the exchange.
   These maxima can come from different requests.
 
-Missing padding and post-reply intervals are omitted. Older helpers or
-ambiguous traces still give the available totals. Avoid matching packet
-numbers to timings by comparing medians across different trials.
+Missing padding and post-reply intervals are omitted. OPTIONS metrics
+appear only when the helper recorded an exchange. Zero and absent counts
+are indistinguishable on some older builds. Ambiguous traces still give
+the available totals. Use the individual trial to match a packet number
+to its timing. The two medians can come from different trials.
 
 When tracing a slow selection, compare these stages across identical workloads.
 

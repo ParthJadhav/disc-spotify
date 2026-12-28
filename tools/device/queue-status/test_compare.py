@@ -121,18 +121,27 @@ class Compare(unittest.TestCase):
         for field, expected in (("start_packets", 410), ("start_max_gap_us", 106000),
                                 ("start_max_gap_packet", 76), ("resume_max_gap_packet", 410),
                                 ("resume_padded_stop_gap_us", 107000), ("resume_max_keepalive_us", 132000),
-                                ("resume_max_after_keepalive_us", 8800), ("start_keepalives", 0),
+                                ("resume_max_after_keepalive_us", 8800),
                                 ("resume_keepalives", 1), ("resume_gaps_over_100_ms", 1)):
             metric = metrics["sender_" + field]
             self.assertEqual(metric["after"]["median"], expected)
             self.assertIsNone(metric["median_delta"])
-        for absent in ("start_padded_stop_gap_us", "start_max_keepalive_us", "start_max_after_keepalive_us"):
+        for absent in ("start_padded_stop_gap_us", "start_keepalives", "start_max_keepalive_us",
+                       "start_max_after_keepalive_us"):
             self.assertNotIn("sender_" + absent, metrics)
+        data["timings"][1]["packet_detail"] = dict(max_gap_packet=76, padded_stop_gap_us=0, over_100_ms=1)
         # Equal, truncated gaps keep the first peak. The last packet can tie it.
         data["timings"][2]["packet_detail"].update(max_gap_packet=80, over_100_ms=2)
         data["timings"][2]["over_30_ms"] = 2
         metrics = self.run_compare([after], [self.save("tie", data)], ok=True)["metrics"]
         self.assertEqual(metrics["sender_resume_max_gap_packet"]["median_delta"], -330)
+        self.assertNotIn("sender_start_keepalives", metrics)
+        # A post-reply gap can also be the padded packet or the peak. Exact
+        # threshold values may already have been rounded down to microseconds.
+        for same in (107000, 30000):
+            data = self.packet_trial()
+            data["timings"][2]["packet_detail"]["max_after_keepalive_us"] = same
+            self.run_compare([after], [self.save("same", data)], ok=True)
 
     def test_packet_details_reject_inconsistent_clocks_and_partial_pairs(self):
         for index, update in ((1, dict(max_gap_packet=True)), (1, dict(max_gap_packet=1)),
@@ -141,11 +150,19 @@ class Compare(unittest.TestCase):
                               (1, dict(max_keepalive_us=1)), (1, dict(max_after_keepalive_us=10)),
                               (2, dict(keepalive_error=4)), (2, dict(keepalives=-1)),
                               (2, dict(max_after_keepalive_us=107001)), (2, dict(padded_stop_gap_us=8)),
+                              (2, dict(max_after_keepalive_us=102000)), (2, dict(max_after_keepalive_us=30001)),
                               (2, dict(max_gap_packet=408)),
                               (2, dict(keepalives="PRIVATE"))):
             data = self.packet_trial()
             data["timings"][index]["packet_detail"].update(update)
             self.run_compare([self.before], [self.save("bad", data)])
+        for over_30, over_100 in ((2, 1), (2, 2), (3, 1), (3, 3)):
+            data = self.packet_trial()
+            resume = data["timings"][2]
+            resume["over_30_ms"] = over_30
+            resume["packet_detail"].update(max_gap_packet=76, padded_stop_gap_us=105000,
+                                            max_after_keepalive_us=66000, over_100_ms=over_100)
+            self.run_compare([self.before], [self.save("three", data)])
         for key in ("packet_detail", "receiver_ms"):
             data = self.packet_trial()
             del data["timings"][2][key]

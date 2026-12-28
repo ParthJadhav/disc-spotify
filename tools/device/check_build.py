@@ -581,14 +581,20 @@ def receiver_clock(report):
 
 def packet_detail(data):
     """Keep only counters from a helper that can locate its peak interval."""
-    fields = ("max_gap_packet", "padded_stop_gap_us", "over_100_ms", "keepalives",
-              "max_keepalive_us", "keepalive_error", "max_after_keepalive_us")
+    fields = ("max_gap_packet", "padded_stop_gap_us", "over_100_ms")
+    options = ("keepalives", "max_keepalive_us", "keepalive_error", "max_after_keepalive_us")
     result = {key: data.get(key) for key in fields}
-    if all(type(v) is int and 0 <= v < 2 ** 32 for v in result.values()):
-        # Newer native services fill absent fields from old helpers with zero.
-        if result["max_gap_packet"] >= 2:
-            return result
-    return None
+    if any(key in data for key in options):
+        result.update((key, data.get(key)) for key in options)
+    if not all(type(v) is int and 0 <= v < 2 ** 32 for v in result.values()):
+        return None
+    if result["max_gap_packet"] < 2:
+        return None
+    # Newer services fill missing counters from older helpers with zeros.
+    # A peak position alone does not establish OPTIONS instrumentation.
+    if not any(result.get(key) for key in options):
+        return {key: result[key] for key in fields}
+    return result
 
 
 def timings(raw):

@@ -477,6 +477,15 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(a["packet_detail"], detail)
         self.assertEqual(b["packet_detail"], dict(detail, max_gap_packet=402, padded_stop_gap_us=106000))
         self.assertNotIn("PRIVATE", json.dumps([a, b]))
+        # The helper gained peak positions before it gained OPTIONS clocks.
+        # A newer native service fills those absent fields with zeros.
+        position = dict(max_gap_packet=76, padded_stop_gap_us=0, over_100_ms=1)
+        old = dict(base, **position)
+        defaults = dict(old, keepalives=0, max_keepalive_us=0, keepalive_error=0, max_after_keepalive_us=0)
+        for legacy in (old, defaults):
+            stop = dict(first, sender=legacy)
+            pair = collect(start, stop, start, stop)
+            self.assertEqual([e["packet_detail"] for e in pair], [position, position])
         for invalid in (base, dict(first["sender"], keepalives=False)):
             pair = collect(start, first, start, dict(last, sender=invalid))
             self.assertTrue(all("packet_detail" not in e and "receiver_ms" in e for e in pair))
