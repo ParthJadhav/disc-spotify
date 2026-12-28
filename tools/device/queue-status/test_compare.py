@@ -82,6 +82,7 @@ class Compare(unittest.TestCase):
                 window["available_kib"] = available
         third["candidate"]["cpu_percent_one_core"]["publisher"] = 0.4
         third["candidate"]["rss_kib"]["publisher"] = 423
+        third["candidate"]["cpu_percent_one_core"]["player"] = 105.25
         data = self.run_compare([self.save("high", first)],
                                 [self.save("middle", second), self.save("low", third)], ok=True)["metrics"]
         self.assertEqual(data["idle_ui_cpu_pct"]["after"], dict(n=2, min=0.8, median=15.905, max=31.01))
@@ -91,6 +92,7 @@ class Compare(unittest.TestCase):
         self.assertEqual(data["stopped_native_rss_kib"]["after"]["min"], 10148)
         self.assertEqual(data["idle_publisher_rss_kib"]["after"]["n"], 1)
         self.assertIsNone(data["idle_publisher_rss_kib"]["median_delta"])
+        self.assertEqual(data["idle_player_cpu_pct"]["after"]["max"], 105.25)
         partial = self.run_compare([self.before], [self.save("recent", second)], ok=True)["metrics"]
         self.assertEqual(partial["stopped_player_cpu_pct"]["before"], dict(n=0))
         self.assertIsNone(partial["stopped_player_cpu_pct"]["median_delta"])

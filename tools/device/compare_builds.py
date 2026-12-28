@@ -11,6 +11,7 @@ from statistics import median
 import sys
 
 ROLES = ("native", "helper", "ui")
+PROCESSES = ("ui", "native", "audio", "player")
 MAX_BYTES = 64 * 1024
 
 
@@ -43,18 +44,37 @@ def integer(value, low=0, high=2**32 - 1):
     return value
 
 
-def seconds(value):
+def number(value):
     require(type(value) in (int, float) and math.isfinite(value))
     return value
 
 
 def segment(window):
-    elapsed = seconds(window["seconds"])
+    elapsed = number(window["seconds"])
     require(3 <= elapsed < 12 and elapsed == round(elapsed, 3))
     ms = round(1000 * elapsed)
     # Match the controller's arithmetic at the inclusive 90% and 110% limits.
     require(0.90 <= integer(window["pcm_delta"]) / (88200 * ms / 1000) <= 1.10, "pcm_rate")
     return ms
+
+
+def resources(window, phase):
+    # Older saved runs can omit the entire sample. Never infer zero CPU
+    # or memory from a missing field or from an absent publisher.
+    if not {"cpu_percent_one_core", "rss_kib", "available_kib"}.intersection(window):
+        return {}
+    cpu, rss = window["cpu_percent_one_core"], window["rss_kib"]
+    require(type(cpu) is dict and type(rss) is dict and cpu.keys() == rss.keys())
+    require(set(PROCESSES) <= cpu.keys() <= {*PROCESSES, "publisher"})
+    result = {f"{phase}_available_kib": integer(window["available_kib"])}
+    for role in cpu:
+        value = number(cpu[role])
+        # check_player records hundredths of one core. Multithreaded
+        # processes can use more than one core.
+        require(value == integer(round(value * 100)) / 100)
+        result[f"{phase}_{role}_cpu_pct"] = value
+        result[f"{phase}_{role}_rss_kib"] = integer(rss[role], 1)
+    return result
 
 
 def measurements(report):
@@ -66,7 +86,7 @@ def measurements(report):
     playback = report["playback"]
     require(playback["stopped"] is True, "incomplete_trial")
     for quiet in (report["before"], report["candidate"], playback["post_stop"], report["installed"]):
-        require(integer(quiet["samples"]) == 4 and 2.85 <= seconds(quiet["seconds"]) <= 6 and
+        require(integer(quiet["samples"]) == 4 and 2.85 <= number(quiet["seconds"]) <= 6 and
                 integer(quiet["pcm_delta"]) == integer(quiet["nonzero_delta"]) == 0, "unverified_idle")
     start, resume = playback["start"], playback["resume"]
     values = dict(start_ready_ms=integer(start["ready_ms"], 1, 130000),
@@ -74,6 +94,8 @@ def measurements(report):
                   seek_error_ms=integer(playback["seek_error_ms"], 0, 250),
                   resume_ready_ms=integer(resume["ready_ms"], 1, 20000),
                   resume_window_ms=segment(resume), stop_ms=integer(playback["stop_ms"], 1, 5000))
+    values.update(resources(report["candidate"], "idle"))
+    values.update(resources(playback["post_stop"], "stopped"))
     if "startup_wait_ms" in report:
         values["startup_wait_ms"] = integer(report["startup_wait_ms"])
     events = report["timings"]
@@ -131,12 +153,12 @@ def compare(before, after):
             sample = [row[field] for row in runs if field in row]
             if not sample:
                 return dict(n=0)
-            return dict(n=len(sample), min=min(sample), median=median(sample), max=max(sample))
+            return dict(n=len(sample), min=min(sample), median=round(median(sample), 3), max=max(sample))
 
         left, right = stats(a), stats(b)
         delta = None
         if left["n"] == len(a) and right["n"] == len(b):
-            delta = right["median"] - left["median"]
+            delta = round(right["median"] - left["median"], 3)
         metrics[field] = dict(before=left, after=right, median_delta=delta)
     return dict(before=old, after=new, changed=[k for k in ROLES if old[k] != new[k]],
                 before_runs=len(a), after_runs=len(b), workload_verified=False, metrics=metrics)
