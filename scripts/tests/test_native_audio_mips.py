@@ -1,12 +1,20 @@
 """Replay MIPS runner output offline with synthetic observations."""
 import json
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 RUNNER = Path(__file__).resolve().parents[1] / "test-native-audio-mips.sh"
+RUN_ORDER = {
+    "audio": ["list", "checks", "scratch"],
+    "decoder": ["list", "checks", "stream"],
+    "player": ["list", "checks", "key"],
+    "receiver": ["checks"],
+    "recovery": ["recovery-list", "recovery-unit", "recovery-flow"],
+    "seek": ["checks", "measurements"],
+}
 REFUSALS = [
     "receiver_refusal_retries_once_activated_only_for_a_live_start",
     "replacement_helper_switches_modes_only_for_a_refused_connection",
@@ -43,10 +51,10 @@ def recovery_cases():
 
 
 STREAM_ROWS = [
-    "stream_fixture action=seek seconds=180 delay_ms=120 kib_s=4096 bytes=7066896 "
-    "requests=7 target_ms=162042 landed_ms=162028 pcm_samples=6144 elapsed_us=2019000",
-    "stream_fixture action=restore seconds=60 delay_ms=180 kib_s=512 bytes=2358060 "
-    "requests=5 target_ms=54000 landed_ms=53986 pcm_samples=6144 elapsed_us=4800000",
+    ("stream_fixture action=seek seconds=180 delay_ms=120 kib_s=4096 bytes=7066896 "
+     "requests=7 target_ms=162042 landed_ms=162028 pcm_samples=6144 elapsed_us=2019000"),
+    ("stream_fixture action=restore seconds=60 delay_ms=180 kib_s=512 bytes=2358060 "
+     "requests=5 target_ms=54000 landed_ms=53986 pcm_samples=6144 elapsed_us=4800000"),
 ]
 
 
@@ -55,6 +63,9 @@ class MipsReports(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "runner").write_bytes(RUNNER.read_bytes())
+            (root / "scripts").mkdir()
+            driver = RUNNER.with_name("test-native-audio-qemu.py")
+            (root / "scripts" / driver.name).write_bytes(driver.read_bytes())
             # Replace the shared build entry points and both transports. No
             # container or SSH session is created, including in --device mode.
             (root / "rust-build-common.sh").write_text("""
@@ -86,12 +97,13 @@ run_mips_builder() {
     printf fixture > "$2/disc-$suite-fixtures"
 }
 docker() {
-    local mounted=
-    while [[ $# -gt 0 && $1 != sh ]]; do
+    local mounted= stdin=
+    while [[ $# -gt 0 && $1 != python3 ]]; do
         if [[ $1 == *:/tests:ro ]]; then mounted=${1%:/tests:ro}; fi
+        if [[ $1 == -i ]]; then stdin=1; fi
         shift
     done
-    [[ $# -gt 0 ]] || return 3
+    [[ $# -gt 0 && $stdin == 1 ]] || return 3
     if [[ -f overlap ]]; then
         # Simulate a second build after hashing, before QEMU opens the mount.
         check_lock run || return 3
@@ -109,7 +121,7 @@ ssh() {
     cat remote
 }
 """)
-            # Run the actual inner shell. Stand in for its QEMU commands.
+            # Run the actual driver. Stand in for its QEMU commands.
             timer = root / "timeout"
             timer.write_text("""#!/bin/sh
 printf '%s' "$*" > emulator
@@ -121,6 +133,8 @@ case " $* " in
   *" --exact enrollment::session_recovery::wifi_resume_tests::wifi_real_epoch_handoff_restore_retry_exhaustion_and_controls --nocapture "*)
     test "$DISC_WIFI_TEST_CHILD" = 1 && test "$DISC_PLAYBACK_DIAGNOSTIC" = 1 || exit 3
     echo recovery-flow >> order; grep '^test .*::wifi_real_epoch_' local || :
+    # A nonblocking diagnostic writer can lose events when a pipe fills.
+    python3 -I -B -c 'import os, stat; assert stat.S_ISREG(os.fstat(2).st_mode)' || exit 3
     cat trace >&2 ;;
   *" --list fetch::receive::tests::interrupted_audio_ "*) echo list >> order; cat inventory ;;
   *" --list "*) echo list >> order; cat inventory ;;
@@ -156,24 +170,12 @@ esac
             if remote is not None:
                 args.append("--device")
                 (root / "remote").write_text("\n".join(remote))
-            result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8)
+            result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=8, check=False)
             self.assertEqual(list(root.glob("build/*/run.*")), [], result.stderr)
             if mode in ("decoder", "player", "recovery") and remote is not None:
                 self.assertFalse((root / "order").exists())
                 return result
-            expected = ["checks"]
-            if mode == "seek":
-                expected.append("measurements")
-            elif mode == "decoder":
-                expected = ["list", "checks", "stream"]
-            elif mode == "player":
-                expected = ["list", "checks", "key"]
-            elif mode == "recovery":
-                expected = ["recovery-list", "recovery-unit", "recovery-flow"]
-            elif mode == "audio":
-                expected = ["list", "checks", "scratch"]
-            if expect_upload:
-                expected.append("upload")
+            expected = RUN_ORDER[mode] + (["upload"] if expect_upload else [])
             self.assertTrue((root / "order").exists(), result.stderr)
             self.assertEqual((root / "order").read_text().splitlines(), expected, result.stderr)
             if mode == "receiver":
@@ -200,13 +202,16 @@ esac
             "pacing::immediate_tests", "resident_player::v8_position_tests", "playback::unplayable_tests",
         )] + [KEY_TEST, "pcm_conversion_fixtures::rounded_packets_match_the_reference",
              "enrollment::queue_actor::another_example"]
-        causes = [json.dumps(dict(event="qualification_audio_key_diagnostic", cause=cause, kind=10))
+        causes = [json.dumps({"event": "qualification_audio_key_diagnostic", "cause": cause, "kind": 10})
                   for cause in ("timeout", "channel", "other_core_error")]
-        summary = json.dumps(dict(type="test", event="ok", name=KEY_TEST))
+
+        def outcome(name, event="ok"):
+            return json.dumps({"type": "test", "event": event, "name": name})
+
+        summary = outcome(KEY_TEST)
 
         def check(rows, included=names, trace=causes + [summary], extra=()):
-            events = [json.dumps(dict(type="test", event="ok", name=name))
-                      for name in rows if name != KEY_TEST]
+            events = [outcome(name) for name in rows if name != KEY_TEST]
             return self.run_check([causes[0], *events, *extra], mode="player",
                                   inventory=[f"{name}: test" for name in included], diagnostics=trace)
 
@@ -214,24 +219,22 @@ esac
         self.assertEqual(ok.returncode, 0, ok.stderr)
         self.assertNotIn("qualification_audio_key_diagnostic", ok.stdout + ok.stderr)
         self.assertNotEqual(check(names, extra=["timeout"]).returncode, 0)
-        failure = check(names, extra=[json.dumps(dict(type="test", event="failed", name=names[-1]))])
+        failure = check(names, extra=[outcome(names[-1], "failed")])
         self.assertNotEqual(failure.returncode, 0)
         self.assertIn(names[-1], failure.stderr)
-        failed_suite = json.dumps(dict(type="suite", event="failed"))
+        failed_suite = json.dumps({"type": "suite", "event": "failed"})
         self.assertNotEqual(check(names, extra=[failed_suite]).returncode, 0)
-        for conflict in (failed_suite, summary.replace('"ok"', '"ignored"'),
-                         summary.replace('"ok"', '"failed"')):
+        for conflict in (failed_suite, outcome(KEY_TEST, "ignored"), outcome(KEY_TEST, "failed")):
             self.assertNotEqual(check(names, trace=causes + [summary, conflict]).returncode, 0)
-        self.assertNotEqual(check(names[:-1], extra=[json.dumps(dict(
-            type="test", event="ignored", name=names[-1]))]).returncode, 0)
+        self.assertNotEqual(check(names[:-1], extra=[outcome(names[-1], "ignored")]).returncode, 0)
         self.assertEqual(check(names[:-1]).returncode, 1)
         self.assertEqual(check(names[:-1] + names[:1]).returncode, 1)
         self.assertEqual(check(names[:-2], names[:-2]).returncode, 1)
         for missing in (names[0], names[1], names[8], names[12], names[15], KEY_TEST):
             partial = [name for name in names if name != missing]
             self.assertEqual(check(partial, partial).returncode, 1)
-        for bad in (causes, causes[1:] + [summary], causes + [summary.replace(KEY_TEST, "other")],
-                    causes + [summary, summary], causes + [summary.replace('"ok"', '"ignored"')],
+        for bad in (causes, causes[1:] + [summary], causes + [outcome("other")],
+                    causes + [summary, summary], causes + [outcome(KEY_TEST, "ignored")],
                     causes + ["SYNTHETIC-SECRET-NOT-FOR-OUTPUT", summary]):
             result = check(names, trace=bad)
             self.assertNotEqual(result.returncode, 0)
@@ -242,7 +245,7 @@ esac
         names = [RECOVERY + group + "::example" for group in (
             "wifi_resume_tests", "boot_recovery_tests", "resilience_backoff_tests",
         )] + [HANDOFF]
-        phases = [json.dumps(dict(event="disc_playback_contained_v1", phase=p, kind=10))
+        phases = [json.dumps({"event": "disc_playback_contained_v1", "phase": p, "kind": 10})
                   for p in ("audio_file", "metadata", "audio_key")]
         cases = [f"Wi-Fi regression case: {name}" for name in recovery_cases()]
 
