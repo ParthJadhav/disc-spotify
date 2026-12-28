@@ -102,6 +102,8 @@ The service still restarts the audio helper from the base installation.
 The report includes the hashes of the installed helper and UI. The comparison
 tool refuses to mix these runs with runs that restart the UI, even if both
 used identical files. Reports from before this option always restarted the UI.
+The controller compares the UI process ID and start time across all three
+idle checks. A UI restart invalidates the run. Recovery can still succeed.
 
 The runner checks the installed helper and UI binding again after upload,
 then checks the new service's helper argument, child process and executable

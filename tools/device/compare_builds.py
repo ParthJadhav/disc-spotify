@@ -140,7 +140,7 @@ def compare(before, after):
             current, values = measurements(report)
             # Older reports always restarted the UI. Its startup work can
             # dominate CPU use even with identical helper and UI binaries.
-            service_only = report.get("service_only", False)
+            service_only = report.setdefault("service_only", False)
             require(type(service_only) is bool)
             modes.add(service_only)
             require(len(modes) == 1, "mixed_trial_modes")

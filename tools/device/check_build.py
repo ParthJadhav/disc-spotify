@@ -187,6 +187,7 @@ def run(device, args, work, report):
     initial = device.snapshot(label)
     require(initial["source"] == initial["binding"] == "base", "base_install_required")
     report["before"] = device.observe("idle")
+    original_ui = device.ui_identity if args.service_only else None
     base = {key: initial[key] for key in ("ui", "native", "helper", "art")}
     ram = {key: sha(path.read_bytes()) for key, path in files.items()}
     if args.service_only:
@@ -223,6 +224,8 @@ def run(device, args, work, report):
         require(matched(record, device.snapshot(label, service_only=args.service_only), "ram"),
                 "unexpected_owner")
         report["candidate"] = device.observe("idle")
+        if args.service_only:
+            require(device.ui_identity == original_ui, "ui_restarted")
         row, identity = device.prepare(args)
         require(row[2] == 0, "unexpected_playback")
         record["ticket"] = selection_ticket(row[0], row[4], identity)
@@ -242,6 +245,10 @@ def run(device, args, work, report):
             restore(device, directory, record, report)
         except ERRORS as error:
             report["restore_error"] = reason(error)
+    # The installed idle check refreshed the process identities. A restart
+    # invalidates this comparison even when the restoration itself succeeded.
+    if args.service_only and report.get("restored"):
+        require(device.ui_identity == original_ui, "ui_restarted")
 
 
 ERRORS = (Refused, OSError, ValueError, TypeError, KeyError, OverflowError, IndexError,
@@ -509,7 +516,14 @@ def timings(raw):
 class Device:
     def __init__(self, host, control, *, profile=False):
         self.host, self.control = host, control
-        self.watch = [] if profile else None
+        self.profile = profile
+        self.watch = []
+
+    @property
+    def ui_identity(self):
+        require(len(self.watch) == 2 * len(player.ROLES), "profile_unavailable")
+        index = 2 * player.ROLES.index("ui")
+        return self.watch[index], self.watch[index + 1]
 
     def shell(self, script, *args, timeout=12):
         proc = subprocess.run(["ssh", "-T", "-S", self.control, "-o", "BatchMode=yes",
@@ -615,11 +629,11 @@ grep -E 'disc_(select_first_pcm|sender_timing|audio_wait)_v1' "$file" | tail -16
                                  2 * args.seconds + 10, with_row=True)
 
     def play(self, args, row):
-        if self.watch is not None:
+        if self.profile:
             require(len(self.watch) == 2 * len(player.ROLES), "profile_unavailable")
             row = (*row, *self.watch)
         raw = player.run_probe(self.host, self.control, args.seconds, mode="qualify", args=row)
-        public, generation, epoch = player.qualification(raw, args.seconds, row[2], profile=self.watch is not None)
+        public, generation, epoch = player.qualification(raw, args.seconds, row[2], profile=self.profile)
         public["post_stop"] = self.observe("stopped", (row[0], generation, epoch))
         return public
 
