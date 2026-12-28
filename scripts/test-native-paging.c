@@ -61,6 +61,12 @@ static void page(const char *query, unsigned offset, uint64_t generation, unsign
     assert(state->generation && state->generation != generation);
     assert(!strcmp(state->query, query ? query : ""));
     for (unsigned i = 0; i < count; i++) {
+        /* Generated tracks have identical labels and consecutive base62 IDs. */
+        static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        char expected[] = "spotify:track:0000000000000000000000";
+        size_t pos = sizeof expected - 1;
+        for (unsigned id = offset + i + 1; id; id /= 62) expected[--pos] = digits[id % 62];
+        assert(!strcmp(state->tracks[i].uri, expected));
         assert(!strcmp(state->tracks[i].title, "Synthetic paging track"));
         assert(!strcmp(state->tracks[i].artist, "Synthetic artist"));
     }
@@ -72,14 +78,10 @@ static void browse(void) {
     const char *query = "a \"live\" \\ café";
     page(query, 0, 0, 20);
     uint64_t first = state->generation;
-    char row[sizeof state->tracks[0].uri];
-    strcpy(row, state->tracks[0].uri);
     for (unsigned offset = 20; offset <= 340; offset += 20)
         page(query, offset, state->generation, 20);
-    assert(strcmp(row, state->tracks[0].uri));
     for (unsigned offset = 340; offset > 0; offset -= 20)
         page(query, offset - 20, state->generation, 20);
-    assert(!strcmp(row, state->tracks[0].uri));
     page("no-match", 0, 0, 0);
     page(NULL, 0, 0, 20);
     page(NULL, 20, state->generation, 20);
