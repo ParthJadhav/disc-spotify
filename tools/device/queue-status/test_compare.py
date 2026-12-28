@@ -52,6 +52,40 @@ class Compare(unittest.TestCase):
             self.assertEqual(set(output), {"event", "success", "reason"})
         return output
 
+    def test_workload_matching_rejects_partial_mixed_and_inconsistent_reports(self):
+        matched = dict(fixture(), workload_id="9" * 64, requested_seconds=3)
+        newer = dict(fixture("d", 702), workload_id="9" * 64, requested_seconds=3)
+        first = self.save("matched", matched)
+        second = self.save("newer", newer)
+        result = self.run_compare([first], [second], ok=True)
+        self.assertIs(result["workload_verified"], True)
+        self.assertNotIn("9" * 64, json.dumps(result))
+        self.assertFalse(self.run_compare([self.before], [self.after], ok=True)["workload_verified"])
+        self.assertEqual(self.run_compare([self.before], [second])["reason"], "mixed_workloads")
+        for i, changes in enumerate((dict(workload_id="a" * 64), dict(requested_seconds=4),
+                                     dict(workload_id=None), dict(requested_seconds=True),
+                                     dict(workload_id="PRIVATE"), dict(requested_seconds=2))):
+            self.run_compare([first], [self.save("bad-" + str(i), dict(newer, **changes))])
+        for key in ("workload_id", "requested_seconds"):
+            partial = newer.copy()
+            del partial[key]
+            self.run_compare([first], [self.save("bad", partial)])
+        later = [self.save("long-a", dict(matched, requested_seconds=4)),
+                 self.save("long-b", dict(newer, requested_seconds=4))]
+        self.assertEqual(self.run_compare(later[:1], later[1:])["reason"], "incompatible_windows")
+
+    def test_series_must_agree_on_profile_presence(self):
+        first = dict(fixture(), workload_id="8" * 64, requested_seconds=3)
+        second = dict(fixture("d"), workload_id="8" * 64, requested_seconds=3)
+        for phase in ("start", "resume"):
+            second["playback"][phase].update(cpu_percent_one_core=dict(ui=2, native=8, audio=1, player=4),
+                rss_kib=dict(ui=8000, native=12000, audio=4800, player=9100), available_kib=32123)
+        left, right = self.save("a", first), self.save("b", second)
+        self.assertEqual(self.run_compare([left], [right])["reason"], "mixed_workloads")
+        first["playback"] = second["playback"]
+        result = self.run_compare([self.save("a", first)], [right], ok=True)
+        self.assertTrue(result["workload_verified"])
+
     def test_comparisons_require_the_same_ui_restart_policy(self):
         first = self.save("service-old", dict(fixture(), service_only=True))
         second = self.save("service-new", dict(fixture("d", 615), service_only=True))

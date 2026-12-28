@@ -1,5 +1,6 @@
 """Try a MIPS build from RAM, play two short windows, then restore the base install."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
@@ -20,6 +21,7 @@ import check_player as player
 from check_player import CheckFailed as Refused
 
 BINARIES = {"native": "disc-resident-service", "helper": "disc-audio", "ui": "mq_ui"}
+SERIES_FILE = ".riffnook-workload-v1"
 DIGEST = re.compile("[0-9a-f]{64}")
 LABEL = re.compile("trial_[0-9a-f]{16}")
 
@@ -180,7 +182,74 @@ def restore(device, directory, record, report):
     report["restored"] = True
 
 
-def run(device, args, work, report):
+def outside_checkout(folder):
+    require(folder.is_absolute() and not folder.is_symlink(), "private_directory_required")
+    try:
+        folder = folder.resolve()
+    except RuntimeError:
+        # Older Python versions raise RuntimeError for a symlink loop.
+        raise Refused("private_directory_required") from None
+    require(folder != ROOT and ROOT not in folder.parents, "outside_checkout_required")
+    return folder
+
+
+@contextmanager
+def workload_series(args, folder):
+    """Pin one public Search result across restarts without saving the query or track."""
+    if folder is None:
+        yield None
+        return
+    folder = outside_checkout(folder)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        require(st.st_uid == os.getuid() and not st.st_mode & 0o077, "private_directory_required")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("series_busy") from None
+
+        # Three fixed-width fields. A random salt keeps the identifier local to
+        # the series. Reject changes to known inputs before touching the DISC.
+        try:
+            source = os.open(SERIES_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        except FileNotFoundError:
+            salt, previous, track = os.urandom(32), None, None
+        else:
+            with os.fdopen(source, "rb") as stream:
+                st = os.fstat(source)
+                require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
+                        "invalid_series")
+                data = stream.read(97)
+            require(len(data) == 96, "invalid_series")
+            salt, previous, track = data[:32], data[32:64], data[64:]
+        plan = hashlib.sha256(salt + json.dumps([args.search, args.select_row, args.seconds,
+                                                 args.profile, args.service_only]).encode()).digest()
+        require(previous is None or previous == plan, "workload_changed")
+
+        def match(index, duration, row):
+            require(index == args.select_row - 1 and type(duration) is int and duration > 0 and
+                    isinstance(row, dict) and isinstance(row.get("uri"), str) and
+                    re.fullmatch(r"spotify:track:[a-zA-Z0-9]{22}", row["uri"]) and
+                    all(isinstance(row.get(k), str) for k in ("title", "artist")), "workload_unavailable")
+            media = json.dumps([row["uri"], row["title"], row["artist"], duration]).encode()
+            identifier = hashlib.sha256(plan + media).digest()
+            if track is None:
+                # Exclusive creation. An interrupted write fails closed on the next run.
+                dest = os.open(SERIES_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+                with os.fdopen(dest, "wb") as output:
+                    output.write(salt + plan + identifier)
+                    output.flush()
+                    os.fsync(dest)
+            require(track is None or identifier == track, "workload_changed")
+            return identifier.hex()
+
+        yield match
+    finally:
+        os.close(fd)
+
+
+def run(device, args, work, report, match):
     directory = args.directory
     files = stage_build(work, args.with_ui, args.service_only)
     label = "trial_" + os.urandom(8).hex()
@@ -228,6 +297,9 @@ def run(device, args, work, report):
             require(device.ui_identity == original_ui, "ui_restarted")
         row, identity = device.prepare(args)
         require(row[2] == 0, "unexpected_playback")
+        if match is not None:
+            report["workload_id"] = match(row[3], row[4], identity)
+            report["requested_seconds"] = args.seconds
         record["ticket"] = selection_ticket(row[0], row[4], identity)
         save_record(directory, record)
         try:
@@ -264,16 +336,15 @@ def execute(args, device):
     event = "disc_build_inspect_v1" if args.action == "inspect" else "disc_build_check_v1"
     report = dict(event=event, success=False, restored=False)
     try:
-        directory = args.directory
-        require(directory.is_absolute() and not directory.is_symlink(), "private_directory_required")
-        args.directory = directory = directory.resolve()
-        require(directory != ROOT and ROOT not in directory.parents, "outside_checkout_required")
-        if args.action == "run":
-            directory.mkdir(mode=0o700)
-        st = directory.stat()
-        require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
-                "private_directory_required")
-        with (directory / "lock").open("rb" if args.action == "inspect" else "a") as lock:
+        args.directory = directory = outside_checkout(args.directory)
+        with ExitStack() as stack:
+            if args.action == "run":
+                match = stack.enter_context(workload_series(args, args.series))
+                directory.mkdir(mode=0o700)
+            st = directory.stat()
+            require(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077,
+                    "private_directory_required")
+            lock = stack.enter_context((directory / "lock").open("rb" if args.action == "inspect" else "a"))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if args.action == "inspect":
                 inspect_install(device, json.loads((directory / "receipt.json").read_bytes()), report)
@@ -282,7 +353,7 @@ def execute(args, device):
                 restore(device, directory, json.loads((directory / "receipt.json").read_bytes()), report)
             else:
                 with tempfile.TemporaryDirectory(dir=directory) as work:
-                    run(device, args, Path(work), report)
+                    run(device, args, Path(work), report, match)
             report["success"] = report["restored"] and "restore_error" not in report
     except ERRORS as error:
         report["reason"] = reason(error)
@@ -294,6 +365,7 @@ def parse(argv):
     commands = p.add_subparsers(dest="action", required=True)
     run = commands.add_parser("run", help="temporarily replace an idle base install and play audio")
     run.add_argument("directory", type=Path, help="new absolute private directory outside the checkout")
+    run.add_argument("--series", type=Path, help="private directory for matching the same public track across trials")
     run.add_argument("--search", required=True, help="public search phrase")
     run.add_argument("--select-row", type=int, choices=range(1, 21), required=True)
     run.add_argument("--seconds", type=int, choices=range(3, 11), default=3)

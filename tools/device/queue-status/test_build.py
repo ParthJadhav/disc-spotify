@@ -28,6 +28,7 @@ ROW = dict(title="Example", artist="Fixture", duration_ms=120000)
 class Device:
     def __init__(self):
         self.calls = []
+        self.instance = INSTANCE
         self.live = dict(BASE, boot="5" * 64, source="base", binding="base")
         self.phase = "idle"
         self.ui_identity = (701, 87654321)
@@ -42,7 +43,7 @@ class Device:
         return OLD
 
     def quiet(self, ticket):
-        queue = dict(kind="none" if self.phase == "idle" else "radio", instance_id=INSTANCE,
+        queue = dict(kind="none" if self.phase == "idle" else "radio", instance_id=self.instance,
                      generation=self.generation, epoch=1, current=ROW)
         trial.require_quiet(dict(phase=self.phase, generation=self.generation,
                                  control_pending=False, load_pending=False, sink_running=False),
@@ -141,6 +142,95 @@ class BuildCheck(unittest.TestCase):
         self.patcher = patch.object(trial, "BUILD", self.build)
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
+
+    def series_run(self, name, *, row=None, duration=120000, instance=INSTANCE, **changes):
+        args = trial.parse(["run", str(self.root / name), "--series", str(self.root),
+                            "--search", "PUBLIC_TEST", "--select-row", "2"])
+        vars(args).update(changes)
+        self.device = Device()
+        self.device.instance = instance
+        identity = dict(ROW, uri="spotify:track:" + "A" * 22)
+        identity.update(row or {})
+        self.device.prepare = lambda _: ((instance, 7, 0, 1, duration), identity)
+        return trial.execute(args, self.device)
+
+    def test_series_matches_the_same_public_track_across_service_instances(self):
+        first = self.series_run("baseline")
+        second = self.series_run("next", instance="6" * 32)
+        self.assertTrue(first["success"] and second["success"])
+        self.assertRegex(first["workload_id"], "^[0-9a-f]{64}$")
+        self.assertEqual(first["workload_id"], second["workload_id"])
+        self.assertEqual(first["requested_seconds"], 3)
+        record = self.root / trial.SERIES_FILE
+        self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+        data = record.read_bytes() + json.dumps(first).encode() + (self.root / "baseline/receipt.json").read_bytes()
+        for private in ("PUBLIC_TEST", "Example", "Fixture", "spotify:track:", INSTANCE):
+            self.assertNotIn(private.encode(), data)
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        self.assertNotEqual(first["workload_id"], self.series_run("new", series=other)["workload_id"])
+
+    def test_series_rejects_changed_query_window_row_or_instrumentation_before_staging(self):
+        self.assertTrue(self.series_run("baseline")["success"])
+        for i, option in enumerate((dict(search="OTHER"), dict(seconds=4), dict(select_row=1),
+                                    dict(profile=True), dict(service_only=True))):
+            result = self.series_run(f"changed-{i}", **option)
+            self.assertEqual(result["reason"], "workload_changed")
+            self.assertEqual(self.device.calls, [])
+
+    def test_series_refuses_a_different_track_before_select_and_restores(self):
+        self.assertTrue(self.series_run("baseline")["success"])
+        for i, option in enumerate((dict(row={"uri":"spotify:track:" + "B" * 22}),
+                                    dict(duration=121000), dict(row={"title":"Changed"}),
+                                    dict(row={"artist":"Changed"}))):
+            result = self.series_run(f"changed-{i}", **option)
+            self.assertEqual(result["reason"], "workload_changed")
+            self.assertTrue(result["restored"])
+            self.assertNotIn("qualify", self.device.calls)
+            self.assertNotIn("workload_id", result)
+        self.assertTrue(self.series_run("again")["success"])
+
+    def test_series_must_exist_before_the_trial_directory_is_created(self):
+        new = self.root / "fresh"
+        result = self.series_run("fresh", series=new)
+        self.assertFalse(result["success"])
+        self.assertEqual(self.device.calls, [])
+        self.assertFalse(new.exists())
+        loop = self.root / "PRIVATE"
+        loop.symlink_to(loop)
+        result = self.series_run("under-loop", series=loop / "child")
+        self.assertFalse(result["success"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        self.assertEqual(self.device.calls, [])
+
+    def test_series_rejects_incomplete_identity_and_unsafe_or_busy_storage(self):
+        for i, uri in enumerate(("", None, "spotify:episode:" + "A" * 22, "playlist")):
+            result = self.series_run(f"bad-{i}", row={"uri":uri})
+            self.assertEqual(result["reason"], "workload_unavailable")
+            self.assertTrue(result["restored"])
+            self.assertNotIn("qualify", self.device.calls)
+        self.assertFalse((self.root / trial.SERIES_FILE).exists())
+        shared = self.root / "public"
+        shared.mkdir()
+        shared.chmod(0o755)
+        link = self.root / "link"
+        link.symlink_to(self.root)
+        for i, folder in enumerate((Path("."), link, shared, trial.ROOT)):
+            self.assertFalse(self.series_run(f"unsafe-{i}", series=folder)["success"])
+            self.assertEqual(self.device.calls, [])
+        self.assertTrue(self.series_run("baseline")["success"])
+        record = self.root / trial.SERIES_FILE
+        with trial.workload_series(self.args, self.root):
+            self.assertEqual(self.series_run("busy")["reason"], "series_busy")
+            self.assertEqual(self.device.calls, [])
+        record.write_bytes(b"PRIVATE")
+        self.assertFalse(self.series_run("truncated")["success"])
+        self.assertEqual(self.device.calls, [])
+        self.assertEqual(record.read_bytes(), b"PRIVATE")
+        record.unlink()
+        record.symlink_to(self.root / "baseline/receipt.json")
+        self.assertFalse(self.series_run("symlink")["success"])
+        self.assertEqual(self.device.calls, [])
 
     def test_success_requires_original_service_bindings_and_idle(self):
         result = trial.execute(self.args, self.device)

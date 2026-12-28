@@ -145,6 +145,7 @@ def measurements(report):
 def compare(before, after):
     seen = set()
     modes = set()
+    workloads = set()
 
     def group(paths):
         require(paths)
@@ -159,6 +160,15 @@ def compare(before, after):
             require(type(service_only) is bool)
             modes.add(service_only)
             require(len(modes) == 1, "mixed_trial_modes")
+            workload = None
+            if "workload_id" in report or "requested_seconds" in report:
+                identifier = report["workload_id"]
+                require(type(identifier) is str and re.fullmatch("[0-9a-f]{64}", identifier))
+                # Both playing windows have already passed the same resource checks.
+                profile = "start_available_kib" in values
+                workload = (identifier, integer(report["requested_seconds"], 3, 10), profile)
+            workloads.add(workload)
+            require(len(workloads) == 1, "mixed_workloads")
             require(not build or build == current, "mixed_builds")
             build = current
             key = json.dumps(report, sort_keys=True, allow_nan=False)
@@ -172,8 +182,10 @@ def compare(before, after):
     windows = [row[key] for row in a + b for key in ("start_window_ms", "resume_window_ms")]
     # The controller allows up to two seconds of overrun. Reject runs that
     # cannot all have come from one integer workload between 3 and 10 seconds.
+    workload, = workloads
+    durations = (workload[1],) if workload else range(3, 11)
     require(any(1000 * s <= min(windows) and max(windows) < 1000 * (s + 2)
-                for s in range(3, 11)), "incompatible_windows")
+                for s in durations), "incompatible_windows")
     metrics = {}
     for field in sorted(set().union(*(row.keys() for row in a + b))):
         def stats(runs):
@@ -188,7 +200,7 @@ def compare(before, after):
             delta = round(right["median"] - left["median"], 3)
         metrics[field] = dict(before=left, after=right, median_delta=delta)
     return dict(before=old, after=new, service_only=True in modes, changed=[k for k in ROLES if old[k] != new[k]],
-                before_runs=len(a), after_runs=len(b), workload_verified=False, metrics=metrics)
+                before_runs=len(a), after_runs=len(b), workload_verified=workload is not None, metrics=metrics)
 
 
 def main(argv=None):
