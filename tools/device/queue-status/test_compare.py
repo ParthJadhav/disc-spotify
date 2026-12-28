@@ -1,4 +1,5 @@
 """Offline comparisons are built only from complete, distinct trial reports."""
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -101,6 +102,30 @@ class Compare(unittest.TestCase):
         complete = self.run_compare([self.save("pub-a", first)], [self.save("pub-b", third)], ok=True)
         self.assertEqual(complete["metrics"]["idle_publisher_cpu_pct"]["median_delta"], 0.05)
         self.assertEqual(complete["metrics"]["idle_publisher_rss_kib"]["median_delta"], -26)
+
+    def test_playing_windows_keep_start_and_resume_separate(self):
+        first, second = fixture(), fixture("d")
+        for run, start, resume in ((first, 8, 10), (second, 11, 9.5)):
+            for phase, cpu in (("start", start), ("resume", resume)):
+                run["playback"][phase].update(cpu_percent_one_core=dict(ui=2, native=cpu, audio=1, player=4),
+                    rss_kib=dict(ui=8000, native=12000, audio=4800, player=9100), available_kib=32123)
+        left, right = self.save("a", first), self.save("b", second)
+        data = self.run_compare([left], [right], ok=True)["metrics"]
+        self.assertEqual(data["start_native_cpu_pct"]["median_delta"], 3)
+        self.assertEqual(data["resume_native_cpu_pct"]["median_delta"], -0.5)
+        self.assertEqual(data["resume_available_kib"]["after"]["min"], 32123)
+        self.assertNotIn("stopped_player_cpu_pct", data)
+        mixed = self.run_compare([self.before], [right], ok=True)["metrics"]
+        self.assertIsNone(mixed["resume_audio_rss_kib"]["median_delta"])
+        for phase in ("start", "resume"):
+            extra = deepcopy(second)
+            extra["playback"][phase]["cpu_percent_one_core"]["publisher"] = 2
+            extra["playback"][phase]["rss_kib"]["publisher"] = 421
+            self.run_compare([left], [self.save("extra-role", extra)])
+        del second["playback"]["resume"]["cpu_percent_one_core"]
+        del second["playback"]["resume"]["rss_kib"]
+        del second["playback"]["resume"]["available_kib"]
+        self.run_compare([left], [self.save("half", second)])
 
     def test_partial_or_invalid_resources_do_not_silently_pass(self):
         for field, role, value in (("available_kib", None, -1), ("rss_kib", "ui", 0),

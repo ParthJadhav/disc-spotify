@@ -1,6 +1,7 @@
 """Run the real resume guard and catalog client against a private synthetic socket."""
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import signal
 import socket
@@ -21,10 +22,22 @@ class Exercise(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.path = tmp.name + "/catalog.sock"
         cls.binary = tmp.name + "/exercise"
+        cls.proc = Path(tmp.name)
         subprocess.run(["cc", "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
                         "-Os", "-Iui", f'-DPLAYER_SOCKET="{cls.path}"',
+                        f'-DPROFILE_PROC="{tmp.name}"',
                         "tools/device/exercise_player.c", "ui/catalog_ipc.c", "-o", cls.binary],
                        cwd=ROOT, check=True)
+
+    def profile_sample(self, ticks, replaced=False):
+        for pid in range(101, 105):
+            folder = self.proc / str(pid)
+            folder.mkdir(exist_ok=True)
+            # stat fields 14, 15, 22 and 24. A comm can contain spaces and ')'.
+            start = 77777 if replaced and pid == 103 else 12345
+            (folder / "stat").write_text(f"{pid} (PRIVATE ) name) S " + "0 " * 10 +
+                f"{400 + ticks} {6 + ticks} " + "0 " * 6 + f"{start} 0 {pid} 0\n")
+        (self.proc / "meminfo").write_text("MemFree: 100 kB\nMemAvailable: 43210 kB\n")
 
     def run_case(self, case, advance=False):
         with ExitStack() as cleanup, socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
@@ -39,6 +52,14 @@ class Exercise(unittest.TestCase):
                 mode = "--qualify-row" if case.startswith("qualify ") else "--select-row"
                 length = {"start short": "20000", "qualify short": "45000"}.get(case, "180000")
                 args = [mode, "3", INSTANCE, "5", "0" if case == "start cold" else str(GENERATION), "0", length]
+            if case.startswith("qualify profile"):
+                self.profile_sample(0)
+                args[0] = "--profile-row"
+                args.extend(value for pid in range(101, 105) for value in (str(pid), "12345"))
+                if case == "qualify profile stale":
+                    args[-1] = "43210"
+                if case == "qualify profile duplicate":
+                    args[-2] = "101"
             with subprocess.Popen([self.binary, *args],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
                 try:
@@ -163,6 +184,9 @@ class Exercise(unittest.TestCase):
                             gen += 1
                         if case != "frozen":
                             elapsed = int(1000 * (time.monotonic() - start))
+                        if case.startswith("qualify profile") and cmd == "status" and elapsed > 1500:
+                            self.profile_sample(40 if "resume" in actions else 10,
+                                                case == "qualify profile replaced")
                         if near_end and gen == GENERATION and elapsed >= 4500:
                             gen += 2 if case == "end jump" else 1
                             target = elapsed = 0
@@ -195,6 +219,8 @@ class Exercise(unittest.TestCase):
                                          can_back=True, scanning=False))
                         if not actions and case != "start paused":
                             player.update(phase="stopped")
+                        if not actions and case == "qualify profile before select" and cmd == "status":
+                            self.profile_sample(0, replaced=True)
                         if not actions and case == "start cold":
                             player.update(phase="idle", position_ms=0, duration_ms=None, pcm_samples=0, pcm_nonzero=0)
                         if case == "start signal" and playing and elapsed < 700:
@@ -213,6 +239,28 @@ class Exercise(unittest.TestCase):
         self.assertEqual((code, actions), (0, ["select", "pause", "seek", "resume", "pause", "stop"]), out)
         self.assertRegex(out, rb"^qualified \d+ \d+ \d+ \d+ 7 \d+ \d+ \d+ \d+ \d+ 4\n$")
         self.assertEqual(int(out.split()[-2]), GENERATION + 1)
+
+    def test_profile_fences_process_replacement_during_selection(self):
+        self.assertEqual(self.run_case("qualify profile before select"), (1, b"refused\n", []))
+
+    def test_profile_samples_only_playing_windows_and_still_stops_on_identity_loss(self):
+        code, out, actions = self.run_case("qualify profile")
+        self.assertEqual((code, actions), (0, ["select", "pause", "seek", "resume", "pause", "stop"]), out)
+        receipt, usage = out.splitlines()
+        self.assertTrue(receipt.startswith(b"qualified "))
+        fields = usage.split()
+        self.assertEqual(fields[0], b"usage")
+        self.assertGreater(int(fields[1]), 0)
+        values = list(map(int, fields[2:]))
+        self.assertEqual(len(values), 18)
+        self.assertEqual(values[::9], [43210, 43210])
+        self.assertEqual(values[1:9:2], [20] * 4)
+        self.assertEqual(values[10::2], [60] * 4)
+        self.assertEqual(values[2:9:2], [pid * (os.sysconf("SC_PAGE_SIZE") // 1024) for pid in range(101, 105)])
+        self.assertNotIn(b"12345", out)
+        self.assertEqual(self.run_case("qualify profile replaced"), (1, b"profile_unavailable\n", actions))
+        for case in ("qualify profile stale", "qualify profile duplicate"):
+            self.assertEqual(self.run_case(case), (1, b"refused\n", []))
 
     def test_qualify_refuses_unsafe_row_before_select(self):
         for case in ("qualify unsupported", "qualify short"):

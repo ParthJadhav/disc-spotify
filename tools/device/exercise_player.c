@@ -10,6 +10,9 @@
 #include <string.h>
 #include <time.h>
 
+static bool number(const char *text, uint64_t *out);
+#include "playback_usage.h"
+
 #ifndef PLAYER_SOCKET
 #define PLAYER_SOCKET "/usr/data/disc-spotify/catalog.sock"
 #endif
@@ -205,12 +208,14 @@ static bool advance_track(unsigned window) {
 
 struct window_result {
     uint64_t began, ready_ms, elapsed, delta;
+    struct usage usage;
 };
 
 static bool observe(unsigned window, struct window_result *result) {
     if (!await_playing()) return false;
     uint64_t start = now_ms(), first = player->pcm_samples, nonzero = player->pcm_nonzero;
     result->ready_ms = start - result->began;
+    if (ticks_per_second) result->usage.valid = sample_usage(&result->usage, false);
     do {
         uint64_t previous = player->pcm_samples;
         delay_ms(500);
@@ -218,6 +223,7 @@ static bool observe(unsigned window, struct window_result *result) {
             player->pcm_samples <= previous) return false;
         result->elapsed = now_ms() - start;
     } while (result->elapsed < window);
+    if (result->usage.valid) result->usage.valid = sample_usage(&result->usage, true);
     result->delta = player->pcm_samples - first;
     uint64_t expected = 88200 * result->elapsed / 1000;
     return result->elapsed < window + 2000 && result->delta >= expected * 9 / 10 &&
@@ -279,7 +285,7 @@ static bool selected(const cat_track *row, uint64_t duration, bool *clean) {
     return false;
 }
 
-static int select_row(char **args, unsigned window, bool qualify, bool *clean) {
+static int select_row(char **args, unsigned window, bool qualify, bool profile, bool *clean) {
     uint64_t catalog, index, duration;
     if (!number(args[1], &catalog) || !catalog || !number(args[2], &generation) ||
         !number(args[3], &index) || index >= CAT_PAGE_MAX ||
@@ -289,7 +295,8 @@ static int select_row(char **args, unsigned window, bool qualify, bool *clean) {
         !client.queue_capable || strcmp(client.native_instance, args[0])) return 0;
     memcpy(instance, client.native_instance, sizeof instance);
     if (!request(CAT_QUEUE_STATUS) || !client.queue.enabled || client.queue.pending ||
-        !selectable(catalog, generation, (unsigned)index) || interrupted) return 0;
+        !selectable(catalog, generation, (unsigned)index) ||
+        (profile && !watch_processes(args + 5)) || interrupted) return 0;
     epoch = client.queue.epoch;
     cat_track row = client.state.tracks[index];
     int rc = cat_begin(&client, PLAYER_SOCKET, CAT_SELECT, NULL, 0, catalog, (unsigned)index, now_ms());
@@ -390,15 +397,27 @@ static int qualify_rest(unsigned window, const struct window_result *first) {
         puts("stop_unconfirmed");
         return 1;
     }
+    /* A lost sample must never prevent the normal Pause and Stop. */
+    if (ticks_per_second && (!first->usage.valid || !second.usage.valid)) {
+        puts("profile_unavailable");
+        return 1;
+    }
     printf("qualified %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64
            " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
            first->ready_ms, first->elapsed, first->delta, seek_ms, error_ms,
            second.ready_ms, second.elapsed, second.delta, stop_ms, generation, epoch);
+    if (ticks_per_second) {
+        printf("usage %ld", ticks_per_second);
+        print_usage(&first->usage);
+        print_usage(&second.usage);
+        putchar('\n');
+    }
     return 0;
 }
 
 int main(int argc, char **argv) {
-    bool qualify = argc == 8 && !strcmp(argv[1], "--qualify-row");
+    bool profile = argc == 8 + 2 * WATCH_COUNT && !strcmp(argv[1], "--profile-row");
+    bool qualify = profile || (argc == 8 && !strcmp(argv[1], "--qualify-row"));
     bool select = qualify || (argc == 8 && !strcmp(argv[1], "--select-row"));
     if ((!select && argc != 3) || strlen(argv[2]) > 2 ||
         strspn(argv[2], "0123456789") != strlen(argv[2])) return 2;
@@ -415,7 +434,7 @@ int main(int argc, char **argv) {
     bool clean;
     struct window_result first = { .began = now_ms() };
     if (select) {
-        int result = select_row(argv + 3, window, qualify, &clean);
+        int result = select_row(argv + 3, window, qualify, profile, &clean);
         if (result != 1) {
             puts(result ? "unconfirmed" : "refused");
             return 1;
