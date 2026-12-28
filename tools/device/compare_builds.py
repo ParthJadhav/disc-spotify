@@ -128,6 +128,21 @@ def measurements(report):
             write = load - values["load_decoded_ms"]
             require(write >= values.get("pacer_ms", 0))
             values["first_write_ms"] = write
+    if any("receiver_ms" in event for event in sender):
+        require(len(sender) == 2)
+        stages = ("ready_connect", "options", "announce", "setup", "record", "volume")
+        for phase, event in zip(("start", "resume"), sender):
+            times = event.get("receiver_ms")
+            require(type(times) is list and len(times) == len(stages))
+            previous = 0
+            for stage, timestamp in zip(stages, times):
+                elapsed = integer(timestamp, previous, 4000)
+                values[f"receiver_{phase}_{stage}_ms"] = elapsed - previous
+                previous = elapsed
+            require(previous <= values[f"{phase}_ready_ms"])
+            if phase == "start" and "load_first_pcm_ms" in values:
+                require(previous <= values["load_first_pcm_ms"])
+            values[f"receiver_{phase}_ms"] = previous
     if len(sender) == 2:
         for event, window in zip(sender, (start, resume)):
             # 352 stereo frames per packet. Allow one trailing fragment.

@@ -461,6 +461,63 @@ class BuildCheck(unittest.TestCase):
         self.assertEqual(trial.timings(json.dumps(event).encode()), [event])
         self.assertEqual(trial.timings(json.dumps(dict(event, **stages)).encode()), [dict(event, **stages)])
 
+    def test_receiver_clocks_require_two_complete_start_stop_pairs(self):
+        start = dict(event="disc_managed_helper_report_v1", state=2, kind=0, start_phase=6,
+                     start_error=0, start_elapsed_ms=291, start_completed_ms=[2, 21, 102, 198, 290],
+                     secret="PRIVATE")
+        second = dict(start, start_elapsed_ms=322, start_completed_ms=[0, 0, 32, 296, 322])
+        data = dict(packets=220, max_gap_us=24600, over_30_ms=0)
+        stop = dict(event="disc_sender_timing_v1", state=4, sender=data)
+
+        def collect(*items):
+            return trial.timings(b"\n".join(json.dumps(row).encode() for row in items))
+
+        plain = dict(event=stop["event"], **data)
+        self.assertEqual(collect(start, stop, second, stop),
+                         [dict(plain, receiver_ms=[2, 21, 102, 198, 290, 291]),
+                          dict(plain, receiver_ms=[0, 0, 32, 296, 322, 322])])
+        for change in (dict(start_error=1), dict(start_phase=4), dict(start_elapsed_ms=4001),
+                       dict(start_elapsed_ms=200), dict(start_completed_ms=[2, 21, 9, 200, 290]),
+                       dict(start_completed_ms=[False, 1, 2, 3, 4]), dict(start_completed_ms="PRIVATE")):
+            self.assertEqual(collect(dict(start, **change), stop, second, stop), [plain, plain])
+        for events in ((stop, second, stop), (start, second, stop, stop),
+                       (start, stop, start, second, stop), (start, dict(stop, state=3), second, stop)):
+            self.assertEqual(collect(*events), [plain, plain])
+
+        # Exercise the device's actual filter locally. Real helper reports
+        # repeat the startup trace at Stop and when returning to Listening.
+        device = trial.Device("example.invalid", "dummy")
+        label = "trial_" + "c" * 16
+        private = self.root / label
+        private.mkdir()
+        log = private / "native.stderr"
+
+        def local(script, arg):
+            script = script.replace("/tmp/disc-dev/", "./")
+            return subprocess.check_output(["sh", "-s", "--", arg], cwd=self.root, input=script.encode())
+
+        def write(events):
+            log.write_text("".join(json.dumps(row, separators=(",", ":")) + "\n" for row in events))
+
+        with patch.object(device, "shell", local):
+            write([start, dict(start, state=4), stop, dict(start, state=1), second, dict(second, state=4), stop])
+            self.assertEqual(device.timings(label), collect(start, stop, second, stop))
+            for marker in (dict(start, state=3), dict(start, state=5), dict(event="disc_log_dropped_v1", count=1),
+                           dict(event="disc_sender_fault_v1", state=5), dict(start, start_error=1)):
+                with self.subTest(marker=marker["event"], state=marker.get("state")):
+                    write([start, marker, stop, second, stop])
+                    self.assertEqual(device.timings(label), [plain, plain])
+            for broken in (start, stop):
+                write([start, stop, second, stop])
+                with log.open("a") as out:
+                    out.write(json.dumps(broken, separators=(",", ":"))[:-2] + "\n")
+                with self.subTest(broken=broken["event"]):
+                    self.assertEqual(device.timings(label), [plain, plain])
+            write([dict(event="disc_audio_wait_v1", wait_us=5000)] * 20 + [start, stop, second, stop])
+            bounded = device.timings(label)
+            self.assertEqual(len(bounded), 16)
+            self.assertNotIn("receiver_ms", str(bounded))
+
     def test_diagnostic_projection_includes_only_bounded_numbers(self):
         raw = b'\n'.join([
             b'{"event":"disc_audio_wait_v1","wait_us":61000,"private":"discard"}',

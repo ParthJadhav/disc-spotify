@@ -100,6 +100,48 @@ class Compare(unittest.TestCase):
             malformed = self.save("malformed", dict(fixture(), service_only=value))
             self.assertEqual(self.run_compare([malformed], [second])["reason"], "invalid_report")
 
+    def test_receiver_steps_use_one_clock_per_start_and_resume(self):
+        def save(name, build, connected, options):
+            data = fixture(build)
+            data["timings"][1]["receiver_ms"] = [connected, options, 90, 99, 132, 140]
+            data["timings"][2]["receiver_ms"] = [1, 1, 4, 80, 80, 83]
+            return self.save(name, data)
+
+        before = [save("a1", "a", 12, 32), save("a2", "a", 44, 50), save("a3", "a", 22, 72)]
+        after = [save("d1", "d", 1, 10)]
+        metrics = self.run_compare(before, after, ok=True)["metrics"]
+        # Individual OPTIONS times are 20, 6 and 50. Differences of
+        # cumulative medians would incorrectly report 28.
+        self.assertEqual(metrics["receiver_start_options_ms"]["median_delta"], -11)
+        for metric, ms in (("start", 140), ("start_ready_connect", 22), ("start_announce", 40),
+                           ("start_setup", 9), ("start_record", 33), ("start_volume", 8),
+                           ("resume", 83), ("resume_options", 0), ("resume_setup", 76)):
+            self.assertEqual(metrics[f"receiver_{metric}_ms"]["before"]["median"], ms)
+        mixed = self.run_compare(before + [self.before], after, ok=True)["metrics"]
+        self.assertIsNone(mixed["receiver_resume_ms"]["median_delta"])
+        self.assertIsNotNone(mixed["sender_packets"]["median_delta"])
+
+    def test_untrusted_receiver_clocks_need_two_monotonic_sequences(self):
+        valid = [0, 1, 5, 150, 151, 154]
+        for bad in (None, "PRIVATE", [0] * 5, [0] * 7, [1, 2, 1, 3, 4, 5],
+                    [-1, 1, 2, 3, 4, 5], [False] * 6, valid[:5] + [4001]):
+            data = fixture("d")
+            data["timings"][1]["receiver_ms"] = valid
+            if bad is not None:
+                data["timings"][2]["receiver_ms"] = bad
+            with self.subTest(bad=bad):
+                self.run_compare([self.before], [self.save("bad", data)])
+
+    def test_receiver_handshakes_fit_the_corresponding_playback_windows(self):
+        for start, resume, pcm in ((161, 80, True), (801, 80, False), (80, 451, True)):
+            with self.subTest(start=start, resume=resume):
+                data = fixture("d")
+                data["timings"][1]["receiver_ms"] = [start] * 6
+                data["timings"][2]["receiver_ms"] = [resume] * 6
+                if not pcm:
+                    del data["timings"][0]
+                self.run_compare([self.before], [self.save("bad", data)])
+
     def test_first_pcm_stages_are_paired_per_trial_and_distinct_from_final_stop(self):
         def run(label, build, decoded, ack):
             data = fixture(build)
