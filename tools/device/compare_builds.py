@@ -110,9 +110,24 @@ def measurements(report):
     # Diagnostics are optional and the controller only retains a bounded tail.
     # Do not compare a partial sender trace with two complete playing windows.
     if len(pcm) == 1:
-        values["select_to_pcm_ms"] = integer(pcm[0]["select_ms"])
-        for field in ("metadata_ms", "key_ms", "resolve_ms", "stream_ms", "load_first_pcm_ms"):
-            values[field] = integer(pcm[0][field])
+        timing = pcm[0]
+        total = values["select_to_pcm_ms"] = integer(timing["select_ms"])
+        for field in ("metadata_ms", "key_ms", "stream_ms", "load_first_pcm_ms"):
+            values[field] = integer(timing[field], high=total)
+        load = values["load_first_pcm_ms"]
+        for field, limit in (("resolve_ms", values["stream_ms"]), ("before_prepare_ms", total),
+                             ("scratch_ms", total), ("load_decoded_ms", load), ("pacer_ms", load)):
+            if field in timing:
+                values[field] = integer(timing[field], high=limit)
+        if "stop_ms" in timing:
+            # The trial's final Stop has a separate clock and value.
+            limit = values.get("before_prepare_ms", total)
+            values["selection_stop_ms"] = integer(timing["stop_ms"], high=limit)
+        if "load_decoded_ms" in values:
+            # Both timestamps start when the service queues this load.
+            write = load - values["load_decoded_ms"]
+            require(write >= values.get("pacer_ms", 0))
+            values["first_write_ms"] = write
     if len(sender) == 2:
         for event, window in zip(sender, (start, resume)):
             # 352 stereo frames per packet. Allow one trailing fragment.

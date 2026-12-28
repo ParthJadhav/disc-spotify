@@ -496,7 +496,7 @@ def parse_snapshot(raw):
 def timings(raw):
     """Older builds can lack these events. Never print raw diagnostic fields."""
     fields = {"disc_select_first_pcm_v1": ("select_ms", "metadata_ms", "key_ms",
-                                         "resolve_ms", "stream_ms", "load_first_pcm_ms"),
+                                          "stream_ms", "load_first_pcm_ms"),
               "disc_sender_timing_v1": ("packets", "max_gap_us", "over_30_ms"),
               "disc_audio_wait_v1": ("wait_us",)}
     result = []
@@ -507,6 +507,13 @@ def timings(raw):
             data = obj.get("sender", obj) if event == "disc_sender_timing_v1" else obj
             values = {key: data[key] for key in fields[event]}
             if all(type(v) is int and 0 <= v < 2 ** 32 for v in values.values()):
+                if event == "disc_select_first_pcm_v1":
+                    # Resolution and decode timing were introduced separately.
+                    for key in ("resolve_ms", "before_prepare_ms", "stop_ms", "scratch_ms",
+                                "load_decoded_ms", "pacer_ms"):
+                        value = data.get(key)
+                        if type(value) is int and 0 <= value < 2 ** 32:
+                            values[key] = value
                 result.append(dict(event=event, **values))
         except (KeyError, TypeError, ValueError, RecursionError):
             continue

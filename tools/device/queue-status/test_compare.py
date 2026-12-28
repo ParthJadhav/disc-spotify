@@ -23,7 +23,7 @@ def fixture(build="a", ready=800):
                 playback=dict(start=segment(ready), resume=segment(450), seek_error_ms=5,
                               seek_ms=190, stop_ms=34, stopped=True, post_stop=quiet.copy()),
                 timings=[dict(event="disc_select_first_pcm_v1", select_ms=ready - 20,
-                              metadata_ms=100, key_ms=60, resolve_ms=80, stream_ms=70, load_first_pcm_ms=160),
+                              metadata_ms=100, key_ms=60, resolve_ms=60, stream_ms=70, load_first_pcm_ms=160),
                          sender, dict(sender, max_gap_us=32000, over_30_ms=1)])
 
 
@@ -65,6 +65,46 @@ class Compare(unittest.TestCase):
         for value in (1, "true", None):
             malformed = self.save("malformed", dict(fixture(), service_only=value))
             self.assertEqual(self.run_compare([malformed], [second])["reason"], "invalid_report")
+
+    def test_first_pcm_stages_are_paired_per_trial_and_distinct_from_final_stop(self):
+        def run(label, build, decoded, ack):
+            data = fixture(build)
+            data["timings"][0].update(before_prepare_ms=29, stop_ms=14, scratch_ms=3,
+                                      load_decoded_ms=decoded, pacer_ms=1, load_first_pcm_ms=ack)
+            return self.save(label, data)
+
+        # The median of the three writes is 10 ms. Subtracting the
+        # separate load and decode medians would incorrectly give 20 ms.
+        before = [run("b1", "a", 300, 320), run("b2", "a", 320, 321), run("b3", "a", 200, 210)]
+        after = [run("a1", "d", 290, 292)]
+        metrics = self.run_compare(before, after, ok=True)["metrics"]
+        for key, value in dict(before_prepare_ms=29, selection_stop_ms=14, stop_ms=34,
+                               scratch_ms=3, load_decoded_ms=300, pacer_ms=1).items():
+            self.assertEqual(metrics[key]["before"]["median"], value)
+        self.assertEqual(metrics["first_write_ms"]["median_delta"], -8)
+        self.assertEqual(metrics["first_write_ms"]["before"]["median"], 10)
+        mixed = self.run_compare(before + [self.before], after, ok=True)["metrics"]
+        self.assertIsNone(mixed["load_decoded_ms"]["median_delta"])
+        self.assertIsNone(mixed["first_write_ms"]["median_delta"])
+        self.assertEqual(mixed["first_write_ms"]["before"]["n"], 3)
+        self.assertIsNotNone(mixed["load_first_pcm_ms"]["median_delta"])
+        old = fixture()
+        del old["timings"][0]["resolve_ms"]
+        metrics = self.run_compare([self.save("legacy", old)], after, ok=True)["metrics"]
+        self.assertEqual(metrics["resolve_ms"]["before"], {"n": 0})
+        self.assertIsNone(metrics["resolve_ms"]["median_delta"])
+        self.assertEqual(metrics["load_first_pcm_ms"]["median_delta"], 132)
+
+    def test_first_pcm_stages_reject_bad_clocks_and_untrusted_values(self):
+        for patch in [dict(load_decoded_ms=161), dict(load_decoded_ms=159, pacer_ms=2),
+                      dict(pacer_ms=161), dict(resolve_ms=71),
+                      dict(load_first_pcm_ms=5000, load_decoded_ms=100),
+                      dict(before_prepare_ms=7, stop_ms=8), dict(scratch_ms=False),
+                      dict(pacer_ms="PRIVATE"), dict(load_decoded_ms=-1), dict(stop_ms=2**32)]:
+            with self.subTest(keys=list(patch)):
+                data = fixture("d")
+                data["timings"][0].update(patch)
+                self.run_compare([self.before], [self.save("bad", data)])
 
     def test_medians_keep_outliers_and_omit_incomplete_diagnostic_deltas(self):
         last = fixture("d", 608)
