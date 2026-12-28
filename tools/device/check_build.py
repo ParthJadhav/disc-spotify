@@ -579,6 +579,24 @@ def receiver_clock(report):
     return None
 
 
+def packet_detail(data):
+    """Keep only counters from a helper that can locate its peak interval."""
+    fields = ("max_gap_packet", "padded_stop_gap_us", "over_100_ms")
+    options = ("keepalives", "max_keepalive_us", "keepalive_error", "max_after_keepalive_us")
+    result = {key: data.get(key) for key in fields}
+    if any(key in data for key in options):
+        result.update((key, data.get(key)) for key in options)
+    if not all(type(v) is int and 0 <= v < 2 ** 32 for v in result.values()):
+        return None
+    if result["max_gap_packet"] < 2:
+        return None
+    # Newer services fill missing counters from older helpers with zeros.
+    # A peak position alone does not establish OPTIONS instrumentation.
+    if not any(result.get(key) for key in options):
+        return {key: result[key] for key in fields}
+    return result
+
+
 def timings(raw):
     """Older builds can lack these events. Never print raw diagnostic fields."""
     fields = {"disc_select_first_pcm_v1": ("select_ms", "metadata_ms", "key_ms",
@@ -587,6 +605,7 @@ def timings(raw):
               "disc_audio_wait_v1": ("wait_us",)}
     result = []
     trace = []
+    details = []
     lines = raw.splitlines()
     complete = len(lines) < 20
     for line in lines[-20:]:
@@ -619,6 +638,7 @@ def timings(raw):
                 result.append(dict(event=event, **values))
                 if event == "disc_sender_timing_v1" and type(obj.get("state")) is int and obj["state"] == 4:
                     trace[-1] = ("stop", result[-1])
+                    details.append(packet_detail(data))
         except (KeyError, TypeError, ValueError, RecursionError):
             complete = False
             continue
@@ -627,8 +647,11 @@ def timings(raw):
     if (complete and len(result) <= 16 and
             [kind for kind, _ in trace] == ["start", "stop", "start", "stop"] and
             all(value is not None for _, value in trace)):
-        for (_, clock), (_, sender) in zip(trace[::2], trace[1::2]):
+        have_details = all(details)
+        for (_, clock), (_, sender), detail in zip(trace[::2], trace[1::2], details):
             sender["receiver_ms"] = clock
+            if have_details:
+                sender["packet_detail"] = detail
     return result[-16:]
 
 
