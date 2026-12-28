@@ -606,9 +606,7 @@ enum Job {
     Select(String, u8),
     QueueStep(queue_actor::model::Ticket),
     Save { generation:u64, uri:String, saved:bool },
-    Pause,
-    Resume,
-    Stop,
+    // Only the worker turns a logout control into a job.
     Logout,
 }
 struct LibraryJob {
@@ -944,9 +942,6 @@ fn dispatch(
     }
     let result = (|| {
         valid?;
-        if request.command == Command::Status {
-            return Ok(false);
-        }
         if state.mutations_closed {
             return Err("busy");
         }
@@ -1008,10 +1003,9 @@ fn dispatch(
                 Ok(pending || no_player || state.playback.sink_running || state.playback.control_pending)
             };
         }
-        if (state.generation_exhausted
+        if state.generation_exhausted
             || state.generation == u64::MAX
-            || job_limit_reached(state.jobs, crate::service_config::persistent()))
-            && request.command != Command::Status
+            || job_limit_reached(state.jobs, crate::service_config::persistent())
         {
             return Err("operation_limit");
         }
@@ -1109,21 +1103,6 @@ fn dispatch(
         if state.busy {
             return Err("busy");
         }
-        if request.command == Command::Logout
-            && !state.grant_present
-            && counts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .logout_completed
-        {
-            return Ok(false);
-        }
-        if state.generation_exhausted
-            || state.generation == u64::MAX
-            || job_limit_reached(state.jobs, crate::service_config::persistent())
-        {
-            return Err("operation_limit");
-        }
         if request.command == Command::Authorize {
             if request.instance_id.as_deref() != Some(state.instance.as_str()) {
                 return Err("stale_instance");
@@ -1142,11 +1121,8 @@ fn dispatch(
             state.auth_phase("requesting_code", true);
             state.authorization.cancelable = true;
         } else {
-            if !state.grant_present && request.command != Command::Logout {
+            if !state.grant_present {
                 return Err("setup_required");
-            }
-            if !state.enrollment_allowed && !state.grant_present {
-                return Err("recovery_required");
             }
             let catalog_root = match request.command {
                 Command::Search => Some(catalog::paging::Root::Search(request.query.as_ref().unwrap().clone())),
@@ -1229,85 +1205,40 @@ fn dispatch(
                     let uri = state.tracks.get(index as usize).ok_or("stale_selection")?.uri.clone();
                     Job::Select(uri, index)
                 }
-                Command::Pause | Command::Resume | Command::Stop => {
-                    if request.instance_id.as_deref() != Some(state.instance.as_str()) {
-                        return Err("stale_instance");
-                    }
-                    if !state.playback_enabled {
-                        return Err("playback_unqualified");
-                    }
-                    if request.generation != Some(state.playback.generation) {
-                        return Err("stale_playback");
-                    }
-                    if state.playback.failed {
-                        return Err("playback_failed");
-                    }
-                    if state.playback.control_pending {
-                        return Err("busy");
-                    }
-                    match request.command {
-                        Command::Pause if state.playback.phase == "playing" => Job::Pause,
-                        Command::Resume if state.playback.phase == "paused" => Job::Resume,
-                        Command::Stop
-                            if matches!(state.playback.phase, "playing" | "paused" | "ended") =>
-                        {
-                            Job::Stop
-                        }
-                        _ => return Err("playback_state"),
-                    }
-                }
-                Command::Logout => Job::Logout,
                 _ => return Err("invalid_parameters"),
             };
+            let navigating_library = matches!(job, Job::Library(_));
             jobs.try_send(job).map_err(|_| "busy")?;
             state.queue.user_action();
-            if request.command == Command::Logout {
-                if let Some(context) = &state.recovery_context {
-                    context.request_logout();
-                    #[cfg(any(test, feature = "qualification"))]
-                    context.fixture_logout_cutover();
-                }
-            }
             state.busy = true;
             state.error = None;
-            match request.command {
-                Command::Search => {
+            if request.command == Command::Select {
+                // Only an admitted selection supersedes the resume intent.
+                state.queue.select_admitted();
+                state.last_active = None;
+                let pair = state.tracks[request.index.unwrap() as usize].art;
+                let generation = state.playback.generation;
+                state.artwork.selected(pair, generation);
+                state.load_queued = true;
+                state.work = WorkKind::Select;
+            } else {
+                state.work = WorkKind::Catalog;
+                if let Some(root) = catalog_root {
                     state.clear();
-                    if state.paging_enabled {state.paging_root=catalog_root.clone();}
-                    state.phase = "searching";
-                    state.work = WorkKind::Catalog;
-                }
-                Command::SavedTracks => {
-                    state.clear();
-                    if state.paging_enabled {state.paging_root=catalog_root.clone();}
-                    state.phase = "library_loading";
-                    state.work = WorkKind::Catalog;
-                }
-                Command::LibraryProbe => { state.work = WorkKind::Catalog; }
-                Command::LibraryPlaylists | Command::LibraryAlbums | Command::SearchCategories | Command::LibraryFilter | Command::LibraryRecent | Command::LibraryOpen
-                | Command::LibraryNext | Command::LibraryPrevious | Command::LibraryBack => {
+                    if state.paging_enabled {
+                        state.paging_root = Some(root);
+                    }
+                    state.phase = if request.command == Command::Search { "searching" } else { "library_loading" };
+                } else if navigating_library {
                     // Preserve the last window while busy/error, but invalidate old commands immediately.
-                    state.generation+=1; // Checked before queue admission above.
-                    let generation=state.generation;state.artwork.navigate(generation);
-                    state.paging_qualified=false;state.native_next_link_body_validated=false;
-                    state.paging_root=None;state.catalog_geometry=None;
-                    state.phase="library_loading";state.work=WorkKind::Catalog;
-                }
-                Command::Select => {
-                    // Only a successfully queued selection supersedes the resume intent.
-                    state.queue.select_admitted();
-                    state.last_active = None;
-                    // Catalog rows/generation remain intact. Only the separate native
-                    // playback view may claim loading or playing.
-                    let pair=state.tracks[request.index.unwrap() as usize].art;let before=state.playback.generation;
-                    state.artwork.selected(pair,before);
-                    state.load_queued = true;
-                    state.work = WorkKind::Select;
-                }
-                Command::Pause | Command::Resume | Command::Stop => {}
-                _ => {
-                    state.clear();
-                    state.phase = "signing_out";
+                    state.generation += 1; // Checked before queue admission above.
+                    let generation = state.generation;
+                    state.artwork.navigate(generation);
+                    state.paging_qualified = false;
+                    state.native_next_link_body_validated = false;
+                    state.paging_root = None;
+                    state.catalog_geometry = None;
+                    state.phase = "library_loading";
                 }
             }
         }
@@ -2827,7 +2758,6 @@ async fn worker_cycle(
                 }
                 }
             }.await,
-            Job::Pause | Job::Resume | Job::Stop => Err(Failure::new("resident_playback",9)),
             Job::Logout => Ok(Operation::Logout),
             Job::Authorize(_) => {invariant_diagnostic("unexpected_authorize");Err(Failure::new("enrollment",9))},
         };
@@ -2935,7 +2865,7 @@ async fn worker_cycle(
                         counts.searches_completed = counts.searches_completed.saturating_add(1);
                     }
                     Job::Collection => counts.collections_completed = counts.collections_completed.saturating_add(1),
-                    Job::Select(_, _) | Job::Pause | Job::Resume | Job::Stop => {}
+                    Job::Select(_, _) => {}
                     Job::Logout => {
                         status.playback_handle = None;
                         status.grant_present = false;
@@ -2952,7 +2882,7 @@ async fn worker_cycle(
                 }
             }
             Err(error) => {
-                if matches!(job,Job::Seek | Job::Select(_,_) | Job::Pause | Job::Resume | Job::Stop) {
+                if matches!(job, Job::Seek | Job::Select(_, _)) {
                     playback_failure_diagnostic(&error);status.playback_failed_with(&error);
                     counts.lock().unwrap_or_else(|e|e.into_inner()).failed=true;
                     continue;
@@ -2982,12 +2912,6 @@ async fn worker_cycle(
                 status.clear();
                 status.phase = "error";
                 status.error = Some("operation_failed");
-                if matches!(job, Job::Logout | Job::Select(_, _) | Job::Pause | Job::Resume | Job::Stop) {
-                    status.grant_present = false;
-                    status.authorization.phase = "error";
-                    status.enrollment_allowed = false;
-                    return Err(error);
-                }
             }
         }
     }

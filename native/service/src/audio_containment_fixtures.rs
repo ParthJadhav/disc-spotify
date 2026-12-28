@@ -129,6 +129,43 @@ fn failed_resume_does_not_request_helper_or_player() {
     let reply=dispatch(req("resume",12),&state,&jobs,&controls,&cancel,&Arc::new(Mutex::new(Stats::default())));
     assert_eq!(reply["error"],"playback_failed");assert!(rx.try_recv().is_err()&&cx.try_recv().is_err());
 }
+
+#[test]
+fn playback_controls_use_only_the_control_channel() {
+    for command in ["pause", "resume", "stop", "logout"] {
+        let state = ready();
+        state.lock().unwrap().playback.phase = if command == "resume" { "paused" } else { "playing" };
+        let (jobs, mut work, controls, mut received, cancel) = channels();
+        let counts = Arc::new(Mutex::new(Stats::default()));
+        let send = || dispatch(req(command, 12), &state, &jobs, &controls, &cancel, &counts);
+
+        // A full control channel must never send a command through the job queue.
+        let slot = controls.try_reserve().unwrap();
+        assert_eq!(send()["error"], "busy", "{command}");
+        assert!(work.try_recv().is_err());
+        assert!(!state.lock().unwrap().control_queued);
+        drop(slot);
+
+        // A pending catalog job must not prevent a playback control.
+        assert!(jobs.try_send(Job::Search("queued".into())).is_ok());
+        {
+            let mut s = state.lock().unwrap();
+            s.busy = true;
+            s.work = WorkKind::Catalog;
+        }
+        assert_eq!(send()["accepted"], true, "{command}");
+        let control = received.try_recv().unwrap();
+        let name = match control.kind {
+            ControlKind::Pause => "pause",
+            ControlKind::Resume => "resume",
+            ControlKind::Stop => "stop",
+            ControlKind::Logout => "logout",
+        };
+        assert_eq!((name, control.generation), (command, 12));
+        assert!(matches!(work.try_recv(), Ok(Job::Search(query)) if query == "queued"));
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn only_current_stop_discards_queued_playback_and_keeps_browsing() {
     for (work, generation, canceled) in [
