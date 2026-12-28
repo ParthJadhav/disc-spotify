@@ -32,6 +32,65 @@ fn public_track(index:u32)->Result<String>{
     Ok(format!("spotify:track:{}",librespot_core::SpotifyId{id:u128::from(index+1)}.to_base62().map_err(|_|fail())?))
 }
 
+// Only the isolated Linux test container builds this peer. The CLI, including
+// its qualification build, never launches a client or accepts a client path.
+#[cfg(all(test, feature = "offline-native-catalog-test"))]
+#[tokio::test]
+#[ignore = "requires the isolated C client in scripts/test-native.sh"]
+async fn catalog_client_round_trip() {
+    assert!(host_only(true).is_ok());
+    assert!(crate::service_config::settings().is_none());
+    let dir = crate::service_config::vault_dir();
+    assert!(fs::read_dir(dir).unwrap().next().is_none());
+    assert!(!crate::service_config::catalog_socket().exists());
+    let vault = Vault::open(dir).unwrap_or_else(|_| panic!("open synthetic vault"));
+    assert!(matches!(vault.save(&fixture_payload()), Ok(Commit::Durable)));
+    drop(vault);
+
+    let fixture = Arc::new(Mutex::new(epoch_recovery::Fixture {
+        paging: true,
+        ..Default::default()
+    }));
+    let counts = Arc::new(Mutex::new(Stats::default()));
+    let (stop, stopped) = watch::channel(false);
+    let service = supervise_epochs(counts.clone(), Some(fixture.clone()), stopped);
+    tokio::pin!(service);
+    let driver = async {
+        assert!(state("signed_in").await.is_ok());
+        let instance = info().await.unwrap_or_else(|_| panic!("fixture discovery failed"));
+        // Reconnect with a fresh client while a selection is still pending.
+        // Check the actual admitted row before allowing Stop to cancel it.
+        for step in ["browse", "stop"] {
+            let pin = instance.clone();
+            let status = tokio::task::spawn_blocking(move || {
+                std::process::Command::new("/private/paging-client")
+                    .args([step, &pin])
+                    .status()
+            }).await.unwrap().unwrap();
+            assert!(status.success(), "catalog client {step} failed: {status}");
+            if step == "browse" {
+                let expected = public_track(22).unwrap_or_else(|_| panic!("fixture track"));
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while fixture.lock().unwrap().paging_selected.is_none() {
+                    assert!(Instant::now() < deadline, "selection never reached the actor");
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                assert_eq!(fixture.lock().unwrap().paging_selected, Some((expected, 2)));
+            }
+        }
+    };
+    tokio::select! {
+        _ = driver => stop.send_replace(true),
+        _ = &mut service => panic!("fixture stopped before the client"),
+    };
+    assert!(service.await.is_ok());
+    assert!(!crate::service_config::catalog_socket().exists());
+    assert!(fs::read_dir(dir).unwrap().next().is_none());
+    let observed = counts.lock().unwrap();
+    assert!(observed.logout_completed);
+    assert_eq!((observed.authorize_requests, observed.poll_requests), (0, 0));
+}
+
 async fn queued_logout_checks(checks:&mut u32,observe_logout_state:bool)->Result<()> {
     if fs::read_dir(crate::service_config::vault_dir()).map_err(|_|fail())?.next().is_some(){return Err(fail());}
     let vault=Vault::open(crate::service_config::vault_dir()).map_err(|_|fail())?;
