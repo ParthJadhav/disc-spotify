@@ -63,7 +63,22 @@ IMAGE=test
 DISC_SKIP_FETCH=1
 DISC_HOST=root@fixture.invalid
 DISC_CONTROL=unused
+check_lock() {
+    if [[ ! -f overlap ]]; then return; fi
+    python3 - "$out/.build.lock" "$1" <<'PY'
+import fcntl, sys
+with open(sys.argv[1], "a") as lock:
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held = False
+    except BlockingIOError:
+        held = True
+    if held != (sys.argv[2] == "build"):
+        sys.exit("unexpected build lock state at " + sys.argv[2])
+PY
+}
 run_mips_builder() {
+    check_lock build || return 3
     [[ $1 != helper || $suite == receiver ]] || return 3
     [[ $suite != decoder || $package == librespot-playback ]] || return 3
     [[ $suite != player && $suite != recovery || $package == disc-resident-service ]] || return 3
@@ -78,6 +93,7 @@ docker() {
     [[ $# -gt 0 ]] || return 3
     if [[ -f overlap ]]; then
         # Simulate a second build after hashing, before QEMU opens the mount.
+        check_lock run || return 3
         printf newer > "$out/disc-$suite-fixtures"
         [[ $(cat "$mounted") == fixture ]] || { echo mixed-build >&2; return 3; }
     fi
