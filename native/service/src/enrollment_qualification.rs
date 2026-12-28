@@ -123,7 +123,7 @@ async fn run_inner(fixture: bool, counts: Counters) -> Result<()> {
 
 // Send the original bytes through the normal handler. Parsing into Value first
 // would silently discard duplicate keys.
-async fn wire_reply(raw: &[u8]) -> std::io::Result<Value> {
+pub(super) async fn wire_reply(raw: &[u8]) -> std::io::Result<Value> {
     let (mut client, stream) = UnixStream::pair()?;
     let state = Arc::new(Mutex::new(State::new("a".repeat(32), 7)));
     let counts = Arc::new(Mutex::new(Stats::default()));
@@ -134,7 +134,7 @@ async fn wire_reply(raw: &[u8]) -> std::io::Result<Value> {
     client.write_all(b"\n").await?;
     handle(stream, state, jobs, controls, cancel, counts, false).await;
     if !queued.is_empty() || !pending.is_empty() || cancellation.borrow().is_some() {
-        return Err(std::io::Error::other("malformed request triggered work"));
+        return Err(std::io::Error::other("read request triggered work"));
     }
     let mut reply = Vec::new();
     client.read_to_end(&mut reply).await?;

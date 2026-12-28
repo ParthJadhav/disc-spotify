@@ -258,7 +258,8 @@ impl Vault {
     pub fn open(path: &Path) -> Result<Self> {
         Self::open_inner(path, true)
     }
-    /// Resume never creates a directory or key.
+    /// The resume probe never creates a directory or key.
+    #[cfg(any(test, feature = "qualification"))]
     pub fn open_existing(path: &Path) -> Result<Self> {
         Self::open_inner(path, false)
     }

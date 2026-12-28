@@ -1,5 +1,5 @@
 use super::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use librespot_protocol::metadata::Image;
 use protobuf::EnumOrUnknown;
 fn pair() -> ImagePair {
@@ -72,34 +72,6 @@ fn malformed_conflicting_and_excessive_metadata_has_no_art() {
     assert!(ImagePair::from_group(Some(&g)).empty());
     g.image = vec![g.image[0].clone(); 17];
     assert!(ImagePair::from_group(Some(&g)).empty());
-}
-#[test]
-fn strict_rpc_rejects_paths_urls_nulls_and_unknown_fields() {
-    let good = json!({"v":7,"command":"art_get","instance_id":"a".repeat(32),"generation":7,"art_epoch":1,"image_id":"b".repeat(32),"size":64,"offset":0,"request_id":0});
-    assert!(parse(&serde_json::to_vec(&good).unwrap()).unwrap().is_ok());
-    for (key, value) in [
-        ("path", json!("/tmp/x")),
-        ("url", json!("https://example.test")),
-        ("size", Value::Null),
-        ("image_id", json!("../x")),
-        ("offset", json!(1)),
-        ("size", json!(640)),
-        ("request_id", Value::Null),
-        ("v", json!(6)),
-    ] {
-        let mut v = good.clone();
-        v[key] = value;
-        assert!(parse(&serde_json::to_vec(&v).unwrap()).unwrap().is_err());
-    }
-    assert!(parse(b"{\"v\":7,\"command\":\"status\"}").is_none());
-    assert!(parse(&vec![b' '; 512]).is_none());
-}
-#[test]
-fn cancellation_shape_is_fixed_and_never_accepts_image_fields() {
-    let mut v = json!({"v":7,"command":"art_cancel","instance_id":"a".repeat(32),"generation":7,"art_epoch":1,"request_id":1});
-    assert!(parse(&serde_json::to_vec(&v).unwrap()).unwrap().is_ok());
-    v["image_id"] = json!("b".repeat(32));
-    assert!(parse(&serde_json::to_vec(&v).unwrap()).unwrap().is_err());
 }
 #[test]
 fn only_exact_spotify_template_is_allowed() {

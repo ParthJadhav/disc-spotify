@@ -24,6 +24,7 @@ impl StartupError {
                 WaitError::ShortRead => "short_read",
                 WaitError::ClockFault => "clock_fault",
                 WaitError::InvalidBudget => "invalid_budget",
+                #[cfg(any(not(target_os = "linux"), test, feature = "qualification"))]
                 WaitError::UnsupportedPlatform => "unsupported_platform",
             }),
             Self::SignalSetup => ("startup_signal", "setup_failed"),
@@ -69,7 +70,10 @@ pub(crate) fn run<F: Future<Output = ()>>(
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FixtureFault {
     None, Setup, Restore, CancelAfterRestore,
-    PendingAfterRestore, PendingBeforeDispatch, PendingQuery,
+    PendingAfterRestore,
+    #[cfg(any(test, feature = "qualification"))]
+    PendingBeforeDispatch,
+    PendingQuery,
 }
 
 #[cfg(any(test, feature = "qualification"))]
