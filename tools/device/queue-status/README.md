@@ -164,6 +164,21 @@ samples. Gaps measure packet timing. First PCM ends when the helper
 acknowledges the first audio data. Neither measures sound at the
 headphones. Keep the reports private.
 
+For resource comparisons, `idle_*` is the candidate before Search and
+`stopped_*` is the same candidate after Stop. For example,
+`idle_ui_cpu_pct` averages UI CPU over the quiet window as a percentage
+of one core. Its delta is in percentage points. `stopped_native_rss_kib`
+and `stopped_available_kib` are the service's resident memory and the
+device's available memory at the end of that window. The player and
+audio helper are separate processes. The publisher is optional. Its
+delta is available only when it appears in that phase of every trial
+on both sides.
+
+These short samples can include startup work. Compare like phases
+across repeated runs. They do not measure active playback or peak
+memory. Older reports without resource samples still contribute timing
+data. A partial sample or an unrecognized process invalidates the run.
+
 ## Run a complete playback check
 
 Use a dedicated, signed-in test DISC at a suitable listening level with
