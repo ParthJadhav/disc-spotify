@@ -23,7 +23,7 @@ def fixture(build="a", ready=800):
                 playback=dict(start=segment(ready), resume=segment(450), seek_error_ms=5,
                               seek_ms=190, stop_ms=34, stopped=True, post_stop=quiet.copy()),
                 timings=[dict(event="disc_select_first_pcm_v1", select_ms=ready - 20,
-                              metadata_ms=100, key_ms=60, resolve_ms=80, stream_ms=70, load_first_pcm_ms=160),
+                              metadata_ms=100, key_ms=60, resolve_ms=60, stream_ms=70, load_first_pcm_ms=160),
                          sender, dict(sender, max_gap_us=32000, over_30_ms=1)])
 
 
@@ -97,6 +97,8 @@ class Compare(unittest.TestCase):
 
     def test_first_pcm_stages_reject_bad_clocks_and_untrusted_values(self):
         for patch in [dict(load_decoded_ms=161), dict(load_decoded_ms=159, pacer_ms=2),
+                      dict(pacer_ms=161), dict(resolve_ms=71),
+                      dict(load_first_pcm_ms=5000, load_decoded_ms=100),
                       dict(before_prepare_ms=7, stop_ms=8), dict(scratch_ms=False),
                       dict(pacer_ms="PRIVATE"), dict(load_decoded_ms=-1), dict(stop_ms=2**32)]:
             with self.subTest(keys=list(patch)):
