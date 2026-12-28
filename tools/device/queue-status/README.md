@@ -170,6 +170,19 @@ test track, row, duration and network conditions. Alternate builds to
 reduce the effect of warming up. Retain the failed trials separately
 and include their count in any reliability assessment.
 
+For automatic matching, create one private directory with
+`results=$(mktemp -d)` outside the checkout. Add `--series "$results"`
+to every `check_build.py run` command in the comparison. Give each trial
+its own new recovery directory. The first prepared result sets the track
+even if playback later fails. The controller rejects a change of query,
+row, requested seconds, profiling or service-only mode before staging.
+If Search returns a different track ID, title, artist or duration, the
+controller skips Select and attempts to restore the installation.
+
+Keep the hidden series record private. It contains a random salt and
+two digests. Neither the record nor the reports contain the query or
+track details. A fresh directory starts an independent comparison.
+
 ```sh
 python3 -I -B tools/device/compare_builds.py \
     --before "$results"/before-*.json --after "$results"/after-*.json
@@ -178,9 +191,13 @@ python3 -I -B tools/device/compare_builds.py \
 The comparison makes no connection. It requires successful playback,
 idle checks and restoration, with one build per group. It rejects
 duplicate reports and playback windows that cannot share a requested
-duration. Reports omit track identity and the requested duration, so
-`workload_verified` stays false. A single pair can show variation.
-Use repeated trials to judge a change.
+duration. When all reports match one series, `workload_verified` is
+true and both playback windows must fit the exact requested duration.
+This checks the selected track and test settings. Network conditions,
+the device and the audio encoding can still differ. The tool rejects a
+mix of series or of matched and unmatched reports. Without `--series`,
+comparisons still work and `workload_verified` stays false. Use repeated
+trials to judge a change.
 
 Each metric shows sample count, minimum, median and maximum. The delta
 is the new median minus the old one. A missing diagnostic leaves the

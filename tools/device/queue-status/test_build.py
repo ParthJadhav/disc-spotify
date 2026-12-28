@@ -28,6 +28,7 @@ ROW = dict(title="Example", artist="Fixture", duration_ms=120000)
 class Device:
     def __init__(self):
         self.calls = []
+        self.instance = INSTANCE
         self.live = dict(BASE, boot="5" * 64, source="base", binding="base")
         self.phase = "idle"
         self.ui_identity = (701, 87654321)
@@ -42,7 +43,7 @@ class Device:
         return OLD
 
     def quiet(self, ticket):
-        queue = dict(kind="none" if self.phase == "idle" else "radio", instance_id=INSTANCE,
+        queue = dict(kind="none" if self.phase == "idle" else "radio", instance_id=self.instance,
                      generation=self.generation, epoch=1, current=ROW)
         trial.require_quiet(dict(phase=self.phase, generation=self.generation,
                                  control_pending=False, load_pending=False, sink_running=False),
@@ -147,6 +148,7 @@ class BuildCheck(unittest.TestCase):
                             "--search", "PUBLIC_TEST", "--select-row", "2"])
         vars(args).update(changes)
         self.device = Device()
+        self.device.instance = instance
         identity = dict(ROW, uri="spotify:track:" + "A" * 22)
         identity.update(row or {})
         self.device.prepare = lambda _: ((instance, 7, 0, 1, duration), identity)
