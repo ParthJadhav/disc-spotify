@@ -1,9 +1,9 @@
 name: Native and helper fixtures
 on:
   push:
-    paths: ['native/**', 'ui/catalog_ipc.*', 'ui/spotify_json.h', 'ui/jsmn.h', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', 'scripts/tests/test_service_polls.py', '.github/workflows/native.yml']
+    paths: ['native/**', 'ui/**', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', 'scripts/tests/test_service_polls.py', '.github/workflows/native.yml']
   pull_request:
-    paths: ['native/**', 'ui/catalog_ipc.*', 'ui/spotify_json.h', 'ui/jsmn.h', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', 'scripts/tests/test_service_polls.py', '.github/workflows/native.yml']
+    paths: ['native/**', 'ui/**', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', 'scripts/tests/test_service_polls.py', '.github/workflows/native.yml']
 jobs:
   linux-fixtures:
     runs-on: ubuntu-latest
