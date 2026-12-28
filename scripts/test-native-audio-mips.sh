@@ -250,15 +250,14 @@ def events(path):
         sys.exit("Private fixture text in player diagnostics")
     for line in text.splitlines():
         if line.startswith("{"):
-            yield json.loads(line)
+            event = json.loads(line)
+            if event.get("type") in ("test", "suite") and event.get("event") in ("failed", "ignored"):
+                sys.exit("MIPS player test did not pass: " + event.get("name", "suite"))
+            yield event
 
 
 for event in events(sys.argv[3]):
-    if event.get("type") != "test":
-        continue
-    if event.get("event") in ("failed", "ignored"):
-        sys.exit("MIPS player test did not pass: " + event["name"])
-    if event.get("event") == "ok":
+    if event.get("type") == "test" and event.get("event") == "ok":
         print("test", event["name"], "... ok")
 if sys.argv[4] != "0":
     sys.exit("MIPS player fixtures exited with status " + sys.argv[4])

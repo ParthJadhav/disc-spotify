@@ -217,6 +217,11 @@ esac
         failure = check(names, extra=[json.dumps(dict(type="test", event="failed", name=names[-1]))])
         self.assertNotEqual(failure.returncode, 0)
         self.assertIn(names[-1], failure.stderr)
+        failed_suite = json.dumps(dict(type="suite", event="failed"))
+        self.assertNotEqual(check(names, extra=[failed_suite]).returncode, 0)
+        for conflict in (failed_suite, summary.replace('"ok"', '"ignored"'),
+                         summary.replace('"ok"', '"failed"')):
+            self.assertNotEqual(check(names, trace=causes + [summary, conflict]).returncode, 0)
         self.assertNotEqual(check(names[:-1], extra=[json.dumps(dict(
             type="test", event="ignored", name=names[-1]))]).returncode, 0)
         self.assertEqual(check(names[:-1]).returncode, 1)
