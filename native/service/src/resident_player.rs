@@ -158,11 +158,9 @@ fn phase_name(phase: Phase) -> &'static str {
         Phase::Loading => "loading",
         Phase::Playing => "playing",
         Phase::Paused => "paused",
-        Phase::Stopping => "stopping",
         Phase::Stopped => "stopped",
         Phase::Ended => "ended",
         Phase::Failed => "failed",
-        Phase::Closing => "closing",
         Phase::Closed => "closed",
     }
 }
@@ -637,13 +635,6 @@ impl ResidentPlayer {
             model.controller.snapshot().quiesced,self.handle.output.recovery_status().map_err(|_|failure())?.2,model.callbacks))
     }
     pub fn enqueue_completion_fixture(&self,steps:Vec<FixtureDecoderStep>)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
-        self.enqueue_completion_fixture_inner(steps,false)
-    }
-    /// Installs generated input then takes the genuine ended-track Load reuse branch.
-    pub fn enqueue_completion_reuse_fixture(&self,steps:Vec<FixtureDecoderStep>)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
-        self.enqueue_completion_fixture_inner(steps,true)
-    }
-    fn enqueue_completion_fixture_inner(&self,steps:Vec<FixtureDecoderStep>,reuse:bool)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
         use librespot_metadata::{audio::{AudioFileFormat,AudioFiles,AudioItem,UniqueFields},artist::ArtistsWithRole};
         crate::host_only(true)?;
         let uri=playback::TRACK;
@@ -664,7 +655,7 @@ impl ResidentPlayer {
         let item=AudioItem {track_id:track,uri:uri.into(),files:AudioFiles([(AudioFileFormat::OGG_VORBIS_160,file)].into_iter().collect()),
             name:"synthetic".into(),covers:vec![],language:vec![],duration_ms:1000,is_explicit:false,availability:Ok(()),alternatives:None,
             unique_fields:UniqueFields::Track {artists:ArtistsWithRole(vec![]),album:"synthetic".into(),album_artists:vec![],popularity:0,number:1,disc_number:1}};
-        Ok(if reuse {player.fixture_reuse_decoder(steps)} else {player.fixture_decoder(item,steps)})
+        Ok(player.fixture_decoder(item, steps))
     }
 
     pub fn enqueue_strict_ogg_fixture(&self,bytes:Vec<u8>,declared_len:Option<u64>)->Result<tokio::sync::oneshot::Receiver<std::result::Result<(),()>>> {
@@ -735,10 +726,6 @@ impl ResidentPlayer {
             return Err(Failure::new("session_invalidated", 1));
         }
         result
-    }
-    #[cfg(any(test, feature = "qualification"))]
-    pub async fn select(&self, uri: &str, cancellation: &mut Cancellation) -> Result<()> {
-        self.select_at(uri,cancellation,Instant::now(),0).await
     }
     pub async fn select_at(&self, uri:&str, cancellation:&mut Cancellation, started:Instant, stop_ms:u64)->Result<()> {
         let state = self.handle.snapshot()?;

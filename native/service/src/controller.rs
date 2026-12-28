@@ -4,19 +4,17 @@
 
 const MAX_LOADS: u32 = 32;
 
+// Pending stop and close requests are tracked by Snapshot::stop_pending
+// and Snapshot::closing_requested until the player confirms the transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
     Loading,
     Playing,
     Paused,
-    // Native Player has no intermediate stopping/closing event. These names are reserved;
-    // pending_stop/closing_requested expose ownership without fabricating confirmation.
-    Stopping,
     Stopped,
     Ended,
     Failed,
-    Closing,
     Closed,
 }
 

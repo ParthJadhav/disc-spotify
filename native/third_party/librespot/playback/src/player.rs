@@ -192,7 +192,6 @@ enum PlayerCommand {
     StopWithCompletion(oneshot::Sender<Result<(), ()>>),
     FixtureSinkPacket(Vec<f64>, oneshot::Sender<()>),
     FixtureDecoder(AudioItem, Vec<FixtureDecoderStep>, oneshot::Sender<Result<(), ()>>),
-    FixtureReuseDecoder(Vec<FixtureDecoderStep>, oneshot::Sender<Result<(), ()>>),
     FixtureStrictOgg(AudioItem, Vec<u8>, u64, u32, bool, Option<FixtureSeekSource>, oneshot::Sender<Result<(), ()>>),
     FixtureReuseStrictOgg(Vec<u8>, u64, oneshot::Sender<Result<(), ()>>),
     Seek(u32),
@@ -906,13 +905,6 @@ impl Player {
         if !fixture_decoder_host_guard() || !fixture_script_valid(&steps) {let _=tx.send(Err(()));return rx;}
         self.command(PlayerCommand::FixtureDecoder(item,steps,tx));
         rx
-    }
-
-    /// Generated decoder replacement only; Load identity/reuse follows production code.
-    pub fn fixture_reuse_decoder(&self,steps:Vec<FixtureDecoderStep>) -> oneshot::Receiver<Result<(),()>> {
-        let (tx,rx)=oneshot::channel();
-        if !fixture_decoder_host_guard() || !fixture_script_valid(&steps) {let _=tx.send(Err(()));return rx;}
-        self.command(PlayerCommand::FixtureReuseDecoder(steps,tx));rx
     }
 
     /// Encoded synthetic input only; the actual strict reader and Vorbis decoder own all proof.
@@ -3176,24 +3168,6 @@ impl PlayerInternal {
                 let _=completed.send(result.and_then(|()|if self.state.is_playing(){Ok(())}else{Err(())}));
             }
 
-            PlayerCommand::FixtureReuseDecoder(steps,completed)=>{
-                if !fixture_decoder_host_guard() || !fixture_script_valid(&steps) || self.sink_status==SinkStatus::Running {
-                    let _=completed.send(Err(()));return Ok(());
-                }
-                let track_id=match &mut self.state {
-                    PlayerState::EndOfTrack {track_id,loaded_track:Some(loaded_track),..}=>{
-                        loaded_track.decoder=Box::new(FixtureDecoder {steps:steps.into(),frames:0});
-                        // Synthetic decoder is already positioned at zero. The
-                        // production same-track branch still owns all load events.
-                        loaded_track.stream_position_ms=0;
-                        track_id.clone()
-                    },
-                    _=>{let _=completed.send(Err(()));return Ok(());},
-                };
-                let result=self.handle_command_load(track_id,None,true,0,None,None).map_err(|_|());
-                let _=completed.send(result);
-            }
-
             PlayerCommand::FixtureSinkPacket(samples, completed) => {
                 if samples.is_empty() || samples.len() > 8192 || !self.state.is_stopped() {
                     return Ok(());
@@ -3451,7 +3425,6 @@ impl fmt::Debug for PlayerCommand {
             PlayerCommand::StopWithCompletion(_) => f.debug_tuple("StopWithCompletion").finish(),
             PlayerCommand::FixtureSinkPacket(_, _) => f.debug_tuple("GeneratedSinkFixture").finish(),
             PlayerCommand::FixtureDecoder(_, _, _) => f.debug_tuple("GeneratedDecoderFixture").finish(),
-            PlayerCommand::FixtureReuseDecoder(_, _) => f.debug_tuple("GeneratedDecoderReuseFixture").finish(),
             PlayerCommand::FixtureStrictOgg(_, _, _, _, _, _, _) => f.debug_tuple("GeneratedStrictOggFixture").finish(),
             PlayerCommand::FixtureReuseStrictOgg(_, _, _) => f.debug_tuple("GeneratedStrictOggReuseFixture").finish(),
             PlayerCommand::Seek(position) => f.debug_tuple("Seek").field(&position).finish(),

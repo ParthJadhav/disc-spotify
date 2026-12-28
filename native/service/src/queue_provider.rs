@@ -106,6 +106,7 @@ impl QueueContext {
     pub fn more(&self)->bool {match &self.source {
         Source::FilteredLiked{rows,next,tail}=>*next<rows.len()||tail.queue_has_more(),Source::Library(_)|Source::Radio(_)=>true,Source::Liked(p)=>p.queue_has_more(),Source::End=>false,
     }}
+    #[cfg(all(test, feature = "offline-native-catalog-test"))]
     pub async fn next(&mut self,session:&Session,recent:&[String],cancel:&mut Cancellation)->Result<Batch> {
         self.next_mode(session,recent,false,&mut FetchBudget::new(),cancel).await
     }

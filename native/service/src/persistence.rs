@@ -283,7 +283,7 @@ pub(super) async fn run(
         && flags.login5_accepted
         && flags.cache_has_validated_reusable_credentials;
     if mode == "--qualification-catalog-resume" {
-        drop(catalog::probe(&session.0, &mut cancellation).await?);
+        catalog::probe(&session.0, &mut cancellation).await?;
     }
     playback::probe(&session.0, state, &mut cancellation).await?;
     drop(session);

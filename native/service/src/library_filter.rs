@@ -14,7 +14,7 @@ pub struct BrowserCache {
     scans: Vec<(FilterRoot, tokio::time::Instant, Frame, Frame)>,
 }
 impl BrowserCache {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "offline-native-catalog-test"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.scans.is_empty() && self.owners.is_empty() && self.search_slot == 0
     }
