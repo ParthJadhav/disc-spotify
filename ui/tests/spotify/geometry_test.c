@@ -1692,6 +1692,37 @@ static void ring_pointer_flows(const cat_state *play, const cat_queue *qp) {
         if(under && drop) { before = sent_count; finger_to(to.x, to.y); finger_up(); CHECK(sent_count == before + 1 && count_sent(CAT_SEEK, before) == 0, "#43 inward %u/%d: the next tap there works", i, drop);
             memset(&pending, 0, sizeof pending); ring_settled(play, qp); }
     }
+    /* G: the same for a press that never became a scrub: refused (a control pending when it began), handed to the pull-down, or
+     * still offered in a strip. The drop is an ordinary queue poll that takes Previous away, or an injected one */
+    { cat_queue no_prev = *qp; no_prev.can_previous = false; const cat_queue *polls[] = { &no_prev, NULL };
+      lv_obj_t *buttons[] = { pause_button, next_button, prev_button }; static const lv_point_t over[] = { { 180, 284 }, { 240, 284 }, { 120, 284 } };
+      enum { REFUSED, PULLED, OFFERED }; static const char *const kind[] = { "refused", "pull-down", "offered" };
+      for(int k = REFUSED; k <= OFFERED; k++) for(unsigned b = 0; b < 3; b++) for(unsigned d = 0; d < 2; d++) for(int late = 0; late < 2; late++) {
+          if(b == 2 && polls[d]) continue;   /* Previous itself is what that poll disables */
+          lv_point_t to = over[b], strip = b == 1 ? (lv_point_t){ 240, 28 } : (lv_point_t){ 146, 20 };
+          if(k == REFUSED) { cat_state wait = *play; wait.playback.control_pending = true; qpoll(&wait, qp, false); finger_round(100, 160); qpoll(play, qp, false); finger_line(on_ring(160), to); }
+          else { finger_to(strip.x, strip.y); if(k == PULLED) finger_line(strip, to); }
+          CHECK(strip_press == (k == OFFERED ? STRIP_OFFERED : STRIP_REFUSED) && !spotify_scrubbing() && lv_obj_hit_test(buttons[b], &to), "#43 %s %u: not a scrub", kind[k], b);
+          if(polls[d]) qpoll(play, polls[d], false); else press_forgotten();
+          if(late) { lv_obj_add_state(buttons[b], LV_STATE_DISABLED); finger_to(to.x + 1, to.y); lv_obj_remove_state(buttons[b], LV_STATE_DISABLED); }
+          before = sent_count; finger_to(to.x + 1, to.y); CHECK(!spotify_scrubbing(), "#43 %s %u: main.c's gestures still have the touch", kind[k], b);
+          finger_up();
+          CHECK(sent_count == before && RING_AT_REST && !lv_obj_has_state(buttons[b], LV_STATE_PRESSED), "#43 %s %u, dropped by %s%s: the lift presses nothing (%d sent, first %d)", kind[k], b, polls[d] ? "a poll" : "hand", late ? ", enabled late" : "", sent_count - before, sent_count > before ? (int)sent[before] : -1);
+          memset(&pending, 0, sizeof pending); ring_settled(play, qp);
+          before = sent_count; finger_to(to.x, to.y); finger_up(); CHECK(sent_count == before + 1, "#43 %s %u: the next tap there works", kind[k], b);
+          memset(&pending, 0, sizeof pending); ring_settled(play, qp);
+      }
+      /* dropped but still on the ring it is the same touch: refused stays refused, offered is still measured from where it began */
+      cat_state wait = *play; wait.playback.control_pending = true; was = lv_arc_get_value(now_ring);
+      qpoll(&wait, qp, false); before = sent_count; finger_round(100, 130); qpoll(play, qp, false); press_forgotten(); finger_round(133, 200);
+      CHECK(!finger_scrubbed && lv_arc_get_value(now_ring) == was, "#43 refused, pressed anew on the ring: still refused"); finger_up();
+      CHECK(count_sent(CAT_SEEK, before) == 0 && RING_AT_REST, "#43 refused, pressed anew on the ring: seeks nothing");
+      before = sent_count; finger_to(on_ring(270).x, on_ring(270).y); finger_to(on_ring(273).x, on_ring(273).y); press_forgotten(); finger_to(on_ring(276).x, on_ring(276).y);
+      CHECK(strip_press == STRIP_NONE && spotify_scrubbing(), "#43 offered, pressed anew on the ring: 17 px from where it began it is a scrub"); finger_round(279, 320); finger_up();
+      CHECK(count_sent(CAT_SEEK, before) == 1 && sent_offset[before] >= 195000 && sent_offset[before] <= 205000, "#43 offered, pressed anew on the ring: seeks once"); ring_settled(play, qp);
+      /* lifted before LVGL presses again: the next touch is a new one */
+      qpoll(&wait, qp, false); finger_round(100, 130); press_forgotten(); finger_up(); qpoll(play, qp, false);
+      before = sent_count; finger_round(100, 160); CHECK(spotify_scrubbing(), "#43 refused, lifted unseen: the next drag scrubs"); finger_up(); CHECK(count_sent(CAT_SEEK, before) == 1, "#43 refused, lifted unseen: and seeks"); ring_settled(play, qp); }
     /* F: the read after the drop finds the finger far along the ring (a repaint in between): the same drag, one seek */
     static const int jumps[] = { 12, 26, 40, 90 };
     for(unsigned i = 0; i < 4; i++) {

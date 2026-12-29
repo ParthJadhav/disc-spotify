@@ -684,22 +684,22 @@ static void scrub_end(bool restore) {
     if(scrub_indev&&lv_indev_get_state(scrub_indev)==LV_INDEV_STATE_PRESSED) lv_indev_wait_release(scrub_indev);
     scrub_indev=NULL;
 }
-/* A finger that has slid inward off the ring still scrubs (LVGL locks the press to the ring), but when LVGL forgets that
- * press it takes whatever lies under the finger, and the lift would click it: Pause, Next. The pointer's own events come
+/* A touch that began on the ring stays the ring's, or the screen's swipe (LVGL locks the press to the ring), wherever it
+ * slides: a scrub, one refused, one still offered in a strip. But when LVGL forgets that press it takes whatever lies under the finger, and the lift would click it: Pause, Next. The pointer's own events come
  * before the widget's, so here the touch is ended instead: the widget never sees it. (A widget disabled at that moment gets
  * no PRESSED, only a RELEASED if it is enabled again by then.) */
 static void scrub_guard(lv_event_t *event) {
     lv_event_code_t code=lv_event_get_code(event);lv_indev_t *indev=lv_event_get_user_data(event);
-    if((code!=LV_EVENT_PRESSED&&code!=LV_EVENT_RELEASED)||!scrubbing||indev!=scrub_indev||lv_event_get_param(event)==now_ring) return;
+    if((code!=LV_EVENT_PRESSED&&code!=LV_EVENT_RELEASED)||indev!=scrub_indev||lv_event_get_param(event)==now_ring) return;
     scrub_end(true);lv_indev_reset(indev,NULL);render();
 }
 static void scrub_guard_attach(lv_indev_t *indev) {
     for(uint32_t i=lv_indev_get_event_count(indev);i--;) if(lv_event_dsc_get_cb(lv_indev_get_event_dsc(indev,i))==scrub_guard) return;
     lv_indev_add_event_cb(indev,scrub_guard,LV_EVENT_ALL,indev);
 }
-/* main.c, on every lift of the finger, once LVGL has had it: a scrub still here is one whose lift LVGL gave to nobody.
- * So a press on the ring during a scrub is always the same touch, however far it moved (ring_scrub) */
-void spotify_scrub_release(void) { if(scrubbing) { scrub_end(true);render(); } }
+/* main.c, on every lift of the finger, once LVGL has had it: a touch still here is one whose lift LVGL gave to nobody.
+ * So a press on the ring while one is here is always the same touch, however far it moved (ring_scrub) */
+void spotify_scrub_release(void) { if(scrubbing||scrub_indev) { scrub_end(true);render(); } }
 /* the scrub still belongs to what is playing: same playback generation, same known length */
 static bool scrub_current(uint64_t *length) {
     uint64_t at;
@@ -717,9 +717,9 @@ static void ring_scrub(lv_event_t *event) {
     lv_event_code_t code=lv_event_get_code(event);uint64_t length;
     lv_indev_t *indev=lv_indev_active();lv_point_t p={0};
     if(indev) lv_indev_get_point(indev,&p);
-    if(code==LV_EVENT_PRESSED&&scrubbing&&indev) {
-        /* pressed anew in mid-scrub (LVGL forgot the ring, see scrub_end): the same drag goes on */
-        if(!can_seek()) { scrub_end(true);render(); }
+    if(code==LV_EVENT_PRESSED&&indev&&indev==scrub_indev) {
+        /* pressed anew under the finger (LVGL forgot the ring, see scrub_end): the same touch goes on as what it was */
+        if(scrubbing&&!can_seek()) { scrub_end(true);render(); }
         return;
     }
     if(code==LV_EVENT_PRESSED) {
@@ -739,7 +739,7 @@ static void ring_scrub(lv_event_t *event) {
         if(owner>0&&can_seek()) { strip_press=STRIP_NONE;scrub_start(true);scrub_last=scrub_from; }
         else {
             lv_arc_set_value(now_ring,scrub_restore);   /* LVGL's arc follows every press: put it back */
-            if(over) strip_press=STRIP_NONE; else if(owner) strip_press=STRIP_REFUSED;
+            if(over) { strip_press=STRIP_NONE;if(scrub_lifted()) scrub_indev=NULL; } else if(owner) strip_press=STRIP_REFUSED;
             return;
         }
     }
