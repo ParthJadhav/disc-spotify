@@ -52,6 +52,15 @@ from diskos_installer.errors import WAIT_THEN_RECOVER
 from diskos_installer.reporter import QueueReporter
 
 BUILD_STOPPED = 'Image verification failed. Nothing was written to the DISC.'
+# Windows binds the mask-ROM DISC to WinUSB once, as its own explicit step. Read at call time so tests can patch it.
+WINDOWS = sys.platform == 'win32'
+DRIVER = 'setup-driver'
+DRIVER_MISSING = ('The DISC needs the Windows USB driver first. Nothing was written to the DISC. '
+                  'Choose Start Over, then Set Up USB Driver… with the DISC still in flash mode.')
+
+
+def computer():
+    return 'PC' if WINDOWS else 'Mac'
 
 
 def failure_summary(message):
@@ -102,6 +111,25 @@ class DiskOSBackend:
         # Upstream filters a108:eaef; no other hardware inventory is requested.
         return platform_probe.maskrom_count()
 
+    def driver_ready(self):
+        """Windows only: is the one mask-ROM DISC already bound to WinUSB? Read-only inventory."""
+        from diskos_installer import windows_usb
+        try:
+            return windows_usb.inventory()['state'] == 'winusb'
+        except OSError as error:
+            raise ValueError('Cannot read the Windows USB driver state. Reconnect the DISC and try again.') from error
+
+    def setup_driver(self, events, confirm):
+        # The CLI maps both success and reboot_required to exit 0. Keep the
+        # structured result under the same upstream machine-wide lock.
+        from diskos_installer import __main__ as upstream, windows_usb
+        cli.check_portable_tools()
+        with upstream._Lock():
+            return windows_usb.setup_driver(
+                lambda line: events.put(('log', {'line': line})),
+                lambda: confirm('Set up WinUSB for the DISC? Windows will ask for administrator approval. '
+                                'This will not flash the player.'))
+
     def run(self, command, firmware, events, confirm):
         from diskos_installer import __main__ as upstream
         transcript = Transcript(events)
@@ -141,7 +169,7 @@ class DiskOSBackend:
 
 class Controller:
     """One run at a time. Widgets only consume events on Tk's main thread."""
-    TERMINAL = {'welcome', 'done', 'cancelled', 'failed'}
+    TERMINAL = {'welcome', 'done', 'cancelled', 'failed', 'restart'}
 
     def __init__(self, backend=None):
         self.backend = backend or DiskOSBackend(self._download_status)
@@ -164,30 +192,59 @@ class Controller:
         self.events.put(('state', {'state': state, 'message': message}))
 
     def start(self, command, path=None, download=False):
+        if command not in {'install', 'restore-stock'}:
+            raise ValueError('Unsupported guided operation.')
+        self._start_worker(command, self._run, path, download)
+
+    def start_driver(self):
+        if not WINDOWS:
+            raise ValueError('USB driver setup is only needed on Windows.')
+        self._start_worker(DRIVER, self._run_driver)
+
+    def _start_worker(self, command, target, *args):
         with self.lock:
             if self.state not in self.TERMINAL or (self.worker and self.worker.is_alive()):
                 raise ValueError('An installation is already active.')
-            if command not in {'install', 'restore-stock'}:
-                raise ValueError('Unsupported guided operation.')
             self.command = command
             self.cancelled.clear()
-            self._state('preparing', 'Checking / downloading the official FiiO V2.57 zip…')
-            self.worker = threading.Thread(target=self._run, args=(path, download), daemon=False)
+            if command == DRIVER:
+                self._state('driver', 'Checking the USB driver. Nothing is flashed.')
+            else:
+                self._state('preparing', 'Checking / downloading the official FiiO V2.57 zip…')
+            self.worker = threading.Thread(target=target, args=args, daemon=False)
             try:
                 self.worker.start()
             except RuntimeError as error:
                 self._state('failed', f'Could not start the installer. Close other apps and try again. ({error})')
 
+    def _run_driver(self):
+        try:
+            result = self.backend.setup_driver(self.events, self._confirm)
+            if result.get('reboot_required'):
+                self._state('restart', result['message'])
+            elif result.get('aborted'):
+                self._state('cancelled', result['message'])
+            else:
+                self._state('done', result['message'])
+        except (Exception, SystemExit) as error:
+            with self.lock:
+                self._state('failed', str(error))
+
     def _confirm(self, summary):
+        driver = self.command == DRIVER
         with self.lock:
             self.answer = False
             self.answer_ready.clear()
-            self._state('confirm', 'Read the upstream summary and confirm before flashing.')
-            self.events.put(('confirm', {'summary': summary}))
+            self._state('confirm', 'Read the summary and confirm before the driver changes.' if driver else
+                        'Read the upstream summary and confirm before flashing.')
+            self.events.put(('confirm', {'summary': summary, 'driver': driver}))
         self.answer_ready.wait()
         with self.lock:
             accepted = self.answer
-            self._state('running', 'Keep connected. Do not close the app or let the Mac sleep.')
+            if driver:
+                self._state('driver', 'Approve the Windows prompt if asked.' if accepted else 'Cancelling driver setup.')
+            else:
+                self._state('running', f'Keep connected. Do not close the app or let the {computer()} sleep.')
             return accepted
 
     def resolve(self, accepted):
@@ -218,11 +275,15 @@ class Controller:
             while not self.cancelled.is_set():
                 count = self.backend.count()
                 if count < 0:
+                    if WINDOWS:
+                        raise ValueError('Windows could not check the USB connection. Reconnect the DISC and try again.')
                     raise ValueError('Cannot check flash mode. Reopen the complete app bundle; '
                                      'its bundled libusb may be missing or blocked.')
                 if count > 1:
                     raise ValueError('More than one DISC is in flash mode. Connect only one and retry.')
                 if count == 1:
+                    if WINDOWS and not self.backend.driver_ready():
+                        raise ValueError(DRIVER_MISSING)
                     break
                 self.cancelled.wait(1)
             # Serialize cancel vs. entry into the non-cancellable upstream flow.
@@ -231,7 +292,7 @@ class Controller:
                     self._state('cancelled', 'Cancelled before starting the device operation.')
                     return
                 self._state('running', 'Building locally, then flashing and verifying (~20 minutes). '
-                            'Keep connected; do not let the Mac sleep.')
+                            f'Keep connected; do not let the {computer()} sleep.')
             result = self.backend.run(self.command, firmware, self.events, self._confirm)
             if result == 0:
                 self._state('done', 'Verified. Power-cycle the DISC.' + (
@@ -253,11 +314,14 @@ class Controller:
 
 # What each stage tells the user. The controller's full messages stay in Details.
 OFFICIAL_SOURCE = 'Official FiiO V2.57'
-CHECKLIST = (
-    'Charge the DISC and back up your files.',
-    'Allow several GB of free space and keep the Mac awake.',
-)
-PREREQUISITES = ('Your DISC needs full FiiO V2.57, including kernel and recovery.', *CHECKLIST)
+
+
+def checklist():
+    return ('Charge the DISC and back up your files.',
+            f'Allow several GB of free space and keep the {computer()} awake.')
+
+
+PREREQUISITE = 'Your DISC needs full FiiO V2.57, including kernel and recovery.'
 NOTICE = 'Pre-release. ' + DISCLAIMER
 RESTORE_WARNING = (f'Saved files and your Spotify login stay on the DISC. '
                    f'To remove the login, sign out in {PRODUCT_NAME} first.')
@@ -267,18 +331,31 @@ STATUS = {
     'cancelling': 'Cancelling…',
     'confirm': 'Waiting for your answer…',
     'running': 'Working…',
+    'driver': 'Setting up the USB driver…',
 }
 
 
 def stage_text(state, command, message=''):
     """(headline, intro, lines, numbered) for one stage: only what matters right now."""
-    install = command == 'install'
+    install, driver = command == 'install', command == DRIVER
+    if state == 'driver':
+        return ('Setting up the USB driver', 'Nothing is flashed. Windows may ask for administrator approval.',
+                (), False)
+    if driver and state == 'confirm':
+        return ('Confirm driver setup', 'Read the summary before you choose OK. Cancel is the default '
+                'and changes nothing.', (), False)
+    if driver and state == 'restart':
+        return 'Restart Windows', message, (), False
+    if driver and state == 'done':
+        return 'USB driver is ready', 'Keep the DISC connected and return to setup.', (), False
+    if driver and state == 'failed':
+        return 'Driver setup stopped', failure_summary(message), (), False
     if state == 'preparing':
         return ('Preparing firmware', 'Nothing is written to the DISC yet. Keep the ZIP and image private.',
                 (), False)
     if state == 'waiting':
         return ('Connect the DISC in flash mode', 'Connect only one DISC.',
-                ('Power off the DISC.', 'Hold Volume Down.', 'Keep holding it and plug the DISC into this Mac.'), True)
+                ('Power off the DISC.', 'Hold Volume Down.', f'Keep holding it and plug the DISC into this {computer()}.'), True)
     if state == 'cancelling':
         return 'Cancelling', 'Finishing the current check. Nothing is written to the DISC.', (), False
     if state == 'confirm':
@@ -287,7 +364,7 @@ def stage_text(state, command, message=''):
     if state == 'running':
         return (f'Installing {PRODUCT_NAME}' if install else 'Restoring stock firmware',
                 'This takes about 20 minutes.',
-                ('Keep the DISC connected.', 'Keep this window open and the Mac awake.'), False)
+                ('Keep the DISC connected.', f'Keep this window open and the {computer()} awake.'), False)
     if state == 'done':
         if install:
             return (f'{PRODUCT_NAME} is installed', 'Verified on the DISC.',
@@ -299,8 +376,8 @@ def stage_text(state, command, message=''):
     if state == 'failed':
         return 'Installer stopped', failure_summary(message), (), False
     if install:
-        return f'Install {PRODUCT_NAME}', '', PREREQUISITES, False
-    return 'Restore stock firmware', RESTORE_WARNING, CHECKLIST, False
+        return f'Install {PRODUCT_NAME}', '', (PREREQUISITE, *checklist()), False
+    return 'Restore stock firmware', RESTORE_WARNING, checklist(), False
 
 
 def source_text(raw):
@@ -313,7 +390,7 @@ def source_text(raw):
 
 class App:
     WRAP = 500
-    BUSY = {'preparing', 'waiting', 'cancelling', 'confirm', 'running'}
+    BUSY = {'preparing', 'waiting', 'cancelling', 'confirm', 'running', 'driver'}
     ACCENT = {'done': '#34a853', 'failed': '#d93025'}
 
     def __init__(self, root, controller=None):
@@ -323,12 +400,13 @@ class App:
         self.root, self.controller = root, controller or Controller()
         self.ttk = ttk
         self.started = None
+        self.operation = None    # What the current run does; None until a run starts.
         self.dismissed = False   # A finished run was acknowledged; show the start view again.
         self.message = ''
         self.shown = None
-        self.command = tk.StringVar(value='install')
-        self.path = tk.StringVar()   # Empty: the official download.
-        self.show_details = tk.BooleanVar(value=False)
+        self.command = tk.StringVar(root, value='install')
+        self.path = tk.StringVar(root)   # Empty: the official download.
+        self.show_details = tk.BooleanVar(root, value=False)
         aqua = root.tk.call('tk', 'windowingsystem') == 'aqua'
         self.muted = 'systemSecondaryLabelColor' if aqua else '#5f6368'
         base = font.nametofont('TkDefaultFont')
@@ -380,6 +458,18 @@ class App:
         self.notice = ttk.Label(self.welcome, text=NOTICE, font=self.small, foreground=self.muted,
                                 wraplength=self.WRAP, justify='left')
         self.notice.grid(row=2, column=0, sticky='w', pady=(8, 0))
+        self.inputs = []
+        if WINDOWS:
+            # A separate, explicit step: binds only the mask-ROM DISC to WinUSB. Never downloads or flashes.
+            driver = ttk.Frame(self.welcome, padding=(0, 6))
+            driver.grid(row=3, column=0, sticky='ew', pady=(10, 0))
+            driver.columnconfigure(0, weight=1)
+            ttk.Label(driver, text='First use only. Turn off the DISC, hold Volume Down and connect USB.',
+                      font=self.small, foreground=self.muted, wraplength=self.WRAP - 185,
+                      justify='left').grid(row=0, column=0, sticky='w')
+            self.driver_button = ttk.Button(driver, text='Set Up USB Driver…', command=self.setup_driver)
+            self.driver_button.grid(row=0, column=1, padx=(12, 0))
+            self.inputs.append(self.driver_button)
 
         # Busy view: progress, the latest status line and elapsed time.
         self.activity = ttk.Frame(body)
@@ -402,7 +492,7 @@ class App:
         self.cancel_button.pack(side='right')
         self.again = ttk.Button(actions, default='active', command=self.start_over)
         self.again.pack(side='right')
-        self.inputs = [self.alternate, self.source_button, self.primary]
+        self.inputs += [self.alternate, self.source_button, self.primary]
         self.sides = {self.alternate: 'left', self.primary: 'right', self.cancel_button: 'right', self.again: 'right'}
 
         self.details_toggle = ttk.Checkbutton(body, text='Show details', variable=self.show_details,
@@ -436,20 +526,21 @@ class App:
 
     def render(self):
         state, command = self.view(), self.command.get()
-        key = (state, command, self.path.get(), self.message)
+        operation = command if state == 'welcome' else self.operation or command
+        key = (state, operation, command, self.path.get(), self.message)
         if key == self.shown:
             return
         if self.shown and self.shown[0] != state:
             # Unmapping a focused button does not stop Tk dispatching Space to it.
             self.root.focus_set()
         self.shown = key
-        finished = state in {'done', 'cancelled', 'failed'}
+        finished = state in Controller.TERMINAL and state != 'welcome'
         for widget in self.inputs:
             widget.configure(state='normal' if state == 'welcome' else 'disabled')
         self.again.configure(state='normal' if finished else 'disabled')
         self.cancel_button.configure(state='normal' if state in {'preparing', 'waiting'} else 'disabled')
         self.record.itemconfigure(self.label, fill=self.ACCENT.get(state, '#f67839'))
-        headline, intro, lines, numbered = stage_text(state, command, self.message)
+        headline, intro, lines, numbered = stage_text(state, operation, self.message)
         self.headline.configure(text=headline)
         self.subtitle.configure(text='SNOWSKY DISC  ·  About 20 minutes' if state == 'welcome' else 'SNOWSKY DISC')
         self.intro.configure(text=intro, font=self.strong if state == 'welcome' else '')
@@ -469,7 +560,8 @@ class App:
         install = command == 'install'
         self.primary.configure(text='Continue' if install else 'Continue to Restore')
         self.alternate.configure(text='Restore Stock Firmware…' if install else 'Back to Install')
-        self.again.configure(text='Done' if state == 'done' else 'Start Over')
+        finish_label = 'Back to Setup' if operation == DRIVER else 'Done'
+        self.again.configure(text='Close' if state == 'restart' else finish_label if state == 'done' else 'Start Over')
         self._visible(self.welcome, self.alternate, self.primary, show=state == 'welcome')
         self._visible(self.details_toggle, show=state != 'welcome')
         self._visible(self.activity, show=state in self.BUSY)
@@ -539,13 +631,27 @@ class App:
         except ValueError as error:
             messagebox.showerror(PRODUCT_NAME, str(error), parent=self.root)
             return
+        self.operation = self.command.get()
+        self.dismissed, self.started = False, time.monotonic()
+        self.render()
+
+    def setup_driver(self):
+        if self.view() != 'welcome' or not WINDOWS:
+            return
+        from tkinter import messagebox
+        try:
+            self.controller.start_driver()
+        except ValueError as error:
+            messagebox.showerror(PRODUCT_NAME, str(error), parent=self.root)
+            return
+        self.operation = DRIVER
         self.dismissed, self.started = False, time.monotonic()
         self.render()
 
     def start_over(self):
-        if self.view() not in {'done', 'cancelled', 'failed'}:
+        if self.view() not in Controller.TERMINAL or self.view() == 'welcome':
             return
-        if self.view() == 'done':
+        if self.view() == 'restart' or (self.view() == 'done' and self.operation != DRIVER):
             self.close()
             return
         self.show_details.set(False)
@@ -580,7 +686,8 @@ class App:
                     self.open_details()
             elif kind == 'confirm':
                 try:
-                    answer = messagebox.askokcancel('Confirm before flashing', data['summary'],
+                    title = 'Set up USB driver' if data.get('driver') else 'Confirm before flashing'
+                    answer = messagebox.askokcancel(title, data['summary'],
                                                    default='cancel', icon='warning', parent=self.root)
                 except Exception:
                     self.controller.resolve(False)

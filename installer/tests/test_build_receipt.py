@@ -31,6 +31,11 @@ class BuildReceipt(unittest.TestCase):
         subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=Test',
                         '-c', 'user.email=test@example.invalid', *args], check=True)
 
+    def test_untracked_installer_module_rejects_release(self):
+        (self.root / 'installer').mkdir()
+        (self.root / 'installer/windows_entry.py').touch()
+        self.assertIsNone(records.clean_commit(self.root))
+
     def test_interrupted_rebuild_invalidates_earlier_outputs(self):
         commit = records.begin(self.root, self.out, 'ui')
         records.finish(self.root, self.out, 'ui', commit)

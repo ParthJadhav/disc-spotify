@@ -282,6 +282,120 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
         self.assertEqual(answers, [True, False])
         self.assertEqual(controller.state, 'cancelled')
 
+    def test_windows_install_stops_with_a_clear_message_when_the_driver_is_missing(self):
+        backend = self.backend()
+        backend.driver_ready.return_value = False
+        with patch.object(gui, 'WINDOWS', True):
+            controller = gui.Controller(backend)
+            controller.start('install', download=True)
+            self.finish(controller)
+        self.assertEqual(controller.state, 'failed')
+        backend.run.assert_not_called()
+        backend.setup_driver.assert_not_called()
+        message = self.wait_event(controller, 'state')
+        while message['state'] != 'failed':
+            message = self.wait_event(controller, 'state')
+        self.assertIn('Set Up USB Driver', message['message'])
+        self.assertIn('Nothing was written', message['message'])
+
+    def test_mac_never_reads_the_windows_driver_state(self):
+        backend = self.backend()
+        with patch.object(gui, 'WINDOWS', False):
+            controller = gui.Controller(backend)
+            controller.start('install', download=True)
+            self.finish(controller)
+            self.assertEqual(controller.state, 'done')
+            backend.driver_ready.assert_not_called()
+            with self.assertRaises(ValueError):
+                controller.start_driver()
+            backend.setup_driver.assert_not_called()
+
+    def test_driver_setup_is_separate_confirmed_and_never_flashes(self):
+        for answer, result, final in [
+                (False, {'aborted': True, 'message': 'Cancelled'}, 'cancelled'),
+                (True, {'message': 'Ready'}, 'done'),
+                (True, {'message': 'Restart Windows', 'reboot_required': True}, 'restart')]:
+            with self.subTest(answer=answer):
+                backend, release = self.backend(), threading.Event()
+                def setup(events, confirm):
+                    release.wait(3)
+                    self.assertEqual(confirm('Set up the Disc\'s WinUSB driver?'), answer)
+                    return result
+                backend.setup_driver.side_effect = setup
+                with patch.object(gui, 'WINDOWS', True):
+                    controller = gui.Controller(backend)
+                    controller.start_driver()
+                    self.assertEqual(controller.state, 'driver')
+                    # Busy and not cancellable: no second run, install or close while the driver changes.
+                    self.assertFalse(controller.cancel())
+                    with self.assertRaises(ValueError):
+                        controller.start('install', download=True)
+                    with self.assertRaises(ValueError):
+                        controller.start_driver()
+                    release.set()
+                    data = self.wait_event(controller, 'confirm')
+                    self.assertTrue(data['driver'])
+                    self.assertEqual(controller.state, 'confirm')
+                    self.assertFalse(controller.cancel())
+                    controller.resolve(answer)
+                    self.finish(controller)
+                self.assertEqual(controller.state, final)
+                backend.obtain.assert_not_called()
+                backend.count.assert_not_called()
+                backend.run.assert_not_called()
+
+    def test_driver_setup_failure_is_reported_without_retry(self):
+        backend = self.backend()
+        backend.setup_driver.side_effect = ValueError('[E118] Windows administrator approval was cancelled')
+        with patch.object(gui, 'WINDOWS', True):
+            controller = gui.Controller(backend)
+            controller.start_driver()
+            self.finish(controller)
+        self.assertEqual(controller.state, 'failed')
+        backend.setup_driver.assert_called_once()
+        self.assertEqual(gui.stage_text('failed', gui.DRIVER, '[E118] approval cancelled')[0], 'Driver setup stopped')
+
+    def test_driver_adapter_preserves_restart_instructions_without_firmware(self):
+        from diskos_installer import __main__ as upstream, windows_usb
+        q, confirm = queue.Queue(), Mock(return_value=True)
+        restart = {'reboot_required': True, 'message': 'Restart Windows, then reconnect the DISC.'}
+
+        def setup(report, ask):
+            self.assertTrue(ask())
+            return restart
+
+        with (patch.object(upstream, '_Lock') as lock,
+              patch.object(windows_usb, 'setup_driver', side_effect=setup),
+              patch.object(gui.cli, 'obtain_firmware') as obtain):
+            self.assertEqual(gui.DiskOSBackend().setup_driver(q, confirm), restart)
+        lock.return_value.__enter__.assert_called_once()
+        lock.return_value.__exit__.assert_called_once()
+        obtain.assert_not_called()
+        self.assertIn('WinUSB', confirm.call_args.args[0])
+        title, message, *_ = gui.stage_text('restart', gui.DRIVER, restart['message'])
+        self.assertEqual(title, 'Restart Windows')
+        self.assertEqual(message, restart['message'])
+
+    def test_driver_ready_reads_only_the_windows_inventory(self):
+        from diskos_installer import windows_usb
+        backend = gui.DiskOSBackend()
+        for state, ready in [('winusb', True), ('driver', False)]:
+            with patch.object(windows_usb, 'inventory', return_value={'state': state, 'count': 1}):
+                self.assertIs(backend.driver_ready(), ready)
+        with patch.object(windows_usb, 'inventory', side_effect=OSError(5, 'denied')):
+            with self.assertRaisesRegex(ValueError, 'Reconnect the DISC'):
+                backend.driver_ready()
+
+    def test_desktop_wording_follows_the_host(self):
+        for windows, word in [(False, 'Mac'), (True, 'PC')]:
+            with self.subTest(word=word), patch.object(gui, 'WINDOWS', windows):
+                text = '\n'.join(line for state in ('welcome', 'waiting', 'running')
+                                  for line in gui.stage_text(state, 'install')[2])
+                self.assertIn(f'keep the {word} awake', text)
+                self.assertIn(f'into this {word}', text)
+                self.assertIn(f'the {word} awake', text)
+                self.assertNotIn('PC' if word == 'Mac' else 'Mac', text)
+
     def test_unknown_failure_never_says_done_or_retries(self):
         backend = self.backend()
         backend.run.side_effect = RuntimeError('UNKNOWN: leave powered for at least 25 minutes')
@@ -553,13 +667,18 @@ class FakeController:
         self.answers.append(accepted)
         return True
 
+    def start_driver(self):
+        self.requests.append(('setup-driver',))
+        self.emit('driver', 'Checking the USB driver. Nothing is flashed.')
+
     def emit(self, state, message=''):
         self.state = state
         self.events.put(('state', {'state': state, 'message': message or state}))
 
 
-class GuidedWindow(unittest.TestCase):
+class WindowFixture(unittest.TestCase):
     """Drives the real Tk window with a fake controller."""
+    windows = False
     def setUp(self):
         try:
             import tkinter
@@ -570,6 +689,9 @@ class GuidedWindow(unittest.TestCase):
             self.skipTest(f'no display for Tk: {error}')
         self.addCleanup(self.root.destroy)
         self.root.withdraw()
+        host = patch.object(gui, 'WINDOWS', self.windows)
+        host.start()
+        self.addCleanup(host.stop)
         self.controller = FakeController()
         self.app = gui.App(self.root, self.controller)
 
@@ -597,6 +719,8 @@ class GuidedWindow(unittest.TestCase):
     def disabled(self, widget):
         return widget.instate(['disabled'])
 
+
+class GuidedWindow(WindowFixture):
     def test_start_view_keeps_every_prerequisite_and_offers_one_main_action(self):
         text = self.text()
         for phrase in ('Install Riffnook', 'full FiiO V2.57', 'kernel and recovery', 'Charge',
@@ -805,6 +929,10 @@ class GuidedWindow(unittest.TestCase):
         self.assertIn('already active', error.call_args.args[1])
         self.assertEqual(self.app.headline.cget('text'), 'Install Riffnook')
 
+    def test_mac_has_no_driver_step(self):
+        self.assertFalse(hasattr(self.app, 'driver_button'))
+        self.assertNotIn('USB driver', self.text())
+
     def test_details_are_collapsed_until_asked_and_bounded(self):
         self.assertFalse(self.shown(self.app.details_toggle))
         self.app.primary.invoke()
@@ -820,6 +948,56 @@ class GuidedWindow(unittest.TestCase):
         self.assertIn('line 399', self.app.details.get('1.0', 'end'))
         self.app.details_toggle.invoke()
         self.assertFalse(self.shown(self.app.details_frame))
+
+
+class WindowsWindow(WindowFixture):
+    windows = True
+
+    def test_windows_driver_step_is_separate_fits_and_never_starts_a_flash(self):
+        app = self.app
+        text = self.text()
+        for phrase in ('PC awake', 'First use only', 'Volume Down', 'Set Up USB Driver…', 'Continue'):
+            self.assertIn(phrase, text)
+        self.assertNotIn('Mac', text)
+        self.root.deiconify()
+        self.root.update()
+        self.assertLessEqual(self.root.winfo_reqwidth(), 560)
+        for button in (app.driver_button, app.primary, app.alternate, app.source_button):
+            self.assertTrue(button.winfo_ismapped())
+            self.assertGreaterEqual(button.winfo_rootx(), self.root.winfo_rootx())
+            self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                 self.root.winfo_rootx() + self.root.winfo_width())
+            self.assertLessEqual(button.winfo_rooty() + button.winfo_height(),
+                                 self.root.winfo_rooty() + self.root.winfo_height())
+        app.driver_button.invoke()
+        self.assertEqual(self.controller.requests, [('setup-driver',)])
+        self.poll()
+        self.assertEqual(app.headline.cget('text'), 'Setting up the USB driver')
+        self.assertTrue(all(self.disabled(widget) for widget in app.inputs))
+        self.assertFalse(self.shown(app.cancel_button))
+        self.controller.worker = Mock(is_alive=Mock(return_value=True))
+        with patch('tkinter.messagebox.showwarning') as warn:
+            app.close()
+        warn.assert_called_once()
+        self.controller.emit('confirm')
+        self.controller.events.put(('confirm', {'summary': "Set up the Disc's WinUSB driver?", 'driver': True}))
+        with patch('tkinter.messagebox.askokcancel', return_value=False) as ask:
+            self.poll()
+        self.assertEqual(ask.call_args.args[0], 'Set up USB driver')
+        self.assertEqual(ask.call_args.kwargs['default'], 'cancel')
+        self.assertEqual(self.controller.answers, [False])
+        self.assertEqual(app.headline.cget('text'), 'Confirm driver setup')
+        self.controller.worker = None
+        self.controller.emit('done', 'USB driver ready. No flash has started.')
+        self.poll()
+        self.assertEqual(app.headline.cget('text'), 'USB driver is ready')
+        self.assertEqual(app.again.cget('text'), 'Back to Setup')
+        with patch.object(app, 'close') as close:
+            app.again.invoke()
+            close.assert_not_called()
+        self.assertEqual(app.headline.cget('text'), 'Install Riffnook')
+        self.assertFalse(self.disabled(app.primary))
+        self.assertEqual(self.controller.requests, [('setup-driver',)])
 
 if __name__ == '__main__':
     unittest.main()

@@ -25,7 +25,7 @@ def clean_commit(root):
             return None
         # E.g. an extra LVGL source can be picked up by make but omitted by git archive.
         if subprocess.check_output(git + ['ls-files', '--others', '--exclude-standard',
-                                          '--', 'ui', 'native', 'helper', 'firmware', 'scripts']):
+                                          '--', 'ui', 'native', 'helper', 'firmware', 'installer', 'scripts']):
             return None
         return commit
     except (FileNotFoundError, subprocess.CalledProcessError):
