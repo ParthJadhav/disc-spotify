@@ -41,9 +41,12 @@ $(OUT)/gate_test: $(HERE)/gate_test.c $(UI)/catalog_ipc.c $(UI)/spotify_gate.h $
 $(OUT)/obj/%.o: $(UI)/%.c $(HERE)/lv_conf.h
 	@mkdir -p $(dir $@)
 	@$(CC) $(CFLAGS) -w -c $< -o $@
+# These fixtures create fixed filenames exclusively. Reuse the build, never an old fixture tree.
+fresh_fixture = set -e; work=$$(mktemp -d "$(abspath $(OUT))/$@.XXXXXX"); trap 'rm -rf "$$work"' EXIT; $(1) "$$work"
+
 # The guard block is compiled from the shipping overlay/main.c bytes, between its single BEGIN/END markers.
 guard: $(OUT)/receiver_guard_test
-	$(OUT)/receiver_guard_test $(OUT)
+	@$(call fresh_fixture,$(OUT)/receiver_guard_test)
 
 $(OUT)/receiver_guard.inc: $(OVL)/main.c
 	@test "$$(grep -c '^/\* BEGIN spotify-receiver-guard' $<)" = 1 && test "$$(grep -c '^/\* END spotify-receiver-guard' $<)" = 1
@@ -94,7 +97,7 @@ $(OUT)/art_worker_test: $(HERE)/art_worker_test.c $(OVL)/spotify_art.c $(OVL)/sp
 # The real overlay diskos-artdec (host build, no address-space limit) on generated JPEG/PNG fixtures, plus a
 # byte-for-byte check that the local-music art/saver modes are unchanged from the pinned base decoder.
 artdec: $(OUT)/artdec-overlay $(OUT)/artdec-base
-	python3 -I -B $(HERE)/artdec_test.py $(OUT)/artdec-overlay $(OUT)/artdec-base $(OUT)
+	@$(call fresh_fixture,python3 -I -B $(HERE)/artdec_test.py $(OUT)/artdec-overlay $(OUT)/artdec-base)
 
 $(OUT)/artdec-overlay: $(OVL)/tools/diskos_artdec.c
 	@$(CC) -O2 -Wall -Wextra -Werror -DARTDEC_NO_RLIMIT -I$(UI)/tools -o $@ $< -lm
