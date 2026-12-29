@@ -16,7 +16,7 @@ class StatusNotice(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.out = self.root / 'notice'
+        self.out = self.root / 'build' / 'notice'
         self.public = self.root / 'public.pem'
         self.key = self.root / 'private.pem'
         subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256',
@@ -39,6 +39,7 @@ class StatusNotice(unittest.TestCase):
 
     def test_ordering_and_minimum(self):
         self.sign()
+        self.sign('yes', ok=False)  # never replace an earlier release notice
         self.assertIn('Unsupported', self.cli('check', '--installed', '0.1.0-alpha.1'))
         self.assertIn('Update available', self.cli('check', '--installed', '0.1.0-alpha.2'))
         for installed in ('0.1.0-alpha.10', '0.1.0-beta.1', '0.1.0'):

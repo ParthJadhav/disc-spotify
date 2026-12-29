@@ -48,7 +48,7 @@ def publish(folder, key, public, latest, minimum, broken, today):
     signature = subprocess.check_output(['openssl', 'dgst', '-sha256', '-sign', key], input=data)
     verify(public, data, signature)
     # Only publish both assets together after checking the signature.
-    folder.mkdir()
+    folder.mkdir(parents=True)
     (folder / 'status.json').write_bytes(data)
     (folder / 'status.sig').write_bytes(signature)
 
