@@ -301,27 +301,13 @@ pub async fn probe(session: &Session, stats: &mut Stats) -> Result<()> {
         &session.country(),
         rand::rng().next_u32(),
     )?;
-    let token = session
-        .login5()
-        .auth_token()
-        .await
-        .map_err(|error| Failure::core("metadata_wire", error))?;
-    let client = session
-        .spclient()
-        .client_token()
-        .await
-        .map_err(|error| Failure::core("metadata_wire", error))?;
+    let builder = crate::catalog::authorized_request(session, "metadata_wire").await?;
     let body = request_body()?;
-    let request = hyper::Request::builder()
+    let request = builder
         .method("POST")
         .uri(url.as_str())
         .header("Content-Type", "application/x-protobuf")
         .header("Content-Length", body.len())
-        .header(
-            "Authorization",
-            format!("{} {}", token.token_type, token.access_token),
-        )
-        .header("client-token", client)
         .body(Bytes::from(body))
         .map_err(|_| fail(3))?;
     let future = session

@@ -1,6 +1,7 @@
 //! Generated catalog bodies/authentication only, driven through actual private
 //! actor IPC. This is not real-server paging, native authentication or PCM proof.
 use super::*;
+use std::fs;
 
 fn fail()->Failure{Failure::new("catalog_paging_actor_fixture",9)}
 fn check(value:bool,checks:&mut u32)->Result<()>{if !value{return Err(fail());}*checks=checks.checked_add(1).ok_or_else(fail)?;Ok(())}

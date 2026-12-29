@@ -1,6 +1,6 @@
 //! Generated credentials, IPC and PCM only. Never a Wi-Fi/Spotify/decoder/DAC test.
 use super::*;
-use std::{io::{Read,Write}, os::unix::{fs::PermissionsExt,net::UnixListener}, path::PathBuf};
+use std::{fs, io::{Read,Write}, os::unix::{fs::{MetadataExt,PermissionsExt},net::UnixListener}, path::PathBuf};
 
 fn fail()->Failure {Failure::new("session_recovery_fixture",9)}
 #[track_caller]
