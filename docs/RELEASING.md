@@ -198,6 +198,13 @@ discards both. Neither check probes USB. The main-branch firmware workflow
 retains only the Windows installer ZIP. Publish it with its SHA-256 and identify
 both commits, signing status and outstanding device checks in the release notes.
 
+Publish `installer/riffnook.py` alongside that ZIP and include both in
+`SHA256SUMS`. The WSL launcher uses the Linux release. When updating it, pin
+the matching Linux ZIP name, URL and digest together and run
+`python3 -I installer/riffnook.py build` on x86-64 Linux as an ordinary user.
+Verify the build and audit report. Test WSL USB forwarding separately before
+claiming a hardware install or restore.
+
 ## Build the macOS double-click app
 
 From a clean tracked tree with the complete matching MIPS component outputs

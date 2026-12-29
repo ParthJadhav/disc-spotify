@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-app-macos-arm64.zip"><b>Download for Apple Silicon</b></a>
   · <a href="docs/INSTALL.md#windows-10-and-11-x64"><b>Windows x64</b></a>
+  · <a href="docs/INSTALL.md#windows-without-the-exe">Windows without EXE</a>
   · <a href="docs/INSTALL.md#mac-or-linux-terminal">Linux &amp; Terminal</a>
   · <a href="https://github.com/ParthJadhav/disc-spotify/releases">Releases</a>
 </p>

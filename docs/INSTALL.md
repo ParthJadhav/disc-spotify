@@ -23,6 +23,8 @@ Never disconnect during a write. An uncertain result requires the [recovery inst
 
 ## Windows 10 and 11 x64
 
+Prefer a terminal? See [Windows without the EXE](#windows-without-the-exe).
+
 1. [Download the Windows ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/disc-spotify-0.1.0-alpha.2-app-windows-x86_64.zip).
    Use **Extract All** to a local folder. Keep `_internal` beside **Riffnook Installer.exe**.
    No Python or WSL needed.
@@ -37,6 +39,47 @@ Never disconnect during a write. An uncertain result requires the [recovery inst
 
 This alpha has not been tested on a physical DISC from Windows. Driver setup never starts a write.
 If it reports an unfamiliar driver, stop. Do not replace other drivers.
+
+## Windows without the EXE
+
+Use the Linux installer in **Ubuntu on WSL 2** on an x64 PC. This experimental route skips the
+Riffnook Windows app. Building an image needs no USB access. Installing and restoring require
+[USB forwarding with usbipd-win](https://learn.microsoft.com/en-us/windows/wsl/connect-usb).
+Physical USB writes from WSL have not been verified.
+
+**In Ubuntu** with Python 3.10 or newer, download the launcher once.
+
+```sh
+cd ~
+sudo apt install python3-venv libusb-1.0-0 curl
+curl -fLO https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/riffnook.py
+sha256sum riffnook.py
+```
+
+Check the result against [SHA256SUMS](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/SHA256SUMS).
+Stop if it differs. For a USB-free test, run `python3 -I ~/riffnook.py build` from your Linux home
+folder. It downloads and verifies the installer and firmware, then builds `disc-spotify.bin` locally.
+
+**To install or restore**, keep Ubuntu open and the PC awake. Use a WSL distribution with udev
+running. Before attaching USB, allow your Linux group to open the DISC in flash mode.
+
+```sh
+echo "SUBSYSTEM==\"usb\", ATTR{idVendor}==\"a108\", ATTR{idProduct}==\"eaef\", MODE=\"0660\", GROUP=\"$(id -g)\"" | sudo tee /etc/udev/rules.d/70-riffnook-disc.rules
+sudo udevadm control --reload-rules
+```
+
+1. Connect only one DISC. Power it off and hold **Volume Down** while plugging in USB.
+2. In **PowerShell as administrator**, run `usbipd bind --hardware-id a108:eaef` once.
+   This shares the device until unbound. If the target is ambiguous, stop.
+3. In **PowerShell**, run `usbipd attach --wsl --hardware-id a108:eaef` each time you connect.
+4. Back in **Ubuntu**, run `python3 -I ~/riffnook.py` to install or
+   `python3 -I ~/riffnook.py restore-stock` to [restore](#restore-the-stock-ui).
+   Leave the already attached DISC connected. Run as your normal user. Check the summary before
+   confirming and wait for verification. Never reconnect or retry during an uncertain write.
+
+Use `--firmware "/path/to/official.zip"` to supply the stock ZIP or `--bundle "/path/to/installer.zip"`
+to reuse the [Linux x86-64 ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-installer-linux-x86_64.zip).
+Both are checked before use.
 
 ## Mac or Linux terminal
 
