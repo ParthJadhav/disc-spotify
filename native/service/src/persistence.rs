@@ -314,3 +314,31 @@ pub(super) async fn run(
     }
     Ok(())
 }
+
+#[test]
+fn cold_resume_needs_a_durable_commit_even_when_audio_passes() {
+    let state = playback::Shared::default();
+    {
+        let mut audio = state.lock().unwrap();
+        audio.metadata_accepted = true;
+        audio.audio_key_accepted = true;
+        audio.track_changed_matched = true;
+        audio.playing_matched = true;
+        audio.pcm_started = true;
+        audio.pcm_samples = playback::SAMPLE_RATE * playback::CHANNELS;
+        audio.pcm_nonzero_samples = 1;
+    }
+    let mut stats = Stats {
+        vault_loaded: true,
+        vault_saved: true,
+        stored_identity_matched: true,
+        native_username_matched: true,
+        native_authentication_complete: true,
+        credentials_encrypted: true,
+        ..Stats::default()
+    };
+    let mode = "--qualification-resume-audio";
+    assert_eq!(stats.summary(mode, true, &state)["success"], false);
+    stats.vault_commit_durable = true;
+    assert_eq!(stats.summary(mode, true, &state)["success"], true);
+}

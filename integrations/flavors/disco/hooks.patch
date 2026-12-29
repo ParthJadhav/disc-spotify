@@ -5,7 +5,7 @@
  
  LVGL_SRCS := $(sort $(shell find $(LVGL)/src -name "*.c"))   # sorted: find order depends on the disk, link order must not
 -APP_SRCS  := $(APP)/font_simple_nunito_28.c $(APP)/font_simple_nunito_32.c $(APP)/font_simple_nunito_38.c  $(APP)/font_simple_icons_36.c  $(APP)/font_simple_icons_80.c  $(APP)/font_simple_nunito_26.c $(APP)/font_simple_nunito_36.c  $(APP)/simple_theme.c  $(APP)/null_theme.c $(APP)/null_menu.c $(APP)/null_transport_icons.c $(APP)/font_null.c $(APP)/font_null_music.c $(APP)/font_null_jersey.c $(APP)/battery.c $(APP)/eqpreset.c $(APP)/eqprofile.c $(APP)/main.c $(APP)/sdio.c $(APP)/font_cjk_extra_16.c $(APP)/playstate.c $(APP)/fb_pan.c $(APP)/ipc.c $(APP)/ui.c $(APP)/art.c $(APP)/screenmgr.c $(APP)/home.c $(APP)/home_shortcuts.c $(APP)/library.c $(APP)/musicdb.c $(APP)/settings.c $(APP)/power.c $(APP)/controls.c $(APP)/config.c $(APP)/anim.c $(APP)/search.c $(APP)/saver.c $(APP)/quicksettings.c $(APP)/songinfo.c $(APP)/npmenus.c $(APP)/eqcustom.c $(APP)/apps.c $(APP)/menu_apps.c $(APP)/appshelf.c $(APP)/sphere_ui.c $(APP)/songsphere/sphere.c $(APP)/songsphere/ssdb.c $(APP)/stats.c $(APP)/kbinput.c $(APP)/playlistview.c $(APP)/folderbrowser.c $(APP)/multipick.c $(APP)/books.c $(APP)/upnext.c $(APP)/datetime.c $(APP)/i18n.c $(APP)/i18n_tables.c $(APP)/theme.c $(APP)/theme_kit.c $(APP)/theme_defs.c $(APP)/font_hifi_ui_24.c $(APP)/theme_kits.c $(APP)/theme_validate.c $(APP)/theme_store.c $(APP)/artcache.c $(APP)/colorpick.c $(APP)/albumwall.c $(APP)/debug_ui.c $(APP)/modes.c $(APP)/ma.c $(APP)/roulette.c $(APP)/roulette_spin.c $(APP)/roulette_backend.c $(APP)/azjump.c $(APP)/sendspin.c $(APP)/wifi.c $(APP)/bt.c $(APP)/weather.c $(APP)/lyrics.c $(APP)/netart.c $(APP)/toast.c $(APP)/lastfm.c $(APP)/lastfm_ui.c $(APP)/splash.c $(APP)/md5.c $(APP)/scanner.c $(APP)/system.c $(APP)/ota.c $(APP)/fwcaps.c $(APP)/eqrate.c $(APP)/command_spawn.c $(APP)/ui_instance.c $(APP)/font_icons_28.c $(APP)/font_icons_20.c $(APP)/font_weather16.c $(APP)/font_intl_14.c $(APP)/font_intl_16.c $(APP)/font_intl_18.c $(APP)/font_intl_20.c $(APP)/font_thai_14.c $(APP)/font_thai_16.c $(APP)/font_thai_18.c $(APP)/font_thai_20.c $(APP)/font_viet_14.c $(APP)/font_viet_16.c $(APP)/font_viet_18.c $(APP)/font_viet_20.c $(APP)/font_kr_16.c $(APP)/font_mono_14.c $(APP)/font_mono_16.c $(APP)/font_mono_18.c $(APP)/font_mono_20.c $(APP)/font_mono_24.c $(APP)/font_mono_bold_12.c $(APP)/font_dot_18.c $(APP)/font_dot_28.c $(APP)/font_stone_clk_64.c $(APP)/font_stone_ui_12.c $(APP)/font_stone_ui_14.c $(APP)/font_stone_ui_16.c $(APP)/font_stone_ui_18.c $(APP)/font_stone_ui_20.c $(APP)/font_stone_ui_24.c $(APP)/font_splash_light_26.c $(APP)/font_splash_bold_26.c $(APP)/font_splash_disco_72.c $(APP)/orbit.c $(APP)/tagfix.c $(APP)/vlist.c $(APP)/fileops.c $(APP)/usage.c $(APP)/queue.c $(APP)/braun.c $(APP)/braun_home.c $(APP)/braun_saver.c $(APP)/disco_saver.c $(APP)/disco.c $(APP)/onboarding.c $(APP)/disco_home.c $(APP)/font_inter_medium_12.c $(APP)/font_inter_medium_14.c $(APP)/font_inter_medium_16.c $(APP)/font_inter_bold_16.c $(APP)/font_inter_bold_18.c $(APP)/font_inter_bold_22.c $(APP)/font_inter_bold_44.c $(APP)/font_inter_medium_20.c $(APP)/songmenu.c $(APP)/curvelist.c $(APP)/imm_record.c $(APP)/artdec_inproc.c $(APP)/font_theme_20.c $(APP)/font_theme_24.c $(APP)/npfont.c $(APP)/font_squash_inter_28.c $(APP)/font_squash_inter_32.c $(APP)/font_squash_inter_36.c $(APP)/font_np_inter_30.c $(APP)/font_np_inter_22.c $(APP)/font_np_nunito_30.c $(APP)/font_np_nunito_22.c
-+APP_SRCS  := $(APP)/spotidisc_host.c $(APP)/spotify.c $(APP)/spotify_ipc.c $(APP)/catalog_ipc.c $(APP)/spotidisc_catalog.c $(APP)/font_simple_nunito_28.c $(APP)/font_simple_nunito_32.c $(APP)/font_simple_nunito_38.c  $(APP)/font_simple_icons_36.c  $(APP)/font_simple_icons_80.c  $(APP)/font_simple_nunito_26.c $(APP)/font_simple_nunito_36.c  $(APP)/simple_theme.c  $(APP)/null_theme.c $(APP)/null_menu.c $(APP)/null_transport_icons.c $(APP)/font_null.c $(APP)/font_null_music.c $(APP)/font_null_jersey.c $(APP)/battery.c $(APP)/eqpreset.c $(APP)/eqprofile.c $(APP)/main.c $(APP)/sdio.c $(APP)/font_cjk_extra_16.c $(APP)/playstate.c $(APP)/fb_pan.c $(APP)/ipc.c $(APP)/ui.c $(APP)/art.c $(APP)/screenmgr.c $(APP)/home.c $(APP)/home_shortcuts.c $(APP)/library.c $(APP)/musicdb.c $(APP)/settings.c $(APP)/power.c $(APP)/controls.c $(APP)/config.c $(APP)/anim.c $(APP)/search.c $(APP)/saver.c $(APP)/quicksettings.c $(APP)/songinfo.c $(APP)/npmenus.c $(APP)/eqcustom.c $(APP)/apps.c $(APP)/menu_apps.c $(APP)/appshelf.c $(APP)/sphere_ui.c $(APP)/songsphere/sphere.c $(APP)/songsphere/ssdb.c $(APP)/stats.c $(APP)/kbinput.c $(APP)/playlistview.c $(APP)/folderbrowser.c $(APP)/multipick.c $(APP)/books.c $(APP)/upnext.c $(APP)/datetime.c $(APP)/i18n.c $(APP)/i18n_tables.c $(APP)/theme.c $(APP)/theme_kit.c $(APP)/theme_defs.c $(APP)/font_hifi_ui_24.c $(APP)/theme_kits.c $(APP)/theme_validate.c $(APP)/theme_store.c $(APP)/artcache.c $(APP)/colorpick.c $(APP)/albumwall.c $(APP)/debug_ui.c $(APP)/modes.c $(APP)/ma.c $(APP)/roulette.c $(APP)/roulette_spin.c $(APP)/roulette_backend.c $(APP)/azjump.c $(APP)/sendspin.c $(APP)/wifi.c $(APP)/bt.c $(APP)/weather.c $(APP)/lyrics.c $(APP)/netart.c $(APP)/toast.c $(APP)/lastfm.c $(APP)/lastfm_ui.c $(APP)/splash.c $(APP)/md5.c $(APP)/scanner.c $(APP)/system.c $(APP)/ota.c $(APP)/fwcaps.c $(APP)/eqrate.c $(APP)/command_spawn.c $(APP)/ui_instance.c $(APP)/font_icons_28.c $(APP)/font_icons_20.c $(APP)/font_weather16.c $(APP)/font_intl_14.c $(APP)/font_intl_16.c $(APP)/font_intl_18.c $(APP)/font_intl_20.c $(APP)/font_thai_14.c $(APP)/font_thai_16.c $(APP)/font_thai_18.c $(APP)/font_thai_20.c $(APP)/font_viet_14.c $(APP)/font_viet_16.c $(APP)/font_viet_18.c $(APP)/font_viet_20.c $(APP)/font_kr_16.c $(APP)/font_mono_14.c $(APP)/font_mono_16.c $(APP)/font_mono_18.c $(APP)/font_mono_20.c $(APP)/font_mono_24.c $(APP)/font_mono_bold_12.c $(APP)/font_dot_18.c $(APP)/font_dot_28.c $(APP)/font_stone_clk_64.c $(APP)/font_stone_ui_12.c $(APP)/font_stone_ui_14.c $(APP)/font_stone_ui_16.c $(APP)/font_stone_ui_18.c $(APP)/font_stone_ui_20.c $(APP)/font_stone_ui_24.c $(APP)/font_splash_light_26.c $(APP)/font_splash_bold_26.c $(APP)/font_splash_disco_72.c $(APP)/orbit.c $(APP)/tagfix.c $(APP)/vlist.c $(APP)/fileops.c $(APP)/usage.c $(APP)/queue.c $(APP)/braun.c $(APP)/braun_home.c $(APP)/braun_saver.c $(APP)/disco_saver.c $(APP)/disco.c $(APP)/onboarding.c $(APP)/disco_home.c $(APP)/font_inter_medium_12.c $(APP)/font_inter_medium_14.c $(APP)/font_inter_medium_16.c $(APP)/font_inter_bold_16.c $(APP)/font_inter_bold_18.c $(APP)/font_inter_bold_22.c $(APP)/font_inter_bold_44.c $(APP)/font_inter_medium_20.c $(APP)/songmenu.c $(APP)/curvelist.c $(APP)/imm_record.c $(APP)/artdec_inproc.c $(APP)/font_theme_20.c $(APP)/font_theme_24.c $(APP)/npfont.c $(APP)/font_squash_inter_28.c $(APP)/font_squash_inter_32.c $(APP)/font_squash_inter_36.c $(APP)/font_np_inter_30.c $(APP)/font_np_inter_22.c $(APP)/font_np_nunito_30.c $(APP)/font_np_nunito_22.c
++APP_SRCS  := $(APP)/spotidisc_host.c $(APP)/spotify.c $(APP)/spotify_ipc.c $(APP)/catalog_ipc.c $(APP)/spotidisc_catalog.c $(APP)/spotify_gate.c $(APP)/font_simple_nunito_28.c $(APP)/font_simple_nunito_32.c $(APP)/font_simple_nunito_38.c  $(APP)/font_simple_icons_36.c  $(APP)/font_simple_icons_80.c  $(APP)/font_simple_nunito_26.c $(APP)/font_simple_nunito_36.c  $(APP)/simple_theme.c  $(APP)/null_theme.c $(APP)/null_menu.c $(APP)/null_transport_icons.c $(APP)/font_null.c $(APP)/font_null_music.c $(APP)/font_null_jersey.c $(APP)/battery.c $(APP)/eqpreset.c $(APP)/eqprofile.c $(APP)/main.c $(APP)/sdio.c $(APP)/font_cjk_extra_16.c $(APP)/playstate.c $(APP)/fb_pan.c $(APP)/ipc.c $(APP)/ui.c $(APP)/art.c $(APP)/screenmgr.c $(APP)/home.c $(APP)/home_shortcuts.c $(APP)/library.c $(APP)/musicdb.c $(APP)/settings.c $(APP)/power.c $(APP)/controls.c $(APP)/config.c $(APP)/anim.c $(APP)/search.c $(APP)/saver.c $(APP)/quicksettings.c $(APP)/songinfo.c $(APP)/npmenus.c $(APP)/eqcustom.c $(APP)/apps.c $(APP)/menu_apps.c $(APP)/appshelf.c $(APP)/sphere_ui.c $(APP)/songsphere/sphere.c $(APP)/songsphere/ssdb.c $(APP)/stats.c $(APP)/kbinput.c $(APP)/playlistview.c $(APP)/folderbrowser.c $(APP)/multipick.c $(APP)/books.c $(APP)/upnext.c $(APP)/datetime.c $(APP)/i18n.c $(APP)/i18n_tables.c $(APP)/theme.c $(APP)/theme_kit.c $(APP)/theme_defs.c $(APP)/font_hifi_ui_24.c $(APP)/theme_kits.c $(APP)/theme_validate.c $(APP)/theme_store.c $(APP)/artcache.c $(APP)/colorpick.c $(APP)/albumwall.c $(APP)/debug_ui.c $(APP)/modes.c $(APP)/ma.c $(APP)/roulette.c $(APP)/roulette_spin.c $(APP)/roulette_backend.c $(APP)/azjump.c $(APP)/sendspin.c $(APP)/wifi.c $(APP)/bt.c $(APP)/weather.c $(APP)/lyrics.c $(APP)/netart.c $(APP)/toast.c $(APP)/lastfm.c $(APP)/lastfm_ui.c $(APP)/splash.c $(APP)/md5.c $(APP)/scanner.c $(APP)/system.c $(APP)/ota.c $(APP)/fwcaps.c $(APP)/eqrate.c $(APP)/command_spawn.c $(APP)/ui_instance.c $(APP)/font_icons_28.c $(APP)/font_icons_20.c $(APP)/font_weather16.c $(APP)/font_intl_14.c $(APP)/font_intl_16.c $(APP)/font_intl_18.c $(APP)/font_intl_20.c $(APP)/font_thai_14.c $(APP)/font_thai_16.c $(APP)/font_thai_18.c $(APP)/font_thai_20.c $(APP)/font_viet_14.c $(APP)/font_viet_16.c $(APP)/font_viet_18.c $(APP)/font_viet_20.c $(APP)/font_kr_16.c $(APP)/font_mono_14.c $(APP)/font_mono_16.c $(APP)/font_mono_18.c $(APP)/font_mono_20.c $(APP)/font_mono_24.c $(APP)/font_mono_bold_12.c $(APP)/font_dot_18.c $(APP)/font_dot_28.c $(APP)/font_stone_clk_64.c $(APP)/font_stone_ui_12.c $(APP)/font_stone_ui_14.c $(APP)/font_stone_ui_16.c $(APP)/font_stone_ui_18.c $(APP)/font_stone_ui_20.c $(APP)/font_stone_ui_24.c $(APP)/font_splash_light_26.c $(APP)/font_splash_bold_26.c $(APP)/font_splash_disco_72.c $(APP)/orbit.c $(APP)/tagfix.c $(APP)/vlist.c $(APP)/fileops.c $(APP)/usage.c $(APP)/queue.c $(APP)/braun.c $(APP)/braun_home.c $(APP)/braun_saver.c $(APP)/disco_saver.c $(APP)/disco.c $(APP)/onboarding.c $(APP)/disco_home.c $(APP)/font_inter_medium_12.c $(APP)/font_inter_medium_14.c $(APP)/font_inter_medium_16.c $(APP)/font_inter_bold_16.c $(APP)/font_inter_bold_18.c $(APP)/font_inter_bold_22.c $(APP)/font_inter_bold_44.c $(APP)/font_inter_medium_20.c $(APP)/songmenu.c $(APP)/curvelist.c $(APP)/imm_record.c $(APP)/artdec_inproc.c $(APP)/font_theme_20.c $(APP)/font_theme_24.c $(APP)/npfont.c $(APP)/font_squash_inter_28.c $(APP)/font_squash_inter_32.c $(APP)/font_squash_inter_36.c $(APP)/font_np_inter_30.c $(APP)/font_np_inter_22.c $(APP)/font_np_nunito_30.c $(APP)/font_np_nunito_22.c
  # bundled SQLite amalgamation (compiled in-process; replaces popen sqlite3 CLI)
  SQLITE_FLAGS := -Os -pipe -static -ffunction-sections -fdata-sections -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION \
    -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED $(REPRO_FLAGS) $(FP_FLAGS)
@@ -47,21 +47,73 @@
      {   /* Boomshine is built in: always listed, under the id an installed copy used, so old shortcuts keep working */
          app_t *a = &g_apps[g_napps++];
          md5_hex("boomshine", 9, a->id);
+@@ -188,6 +194,15 @@
+ static void disco_pick_cb(lv_event_t *e){ apps_pick((int)(intptr_t)lv_event_get_user_data(e)); }
+ static void disco_more_cb(lv_event_t *e){ (void)e; hub_cb(e); }
+ /* Disco: the Settings look, five rows in view (All apps pages five at a time; the title row turns the page) */
++/* Keep the host's label for theme changes and positioning. The mark is decorative. */
++static void app_mark(lv_obj_t *icon, const aitem_t *item){
++    if(item->kind != 1 || strcmp(g_apps[item->idx].exec, "builtin:disc-spotify")) return;
++    lv_label_set_text(icon, "");
++    lv_obj_set_size(icon, 28, 28);
++    lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
++    lv_obj_set_style_radius(icon, 6, 0);
++    spotify_shelf_mark(icon, false);
++}
+ static void disco_build(void){
+     int per = 5;
+     int pages = g_all ? (g_nitems + per - 1) / per : 1; if(pages < 1) pages = 1;
+@@ -207,11 +222,13 @@
+     for(int i = 0; i < cnt; i++){
+         int f = g_items[first + i].font;
+         if(th_simple() || th_null()){
+-            squash_menu_row(g_box,i,g_items[first+i].icon,f==1?TF(ICON_28):f==2?&font_theme_20:TF(UI_24),g_items[first+i].name,disco_pick_cb,(void *)(intptr_t)i);
++            lv_obj_t *r = squash_menu_row(g_box,i,g_items[first+i].icon,f==1?TF(ICON_28):f==2?&font_theme_20:TF(UI_24),g_items[first+i].name,disco_pick_cb,(void *)(intptr_t)i);
++            app_mark(lv_obj_get_child(r, 0), &g_items[first+i]);
+             continue;
+         }
+         lv_obj_t *r = disco_row(g_box, 60 + i * 54, 50, g_items[first + i].icon, f == 1 ? TF(ICON_28) : f == 2 ? &font_theme_20 : TF(UI_24),
+                                 g_items[first + i].name, disco_pick_cb, (void *)(intptr_t)(g_all ? i : i));
++        app_mark(lv_obj_get_child(r, 0), &g_items[first+i]);
+         lv_obj_update_layout(r);
+         lv_obj_t *label=lv_obj_get_child(r,1);
+         lv_obj_set_style_text_font(label,ui_font_cjk(20),0);
+@@ -245,6 +262,7 @@
+         int f = g_items[first + i].font;
+         lv_obj_set_style_text_font(g_orb.icon[i], f == 1 ? TF(ICON_28) : f == 2 ? &font_theme_20 : TF(UI_22), 0);
+         lv_obj_set_style_text_color(g_orb.icon[i], ui_current_accent(), 0);
++        app_mark(g_orb.icon[i], &g_items[first+i]);
+     }
+     orbit_cap_width(&g_orb, 96, ui_font_cjk(14));
+     orbit_braun_icons(&g_orb);
 --- a/ui/appshelf.c
 +++ b/ui/appshelf.c
-@@ -1,3 +1,4 @@
+@@ -1,4 +1,6 @@
 +#include "product.h"
  #include "simple_theme.h"
++#include "spotify_catalog.h"
  /* SPDX-License-Identifier: GPL-3.0-or-later */
  /* Apps (a Disco menu section): up to five apps you pick, each with its icon, opening its landing page.
-@@ -45,6 +46,7 @@
+  *
+@@ -45,6 +47,7 @@
  }
  static void scan(void){
      g_nall = 0;
-+    add_builtin("builtin:disc-spotify", PRODUCT_NAME, "Music streaming", "Browse your music library.", "Open", "builtin:disc-spotify", "@vinyl");
++    add_builtin("builtin:disc-spotify", PRODUCT_NAME, "Music streaming", "Browse your music library.", "Open", "builtin:disc-spotify", NULL);
      add_builtin("boomshine", "Boomshine", "One tap. A chain reaction.", "Set off a single blast and\ncatch as many dots as you can.",
                  "Play", APP_BUILTIN_BOOMSHINE, "@boom");
      add_builtin("builtin:stats", "Listening Stats", "Your music, in numbers.", "Top artists, albums and songs,\nby week, month or year.",
+@@ -139,6 +142,10 @@
+     lv_obj_set_style_bg_color(t, TC(SURFACE_RAISED), 0); lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+     lv_obj_set_style_border_width(t, 1, 0); lv_obj_set_style_border_color(t, TC(BORDER), 0);
+     lv_obj_remove_flag(t, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
++    if(!strcmp(a->exec, "builtin:disc-spotify")){
++        spotify_shelf_mark(t, true);
++        return t;
++    }
+     lv_image_dsc_t *ic = g_nicons[pool] < MAXA ? app_icon_load(a->icon, size) : NULL;
+     if(ic){
+         g_icons[pool][g_nicons[pool]++] = ic;
 --- a/ui/art.c
 +++ b/ui/art.c
 @@ -396,3 +396,83 @@
@@ -681,7 +733,26 @@
                      fsart_touch = ui_np_fsart_active();   /* latch: overlay owns this whole gesture */
                      sleep_touch = ui_np_overlay_active() || azjump_owns_point(p.x,p.y)   /* latch: the sleep popover owns this whole gesture, */
                                 || (screen_current()==SCR_EQ_EDITOR && eqcustom_owns_point(p.x, p.y))    /* and so does the EQ dial (fork) */
-@@ -3502,7 +3670,7 @@
+@@ -3463,8 +3631,9 @@
+             } else if(ts==LV_INDEV_STATE_PRESSED){
+                 last_activity = lv_tick_get();
+                 lastx=p.x; lasty=p.y; g_press_lx=p.x; g_press_ly=p.y;
++                if(spotify_scrubbing()) scrub_touch = 1;
+                 g_hint_late = lv_tick_elaps(sms) >= 700;   /* the bubble only fills while the swipe would still count */
+-                if(!woke && !fsart_touch && BACK_EDGE(sx) && screen_current()!=SCR_NOWPLAYING && screen_current()!=SCR_SAVER && !sleep_touch && SIDE_DX(p.x - sx) > 0
++                if(!woke && !fsart_touch && !scrub_touch && BACK_EDGE(sx) && screen_current()!=SCR_NOWPLAYING && screen_current()!=SCR_SAVER && !sleep_touch && SIDE_DX(p.x - sx) > 0
+                    && !screen_back_leads_nowhere()                       /* no arrow where Back can't go anywhere */
+                    && abs(p.x - sx) > 2 * abs(p.y - sy)) ui_back_hint(p.y, SIDE_DX(p.x - sx));   /* fork: back-swipe feedback */
+                 else ui_back_hint(0, 0);
+@@ -3478,6 +3647,7 @@
+                 else if(rim_move(p.x, p.y)){ /* rim drag owns the gesture (list or cover flow) */ }
+                 else if(screen_current()==SCR_ALBUMWALL && rim_state==RIM_IDLE) albumwall_drag(p.x);  /* linear drag only when no rim gesture is armed */
+             } else if(ts==LV_INDEV_STATE_RELEASED && prev_ts==LV_INDEV_STATE_PRESSED){
++                spotify_scrub_release();
+                 ui_back_hint(0, 0); ui_home_hint(0, 0); ui_shortcuts_hint(0,0);
+                 /* The evdev driver can fuse the final movement into the release frame, so the last PRESSED
+                  * sample (lastx/lasty) may lag the true lift point. Fold the release coordinates in (bounds-
+@@ -3502,7 +3672,7 @@
                       * it must still fall through to nav (back/hub). Order-independent: only LVGL
                       * mutates fsart state, so there's no open/close race. */
                      int cover_tap_gesture = cover_tap && adx < 20 && ady < 20;
@@ -690,7 +761,7 @@
                      /* a committed seek on Now Playing consumes the gesture. Replay the (fused) final
                       * position through the move handler first so the ring commits the release point, not
                       * the last PRESSED sample. */
-@@ -3526,7 +3694,7 @@
+@@ -3526,7 +3696,7 @@
                      } else if(cur!=SCR_QUICK && cur!=SCR_SAVER && sy<40 &&
                                vert && dy>0 && dy>=g_swipe_thresh && dt<700){
                          onboarding_discovered(HINT_QUICK);screen_show(SCR_QUICK);              /* pull down from top edge */
@@ -699,7 +770,7 @@
                      } else if(cur==SCR_NOWPLAYING){
                          /* On Now Playing a nav swipe must be a LONG, STRAIGHT,
                           * horizontal slide (so it's not confused with a seek drag
-@@ -3559,7 +3727,7 @@
+@@ -3559,7 +3729,7 @@
                          fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",sx,dx,dy,dt); fflush(stderr);
                          /* inside Library, step through its sub-views first */
                          { int folderbrowser_pick_back(void);
@@ -708,7 +779,7 @@
                      }
                      }
                  }
-@@ -3572,8 +3740,13 @@
+@@ -3572,8 +3742,13 @@
           * transiently wrong), disarm without toggling if already paused, and keep the timer armed if the
           * pause command fails to send. */
          int sleep_guarded = lv_tick_get() < g_sleep_seek_guard;
@@ -723,7 +794,7 @@
                                    simple_cfg_get_int("sleep_action", POWER_SLEEP_PAUSE))){
          case PW_SLEEP_SHUTDOWN:        /* stock "sleep" powers off: close the card, sync, then the player's own power-off */
              g_sleep_ms = 0; simple_cfg_set_int("sleep_idx", 0);
-@@ -3581,6 +3754,14 @@
+@@ -3581,6 +3756,14 @@
              break;
          case PW_SLEEP_DISARM: g_sleep_ms = 0; simple_cfg_set_int("sleep_idx", 0); break;                 /* already stopped -> just disarm */
          case PW_SLEEP_PAUSE:
@@ -738,7 +809,7 @@
              if(ipc_send_cmd("0201000C0000") == 0){ g_sleep_ms = 0; simple_cfg_set_int("sleep_idx", 0); }  /* paused OK -> disarm */
              /* else: send failed -> keep armed, retry next loop */
              break;
-@@ -3696,8 +3877,8 @@
+@@ -3696,8 +3879,8 @@
                  onboarding_woke_by_touch();                  /* once: the power button is the pocket lock */
              } else if(touch_gate_wake && lifted) touch_gate_wake = 0;
          }
@@ -749,7 +820,7 @@
          int in_saver = (screen_current()==SCR_SAVER);
          /* a manual Sleep request ends the moment the panel is woken (we leave SCR_SAVER) */
          if(g_manual_sleep && !in_saver) g_manual_sleep = 0;
-@@ -3749,6 +3930,9 @@
+@@ -3749,6 +3932,9 @@
              }
          }
  
@@ -801,6 +872,31 @@
                   which == SCR_SPHERE || which == SCR_SETTINGS || which == SCR_SETLIST ||
                   which == SCR_SETTING_DETAIL || which == SCR_QSCONFIG || which == SCR_SCCONFIG ||
                   which == SCR_COLORPICK || which == SCR_DATETIME || which == SCR_EQ || which == SCR_EQ_EDITOR;
+--- a/ui/roulette.c
++++ b/ui/roulette.c
+@@ -1,5 +1,6 @@
+ /* SPDX-License-Identifier: GPL-3.0-or-later */
+ #include "screens.h"
++#include "spotify_catalog.h"
+ #include "theme.h"
+ #include "theme_kit.h"
+ #include <unistd.h>
+@@ -86,6 +87,15 @@
+ }
+ static void land_art(const char *name, int boom){
+     lv_obj_clean(g_land_art);
++    const int riffnook = !strcmp(g_land_exec, "builtin:disc-spotify");
++    /* This screen is reused by other apps. Restore their theme and button width on return. */
++    lv_obj_set_style_bg_color(g_land_art, riffnook ? TC(SCRIM) : TC(SURFACE), 0);
++    lv_obj_set_width(lv_obj_get_parent(g_land_btn_l), riffnook ? 128 : (th_null() ? 190 : 174));
++    if(th_null()) lv_obj_set_width(g_land_btn_l, riffnook ? 108 : 168);
++    if(riffnook){
++        spotify_landing_mark(g_land_art);
++        return;
++    }
+     if(boom == 2){                                               /* Listening Stats: a little rising bar chart */
+         static const signed char H[5] = { 22, 38, 30, 52, 64 };
+         for(int i = 0; i < 5; i++){
 --- a/ui/screenmgr.c
 +++ b/ui/screenmgr.c
 @@ -1,3 +1,4 @@
@@ -868,6 +964,14 @@
  int  ui_get_source_mode(void);
  int  ui_source_switch_pending(void);
  int  ui_source_switch_failed(void);
+@@ -467,6 +473,7 @@
+ void dhome_show_clock(int on);
+ void disco_open_np_immersive(void);
+ int  disco_mirror(void);
++#define SPOTIFY_BACK_RIGHT() disco_mirror()
+ const void *disco_idle_art(void);         /* disco_home.c: the generated CD shown while nothing plays */
+ int  dhome_idle(void);                    /* Music is idle (nothing playing): "Go to Library" + the CD */                   /* Disco > Side = Left: the hub and everything around it on the left (read once; OK restarts the UI) */
+ static inline int disco_mx(int x, int w){ return disco_mirror() ? 360 - x - w : x; }   /* an x laid out for the right-hand side, mirrored when Left */
 --- a/ui/theme.c
 +++ b/ui/theme.c
 @@ -710,8 +710,9 @@

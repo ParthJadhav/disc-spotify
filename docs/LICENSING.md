@@ -27,7 +27,7 @@ combined with these **on the user's computer**.
 | SQLite, md5, jsmn, stb_image, musl | `ui/` | Public domain / public domain / MIT / MIT-or-PD / MIT | None | n/a | Keep notices (jsmn, musl, stb) |
 | Fonts (Montserrat, Source Han Sans, IBM Plex, Doto, Inter, DSEG, JetBrains Mono, Space Grotesk, Nunito, Courier Prime, Rubik Glitch, Noto Sans) | `ui/font_*.c`, `ui/licenses/` | **SIL OFL-1.1** | Font-only | n/a | Include OFL text + copyright. Do not sell fonts by themselves. Do not use Reserved Font Names ("Plex", "DSEG", ...) for modified/subset versions (diskOS already renamed them). |
 | Font Awesome Free glyphs (LVGL symbols) | `ui/font_icons_*.c`, LVGL | OFL-1.1 (font) + **CC-BY-4.0** (icons) | None | n/a | Attribution required. `ui/licenses/CC-BY-4.0.txt` and Font Awesome attribution now accompany the OFL font notices. |
-| Spotify logo (formerly `ui/spotify_brand_icon.h`), Spotify Green styling | `ui/spotify/` | **Spotify trademark/copyright. Not ours to license.** | n/a | n/a | **Logo removed (Oct 2026)**: replaced by an original Riffnook mark drawn from LVGL primitives (`ui/spotify/build.c`, `product_mark`). The accent green #1ED760 remains as a colour (section 3.6). |
+| Spotify logo (formerly `ui/spotify_brand_icon.h`), Spotify Green styling | `ui/spotify/` | **Spotify trademark/copyright. Not ours to license.** | n/a | n/a | **Logo removed (Oct 2026)**: replaced by an original Riffnook mark rendered from Soft orbit (`ui/spotify/build.c`, `product_mark`). The accent green #1ED760 remains as a colour (section 3.6). |
 | Native player service `disc-resident-service`, `disc-trust` | `native/service`, `native/third_party/disc-trust` | MIT (sole author: Parth Jadhav, per git history) | None | **Yes**, for future versions. Copyright holder can relicense. No copyleft dependency forces it open (scan below). | Keep MIT/Apache/Unicode/BSD/Zlib notices. Publish source of MPL-2.0 files. |
 | librespot 0.8.0 (audio, core, metadata, oauth, playback, protocol), patched | `native/third_party/librespot` | **MIT** | None | Yes (modifications may be closed) | Keep MIT notice. Legal risk here is Spotify's, not the licence's (section 3). |
 | Symphonia 0.5.5 (incl. our patched `symphonia-format-ogg`) | crates.io + `native/third_party/symphonia-format-ogg` | **MPL-2.0** | **File-level** only | Larger work yes. Modified MPL files must stay MPL. | Make source of the MPL files (incl. our Ogg patch) available. Tell recipients where. |
@@ -102,8 +102,8 @@ bundle. The `license` field is self-declared, and C code vendored by `-sys` crat
     even though the combined updater only accepts our signature. Document that path explicitly.
 - **Spotify logo inside GPL source:** `ui/spotify_brand_icon.h` was generated from Spotify's brand SVG. We cannot
   license it under GPL. **Removed in October 2026** (with its generator, `tools/gen_brand_icon.py`). The UI now
-  draws an original Riffnook mark (a ring, a groove and a spindle) from LVGL primitives. It is still in git
-  history, so a public release should start from a fresh history or accept that the old blob stays reachable.
+  uses the original [Soft orbit mark](../installer/art/record.svg). The previous third-party asset may still
+  be reachable in the older history.
 
 ### 2.2 GPL UI talking to a non-GPL service over IPC
 

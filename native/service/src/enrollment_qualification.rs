@@ -142,7 +142,7 @@ async fn wire_reply_with_state(raw: &[u8], state: State) -> std::io::Result<Valu
     let (cancel, cancellation) = watch::channel(None);
     client.write_all(raw).await?;
     client.write_all(b"\n").await?;
-    handle(stream, state, jobs, controls, cancel, counts, false).await;
+    ipc::handle(stream, state, jobs, controls, cancel, counts, false).await;
     if !queued.is_empty() || !pending.is_empty() || cancellation.borrow().is_some() {
         return Err(std::io::Error::other("read request triggered work"));
     }

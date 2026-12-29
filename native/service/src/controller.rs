@@ -1354,3 +1354,12 @@ pub fn persistent_fixture_checks()->Result<u32,Error> {
     if model.request_load(TRACK)!=Err(Error::CounterOverflow) {return Err(Error::FixtureFailure);}
     Ok(42)
 }
+
+#[test]
+fn invalid_and_overflowing_loads_leave_ownership_intact() {
+    let mut controller = Controller::fresh_after(u64::MAX - 1).unwrap();
+    let before = controller.snapshot();
+    assert_eq!(controller.request_load("spotify:track:0000000000000000000000"), Err(Error::InvalidTrack));
+    assert_eq!(controller.request_load("spotify:track:0000000000000000000001"), Err(Error::CounterOverflow));
+    assert_eq!(controller.snapshot(), before);
+}

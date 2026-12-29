@@ -158,16 +158,12 @@ fn search_diagnostic(slot: usize, status: u16, bytes: usize, outcome: &str) {
 }
 async fn pathfinder_post(session: &Session, body: Vec<u8>, status: &mut u16) -> Result<Bytes> {
     const PHASE: &str = "library_browser";
-    let token = session.login5().auth_token().await.map_err(|e| Failure::core(PHASE, e))?;
-    let client = session.spclient().client_token().await.map_err(|e| Failure::core(PHASE, e))?;
-    let request = hyper::Request::builder()
+    let request = crate::catalog::authorized_request(session, PHASE).await?
         .method("POST")
         .uri(PATHFINDER)
         .header("Content-Length", body.len())
         .header("Accept", "application/json")
         .header("Content-Type", "application/json;charset=UTF-8")
-        .header("Authorization", format!("{} {}", token.token_type, token.access_token))
-        .header("client-token", client)
         .header("app-platform", "Win32_x86_64")
         .header("spotify-app-version", librespot_core::version::SPOTIFY_SEMANTIC_VERSION)
         .body(Bytes::from(body))

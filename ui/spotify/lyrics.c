@@ -44,7 +44,7 @@ static void lyrics_forget(void) {
 static bool lyrics_due(uint64_t now,uint32_t *offset) {
     const cat_playback *p=&client.state.playback;
     if(view!=VIEW_LYRICS||!visible||!valid||!client.lyrics_capable||!client.native_pinned||lyr.fetching) return false;
-    if(!(playback_active(p)||!strcmp(p->phase,"paused"))||playback_failed()||p->load_pending||!p->generation) return false;
+    if(!(gate_playback_active(p)||!strcmp(p->phase,"paused"))||playback_failed()||p->load_pending||!p->generation) return false;
     if(lyr.generation!=p->generation||strcmp(lyr.instance,client.native_instance)) { lyrics_forget();lyr.generation=p->generation;
         snprintf(lyr.instance,sizeof lyr.instance,"%s",client.native_instance); }
     if(now<lyr.retry_at) return false;

@@ -100,6 +100,10 @@ def guard(src):
     return src[src.index('/* BEGIN spotify-receiver-guard'):src.index('/* END spotify-receiver-guard')]
 
 
+# a ring scrub never outlives the finger (#43): the lift ends it before any gesture is read from that touch
+check(main.count('spotify_scrub_release();') == 1 and re.search(
+    r'uint32_t wait = lv_timer_handler\(\);.*ts==LV_INDEV_STATE_RELEASED && prev_ts==LV_INDEV_STATE_PRESSED\)\{\s*spotify_scrub_release\(\);', main, re.S),
+    'the release edge ends a ring scrub first, once LVGL has had the lift')
 check(guard(main) == guard(open(R3MAIN).read()), 'receiver guard block byte-identical to r3')
 print('gate order checks %d, failures %d. %s' % (checks, failures, 'FAIL' if failures else 'PASS'))
 sys.exit(1 if failures else 0)

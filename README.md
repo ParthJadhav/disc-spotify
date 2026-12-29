@@ -1,3 +1,5 @@
+<p align="center"><img src="installer/soft-orbit.png" width="48" height="48" alt=""></p>
+
 <h1 align="center">Riffnook</h1>
 
 <p align="center">
@@ -11,7 +13,7 @@
 
 ## Install Riffnook
 
-**[Website](https://www.parthjadhav.com/products/riffnook)** · [Installation guide](docs/INSTALL.md) · [Restore stock](docs/INSTALL.md#restore-the-stock-ui) · [All releases](https://github.com/ParthJadhav/disc-spotify/releases)
+**[Website](https://www.parthjadhav.com/products/riffnook)** · [Installation guide](docs/INSTALL.md) · [Restore stock](docs/INSTALL.md#restore-the-stock-ui) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/ParthJadhav/disc-spotify/releases)
 
 > [!IMPORTANT]
 > **Alpha 2** requires Spotify Premium, Wi-Fi and a SNOWSKY DISC already running **full official FiiO V2.57**,
@@ -34,7 +36,7 @@ Windows and WSL USB writes remain unverified on hardware.
 3. **Sign in.** Restart the DISC, join Wi-Fi and open Riffnook. Choose **Sign in** and enter the code at
    [spotify.com/pair](https://spotify.com/pair) on your phone.
 
-[Installation help](docs/INSTALL.md#if-something-goes-wrong) · [Privacy and saved logins](docs/PRIVACY.md)
+[Installation help](docs/INSTALL.md#if-something-goes-wrong) · [Status and FAQ](docs/SUPPORT.md#status-and-common-questions) · [Privacy and saved logins](docs/PRIVACY.md)
 
 ## What it does
 

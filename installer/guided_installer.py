@@ -422,11 +422,10 @@ class App:
 
         header = ttk.Frame(body)
         header.grid(row=0, column=0, sticky='ew')
-        background = ttk.Style(root).lookup('TFrame', 'background') or root.cget('background')
-        self.record = tk.Canvas(header, width=48, height=48, highlightthickness=0, borderwidth=0,
-                                background=background)
-        self.record.pack(side='left')
-        self._draw_record(background)
+        self.icon = tk.PhotoImage(master=root, file=str(release_root() / 'installer/soft-orbit.png'))
+        ttk.Label(header, image=self.icon).pack(side='left')
+        if not aqua:
+            root.iconphoto(True, self.icon)
         names = ttk.Frame(header)
         names.pack(side='left', padx=(14, 0))
         self.headline = ttk.Label(names, font=title, wraplength=self.WRAP - 70)
@@ -510,16 +509,6 @@ class App:
         self.render()
         root.after(100, self.poll)
 
-    def _draw_record(self, hole):
-        """The center label indicates success or failure."""
-        c = self.record
-        c.create_oval(2, 2, 46, 46, fill='#1c1c1e', outline='')
-        for radius in (19, 16, 13):
-            c.create_oval(24 - radius, 24 - radius, 24 + radius, 24 + radius, outline='#38383a')
-        c.create_arc(6, 6, 42, 42, start=90, extent=46, style='arc', outline='#8e8e93', width=2)
-        self.label = c.create_oval(16, 16, 32, 32, fill='#f67839', outline='')
-        c.create_oval(22, 22, 26, 26, fill=hole, outline='')
-
     def view(self):
         state = self.controller.state
         return 'welcome' if state in Controller.TERMINAL and self.dismissed else state
@@ -539,9 +528,8 @@ class App:
             widget.configure(state='normal' if state == 'welcome' else 'disabled')
         self.again.configure(state='normal' if finished else 'disabled')
         self.cancel_button.configure(state='normal' if state in {'preparing', 'waiting'} else 'disabled')
-        self.record.itemconfigure(self.label, fill=self.ACCENT.get(state, '#f67839'))
         headline, intro, lines, numbered = stage_text(state, operation, self.message)
-        self.headline.configure(text=headline)
+        self.headline.configure(text=headline, foreground=self.ACCENT.get(state, ''))
         self.subtitle.configure(text='SNOWSKY DISC  ·  About 20 minutes' if state == 'welcome' else 'SNOWSKY DISC')
         self.intro.configure(text=intro, font=self.strong if state == 'welcome' else '')
         self._visible(self.intro, show=bool(intro))

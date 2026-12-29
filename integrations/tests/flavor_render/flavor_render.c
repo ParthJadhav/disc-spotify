@@ -281,7 +281,7 @@ static int launch_from(const char *name, int screen_id, void (*open)(void)) {
     if(screen_current() != SCR_SPOTIFY) {   /* Disco's Apps shelf: a landing page, then its Open button */
         lv_obj_t *land = screen_get_root(screen_current()); snprintf(s, sizeof s, "launcher-%s-landing", name); write_frame(s);
         lv_obj_t *open_label = find_label(land, "Open"), *b = open_label ? tappable(open_label) : NULL;
-        if(b) { lv_obj_update_layout(land); note_target(s, b, "landing Open"); click(b); settle(400); }
+        if(b) { lv_obj_update_layout(land); audit_target(s, b, "landing Open"); click(b); settle(400); }
     }
     printf("[%s] launcher %s: tap shows %s\n", tag, name, screen_current() == SCR_SPOTIFY ? "SpotiDisc" : "another screen");
     return screen_current() == SCR_SPOTIFY;

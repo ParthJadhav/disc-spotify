@@ -21,6 +21,50 @@ captures, development builds and FiiO files out of issues and pull requests.
 The [publication checklist](PUBLICATION.md) separates public-source preparation,
 installable-release checks and optional donation setup.
 
+## Status and common questions
+
+The [release history](https://github.com/ParthJadhav/disc-spotify/releases)
+lists installer builds. Check [open reports](https://github.com/ParthJadhav/disc-spotify/issues)
+for ongoing playback problems. This project has no live monitor of Spotify accounts.
+
+**I can sign in. Why won't a song play?** Check Wi-Fi and let the DISC set
+its clock. Try a different track. Spotify can refuse playback even after
+sign-in, especially on [newer accounts](https://github.com/librespot-org/librespot/issues/1649).
+Reinstalling the firmware cannot fix an account restriction.
+
+**Can I use my phone as a remote?** The phone completes pairing. You choose
+music and control playback on the DISC. This build has no Spotify Connect target.
+
+**Can I use Bluetooth headphones?** Stop playback before changing the audio
+output. The stock player can pair headphones, but Riffnook playback over that
+route is unverified. A connection indicator alone cannot confirm audio.
+Use wired headphones if the Bluetooth output stays silent.
+
+**Do I have to flash again to troubleshoot?** No. See the
+[installer troubleshooting steps](INSTALL.md#if-something-goes-wrong) and
+the reporting instructions below. Only use the
+[stock recovery procedure](INSTALL.md#restore-the-stock-ui) if you intend
+to restore the original interface.
+
+### Check a signed playback notice
+
+When a release includes `status.json` and `status.sig`, save both in a folder called
+`notice`. From the source checkout on a computer with Python 3.10+ and OpenSSL,
+use the public key from a previously verified portable installer. Never trust a
+key supplied with a notice. Substitute the **player** version from About, leaving
+off the build revision after `+`.
+
+```sh
+python3 firmware/update/status.py check notice --installed 0.1.0-alpha.2 \
+  --public-key /path/to/verified-installer/firmware/update/keys/release.pem
+```
+
+A notice can report an outage, a minimum supported version or an available
+update. It describes the situation on its issue date. It expires after 30 days
+and a newer notice might supersede it sooner. If the notice is absent, invalid
+or expired, status is unknown. Check the issue tracker. This optional check
+runs offline and cannot disable the player or install software.
+
 ## Report a problem without sending raw logs
 
 Use the short checklist in [Privacy and support](PRIVACY.md) or the copy

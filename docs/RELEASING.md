@@ -107,6 +107,25 @@ review the inventory and the source-to-image paths in `DISKOS_PAYLOAD`
 before changing `DISKOS_INVENTORY_SHA256`. S97 and the artwork decoder
 use Riffnook's component manifest.
 
+## Signed playback status
+
+Use a clean checkout and the production update signing inputs described above.
+Set `LATEST` and `MINIMUM` to released player versions and `BROKEN` to `yes` for a
+confirmed service-wide outage or `no` after checking playback. Leave the notice
+unpublished when the minimum version or service status is unknown.
+
+```sh
+python3 firmware/update/status.py sign build/notice --key "$PRIVATE_KEY" \
+  --public-key "$DISC_UPDATE_PUBLIC_KEY" --latest "$LATEST" --minimum "$MINIMUM" --broken "$BROKEN"
+python3 firmware/update/status.py check build/notice --public-key "$DISC_UPDATE_PUBLIC_KEY" --installed "$LATEST"
+```
+
+The output folder must be new. Attach both `status.json` and `status.sig` to the
+release together and link to the [support guide](SUPPORT.md#check-a-signed-playback-notice).
+The client verifies the exact bytes with an independently trusted update key.
+This is an advisory with a 30-day validity window. Older signed notices can
+still be replayed within that window. The player does not fetch or enforce it.
+
 ## Notices in the downloads
 
 The packager puts the tracked UI licenses and UI and helper COPYING files

@@ -417,16 +417,12 @@ async fn request_media(
 ) -> Result<Bytes> {
     request_media_bounded(session, url, body, media, phase, attempted, status, MAX_BODY).await
 }
-async fn request_media_bounded(
+// Keep token lookup inside the caller's existing request deadline. Discovery
+// uses a single attempt with cooldown, while catalog requests use request_fut.
+pub(crate) async fn authorized_request(
     session: &Session,
-    url: Url,
-    body: Option<Vec<u8>>,
-    media: RequestMedia,
     phase: &'static str,
-    attempted: &mut bool,
-    status: &mut u16,
-    response_limit: usize,
-) -> Result<Bytes> {
+) -> Result<hyper::http::request::Builder> {
     let token = session
         .login5()
         .auth_token()
@@ -437,19 +433,32 @@ async fn request_media_bounded(
         .client_token()
         .await
         .map_err(|error| Failure::core(phase, error))?;
+    Ok(hyper::Request::builder()
+        .header(
+            "Authorization",
+            format!("{} {}", token.token_type, token.access_token),
+        )
+        .header("client-token", client))
+}
+
+async fn request_media_bounded(
+    session: &Session,
+    url: Url,
+    body: Option<Vec<u8>>,
+    media: RequestMedia,
+    phase: &'static str,
+    attempted: &mut bool,
+    status: &mut u16,
+    response_limit: usize,
+) -> Result<Bytes> {
     let post = body.is_some();
     let body = body.unwrap_or_default();
-    let request = hyper::Request::builder()
+    let request = authorized_request(session, phase).await?
         .method(if post { "POST" } else { "GET" })
         .uri(url.as_str())
         .header("Content-Length", body.len())
         .header("Accept", if matches!(media,RequestMedia::ProtobufJson){"application/json"}else{media.as_str()})
         .header("Content-Type", media.as_str())
-        .header(
-            "Authorization",
-            format!("{} {}", token.token_type, token.access_token),
-        )
-        .header("client-token", client)
         .body(Bytes::from(body))
         .map_err(|_| fail(phase, 3))?;
     let response = session

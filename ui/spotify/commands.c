@@ -12,9 +12,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
        &&command!=CAT_QUEUE_STATUS&&command!=CAT_QUEUE_NEXT&&command!=CAT_QUEUE_PREVIOUS) return;
     if(command!=CAT_STATUS&&command!=CAT_QUEUE_STATUS&&command!=CAT_INFO&&command!=CAT_PAIRING&&command!=CAT_LYRICS)
         settle_until=sp_now_ms()+SETTLE_WINDOW_MS;
-    /* a poll yields to anything; a catalog load to Stop and Logout; a pair-code fetch to Cancel */
-    if(cat_busy(&client)) { if(poll_command(client.command)||((command==CAT_STOP||command==CAT_LOGOUT)&&catalog_request())
-                               ||(command==CAT_CANCEL_AUTH&&client.command==CAT_PAIRING)) cat_cancel(&client); else return; }
+    if(cat_busy(&client)) { if(gate_preempts(&client,command)) cat_cancel(&client); else return; }
     if(command==CAT_STATUS&&!client.native_pinned) command=CAT_INFO;
     uint64_t now=sp_now_ms();bool was_connecting=connecting();
     int started=(command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP)?
@@ -23,7 +21,7 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         cat_begin_authorization(&client,socket_path(),command,client.native_instance,command==CAT_AUTHORIZE?0:client.state.authorization.id,now):
         command==CAT_SEARCH_CATEGORIES?cat_begin_search_categories(&client,socket_path(),client.native_instance,generation,text,now):
         command==CAT_LIBRARY_FILTER?cat_begin_library_filter(&client,socket_path(),client.native_instance,generation,filter_root_name(),text,now):
-        library_command(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
+        gate_is_library(command)?cat_begin_library(&client,socket_path(),command,client.native_instance,generation,index,now):
         (command==CAT_QUEUE_STATUS||command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS)?
         cat_begin_queue(&client,socket_path(),command,client.native_instance,generation,now):
         command==CAT_LYRICS?cat_begin_lyrics(&client,socket_path(),client.native_instance,generation,offset,now):
@@ -40,14 +38,11 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
         if(link) trouble_link_failed(&link_trouble,client.error,now);
         bool releasing=rel.active&&command==CAT_STOP;   /* the hand-off's Stop: answered once, by spotify_release_begin */
         ownership_step(-1,now);release_cancel(LOCAL_RETRY);   /* no exchange happened: ambiguous */
-        valid=false;control_wait=CAT_STATUS;clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
+        valid=false;gate_send_failed(&pending,command);clear_page();clear_code();code_fetched=false;cancel_switch(NULL);
         if(command==CAT_PAIRING) pair_failed(now);   /* the sign-in screen says so and retries by itself */
         restart_sent=false;
-        if(command==CAT_LOGOUT) logout_pending=false;
-        if(command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS) queue_wait=CAT_STATUS;
-        if(command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE) setting_wait=CAT_STATUS;
         /* hidden, this was another screen's tap (Home, Quick Settings): its own -1 answers it, nothing waits */
-        if(!poll_command(command)&&command!=CAT_PAIRING&&!releasing) sp_answer(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify..."
+        if(!gate_is_poll(command)&&command!=CAT_PAIRING&&!releasing) sp_answer(!strcmp(client.error,"invalid_query")?"Use a shorter search":was_connecting?"Still connecting to Spotify..."
             :link?PRODUCT_NAME " isn't responding. Try again":"That changed. Try again");
     } else { sent_hidden=!visible;lv_timer_set_period(timer,20); }
     /* a read-only poll that went out changes nothing on the glass (its reply renders); anything else, or a failure, does */
@@ -57,41 +52,54 @@ static void begin(cat_command command,const char *text,uint32_t offset,uint64_t 
 }
 /* one next/previous, fenced by instance and the current playback generation; settled by native's own views */
 static bool queue_send(cat_command command) {
-    const cat_playback *p=&client.state.playback;
-    queue_wait=command;queue_wait_generation=p->generation;queue_wait_deadline=sp_now_ms()+15000;
-    begin(command,NULL,0,queue_wait_generation,0);
-    if(!(cat_busy(&client)&&client.command==command)) { queue_wait=CAT_STATUS;render();return false; }
-    return true;
+    if(send_pending(&pending.step,command,0,sp_now_ms()+GATE_STEP_MS)) return true;
+    render();return false;
 }
-/* settled: native moved to another generation, or shows nothing pending for the one we left, or failed */
-static void queue_settle(uint64_t now) {
-    if(queue_wait==CAT_STATUS||(cat_busy(&client)&&client.command==queue_wait)) return;
-    const cat_queue *q=queue_view();const cat_playback *p=&client.state.playback;
-    if(!valid||playback_failed()||now>=queue_wait_deadline) { queue_wait=CAT_STATUS;return; }
-    if(!q||q->pending) return;
-    /* moved on, or native answered the step authoritatively for the same generation: an error or no queue left */
-    if((p->generation!=queue_wait_generation&&q->generation==p->generation)||q->error[0]||!strcmp(q->kind,"none")) queue_wait=CAT_STATUS;
-}
-/* The row this UI last selected, so a failed track can be retried from Now Playing with one tap. Only while that
- * exact window is still the current page (same root, catalog generation, offset, instance and track URI): a retry is
- * the same explicit row Select a list tap would send, never a replay of anything else. */
-static struct { bool set; list_root root; uint64_t generation; uint32_t offset; unsigned index; char uri[37], instance[33]; } last_pick;
+/* The row this UI last selected, so a failed track can be retried from Now Playing with one tap. The song is found by its
+ * URI in the window native holds now, never by a remembered row number: a list that was reloaded, paged or replaced may
+ * have another song there. A retry is then the explicit row Select a list tap would send, on the current generation. */
+static struct { bool set, filtered; list_root root; uint32_t offset; unsigned index; char uri[37], instance[33]; } last_pick;
+/* the failed playback is the one that pick started (now_known), not a later queue item, on the same native */
+static bool pick_failed(void) { return now_known&&last_pick.set&&last_pick.uri[0]&&!strcmp(last_pick.instance,client.native_instance); }
 static int retry_index(void) {
     const cat_state *s=&client.state;
-    /* now_known: the failing playback is the one this pick started, not a later queue item */
-    if(!now_known||!last_pick.set||last_pick.root!=root_kind||last_pick.generation!=s->generation||last_pick.offset!=s->offset
-       ||last_pick.index>=s->count||strcmp(last_pick.uri,s->tracks[last_pick.index].uri)||strcmp(last_pick.instance,client.native_instance)) return -1;
-    return can_select()?(int)last_pick.index:-1;
+    if(!pick_failed()||!can_select()) return -1;
+    if(last_pick.index<s->count&&!strcmp(last_pick.uri,s->tracks[last_pick.index].uri)) return (int)last_pick.index;   /* a playlist may hold it twice */
+    for(unsigned i=0;i<s->count;i++) if(!strcmp(last_pick.uri,s->tracks[i].uri)) return (int)i;
+    return -1;
 }
+/* The song is not in the current window, but it came from the top of Liked Songs, which can be asked for again: Try again
+ * opens that list and selects the song once it is there (retry_step). Other lists cannot be reached in one request. */
+static bool can_retry_reopen(void) {
+    return pick_failed()&&last_pick.root==ROOT_LIKED&&!last_pick.filtered&&!last_pick.offset&&can_act();
+}
+static void open_list(list_root kind);
+static struct { bool active; uint64_t serial, deadline; } retry_find;
 static void retry_playing(lv_event_t *event) {
     if(!clicked(event)) return;
     int index=retry_index();
-    if(index<0) { spotify_catalog_back();return; }
-    select_row((unsigned)index);
+    if(index>=0) { select_row((unsigned)index);return; }
+    if(!can_retry_reopen()) { spotify_catalog_back();return; }
+    clear_page();
+    open_list(ROOT_LIKED);
+    retry_find.active=true;retry_find.serial=list_serial;retry_find.deadline=sp_now_ms()+15000;
+    begin(CAT_SAVED_TRACKS,NULL,0,0,0);render();
+}
+/* after each reply: the reopened list settled, so select the song in it, or leave the user on the list. Leaving the list,
+ * opening another, or a failed load ends it: nothing starts later by itself. True while it waits or has just acted. */
+static bool retry_step(void) {
+    if(!retry_find.active) return false;
+    bool here=view==VIEW_LIST&&sheet==SHEET_NONE&&list_serial==retry_find.serial&&pick_failed()&&playback_failed();
+    if(!here||sp_now_ms()>=retry_find.deadline||(client.state.error[0]&&strcmp(client.state.error,"playback_failed"))) { retry_find.active=false;return false; }
+    if(!can_act()||list_loading()||!page_current()||!family_ok()||client.state.offset) return true;   /* not its first window yet */
+    retry_find.active=false;
+    int index=retry_index();
+    if(index>=0) select_row((unsigned)index); else sp_say("Couldn't find that song.\nPick another");
+    return true;
 }
 static void start_select(unsigned index) {
     const cat_track *track=&client.state.tracks[index];
-    last_pick.set=true;last_pick.root=root_kind;last_pick.generation=client.state.generation;last_pick.offset=client.state.offset;last_pick.index=index;
+    last_pick.set=true;last_pick.root=root_kind;last_pick.filtered=filtering;last_pick.offset=client.state.offset;last_pick.index=index;
     snprintf(last_pick.uri,sizeof last_pick.uri,"%s",track->uri);snprintf(last_pick.instance,sizeof last_pick.instance,"%s",client.native_instance);
     release_cancel("Local play canceled");
     forget_now();
@@ -114,7 +122,7 @@ static bool switch_step(cat_command command,int result,bool stop_settled) {
     if(!switch_fenced()) { cancel_switch(playback_failed()?NULL:"Track list changed. Tap the song again");return false; }
     if(!sw.acked) return false;
     if(stop_settled) return true;
-    if(control_wait!=CAT_STOP) cancel_switch("Couldn't switch tracks");   /* the Stop ended some other way */
+    if(pending.control.command!=CAT_STOP) cancel_switch("Couldn't switch tracks");   /* the Stop ended some other way */
     return false;
 }
 static void library_action(cat_command command,unsigned index);
@@ -138,19 +146,18 @@ static void reload_once(void) {
  * its result shows within a frame or two instead of half a second later; then 500 ms on screen, and 5 s hidden,
  * signed out or with the panel off (spotify_catalog_screen_off). A reconnect is not a request: it waits at the normal pace. */
 #define POLL_SETTLE 120u
-static bool screen_off;
 static bool settling(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;const cat_queue *q=queue_view();
-    if(rel.active||control_wait!=CAT_STATUS||queue_wait!=CAT_STATUS) return true;   /* also hidden: Home, Quick Settings */
+    if(rel.active||gate_busy(&pending.control)||gate_busy(&pending.step)) return true;   /* also hidden: Home, Quick Settings */
     if(!visible) return false;
-    return setting_wait!=CAT_STATUS||sw.active||(cat_busy(&client)&&client.command==CAT_SELECT)
+    return gate_busy(&pending.setting)||sw.active||(cat_busy(&client)&&client.command==CAT_SELECT)
         ||(valid&&!s->reconnecting&&!recovering()&&sp_now_ms()<settle_until&&(s->busy||s->load_queued||p->load_pending||p->control_pending||!strcmp(p->phase,"loading")||(q&&q->pending)));
 }
 /* signed out with nothing under way (no sign-in, recovery or restore): the screen waits for a tap, native for nothing */
 static bool signed_out_idle(void) {
     const cat_state *s=&client.state;const char *a=s->authorization.phase;
     return valid&&!s->grant_present&&!s->reconnecting&&!s->busy&&!recovering()&&!awaiting_code()&&strcmp(s->phase,"restoring")
-        &&strcmp(a,"requesting_code")&&strcmp(a,"authenticating")&&strcmp(a,"saving")&&!logout_pending;
+        &&strcmp(a,"requesting_code")&&strcmp(a,"authenticating")&&strcmp(a,"saving")&&!pending.logout;
 }
 /* 500 ms only while the screen is on the glass with something to follow; hidden (Home and Quick Settings still read it,
  * their own controls settle fast), panel off or signed out, every 5 s; a pair code counting down, every second */
@@ -177,7 +184,7 @@ static void tick(lv_timer_t *unused) {
     if(trouble_restart_poll(&restart_job,now)) { last_poll=0;lv_timer_set_period(timer,tick_period());render(); }
     if(art_job.active) { art_collect();if(!art_job.active) render(); }
     if(rel.active&&now>=rel.deadline) { release_cancel(LOCAL_RETRY);render(); }   /* e.g. a queue that never disarms */
-    if(control_wait!=CAT_STATUS&&now>=control_deadline) { control_wait=CAT_STATUS;valid=false;cancel_switch("Couldn't switch tracks");release_cancel(LOCAL_RETRY);render(); }
+    if(gate_expired(&pending.control,now)) { gate_clear(&pending.control);valid=false;cancel_switch("Couldn't switch tracks");release_cancel(LOCAL_RETRY);render(); }
     local_pause_step(now);
     if(notice_until&&now>=notice_until) { notice_forget();render(); }   /* a notice's inline time is over: its line goes back to native's state */
     if(shown_code[0]&&now>=code_deadline) { clear_code();render(); }
@@ -185,8 +192,8 @@ static void tick(lv_timer_t *unused) {
         bool was_recovering=recovering();
         cat_command command=client.command;
         /* what a queue read could change on the glass, to skip the render of an unchanged one */
-        static cat_queue queue_before;bool was_valid=valid,was_rel=rel.active,was_owner=owner_seen,was_home=home_spotify,was_latch=queue_hold_latch;
-        cat_command was_queue_wait=queue_wait,was_setting=setting_wait;
+        static cat_queue queue_before;bool was_valid=valid,was_rel=rel.active,was_owner=owner_seen,was_home=home_spotify,was_latch=pending.queue_latch;
+        cat_command was_step=pending.step.command,was_setting=pending.setting.command;
         if(command==CAT_QUEUE_STATUS) queue_before=client.queue;
         int result=cat_step(&client,now);if(!result) return;
         /* a parsed reply proves the link to the service, except INFO's: every failure unpins, so a native that answers
@@ -200,15 +207,15 @@ static void tick(lv_timer_t *unused) {
         if(result<0) ownership_step(result,now);
         if(command==CAT_INFO) {
             if(result>0&&rel.active&&strcmp(rel.instance,client.native_instance)) release_cancel(LOCAL_RETRY);
-            if(result>0&&strcmp(pinned_instance,client.native_instance)) {   /* a different native: no earlier failure applies */
+            bool other=result>0&&strcmp(pinned_instance,client.native_instance);
+            if(other) {   /* a different native: no earlier failure applies */
                 memset(art_failed,0,sizeof art_failed);art_failed_next=0;notice_forget();
                 snprintf(pinned_instance,sizeof pinned_instance,"%s",client.native_instance);
-                owned_serial=0;admission_pending=false;   /* nor does a window this list owned there (list_serial is never 0 in a list) */
             }
-            if(result>0&&!client.queue_capable) queue_hold_latch=false;
+            if(result>0&&!client.queue_capable) pending.queue_latch=false;
             /* the code itself is fetched again; a failed fetch's backoff stays with its attempt (update_deadline drops it
              * once STATUS shows another attempt or instance) */
-            valid=false;control_wait=queue_wait=CAT_STATUS;logout_pending=false;clear_page();clear_code();code_fetched=false;last_poll=now;
+            valid=false;gate_repinned(&pending,other);clear_page();clear_code();code_fetched=false;last_poll=now;
             if(result>0) restart_refused=false;   /* a (re)started native: Restart sign-in may work now */
             cancel_switch(NULL);render();
             if(result>0) begin(CAT_STATUS,NULL,0,0,0);else lv_timer_set_period(timer,tick_period());
@@ -217,16 +224,16 @@ static void tick(lv_timer_t *unused) {
         if(command==CAT_QUEUE_STATUS) {   /* a read-only side view: never the catalog state, ownership verdict or a toast */
             if(result<0) valid=false;
             /* a successful view joins the retained verdict (armed progression is Spotify's audio); a failed read never clears it */
-            else if(valid&&client.ok) { if(queue_view()) { queue_reads++;queue_hold_latch=queue_holds(); } ownership_step(result,now); }
+            else if(valid&&client.ok) { if(queue_view()) { queue_reads++;pending.queue_latch=queue_holds(); } ownership_step(result,now); }
             release_step(command,result);   /* a lost queue read cancels a release (ambiguity holds); a disarmed view may settle it */
-            queue_settle(now);setting_settle(now);
+            gate_queue_reply(gate_now(),&pending,now);
             if(result>0) skip_notice();
             if(result>0&&!cat_busy(&client)) lyrics_request(now);
             if(result>0&&!cat_busy(&client)) shuffle_after_step(now);
             lv_timer_set_period(timer,tick_period());
             /* the STATUS before it already rendered: an identical view (the usual poll) repaints and re-lays out nothing */
             if(result<0||valid!=was_valid||memcmp(&queue_before,&client.queue,sizeof queue_before)||rel.active!=was_rel||owner_seen!=was_owner
-               ||home_spotify!=was_home||queue_hold_latch!=was_latch||queue_wait!=was_queue_wait||setting_wait!=was_setting) render();
+               ||home_spotify!=was_home||pending.queue_latch!=was_latch||pending.step.command!=was_step||pending.setting.command!=was_setting) render();
             return;
         }
         if(command==CAT_LYRICS) {   /* a read-only side view, like queue_status */
@@ -260,36 +267,21 @@ static void tick(lv_timer_t *unused) {
         }
         valid=result>0;
         if(valid&&!client.state.grant_present) notice_forget();   /* signed out or the sign-in lost: an older failure is moot */
-        if(valid&&recovering()&&!was_recovering) { control_wait=CAT_STATUS;control_generation=control_deadline=0;clear_page();clear_code();code_fetched=false; }
+        if(valid&&recovering()&&!was_recovering) { gate_clear(&pending.control);clear_page();clear_code();code_fetched=false; }
         /* native is busy with a track (a Select, next/previous, the queue's own advance, a seek or a Like) while the catalog
          * rows and generation stay exactly as they were (CONTRACT-v8 Select): the window stays laid out, its rows only
          * disabled. Tearing it down there blanked the list and scrolled it to the top on every track change. */
         if(!valid||!client.state.grant_present||catalog_busy()||(client.state.error[0]&&!retained_window())) clear_page();
         else page_visible=true;
         bool control=command==CAT_PAUSE||command==CAT_RESUME||command==CAT_STOP;
-        bool stop_settled=control_wait==CAT_STOP&&result>0&&client.ok&&!client.state.playback.failed&&control_confirmed()
-            &&!client.state.load_queued&&!client.state.busy;
-        /* A refusal clears the pending gesture. The authoritative response state
-         * is rendered below; a subsequent user tap uses its current generation. */
-        if(control_wait!=CAT_STATUS&&(result<0||!client.ok||client.state.playback.failed||control_confirmed())) control_wait=CAT_STATUS;
-        if(control&&result>0&&client.ok&&!client.accepted) control_wait=CAT_STATUS;
-        /* Recovery Pause only edits the retained intent; its accepted reply is
-         * complete even while the replacement Player is still loading. */
-        if((command==CAT_PAUSE||command==CAT_RESUME)&&result>0&&client.ok&&client.state.reconnecting) control_wait=CAT_STATUS;
-        if(library_command(command)&&result>0) {
-            if(client.ok&&client.accepted) {
-                list_refusal[0]=0;admission_pending=true;loading_serial=list_serial;loading_generation=client.state.generation;
-                snprintf(loading_instance,sizeof loading_instance,"%s",client.native_instance);
-            }
+        /* A refusal clears the pending gesture. The authoritative response state is rendered below; a subsequent user tap
+         * uses its current generation. */
+        bool stop_settled=gate_reply(gate_now(),&pending,command,result>0,now);
+        if(gate_is_library(command)&&result>0) {
+            if(client.ok&&client.accepted) { list_refusal[0]=0;gate_load_accepted(&client,&pending,list_serial); }
             else snprintf(list_refusal,sizeof list_refusal,"%s",client.error[0]?client.error:"library_unavailable");
         }
-        if(valid&&admission_pending&&(loading_serial!=list_serial||strcmp(loading_instance,client.native_instance))) admission_pending=false;
-        if(valid&&admission_pending&&!client.state.busy&&client.state.generation>=loading_generation) {
-            admission_pending=false;
-            /* only a committed window is this list's answer: native's Ok(Job::Library) sets phase "ready". A failed one
-             * leaves "error", and a Pause or Save admitted before this poll clears the error but not the phase */
-            if(!client.state.error[0]&&!strcmp(client.state.phase,"ready")&&library()->present) owned_serial=list_serial;
-        }
+        gate_load_reply(gate_now(),&pending,list_serial);
         if(command==CAT_SELECT&&now_known) {
             /* refused: nothing started, so nothing is playing under this name. Unconfirmed (no
              * reply): keep the name only until status shows no load for it. */
@@ -298,11 +290,7 @@ static void tick(lv_timer_t *unused) {
         }
         if(command==CAT_LOGOUT&&result>0&&client.ok) { forget_now();keyboard_forget();notice_forget();sheet=SHEET_NONE;view=VIEW_HOME; }
         bool queue_command=command==CAT_QUEUE_NEXT||command==CAT_QUEUE_PREVIOUS;
-        if(queue_command&&(result<0||!client.ok||!client.accepted)) queue_wait=CAT_STATUS;   /* refused or unanswered: nothing queued */
         bool setting=command==CAT_SHUFFLE||command==CAT_REPEAT||command==CAT_SAVE;
-        if(setting&&(result<0||!client.ok||!client.accepted)) setting_wait=CAT_STATUS;
-        setting_settle(now);
-        queue_settle(now);
         update_now();
         if(result>0) ownership_step(result,now);
         bool release_stop=rel.active&&command==CAT_STOP;   /* the hand-off's Stop: its failure is said once, by release_cancel */
@@ -310,8 +298,7 @@ static void tick(lv_timer_t *unused) {
         bool fire=switch_step(command,result,stop_settled);
         if(!valid) { clear_code();code_fetched=false; }
         else update_deadline(now);
-        /* an accepted erase (v8.7 Logout without a grant) holds until the next STATUS can show it, not its own reply */
-        if(valid&&!client.state.busy&&!(command==CAT_LOGOUT&&client.ok&&client.accepted&&erasable())) logout_pending=false;
+        gate_logout_reply(gate_now(),&pending,command);   /* after the hand-off and the switch: both stop for a sign-out */
         bool restart=restart_sent&&(command==CAT_RECOVERY_RETRY||command==CAT_AUTHORIZE);
         if(restart) restart_sent=false;
         if(valid&&!signin_error()) restart_refused=false;
@@ -321,15 +308,15 @@ static void tick(lv_timer_t *unused) {
         else if(result<0&&command!=CAT_STATUS) sp_reply(PRODUCT_NAME " didn't answer. Try again");
         /* a refused Try again means native moved on (a new attempt, a new instance): nothing went wrong */
         else if(result>0&&!client.ok&&command!=CAT_STATUS) sp_reply(command==CAT_RECOVERY_RETRY?"Still connecting to Spotify...":refusal_message(command,client.error));
-        else if(result>0&&client.ok&&client.accepted&&!poll_command(command)) notice_forget();   /* an accepted action is the news now */
+        else if(result>0&&client.ok&&client.accepted&&!gate_is_poll(command)) notice_forget();   /* an accepted action is the news now */
         last_poll=now;lv_timer_set_period(timer,tick_period());render();
         if(fire) {
-            unsigned index=sw.index;memset(&sw,0,sizeof sw);
+            unsigned index=sw.row.index;memset(&sw,0,sizeof sw);
             if(can_select()) start_select(index); else sp_say("Couldn't switch tracks");
             return;
         }
         if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline&&now>=code_retry_at) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
-        else if(visible&&!back_step()) reload_once();
+        else if(visible&&!retry_step()&&!back_step()) reload_once();
         /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native;
          * with the panel off only while Spotify holds the audio (its verdict and hand-off read the view) */
         if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||setting||control)
@@ -340,7 +327,7 @@ static void tick(lv_timer_t *unused) {
     else if(visible&&trouble_second(now)!=trouble_shown) render();   /* the service screen's countdown or restart progress */
 }
 static void open_list(list_root kind) {
-    cancel_switch(NULL);list_serial++;forget_levels();back_pending.active=false;
+    cancel_switch(NULL);list_serial++;forget_levels();back_pending.active=false;retry_find.active=false;
     root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek_stop();
     filtering=false;filter_query[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
@@ -395,7 +382,7 @@ static void on_query(const char *value) {
     if(strlen(value)>96) { sp_say("Use a shorter search"); return; }
     keyboard_remember(value);
     snprintf(query,sizeof query,"%s",value); lv_label_set_text(query_label,query);
-    clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    clear_page();
     open_list(ROOT_SEARCH);
     search_begin();
 }
@@ -405,7 +392,7 @@ static bool clicked(lv_event_t *event) {
 static void logout(lv_event_t *event) {
     if(!clicked(event)||sheet!=SHEET_CONFIRM||!can_logout()) return;
     sheet=SHEET_NONE;cancel_switch(NULL);art_forget();release_cancel("Signing out of Spotify");local_pause_cancel(NULL);
-    logout_pending=true;
+    pending.logout=true;
     clear_page();
     begin(CAT_LOGOUT,NULL,0,0,0);
 }
@@ -439,7 +426,7 @@ static void filter_clear_cb(lv_event_t *event) {
 static void browse(lv_event_t *event) {
     list_root kind=(list_root)(uintptr_t)lv_event_get_user_data(event);
     if(!clicked(event)||!can_act()) return;
-    clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    clear_page();
     open_list(kind);
     if(kind==ROOT_LIKED) begin(CAT_SAVED_TRACKS,NULL,0,0,0);
     else library_action(kind==ROOT_ALBUMS?CAT_LIBRARY_ALBUMS:kind==ROOT_RECENT?CAT_LIBRARY_RECENT:CAT_LIBRARY_PLAYLISTS,0);
@@ -477,7 +464,7 @@ static void retry_list(lv_event_t *event) {
     if(!clicked(event)||!can_act()) return;
     cancel_switch(NULL);
     if(library_root()) { clear_page();library_retry();return; }
-    clear_page();control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    clear_page();
     if(root_kind==ROOT_SEARCH&&query[0]) begin(CAT_SEARCH,query,0,0,0); else { root_kind=ROOT_LIKED;begin(CAT_SAVED_TRACKS,NULL,0,0,0); }
 }
 static void card_button(lv_event_t *event) {
@@ -490,14 +477,9 @@ static void card_button(lv_event_t *event) {
     retry_list(event);
 }
 static void begin_switch(unsigned index) {
-    const cat_state *s=&client.state;
     memset(&sw,0,sizeof sw);
-    sw.active=true;sw.index=index;sw.offset=s->offset;sw.root=root_kind;sw.catalog_generation=s->generation;
-    sw.playback_generation=s->playback.generation;
-    snprintf(sw.instance,sizeof sw.instance,"%s",client.native_instance);snprintf(sw.uri,sizeof sw.uri,"%s",s->tracks[index].uri);
-    control_wait=CAT_STOP;control_generation=s->playback.generation;control_deadline=sp_now_ms()+15000;
-    begin(CAT_STOP,NULL,0,control_generation,0);
-    if(!(cat_busy(&client)&&client.command==CAT_STOP)) { memset(&sw,0,sizeof sw);control_wait=CAT_STATUS; }
+    sw.active=true;sw.root=root_kind;sw.playback_generation=client.state.playback.generation;gate_row_take(&sw.row,&client,index);
+    if(!send_pending(&pending.control,CAT_STOP,0,sp_now_ms()+GATE_CONTROL_MS)) memset(&sw,0,sizeof sw);
     render();
 }
 static void row_tap(lv_event_t *event) {
@@ -583,7 +565,7 @@ static void authorize(lv_event_t *event) {
 /* Try again after native could not erase a sign-in (logout_failed, v8.7): the same Logout the user already confirmed */
 static void retry_logout(lv_event_t *event) {
     if(!clicked(event)||!can_erase_logout()) return;
-    sheet=SHEET_NONE;logout_pending=true;begin(CAT_LOGOUT,NULL,0,0,0);
+    sheet=SHEET_NONE;pending.logout=true;begin(CAT_LOGOUT,NULL,0,0,0);
 }
 /* Try again on a failed pair-code fetch: fetch it now, the backoff starts over if this one fails too */
 static void retry_code(lv_event_t *event) {
@@ -613,8 +595,7 @@ static void playback_control(lv_event_t *event) {
     if(!clicked(event)) return;
     if(!can_control(command)) { between_refused();return; }
     cancel_switch(NULL);
-    control_wait=command;control_generation=client.state.playback.generation;control_deadline=sp_now_ms()+15000;
-    begin(command,NULL,0,control_generation,0);
+    send_pending(&pending.control,command,0,sp_now_ms()+GATE_CONTROL_MS);
 }
 /* Play / Shuffle from an album or playlist header: the same explicit row Select a tap sends (row 1, or a random row),
  * and for Shuffle one shuffle-on once native's queue view names the new playback. Nothing else is replayed. */
@@ -635,18 +616,20 @@ static void shuffle_after_step(uint64_t now) {
     if(!q||q->generation==shuffle_after.from_generation) return;
     shuffle_after.active=false;
     if(q->shuffle||!can_setting(CAT_SHUFFLE)) return;
-    setting_wait=CAT_SHUFFLE;setting_value=1;setting_deadline=now+6000;
-    begin(CAT_SHUFFLE,NULL,0,client.state.playback.generation,1);
-    if(!(cat_busy(&client)&&client.command==CAT_SHUFFLE)) setting_wait=CAT_STATUS;
+    send_pending(&pending.setting,CAT_SHUFFLE,1,now+GATE_SETTING_MS);
 }
-bool spotify_scrubbing(void) { return scrubbing; }
+bool spotify_scrubbing(void) { return scrubbing&&!scrub_lifted(); }
 static bool can_seek(void) {
-    const cat_playback *p=&client.state.playback;uint64_t at,length;
-    return client.seek_capable&&valid&&!client.state.reconnecting&&!playback_failed()&&(playback_active(p)||!strcmp(p->phase,"paused"))&&!p->load_pending
-        &&!p->control_pending&&control_wait==CAT_STATUS&&queue_wait==CAT_STATUS&&!catalog_request()&&progress_numbers(&at,&length);
+    uint64_t at,length;
+    return gate_seek(gate_now())&&progress_numbers(&at,&length);
 }
-/* The ring band along the glass also holds the back-swipe strip (left edge) and the pull-down strip (top): those
- * presses stay with the screen's gestures (#43) */
+/* The side the host's back swipe starts from: the left, unless a flavor that can mirror its gestures says otherwise */
+#ifndef SPOTIFY_BACK_RIGHT
+#define SPOTIFY_BACK_RIGHT() false
+#endif
+/* The ring band along the glass also holds the back-swipe strip (9 o'clock; 3 o'clock when mirrored) and the pull-down strip (top,
+ * 12 o'clock). A press there is nobody's until it moves (#43): along the ring it is handed to the scrubber, across it
+ * (the swipes go inward) it stays the screen's gesture and the ring lets go of it. */
 #define RING_BACK_STRIP 64
 #define RING_PULL_STRIP 40
 /* px a finger travels ALONG the ring before a press is a scrub: this panel's taps wobble 10-16 px (the tap guard in
@@ -657,52 +640,119 @@ static bool ring_travelled(lv_point_t from,lv_point_t to) {
     int64_t cross=dx*ry-dy*rx;   /* |cross| / |r| = travel along the tangent at the press point */
     return cross*cross>=(int64_t)RING_DRAG_MIN*RING_DRAG_MIN*(rx*rx+ry*ry);
 }
+static bool ring_strip(lv_point_t p) { return (SPOTIFY_BACK_RIGHT()?p.x>360-RING_BACK_STRIP:p.x<RING_BACK_STRIP)||p.y<RING_PULL_STRIP; }
+/* where a press in a strip goes: 1 to the scrubber (16 px along the ring, at least twice what it moved across it: a level
+ * swipe from the strip's far corners is up to 1.2 times), -1 to the screen's gestures, 0 not clear yet */
+static int ring_strip_owner(lv_point_t from,lv_point_t to) {
+    int64_t rx=from.x-180,ry=from.y-180,dx=to.x-from.x,dy=to.y-from.y;
+    int64_t along=llabs(dx*ry-dy*rx),across=llabs(dx*rx+dy*ry);
+    if(ring_travelled(from,to)&&along>=2*across) return 1;
+    return across*across>=(int64_t)RING_DRAG_MIN*RING_DRAG_MIN*(rx*rx+ry*ry)?-1:0;
+}
+/* a press in a strip: OFFERED until it moves, then the scrubber's, or REFUSED (the screen's gesture) until it lifts. Also
+ * REFUSED: any press while native takes no seek, and what is left of one whose scrub was cancelled. LVGL's arc turns
+ * under every finger, so the ring is put back at each event */
+static enum { STRIP_NONE, STRIP_OFFERED, STRIP_REFUSED } strip_press;
+/* the ring is a line bent round, not a loop: a drag past 12 o'clock stays at the end it left by until it comes back */
+static lv_point_t scrub_last;
+static int scrub_pin;        /* 1 held at the end, -1 at the start */
+/* The ring's value is the finger's own angle: LVGL's arc turns toward it at a limited rate, so a quick drag from far off
+ * the playhead would let go somewhere in between */
+static void scrub_follow(lv_point_t p) {
+    if(p.y<180&&scrub_last.y<180) {
+        if(scrub_last.x<180&&p.x>=180) scrub_pin++;
+        else if(scrub_last.x>=180&&p.x<180) scrub_pin--;
+    }
+    scrub_last=p;
+    float turn=atan2f((float)(p.x-180),(float)(180-p.y))/6.2831853f;   /* clockwise from 12 o'clock */
+    int32_t value=(int32_t)((turn<0?turn+1:turn)*1000);
+    lv_arc_set_value(now_ring,scrub_pin>0?1000:scrub_pin<0?0:value);
+}
 static lv_point_t scrub_from;
 static bool scrub_moved;
-static int32_t scrub_restore;
 /* the playback a scrub started on, and its length: a scrub never seeks another track (an auto-advance under the finger)
  * nor maps the finger onto another length */
 static uint64_t scrub_generation, scrub_length;
 /* every way a scrub ends: the ring back to its thin, knobless look; restore puts the arc back where the finger found it */
 static void scrub_end(bool restore) {
-    scrubbing=false;
+    scrubbing=false;strip_press=STRIP_REFUSED;scrub_pin=0;
     lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,4,LV_PART_MAIN);
     lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);
     if(restore) lv_arc_set_value(now_ring,scrub_restore);
+    /* cancelled under the finger: that touch is over until it lifts. LVGL forgets a pressed object whenever a poll disables
+     * or hides some widget, and would press the ring anew: the old song's drag would seek in the new one */
+    if(scrub_indev&&lv_indev_get_state(scrub_indev)==LV_INDEV_STATE_PRESSED) lv_indev_wait_release(scrub_indev);
+    scrub_indev=NULL;
 }
+/* A touch that began on the ring stays the ring's, or the screen's swipe (LVGL locks the press to the ring), wherever it
+ * slides: a scrub, one refused, one still offered in a strip. But when LVGL forgets that press it takes whatever lies under the finger, and the lift would click it: Pause, Next. The pointer's own events come
+ * before the widget's, so here the touch is ended instead: the widget never sees it. (A widget disabled at that moment gets
+ * no PRESSED, only a RELEASED if it is enabled again by then.) */
+static void scrub_guard(lv_event_t *event) {
+    lv_event_code_t code=lv_event_get_code(event);lv_indev_t *indev=lv_event_get_user_data(event);
+    if((code!=LV_EVENT_PRESSED&&code!=LV_EVENT_RELEASED)||indev!=scrub_indev||lv_event_get_param(event)==now_ring) return;
+    scrub_end(true);lv_indev_reset(indev,NULL);render();
+}
+static void scrub_guard_attach(lv_indev_t *indev) {
+    for(uint32_t i=lv_indev_get_event_count(indev);i--;) if(lv_event_dsc_get_cb(lv_indev_get_event_dsc(indev,i))==scrub_guard) return;
+    lv_indev_add_event_cb(indev,scrub_guard,LV_EVENT_ALL,indev);
+}
+/* main.c, on every lift of the finger, once LVGL has had it: a touch still here is one whose lift LVGL gave to nobody.
+ * So a press on the ring while one is here is always the same touch, however far it moved (ring_scrub) */
+void spotify_scrub_release(void) { if(scrubbing||scrub_indev) { scrub_end(true);render(); } }
 /* the scrub still belongs to what is playing: same playback generation, same known length */
 static bool scrub_current(uint64_t *length) {
     uint64_t at;
     return progress_numbers(&at,length)&&client.state.playback.generation==scrub_generation&&*length==scrub_length;
 }
+/* the finger-down look, bound to the track it starts on */
+static void scrub_start(bool moved) {
+    uint64_t at;
+    progress_numbers(&at,&scrub_length);scrub_generation=client.state.playback.generation;
+    scrubbing=true;scrub_moved=moved;scrub_pin=0;
+    lv_obj_set_style_arc_width(now_ring,8,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,8,LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(now_ring,LV_OPA_COVER,LV_PART_KNOB);
+}
 static void ring_scrub(lv_event_t *event) {
-    lv_event_code_t code=lv_event_get_code(event);uint64_t at,length;
-    if(code==LV_EVENT_HIT_TEST) {
-        lv_hit_test_info_t *info=lv_event_get_param(event);
-        if(info->point->x<RING_BACK_STRIP||info->point->y<RING_PULL_STRIP) info->res=false;
+    lv_event_code_t code=lv_event_get_code(event);uint64_t length;
+    lv_indev_t *indev=lv_indev_active();lv_point_t p={0};
+    if(indev) lv_indev_get_point(indev,&p);
+    if(code==LV_EVENT_PRESSED&&indev&&indev==scrub_indev) {
+        /* pressed anew under the finger (LVGL forgot the ring, see scrub_end): the same touch goes on as what it was */
+        if(scrubbing&&!can_seek()) { scrub_end(true);render(); }
         return;
     }
-    lv_indev_t *indev=lv_indev_active();
     if(code==LV_EVENT_PRESSED) {
-        if(!can_seek()) return;
+        strip_press=STRIP_NONE;
         scrub_restore=lv_arc_get_value(now_ring);
-        scrub_moved=!indev;   /* no pointer to measure (synthetic events): every press counts as a drag */
-        if(indev) lv_indev_get_point(indev,&scrub_from);
-        progress_numbers(&at,&scrub_length);scrub_generation=client.state.playback.generation;
-        scrubbing=true;lv_obj_set_style_arc_width(now_ring,8,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,8,LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(now_ring,LV_OPA_COVER,LV_PART_KNOB);
+        if(indev) scrub_from=scrub_last=p;
+        scrub_indev=indev;if(indev) scrub_guard_attach(indev);
+        if(!can_seek()) { strip_press=STRIP_REFUSED;return; }
+        if(indev&&ring_strip(p)) { strip_press=STRIP_OFFERED;return; }
+        scrub_start(!indev);   /* no pointer to measure (synthetic events): every press counts as a drag */
         return;
+    }
+    if(strip_press!=STRIP_NONE) {
+        bool over=code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST;
+        if(!over&&code!=LV_EVENT_PRESSING&&code!=LV_EVENT_VALUE_CHANGED) return;
+        int owner=over||strip_press==STRIP_REFUSED?0:ring_strip_owner(scrub_from,p);
+        if(owner>0&&can_seek()) { strip_press=STRIP_NONE;scrub_start(true);scrub_last=scrub_from; }
+        else {
+            lv_arc_set_value(now_ring,scrub_restore);   /* LVGL's arc follows every press: put it back */
+            if(over) { strip_press=STRIP_NONE;if(scrub_lifted()) scrub_indev=NULL; } else if(owner) strip_press=STRIP_REFUSED;
+            return;
+        }
     }
     if(!scrubbing) return;
     if(indev&&!scrub_moved&&(code==LV_EVENT_PRESSING||code==LV_EVENT_VALUE_CHANGED)) {
-        lv_point_t p;lv_indev_get_point(indev,&p);
-        scrub_moved=ring_travelled(scrub_from,p);
+        scrub_moved=ring_travelled(scrub_from,p);scrub_last=p;
     }
+    if(indev&&scrub_moved&&(code==LV_EVENT_PRESSING||code==LV_EVENT_VALUE_CHANGED)) scrub_follow(p);
     /* the track moved on (or its position/length became unknown) under the finger: cancel, nothing is sought */
     if(!scrub_current(&length)) { scrub_end(true);render();return; }
     uint64_t target=(uint64_t)lv_arc_get_value(now_ring)*length/1000u;
     if(code==LV_EVENT_VALUE_CHANGED&&!scrub_moved) { lv_arc_set_value(now_ring,scrub_restore);return; }   /* not a drag yet */
-    if(code==LV_EVENT_VALUE_CHANGED) {   /* preview only: the time follows the finger */
+    if(code==LV_EVENT_VALUE_CHANGED||(code==LV_EVENT_PRESSING&&scrub_moved)) {   /* preview only: the time follows the finger */
         char a[16],b[16],text[40];clock_text(a,sizeof a,target);clock_text(b,sizeof b,length);
         snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);return;
     }
@@ -724,9 +774,7 @@ static void setting_control(lv_event_t *event) {
      * is named to set: either way it says to wait instead of acting on (or silently refusing) a song not on the glass */
     if(art_wait||!q||!can_setting(command)) { between_refused();return; }
     int value=command==CAT_SHUFFLE?!q->shuffle:command==CAT_REPEAT?(int)next_repeat(q):!q->saved;
-    setting_wait=command;setting_value=value;setting_deadline=sp_now_ms()+6000;
-    begin(command,NULL,0,client.state.playback.generation,(unsigned)value);
-    if(!(cat_busy(&client)&&client.command==command)) setting_wait=CAT_STATUS;
+    send_pending(&pending.setting,command,value,sp_now_ms()+GATE_SETTING_MS);
     render();
 }
 static void queue_control(lv_event_t *event) {
@@ -740,8 +788,7 @@ static void card_toggle_cb(lv_event_t *event) {
     if(!clicked(event)) return;
     cat_command command=!strcmp(client.state.playback.phase,"paused")?CAT_RESUME:CAT_PAUSE;
     if(!can_control(command)) return;
-    control_wait=command;control_generation=client.state.playback.generation;control_deadline=sp_now_ms()+15000;
-    begin(command,NULL,0,control_generation,0);
+    send_pending(&pending.control,command,0,sp_now_ms()+GATE_CONTROL_MS);
 }
 static void open_playing(lv_event_t *event) {
     if(lv_event_get_code(event)!=LV_EVENT_CLICKED||!now_showable()||view==VIEW_PLAYING) return;

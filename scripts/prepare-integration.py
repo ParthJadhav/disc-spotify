@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE_FILES = (
     'spotify.c', 'spotify.h', 'spotify_ipc.c', 'spotify_ipc.h',
     'catalog_ipc.c', 'catalog_ipc.h', 'spotify_catalog.c', 'spotify_catalog.h',
+    'spotify_gate.c', 'spotify_gate.h',
     'spotify_art.c', 'spotify_art.h', 'spotify_keyboard.c', 'spotify_keyboard.h',
     'spotify_json.h', 'spotify_paths.h', 'product.h', 'local_handoff.c', 'local_handoff.h',
 )

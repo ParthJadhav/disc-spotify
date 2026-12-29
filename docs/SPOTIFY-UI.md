@@ -19,6 +19,20 @@ One glyph size and one round touch target per role. Icons do not follow the font
   no text or quote glyph.
 - Now Playing's collapse control is a bare 18 px chevron-down, with no text or logo.
 
+## Gestures, Home and retry
+
+At the Back edge and at 12 o’clock the first movement decides who gets the touch.
+Disco moves the Back edge to 3 o’clock when the side controls are on the left. Follow the
+ring to scrub. Swipe inward for Back or Quick Settings. A tap leaves the
+playback position alone. Crossing the top stops at the start or end.
+
+Stock Home shows the current cover in themes with a cover slot. Hidden polling can
+delay a cover change by five seconds. After a track fails, the stock transport
+opens Now Playing so the listener can see the reason. **Try again** matches
+the track URI against the current list. It can reopen the first page of Liked
+Songs for an unfiltered pick from that page. If the track has moved out of
+reach, the listener picks another song. Never reuse a stale row index.
+
 ## Corner radii (Spotify Encore)
 
 | Element | Radius |
@@ -35,7 +49,8 @@ Colour does not follow the system theme:
 - Background: black.
 - Surfaces: #1F1F1F and #2A2A2A.
 - Accent green #1ED760 (Spotify's green; a colour, kept): the active state, progress, the primary action, a chosen
-  setting and the Riffnook mark.
+  setting.
+- Soft orbit uses ivory #F2EEE6 and burnt orange #BB4926 on the player.
 - Error pink #F3727F.
 
 The Home collection tiles use diagonal gradients, from top-left to bottom-right:
@@ -165,9 +180,10 @@ The app is called Riffnook. Every on-screen use of the name goes through `PRODUC
 "Spotify" stays only where the text means the Spotify service or account ("Sign in to Spotify", "Spotify Premium
 needed", "Spotify account").
 
-The Spotify logo is not used anywhere. The Riffnook mark (`product_mark` in `ui/spotify/build.c`) is an original
-glyph drawn from LVGL primitives: a green ring, a faint groove and a spindle dot, 40 px or 24 px. It shows on the Apps
-launcher tile, in the Home header, on the sign-in screens and on About. Account surfaces use a person glyph
+[Soft orbit](../installer/art/record.svg) is the Riffnook mark. On the black player screen the orbit is ivory
+and the record is burnt orange. The Home header uses a 24 px mark. The launcher, sign-in, recovery and About
+screens use 40 px. Run `python3 ui/tools/gen_product_mark.py` to rebuild the coverage masks and
+`python3 installer/art/render.py` on a Mac with librsvg to rebuild the installer icons. Account surfaces use a person glyph
 (`account_glyph`). Internal names (files, actions, `spotify_*` symbols, `DISC_SPOTIFY_*`) keep their legacy prefix.
 
 The choice is stored in `/usr/data/disc-spotify/ui-settings` as the line `album_art=square` or `album_art=circle`.

@@ -3,7 +3,7 @@
  * Included by spotify_catalog.c (one translation unit: the parts share its statics and follow its order). */
 /* ---------------- rendering ---------------- */
 static const char *loading_text(void) {
-    cat_command c=catalog_request()?client.command:CAT_STATUS;
+    cat_command c=gate_loading_catalog(&client)?client.command:CAT_STATUS;
     if(filtering&&(c==CAT_LIBRARY_FILTER||last_library==CAT_LIBRARY_FILTER))
         return root_kind==ROOT_LIKED?"Searching liked songs...":root_kind==ROOT_ALBUMS?"Searching albums...":"Searching playlists...";
     if(c==CAT_SEARCH||(c==CAT_STATUS&&root_kind==ROOT_SEARCH)) return "Searching...";
@@ -17,7 +17,7 @@ static const char *loading_text(void) {
 }
 static bool list_loading(void) {
     const cat_state *s=&client.state;
-    return catalog_request()||(s->busy&&(!strcmp(s->phase,"searching")||!strcmp(s->phase,"library_loading")));
+    return gate_loading_catalog(&client)||(s->busy&&(!strcmp(s->phase,"searching")||!strcmp(s->phase,"library_loading")));
 }
 typedef enum { CARD_NONE, CARD_RETRY, CARD_CONTINUE, CARD_WIFI } card_action;
 static card_action shown_card;   /* the card button's action as last drawn (card_button) */
@@ -110,7 +110,7 @@ static void render_rows(bool listing) {
             enabled(rows[i],can_open(i));
         } else {
             title=s->tracks[i].title[0]?s->tracks[i].title:"Untitled";
-            sub=sw.active&&sw.index==i?"Starting...":s->tracks[i].artist;
+            sub=sw.active&&sw.row.index==i?"Starting...":s->tracks[i].artist;
             enabled(rows[i],selectable||switchable||track_wait());   /* a tap while a track loads says to wait (row_tap) */
         }
         label_text(titles[i],title);label_text(subtitles[i],sub);
@@ -303,13 +303,13 @@ static uint64_t art_hold_until;
 /* native moves on by itself (the queue's advance at a track's end): not a step, Select, switch or control of the user's
  * (now_known: the song this UI selected, loading under its own name until native moves past it) */
 static bool native_advance(bool moving) {
-    return moving&&!client.state.reconnecting&&queue_wait==CAT_STATUS&&control_wait==CAT_STATUS&&!sw.active&&!now_known
+    return moving&&!client.state.reconnecting&&!gate_busy(&pending.step)&&!gate_busy(&pending.control)&&!sw.active&&!now_known
         &&!(cat_busy(&client)&&client.command==CAT_SELECT);
 }
 static bool track_moving(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;const cat_queue *qv=queue_view();
     bool failed=playback_failed()&&!s->reconnecting;
-    return s->reconnecting||(!failed&&(queue_wait!=CAT_STATUS||(qv&&qv->pending)||p->load_pending||s->load_queued||!strcmp(p->phase,"loading")));
+    return s->reconnecting||(!failed&&(gate_busy(&pending.step)||(qv&&qv->pending)||p->load_pending||s->load_queued||!strcmp(p->phase,"loading")));
 }
 /* Now Playing's full-circle look still shows the last song's art (art_kept) while the song native names now has its
  * own decode on the way (bound, not failed, not landed yet) */
@@ -340,7 +340,7 @@ static void render_home(bool home_view,bool showable) {
     if(!home_view) { long_mode(card_artist,LV_LABEL_LONG_DOT);return; }   /* no hidden marquee */
     bool action=can_act();
     enabled(home_search,action);enabled(home_liked,action);enabled(home_albums,action);enabled(home_playlists,action);
-    enabled(home_settings,!logout_pending);   /* the page is the UI's own; its account entry checks sign-out itself */
+    enabled(home_settings,!pending.logout);   /* the page is the UI's own; its account entry checks sign-out itself */
     /* Recently played only from a native that keeps it; alone, Settings is centred */
     hidden(home_recent,!client.recent_capable);enabled(home_recent,action);
     lv_obj_set_x(home_settings,client.recent_capable?184:144);
@@ -350,11 +350,11 @@ static void render_home(bool home_view,bool showable) {
     hidden(card_toggle,!toggle);
     label_text(card_glyph,paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
     enabled(card_toggle,paused?can_control(CAT_RESUME):can_control(CAT_PAUSE));
-    bool active=playback_active(&s->playback)&&!playback_failed();
+    bool active=gate_playback_active(&s->playback)&&!playback_failed();
     const char *note="Pick a song to start";
-    if(logout_pending||(s->busy&&!strcmp(s->phase,"signing_out"))) note="Signing out...";
+    if(pending.logout||(s->busy&&!strcmp(s->phase,"signing_out"))) note="Signing out...";
     else if(!valid) note="Reconnecting...";
-    else if(catalog_request()||s->busy) note="Please wait";
+    else if(gate_loading_catalog(&client)||s->busy) note="Please wait";
     /* a notice from while SpotiDisc was hidden (sp_say), in secondary grey: only in place of the song's artist (or the idle
      * card's plain prompt), never over native's live state words. Asked only then, so its time starts when it shows. */
     bool plain=showable?!sw.active&&named()&&active&&!holding&&!advance_since&&!s->reconnecting:!strcmp(note,"Pick a song to start");
@@ -401,13 +401,13 @@ static bool ring_frozen;
 static uint64_t ring_generation;   /* the playback whose position the ring shows */
 static void render_progress(bool failed,bool between) {
     const cat_playback *p=&client.state.playback;uint64_t at=0,length=0;
-    bool known=!failed&&(playback_active(p)||!strcmp(p->phase,"paused"))&&progress_numbers(&at,&length);
+    bool known=!failed&&(gate_playback_active(p)||!strcmp(p->phase,"paused"))&&progress_numbers(&at,&length);
     ring_frozen=!failed&&between&&!lv_obj_has_flag(now_ring,LV_OBJ_FLAG_HIDDEN)&&(np_hold||!known);
     if(ring_frozen) {
         if(scrubbing) scrub_end(true);
         /* the held name keeps the last song's ring where it ended; the next song's own playback, once named, starts it
          * empty (no position claimed), in the same frame its name (and in the full-circle look its art) arrives */
-        if(!np_hold&&p->generation!=ring_generation) { lv_arc_set_value(now_ring,0);ring_generation=p->generation; }
+        if(!np_hold&&p->generation!=ring_generation) { lv_arc_set_value(now_ring,scrub_restore=0);ring_generation=p->generation; }
         lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);hidden(now_time,true);return;
     }
     if(known) ring_generation=p->generation;
@@ -415,9 +415,10 @@ static void render_progress(bool failed,bool between) {
     if(known&&client.seek_capable) lv_obj_add_flag(now_ring,LV_OBJ_FLAG_CLICKABLE); else lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);   /* the ring is the scrubber */
     /* a poll under the finger: the position or length became unknown, or another track plays: the scrub ends here */
     uint64_t scrub_len;
-    if(scrubbing&&(!known||!scrub_current(&scrub_len))) scrub_end(false);
+    /* or the finger lifted unseen: LVGL forgets a pressed object when some widget is disabled, and sends no release */
+    if(scrubbing&&(!known||scrub_lifted()||!scrub_current(&scrub_len))) scrub_end(false);
     if(!known||scrubbing) return;   /* while a finger scrubs, the ring and time follow the finger */
-    lv_arc_set_value(now_ring,(int32_t)(at*1000u/length));
+    lv_arc_set_value(now_ring,scrub_restore=(int32_t)(at*1000u/length));   /* a press the ring refused goes back to here */
     char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,length);
     snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
 }
@@ -425,24 +426,31 @@ static void setting_look(lv_obj_t *button,lv_obj_t *dot,bool on,bool pending) {
     text_color(lv_obj_get_child(button,0),on?SP_GREEN:SP_TEXT);
     hidden(dot,!on);style_num(button,LV_STYLE_OPA,pending?LV_OPA_60:LV_OPA_COVER,0);
 }
-static void render_settings(bool failed,bool between) {
+/* The heart mirrors the lyrics button across the title. Until native says whether this song is saved it shows as a
+ * disabled outline, so lyrics never sits alone on one side (#45). */
+static void render_like(const cat_queue *q,bool lyrics) {
+    bool known=q&&client.save_capable&&q->has_saved, saved=known&&q->saved;
+    hidden(like_button,!known&&!lyrics);
+    if(!known&&!lyrics) return;
+    label_text(like_glyph,saved?"\xEF\x80\x84":"\xEF\x82\x8A");
+    text_color(like_glyph,saved?SP_GREEN:SP_TEXT);
+    style_num(like_button,LV_STYLE_OPA,known&&pending.setting.command==CAT_SAVE?LV_OPA_60:LV_OPA_COVER,0);
+    enabled(like_button,known&&can_setting(CAT_SAVE));
+}
+static void render_settings(bool failed,bool between,bool lyrics) {
     const cat_queue *q=failed?NULL:queue_now();
     /* between two songs: shuffle, repeat and the heart stay as they were until the next is named (and shown) */
-    if((!q&&between)||art_wait) return;
+    if((!q&&between)||art_wait) {
+        if(lyrics&&lv_obj_has_flag(like_button,LV_OBJ_FLAG_HIDDEN)) render_like(NULL,true);   /* no earlier heart to keep */
+        return;
+    }
+    render_like(q,lyrics);
     hidden(shuffle_button,!q||!client.shuffle_capable);hidden(repeat_button,!q||!client.repeat_capable);
-    if(!q) { hidden(like_button,true);return; }
-    setting_look(shuffle_button,shuffle_dot,q->shuffle,setting_wait==CAT_SHUFFLE);
-    setting_look(repeat_button,repeat_dot,q->repeat!=CAT_REPEAT_OFF,setting_wait==CAT_REPEAT);
+    if(!q) return;
+    setting_look(shuffle_button,shuffle_dot,q->shuffle,pending.setting.command==CAT_SHUFFLE);
+    setting_look(repeat_button,repeat_dot,q->repeat!=CAT_REPEAT_OFF,pending.setting.command==CAT_REPEAT);
     hidden(repeat_one,q->repeat!=CAT_REPEAT_TRACK);
     enabled(shuffle_button,can_setting(CAT_SHUFFLE));enabled(repeat_button,can_setting(CAT_REPEAT));
-    bool like=client.save_capable&&q->has_saved;
-    hidden(like_button,!like);
-    if(like) {
-        label_text(like_glyph,q->saved?"\xEF\x80\x84":"\xEF\x82\x8A");
-        text_color(like_glyph,q->saved?SP_GREEN:SP_TEXT);
-        style_num(like_button,LV_STYLE_OPA,setting_wait==CAT_SAVE?LV_OPA_60:LV_OPA_COVER,0);
-        enabled(like_button,can_setting(CAT_SAVE));
-    }
 }
 static bool circle_look;       /* Now Playing is laid out over the full-circle art */
 static uint64_t circle_wait;   /* that art went with its track: how long the layout waits for the next decode */
@@ -480,11 +488,11 @@ static void render_playing(bool np) {
     /* the ring's track: dark grey on black, a translucent white over art */
     style_color(now_ring,LV_STYLE_ARC_COLOR,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);style_num(now_ring,LV_STYLE_ARC_OPA,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);
     if(!np) return;
-    bool failed=playback_failed()&&!s->reconnecting, active=playback_active(p)&&!failed;
-    /* a failed track offers Try again when its row is still on the current page, else the way back to the list; a track
+    bool failed=playback_failed()&&!s->reconnecting, active=gate_playback_active(p)&&!failed;
+    /* a failed track offers Try again when it is in the current window or can be found again, else the way back; a track
      * Spotify does not offer (v8.8 "unavailable") only the way back: trying again cannot help. Without Try again on the
      * glass the words do not ask for it. */
-    bool retry=failed&&strcmp(p->failure,"unavailable")&&retry_index()>=0;
+    bool retry=failed&&strcmp(p->failure,"unavailable")&&(retry_index()>=0||can_retry_reopen());
     /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
      * screen until native names the next one, instead of flashing a generic title and source */
     const cat_queue *qv=queue_view();
@@ -499,7 +507,7 @@ static void render_playing(bool np) {
     const char *state=s->reconnecting||named()||active?playback_text():"";
     if(failed&&!retry&&named()) state=trouble_playback_title(p->failure);
     const cat_queue *q=queue_view();
-    if(queue_wait!=CAT_STATUS) state=queue_wait==CAT_QUEUE_PREVIOUS?"Going back...":"Skipping...";   /* the user's own step */
+    if(gate_busy(&pending.step)) state=pending.step.command==CAT_QUEUE_PREVIOUS?"Going back...":"Skipping...";   /* the user's own step */
     /* native's own advance to the next song is the ordinary end of a track: the held name and artist stay, quiet, and only
      * a load that takes longer than HOLD_QUIET_MS says so */
     else if(advance_since&&!failed) state=now-advance_since<HOLD_QUIET_MS?"":"Loading track...";
@@ -526,7 +534,7 @@ static void render_playing(bool np) {
     /* between tracks with progression armed nothing can be paused, yet native may start audio by itself: the centre
      * button becomes Stop, which disarms it (the armed-gap contract in native/CONTRACT-queue.md) */
     /* not while a step is already under way (the user's next/previous, or native's own skip): that is not a pause */
-    bool gap=!s->reconnecting&&(queue&&queue_holds()&&!playback_active(p)&&!paused&&queue_wait==CAT_STATUS&&!(qv&&qv->pending));
+    bool gap=!s->reconnecting&&(queue&&queue_holds()&&!gate_playback_active(p)&&!paused&&!gate_busy(&pending.step)&&!(qv&&qv->pending));
     if(gap) { lv_obj_set_pos(stop_button,NP_PRIMARY_X,NP_ROW_Y);lv_obj_set_size(stop_button,TARGET_P,TARGET_P);style_num(stop_button,LV_STYLE_BG_OPA,LV_OPA_COVER,0); }
     else { lv_obj_set_pos(stop_button,NP_LEFT_X-TARGET_S/2,NP_ROW_Y+(TARGET_P-TARGET_S)/2);lv_obj_set_size(stop_button,TARGET_S,TARGET_S);style_num(stop_button,LV_STYLE_BG_OPA,LV_OPA_TRANSP,0); }
     text_font(lv_obj_get_child(stop_button,0),gap?ICON_P:ICON_S);
@@ -536,13 +544,15 @@ static void render_playing(bool np) {
     /* no new track's length under the held old title; while reconnecting the position is frozen, so no ring or time
      * (a frozen green arc reads as a hung player and must not be scrubbed, #51) */
     render_progress(failed||s->reconnecting,between);
-    render_settings(failed,between);
+    bool lyrics=client.lyrics_capable&&!failed&&(active||paused);
+    render_settings(failed,between,lyrics);
     /* the end fades only while the title is too long and scrolls */
     const char *tt=lv_label_get_text(now_title);
     bool scrolls=lv_text_get_width(tt,(uint32_t)strlen(tt),lv_obj_get_style_text_font(now_title,0),0)>lv_obj_get_width(now_title);
     hidden(title_fade_l,!scrolls||full);hidden(title_fade_r,!scrolls||full);   /* black fades would read as bars over art */
-    hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
+    hidden(lyrics_button,!lyrics);
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
+    label_text(lv_obj_get_child(now_back,0),playing_return==VIEW_LIST?"Back to list":"Pick a song");   /* where it leads */
     hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     if(!between) { enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME)); }
     enabled(stop_button,can_control(CAT_STOP)&&!sw.active);
@@ -692,7 +702,7 @@ static void render(void) {
     /* that brief miss keeps a sign-in or recovery screen too, never a flash of the library behind it */
     bool held=!valid&&!offline;
     bool auth=(valid||held)&&!s->grant_present&&!s->reconnecting&&!offline;
-    bool recovery=!offline&&(recovering()||(held&&recovery_shape()));
+    bool recovery=!offline&&(recovering()||(held&&gate_recovery_shape(&client.state)));
     static bool retry_seen, restart_seen;   /* recovery_retry as last pinned (a miss drops the capability until INFO); a restart error */
     /* a pair code that could not be fetched (kept through a brief miss): said, with Try again */
     bool trouble=auth&&code_failures&&!shown_code[0]&&!strcmp(s->authorization.phase,"awaiting_user")&&s->authorization.cancelable;
@@ -701,11 +711,11 @@ static void render(void) {
      * a brief miss drops the capability until INFO, and must not flash the legacy Restart screen) */
     static bool erase_seen;
     if(valid) erase_seen=client.auth_recovery_capable;
-    const char *why=auth&&!recovery?refusal():NULL;
-    bool erase=auth&&!recovery&&(why||(erase_seen&&vault_trouble()));
+    const char *why=auth&&!recovery?gate_refusal(&client.state):NULL;
+    bool erase=auth&&!recovery&&(why||(erase_seen&&gate_vault_trouble(&client.state)));
     bool body=!auth&&!offline;
     /* already signed out; the Sign out confirm of a refused sign-in (v8.7, nothing granted) stays */
-    if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery&&!(sheet==SHEET_CONFIRM&&erasable())) sheet=SHEET_NONE;
+    if(sheet!=SHEET_NONE&&valid&&!s->grant_present&&!recovery&&!(sheet==SHEET_CONFIRM&&gate_erasable(&client))) sheet=SHEET_NONE;
     if(sheet!=SHEET_NONE&&offline) sheet=SHEET_NONE;   /* the service screen is the whole glass */
     /* an explicit open (Home card, launcher, pill) made before the first STATUS/queue view arrived waits for them
      * briefly instead of bouncing to Home; it ends as soon as something is showable or the grace runs out */
