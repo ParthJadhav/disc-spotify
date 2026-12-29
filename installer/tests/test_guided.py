@@ -304,14 +304,17 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
             controller = gui.Controller(backend)
             controller.start('install', download=True)
             self.finish(controller)
-        self.assertEqual(controller.state, 'done')
-        backend.driver_ready.assert_not_called()
-        with self.assertRaises(ValueError):
-            controller.start_driver()
-        backend.setup_driver.assert_not_called()
+            self.assertEqual(controller.state, 'done')
+            backend.driver_ready.assert_not_called()
+            with self.assertRaises(ValueError):
+                controller.start_driver()
+            backend.setup_driver.assert_not_called()
 
     def test_driver_setup_is_separate_confirmed_and_never_flashes(self):
-        for answer, result, final in [(False, 3, 'cancelled'), (True, 0, 'done')]:
+        for answer, result, final in [
+                (False, {'aborted': True, 'message': 'Cancelled'}, 'cancelled'),
+                (True, {'message': 'Ready'}, 'done'),
+                (True, {'message': 'Restart Windows', 'reboot_required': True}, 'restart')]:
             with self.subTest(answer=answer):
                 backend, release = self.backend(), threading.Event()
                 def setup(events, confirm):
@@ -352,20 +355,26 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
         backend.setup_driver.assert_called_once()
         self.assertEqual(gui.stage_text('failed', gui.DRIVER, '[E118] approval cancelled')[0], 'Driver setup stopped')
 
-    def test_driver_adapter_runs_upstream_setup_driver_without_firmware(self):
-        q, confirm = queue.Queue(), Mock(return_value=False)
-        def upstream(command, firmware):
-            self.assertEqual((command, firmware), ('setup-driver', None))
-            self.assertFalse(gui.ui.confirm("Set up the Disc's WinUSB driver?", default=False))
-            return 3
-        with patch.object(gui.cli, 'check_portable_tools') as tools, \
-             patch.object(gui.cli, 'run_diskos', side_effect=upstream) as run, \
-             patch.object(gui.cli, 'obtain_firmware') as obtain:
-            self.assertEqual(gui.DiskOSBackend().setup_driver(q, confirm), 3)
-        tools.assert_called_once()
-        run.assert_called_once()
+    def test_driver_adapter_preserves_restart_instructions_without_firmware(self):
+        from diskos_installer import __main__ as upstream, windows_usb
+        q, confirm = queue.Queue(), Mock(return_value=True)
+        restart = {'reboot_required': True, 'message': 'Restart Windows, then reconnect the DISC.'}
+
+        def setup(report, ask):
+            self.assertTrue(ask())
+            return restart
+
+        with (patch.object(upstream, '_Lock') as lock,
+              patch.object(windows_usb, 'setup_driver', side_effect=setup),
+              patch.object(gui.cli, 'obtain_firmware') as obtain):
+            self.assertEqual(gui.DiskOSBackend().setup_driver(q, confirm), restart)
+        lock.return_value.__enter__.assert_called_once()
+        lock.return_value.__exit__.assert_called_once()
         obtain.assert_not_called()
-        self.assertIn('WinUSB driver?', confirm.call_args.args[0])
+        self.assertIn('WinUSB', confirm.call_args.args[0])
+        title, message, *_ = gui.stage_text('restart', gui.DRIVER, restart['message'])
+        self.assertEqual(title, 'Restart Windows')
+        self.assertEqual(message, restart['message'])
 
     def test_driver_ready_reads_only_the_windows_inventory(self):
         from diskos_installer import windows_usb

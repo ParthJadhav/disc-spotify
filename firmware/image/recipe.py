@@ -389,6 +389,10 @@ def build(firmware, output, root=ROOT):
         image = Path(stage) / 'image.bin'
         audit_file = image.with_suffix('.manifest.json')
         imagebuild.extract_stock_rootfs(str(firmware), str(stock), str(work))
+        if sys.platform == 'win32':
+            # Exercise the same stock input gate as install and restore, including
+            # the native Windows path passed to the bundled MSYS extractor.
+            imagebuild.validate_stock_rootfs(str(stock), allow_override=False)
         with shipping_components(root):
             imagebuild.build_image(str(stock), str(root / 'build/ui/mq_ui'), 'public',
                                    str(image), str(work), no_ota=True)

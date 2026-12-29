@@ -120,9 +120,15 @@ class DiskOSBackend:
             raise ValueError('Cannot read the Windows USB driver state. Reconnect the DISC and try again.') from error
 
     def setup_driver(self, events, confirm):
-        # Upstream setup-driver owns its lock, inventory, confirmation and elevation. No firmware, never flashes.
+        # The CLI maps both success and reboot_required to exit 0. Keep the
+        # structured result under the same upstream machine-wide lock.
+        from diskos_installer import __main__ as upstream, windows_usb
         cli.check_portable_tools()
-        return self.run(DRIVER, None, events, confirm)
+        with upstream._Lock():
+            return windows_usb.setup_driver(
+                lambda line: events.put(('log', {'line': line})),
+                lambda: confirm('Set up WinUSB for the DISC? Windows will ask for administrator approval. '
+                                'This will not flash the player.'))
 
     def run(self, command, firmware, events, confirm):
         from diskos_installer import __main__ as upstream
@@ -163,7 +169,7 @@ class DiskOSBackend:
 
 class Controller:
     """One run at a time. Widgets only consume events on Tk's main thread."""
-    TERMINAL = {'welcome', 'done', 'cancelled', 'failed'}
+    TERMINAL = {'welcome', 'done', 'cancelled', 'failed', 'restart'}
 
     def __init__(self, backend=None):
         self.backend = backend or DiskOSBackend(self._download_status)
@@ -214,12 +220,12 @@ class Controller:
     def _run_driver(self):
         try:
             result = self.backend.setup_driver(self.events, self._confirm)
-            if result == 0:
-                self._state('done', 'USB driver ready. No flash has started.')
-            elif result == 3:
-                self._state('cancelled', 'Driver setup cancelled. Nothing changed.')
+            if result.get('reboot_required'):
+                self._state('restart', result['message'])
+            elif result.get('aborted'):
+                self._state('cancelled', result['message'])
             else:
-                raise ValueError(f'Driver setup stopped (exit {result}). Read the details below.')
+                self._state('done', result['message'])
         except (Exception, SystemExit) as error:
             with self.lock:
                 self._state('failed', str(error))
@@ -338,6 +344,8 @@ def stage_text(state, command, message=''):
     if driver and state == 'confirm':
         return ('Confirm driver setup', 'Read the summary before you choose OK. Cancel is the default '
                 'and changes nothing.', (), False)
+    if driver and state == 'restart':
+        return 'Restart Windows', message, (), False
     if driver and state == 'done':
         return 'USB driver is ready', 'Keep the DISC connected and return to setup.', (), False
     if driver and state == 'failed':
@@ -526,7 +534,7 @@ class App:
             # Unmapping a focused button does not stop Tk dispatching Space to it.
             self.root.focus_set()
         self.shown = key
-        finished = state in {'done', 'cancelled', 'failed'}
+        finished = state in Controller.TERMINAL and state != 'welcome'
         for widget in self.inputs:
             widget.configure(state='normal' if state == 'welcome' else 'disabled')
         self.again.configure(state='normal' if finished else 'disabled')
@@ -553,7 +561,7 @@ class App:
         self.primary.configure(text='Continue' if install else 'Continue to Restore')
         self.alternate.configure(text='Restore Stock Firmware…' if install else 'Back to Install')
         finish_label = 'Back to Setup' if operation == DRIVER else 'Done'
-        self.again.configure(text=finish_label if state == 'done' else 'Start Over')
+        self.again.configure(text='Close' if state == 'restart' else finish_label if state == 'done' else 'Start Over')
         self._visible(self.welcome, self.alternate, self.primary, show=state == 'welcome')
         self._visible(self.details_toggle, show=state != 'welcome')
         self._visible(self.activity, show=state in self.BUSY)
@@ -641,9 +649,9 @@ class App:
         self.render()
 
     def start_over(self):
-        if self.view() not in {'done', 'cancelled', 'failed'}:
+        if self.view() not in Controller.TERMINAL or self.view() == 'welcome':
             return
-        if self.view() == 'done' and self.operation != DRIVER:
+        if self.view() == 'restart' or (self.view() == 'done' and self.operation != DRIVER):
             self.close()
             return
         self.show_details.set(False)
