@@ -248,7 +248,9 @@ static char held_title[129], held_artist[97];   /* Now Playing's last named trac
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
+static lv_indev_t *scrub_indev;   /* the pointer that scrubs; NULL for synthetic events */
 static int32_t scrub_restore;   /* the ring's own value, put back when a press turns out not to be a scrub */
+static bool scrub_lifted(void) { return scrub_indev&&lv_indev_get_state(scrub_indev)!=LV_INDEV_STATE_PRESSED; }
 static void toast_front(void);                /* build.c: Spotify's toast stays the top layer */
 static void toast_hide(lv_timer_t *unused);
 static void scrub_end(bool restore);          /* commands.c: the ring back to its resting look */

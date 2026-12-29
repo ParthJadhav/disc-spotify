@@ -663,7 +663,7 @@ static void shuffle_after_step(uint64_t now) {
     begin(CAT_SHUFFLE,NULL,0,client.state.playback.generation,1);
     if(!(cat_busy(&client)&&client.command==CAT_SHUFFLE)) setting_wait=CAT_STATUS;
 }
-bool spotify_scrubbing(void) { return scrubbing; }
+bool spotify_scrubbing(void) { return scrubbing&&!scrub_lifted(); }
 static bool can_seek(void) {
     const cat_playback *p=&client.state.playback;uint64_t at,length;
     return client.seek_capable&&valid&&!client.state.reconnecting&&!playback_failed()&&(playback_active(p)||!strcmp(p->phase,"paused"))&&!p->load_pending
@@ -681,6 +681,8 @@ static bool can_seek(void) {
 /* px a finger travels ALONG the ring before a press is a scrub: this panel's taps wobble 10-16 px (the tap guard in
  * theme_kit.c uses 16), and only motion around the circle counts, so a rim tap or resting thumb never seeks */
 #define RING_DRAG_MIN 16
+/* px a finger can move between two reads of the panel */
+#define RING_REPRESS_MAX 48
 static bool ring_travelled(lv_point_t from,lv_point_t to) {
     int64_t rx=from.x-180,ry=from.y-180,dx=to.x-from.x,dy=to.y-from.y;
     int64_t cross=dx*ry-dy*rx;   /* |cross| / |r| = travel along the tangent at the press point */
@@ -719,7 +721,6 @@ static bool scrub_moved;
 /* the playback a scrub started on, and its length: a scrub never seeks another track (an auto-advance under the finger)
  * nor maps the finger onto another length */
 static uint64_t scrub_generation, scrub_length;
-static lv_indev_t *scrub_indev;
 /* every way a scrub ends: the ring back to its thin, knobless look; restore puts the arc back where the finger found it */
 static void scrub_end(bool restore) {
     scrubbing=false;strip_press=STRIP_REFUSED;scrub_pin=0;
@@ -748,10 +749,19 @@ static void ring_scrub(lv_event_t *event) {
     lv_event_code_t code=lv_event_get_code(event);uint64_t length;
     lv_indev_t *indev=lv_indev_active();lv_point_t p={0};
     if(indev) lv_indev_get_point(indev,&p);
+    if(code==LV_EVENT_PRESSED&&scrubbing&&indev) {
+        /* Pressed anew in mid-scrub (LVGL forgot the ring, see scrub_end): where the finger was, the same drag goes on.
+         * Elsewhere it is another touch, whose lift went unseen: the old drag is dropped and this press starts afresh */
+        if(abs(p.x-scrub_last.x)<=RING_REPRESS_MAX&&abs(p.y-scrub_last.y)<=RING_REPRESS_MAX) {
+            if(!can_seek()) { scrub_end(true);render(); }
+            return;
+        }
+        scrub_indev=NULL;scrub_end(true);
+    }
     if(code==LV_EVENT_PRESSED) {
         strip_press=STRIP_NONE;
         scrub_restore=lv_arc_get_value(now_ring);
-        if(indev) scrub_from=p;
+        if(indev) scrub_from=scrub_last=p;
         scrub_indev=indev;
         if(!can_seek()) { strip_press=STRIP_REFUSED;return; }
         if(indev&&ring_strip(p)) { strip_press=STRIP_OFFERED;return; }

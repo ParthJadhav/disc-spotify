@@ -1634,6 +1634,40 @@ static void ring_pointer_flows(const cat_state *play, const cat_queue *qp) {
       CHECK(!finger_scrubbed && start == 4 && under == start && lv_arc_get_value(now_ring) == start && count_sent(CAT_SEEK, before) == 0, "#43: a cancelled scrub's finger leaves the next song's ring alone (%d, %d)", (int)start, (int)under);
       qpoll(play, qp, false); }
     before = sent_count; finger_round(100, 160); finger_up(); CHECK(count_sent(CAT_SEEK, before) == 1, "#43: the next press scrubs again"); ring_settled(play, qp);
+    /* LVGL forgets the pressed object whenever some widget is disabled, with no PRESS_LOST, and presses the ring anew on the
+     * next read. However the finger then lifts, the scrub must not outlive it: main.c stands down while one lasts */
+#define RING_AT_REST (!spotify_scrubbing() && !scrubbing && lv_obj_get_style_arc_width(now_ring, LV_PART_INDICATOR) == 4 && lv_obj_get_style_arc_width(now_ring, LV_PART_MAIN) == 4 \
+                      && lv_obj_get_style_bg_opa(now_ring, LV_PART_KNOB) == LV_OPA_TRANSP)
+    was = lv_arc_get_value(now_ring);
+    /* A: a poll mid-drag brings a pending control: no seek is possible any more */
+    held = *play; held.playback.control_pending = true;
+    before = sent_count; finger_round(90, 120); CHECK(spotify_scrubbing(), "#43 re-press: a drag from 3 o'clock scrubs");
+    qpoll(&held, qp, false); finger_round(120, 160); finger_up();
+    CHECK(RING_AT_REST && lv_arc_get_value(now_ring) == was && count_sent(CAT_SEEK, before) == 0, "#43 re-press: a control pending mid-drag ends the scrub (scrubbing %d, value %d, was %d)", scrubbing, (int)lv_arc_get_value(now_ring), (int)was);
+    qpoll(play, qp, false); CHECK(RING_AT_REST && !strcmp(text(now_time), "1:23 / 3:45"), "#43 re-press: the time is the song's again (%s)", text(now_time));
+    /* B: an unrelated button is disabled while the finger is outside, then inside, the 9 o'clock strip: one scrub, one seek */
+    static const int reset_at[] = { 200, 270 };
+    for(unsigned i = 0; i < 2; i++) {
+        before = sent_count; finger_round(180, reset_at[i]); lv_obj_add_state(back_button, LV_STATE_DISABLED); lv_obj_remove_state(back_button, LV_STATE_DISABLED);
+        finger_round(reset_at[i] + 3, 300); CHECK(finger_scrubbed && spotify_scrubbing(), "#43 re-press at %d: still the same scrub", reset_at[i]); finger_up();
+        CHECK(RING_AT_REST && count_sent(CAT_SEEK, before) == 1 && sent_offset[before] >= 183000 && sent_offset[before] <= 189000, "#43 re-press at %d: seeks once, on release (%d, %u)", reset_at[i], count_sent(CAT_SEEK, before), (unsigned)sent_offset[before]);
+        ring_settled(play, qp);
+    }
+    /* and lifted there, barely moved since: the drag before it counts */
+    before = sent_count; finger_round(180, 270); lv_obj_add_state(back_button, LV_STATE_DISABLED); lv_obj_remove_state(back_button, LV_STATE_DISABLED);
+    finger_round(270, 273); finger_up();
+    CHECK(RING_AT_REST && count_sent(CAT_SEEK, before) == 1 && sent_offset[before] >= 167000 && sent_offset[before] <= 173000, "#43 re-press in the strip, then lifted: the scrub ends and seeks once (scrubbing %d, %d, %u)", scrubbing, count_sent(CAT_SEEK, before), (unsigned)sent_offset[before]);
+    ring_settled(play, qp);
+    /* C: the finger lifts before LVGL presses again: no event reaches the ring, the next poll puts it right */
+    for(int poll = 1; poll >= 0; poll--) {
+        before = sent_count; finger_round(90, 120); lv_obj_add_state(back_button, LV_STATE_DISABLED); lv_obj_remove_state(back_button, LV_STATE_DISABLED); finger_up();
+        CHECK(!spotify_scrubbing(), "#43 re-press: a lifted finger does not hold the gestures");
+        if(poll) { qpoll(play, qp, false); CHECK(RING_AT_REST && lv_arc_get_value(now_ring) == was && !strcmp(text(now_time), "1:23 / 3:45"), "#43 re-press: lifted unseen, the next poll ends the scrub"); }
+        /* D: or another touch comes first: it is its own press, and a tap */
+        else { finger_to(on_ring(200).x, on_ring(200).y); finger_up(); CHECK(RING_AT_REST && lv_arc_get_value(now_ring) == was, "#43 re-press: a tap elsewhere is not the old drag (%d)", (int)lv_arc_get_value(now_ring)); }
+        CHECK(count_sent(CAT_SEEK, before) == 0, "#43 re-press: and seeks nothing");
+    }
+    qpoll(play, qp, false);
     /* mirrored gestures: Back starts at the right edge there, and the left edge is plain ring */
     back_right = true; was = lv_arc_get_value(now_ring);
     static const lv_point_t mirrored[][2] = { { { 346, 180 }, { 170, 180 } }, { { 336, 120 }, { 160, 120 } }, { { 336, 240 }, { 160, 240 } }, { { 300, 65 }, { 140, 65 } } };
