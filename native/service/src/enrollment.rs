@@ -28,8 +28,10 @@ mod store;
 use ipc::admit_client;
 use store::{FsOutcome, open_store, owned_fs, owned_fs_until, validated_empty};
 
+#[cfg(any(test, feature = "qualification"))]
+use ipc::dispatch;
 #[cfg(test)]
-use ipc::{Incoming, dispatch, parse_incoming, request_line};
+use ipc::{Incoming, parse_incoming, request_line};
 
 #[path = "session_recovery.rs"]
 mod session_recovery;
