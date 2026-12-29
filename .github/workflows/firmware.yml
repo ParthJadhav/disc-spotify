@@ -1,14 +1,21 @@
 name: Firmware updater host tests
 on:
+  workflow_call:
   push:
+    branches: [main]
     paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/notices/**', 'scripts/generate-dependency-notices.sh', 'scripts/tests/test_dependency_notices.py', 'scripts/build-*.sh', 'scripts/build_receipt.py', 'scripts/docker-common.sh', 'scripts/rust-build-common.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
   pull_request:
     paths: ['firmware/**', 'installer/**', 'scripts/*update*', 'scripts/notices/**', 'scripts/generate-dependency-notices.sh', 'scripts/tests/test_dependency_notices.py', 'scripts/build-*.sh', 'scripts/build_receipt.py', 'scripts/docker-common.sh', 'scripts/rust-build-common.sh', 'tools/device/run-native.sh', '.github/workflows/firmware.yml']
+permissions:
+  contents: read
+
 jobs:
   host:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: python3 -m unittest discover -s firmware/tests -v
       - name: Enable the unprivileged SquashFS repack regression
         run: |
@@ -19,11 +26,8 @@ jobs:
       - run: python3 -m unittest discover -s installer/tests -v
       - run: python3 -m unittest discover -s scripts/tests -p test_dependency_notices.py -v
   portable-windows:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: windows-2022
     timeout-minutes: 10
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v4
         with:

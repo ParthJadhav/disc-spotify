@@ -1,0 +1,43 @@
+name: Publish source preview
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  ui:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/host-tests.yml
+  native:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/native.yml
+  firmware:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/firmware.yml
+
+  publish:
+    needs: [ui, native, firmware]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package the tested commit
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          scripts/package-source.sh "$RUNNER_TEMP/source"
+      - name: Publish a source-only prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          short=${GITHUB_SHA:0:12}
+          tag="source-$short"
+          # A normal push allows a retry at the same commit and rejects a moved tag.
+          git -c credential.helper='!gh auth git-credential' push origin "$GITHUB_SHA:refs/tags/$tag"
+          gh release create "$tag" --verify-tag --prerelease \
+            --title "Riffnook source preview · $short" \
+            --notes "Source for commit $GITHUB_SHA. No installer, update or FiiO firmware is included. For device builds, clone the tagged revision and follow [Building]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag/docs/BUILDING.md). Check the attached archive with \`shasum -a 256 -c SHA256SUMS\`. Riffnook is unofficial and requires Spotify Premium." \
+            "$RUNNER_TEMP/source/riffnook-$short.tar.gz" "$RUNNER_TEMP/source/SHA256SUMS"

@@ -1,19 +1,28 @@
 name: host-tests
 on:
+  workflow_call:
   push:
+    branches: [main]
   pull_request:
+permissions:
+  contents: read
+
 jobs:
   ui:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify the source archive
+        run: scripts/package-source.sh "$RUNNER_TEMP/source"
       - name: Check the production UI theme rules
         run: make -C ui check-theme
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pil
       - name: DISC checks with synthetic responses
         run: python3 -I -B -m unittest discover -s tools/device/queue-status
       - name: UI host tests (geometry against the round glass, parser, art, guards)
-        run: make -C ui/tests/spotify all OUT=$PWD/build/ui-tests -j4
+        run: make -C ui/tests/spotify all OUT="$PWD/build/ui-tests" -j4
       - name: Detect missing frames, failed writes and differences between renders
         run: DISC_UI_TESTS="$PWD/build/ui-tests" python3 -I -B -m unittest discover -s scripts/tests -p test_ui_frames.py
       - name: Contact sheet of every Spotify screen

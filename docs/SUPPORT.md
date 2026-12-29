@@ -2,7 +2,7 @@
 
 Name chosen by the owner on 20 October 2026: **Riffnook**, replacing SpotiDisc.
 
-Decision, 20 October 2026: Riffnook will be free and open source, with optional
+Decision, 20 October 2026: Riffnook is free and open source, with optional
 donations supporting development. This supersedes the earlier paid-client and
 paid-Pro-pack options considered in the research documents.
 
@@ -15,10 +15,9 @@ paid-Pro-pack options considered in the research documents.
 - Keep existing component licenses and corresponding-source obligations.
   See [THIRD_PARTY.md](../THIRD_PARTY.md) and [LICENSING.md](LICENSING.md).
 
-The repository remains private while the public release is prepared. Before
-changing visibility, check the entire published history and release assets for
-credentials, account data, device captures, development-only builds and FiiO
-files. A source license is not a substitute for that publication check.
+The [public repository](https://github.com/ParthJadhav/disc-spotify) includes
+source code and development tools. Keep account data, credentials, device
+captures, development builds and FiiO files out of issues and pull requests.
 The [publication checklist](PUBLICATION.md) separates public-source preparation,
 installable-release checks and optional donation setup.
 

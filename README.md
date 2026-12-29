@@ -12,7 +12,9 @@
 > **Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
 > by Spotify or FiiO.**
 >
-> Status: **pre-release.** There is no public download yet. See [what remains](docs/ROADMAP.md).
+> **Source preview** · [Releases](https://github.com/ParthJadhav/disc-spotify/releases) · [CI checks](https://github.com/ParthJadhav/disc-spotify/actions) · [Roadmap](docs/ROADMAP.md)
+>
+> The source is public. There is no installable release yet.
 
 ## What it does
 
@@ -46,12 +48,12 @@ To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
 - **Not every Premium account plays.** Some accounts sign in but are refused audio
   ([librespot #1649](https://github.com/librespot-org/librespot/issues/1649)), and Spotify can change its service
   at any time.
-- **It will be free and open source**, supported by optional donations, with nothing locked behind payment:
-  [support and contributions](docs/SUPPORT.md).
+- **Free and open source.** All features are available without payment to the project.
+  See [support and contributions](docs/SUPPORT.md).
 
 ## Install
 
-There is nothing to download yet. When a release is published, its installer will build the firmware image on your
+Source archives cannot be flashed. The planned installer will build the firmware image on your
 computer from your own official FiiO V2.57 file and flash it over USB, from an Apple Silicon Mac or a Linux x86-64
 computer. It can also restore the stock firmware. Read [Privacy and support](docs/PRIVACY.md) first, then follow
 [the install guide](docs/INSTALL.md).
@@ -86,5 +88,6 @@ Riffnook was previously developed as SpotiDisc. Code, paths and binaries keep th
 purpose, because installed devices and updates depend on it. The Spotify logo is not used. Details:
 [LICENSING.md](docs/LICENSING.md).
 
-The UI in `ui/` derives from the diskOS UI and is **GPL-3.0-or-later** (see `ui/COPYING`). Everything else is MIT
-unless a file says otherwise. Third-party notices: [THIRD_PARTY.md](THIRD_PARTY.md).
+The [UI](ui/COPYING) and [audio helper](helper/COPYING) are **GPL-3.0-or-later**.
+Other project code uses the [MIT license](LICENSE) unless marked otherwise.
+See [third-party notices](THIRD_PARTY.md) for bundled dependencies.

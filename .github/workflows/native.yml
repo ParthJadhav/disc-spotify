@@ -1,14 +1,21 @@
 name: Native and helper fixtures
 on:
+  workflow_call:
   push:
+    branches: [main]
     paths: ['native/**', 'ui/**', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', 'scripts/tests/test_service_polls.py', '.github/workflows/native.yml']
   pull_request:
     paths: ['native/**', 'ui/**', 'helper/**', 'firmware/mips/**', 'scripts/*native*', 'scripts/*helper*', 'scripts/rust-build-common.sh', 'scripts/docker-common.sh', 'scripts/tests/test_docker_limits.py', 'scripts/tests/test_native_audio_mips.py', 'scripts/tests/test_service_polls.py', '.github/workflows/native.yml']
+permissions:
+  contents: read
+
 jobs:
   linux-fixtures:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: python3 -m unittest discover -s scripts/tests -p test_docker_limits.py
       - run: python3 -I -B -m unittest discover -s scripts/tests -p test_native_audio_mips.py
       - run: python3 -I -B -m unittest discover -s scripts/tests -p test_service_polls.py

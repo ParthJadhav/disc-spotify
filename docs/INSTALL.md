@@ -1,5 +1,8 @@
 # Install Riffnook
 
+> These instructions apply to installer releases. Source previews contain no installer
+> or flashable image. Developers can follow the [build guide](BUILDING.md).
+
 Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify
 Premium. Not affiliated with or endorsed by Spotify or FiiO.
 
