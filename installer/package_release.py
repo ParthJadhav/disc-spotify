@@ -27,8 +27,8 @@ PRIVACY_NOTICE = 'Privacy and support.txt'
 
 
 def check_app_host(tags):
-    if tags not in (None, ['macos-arm64']) or sys.platform != 'darwin' or platform.machine() != 'arm64':
-        raise ValueError('--app requires native arm64 macOS Python and either all targets or --platform macos-arm64')
+    if (tags is not None and 'macos-arm64' not in tags) or sys.platform != 'darwin' or platform.machine() != 'arm64':
+        raise ValueError('--app requires native arm64 macOS Python and the macos-arm64 target')
     import tkinter  # Fail before downloading/staging if the build Python has no Tk.
     if sys.version_info < (3, 10):
         raise ValueError('app packaging needs Python 3.10+ with Tcl/Tk (not system Python)')
@@ -161,6 +161,8 @@ def stage_components(stage, manifest, source, commit):
             continue
         if 'tests' in relative.parts or relative == Path('docs/DEVICE-LOG.md'):
             continue
+        if relative == Path('installer/install.sh') or relative.parts[:2] == ('installer', 'art'):
+            continue
         if relative.parts[:3] == ('firmware', 'update', 'keys'):
             continue  # Only the exact selected trust set is delivered below.
         destination = stage / relative
@@ -196,8 +198,6 @@ def stage_components(stage, manifest, source, commit):
         f'Read {PRIVACY_NOTICE} before installing or signing in.\n'
         'See notices/ for UI and helper licenses and native/helper Cargo dependency reports.\n'
         'See docs/INSTALL.md. Python 3.10+ required; Docker is not required.\n'
-        'Create a venv, then pip install --require-hashes -r installer/requirements.txt.\n'
-        'Build only: python installer/disc_installer.py build --firmware <your-FiiO-zip>\n'
         'Firmware images and the official FiiO zip must never be redistributed.\n')
 
 
@@ -263,6 +263,11 @@ def assemble(args, manifest, out, commit):
         for tag in args.platform or ['linux-x86_64', 'macos-arm64', 'windows-x86_64']:
             hoststage = Path(temp) / tag
             shutil.copytree(stage, hoststage)
+            if not tag.startswith('windows'):
+                shutil.copy2(ROOT / 'installer/install.sh', hoststage / 'install.sh')
+                guide = hoststage / 'README.txt'
+                guide.write_text('Open a terminal here and run: sh install.sh\n'
+                                 'Build without USB: sh install.sh build --download\n\n' + guide.read_text())
             tools = hoststage / 'firmware/image/upstream'
             unpack_tools(download_tools(tag, args.cache), tools)
             vendor = tools / 'vendor' / tag

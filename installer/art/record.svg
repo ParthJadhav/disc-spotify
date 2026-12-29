@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <defs>
+    <linearGradient id="case" x2="0.3" y2="1">
+      <stop stop-color="#ffb05d"/><stop offset="1" stop-color="#f05221"/>
+    </linearGradient>
+    <linearGradient id="vinyl" x1=".20" y1="0" x2=".80" y2="1">
+      <stop stop-color="#454655"/><stop offset=".48" stop-color="#181820"/><stop offset="1" stop-color="#30303c"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="0" y2="1">
+      <stop stop-color="#fff5d9"/><stop offset="1" stop-color="#ffa067"/>
+    </linearGradient>
+  </defs>
+  <rect x="25" y="29" width="206" height="206" rx="48" fill="#bc3a16"/>
+  <rect x="25" y="24" width="206" height="206" rx="48" fill="url(#case)" stroke="url(#rim)" stroke-width="2"/>
+  <circle cx="128" cy="129" r="83" fill="#ffbd81"/>
+  <circle cx="128" cy="126" r="83" fill="#13141b"/>
+  <circle cx="128" cy="126" r="79" fill="url(#vinyl)"/>
+  <path fill="#fff" opacity=".105" d="M128 126 71 72Q83 58 105 51Zm0 0 57 54Q173 194 151 201Z"/>
+  <g fill="none" stroke="#aeaebd" stroke-width="1.2" opacity=".28">
+    <circle cx="128" cy="126" r="72"/><circle cx="128" cy="126" r="65"/>
+    <circle cx="128" cy="126" r="58"/><circle cx="128" cy="126" r="51"/>
+  </g>
+  <circle cx="128" cy="126" r="41" fill="#101118"/>
+  <circle cx="128" cy="126" r="38" fill="#fff4dc"/>
+  <path d="M128 105v39m-17-16 17 17 17-17" fill="none" stroke="#e95220" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

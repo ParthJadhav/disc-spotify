@@ -14,6 +14,8 @@ class ReleaseOutputs(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
+        (self.root / 'installer').mkdir()
+        (self.root / 'installer/install.sh').write_text('#!/bin/sh\n')
         self.dist = self.root / 'dist'
         self.dist.mkdir()
         self.sums = self.dist / 'SHA256SUMS'
@@ -30,7 +32,8 @@ class ReleaseOutputs(unittest.TestCase):
             patch.object(package.build_receipt, 'verify'),
             patch.object(package, 'check_app_host'),
             patch.object(package, 'make_source', side_effect=lambda path, commit: path.write_bytes(b'new')),
-            patch.object(package, 'stage_components'),
+            patch.object(package, 'stage_components', side_effect=lambda stage, *_:
+                         (stage / 'README.txt').write_text('Release notes')),
             patch.object(package, 'stage_notices'),
             patch.object(package.subprocess, 'run'),
             patch.object(package, 'download_tools'),
@@ -91,6 +94,14 @@ class ReleaseOutputs(unittest.TestCase):
                            self.dist / 'disc-spotify-1-installer-windows-x86_64.zip'])
         self.assertEqual(self.sums.read_text(), ''.join(
             f'{package.recipe.sha256(path)}  {path.name}\n' for path in expected))
+
+    def test_mac_app_can_ship_alongside_linux_without_windows(self):
+        with patch.object(sys, 'argv', ['package_release', '--app', '--platform', 'macos-arm64',
+                                        '--platform', 'linux-x86_64']):
+            package.main()
+        self.assertIn(self.app.name, self.sums.read_text())
+        self.assertIn('installer-linux-x86_64.zip', self.sums.read_text())
+        self.assertNotIn('windows', self.sums.read_text())
 
     def test_checkout_change_during_assembly_keeps_previous_release(self):
         before = self.snapshot()

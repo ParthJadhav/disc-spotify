@@ -351,32 +351,36 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
         self.finish(controller)
         self.assertEqual(controller.state, 'done')
 
+    def headless_app(self, controller):
+        """App's event handling without a display: every widget is a Mock."""
+        app = gui.App.__new__(gui.App)
+        app.controller, app.root, app.log = controller, Mock(), Mock()
+        app.started, app.inputs, app.message = None, [], ''
+        for name in ('status', 'bar', 'cancel_button', 'elapsed', 'render', 'open_details'):
+            setattr(app, name, Mock())
+        return app
+
     def test_long_recovery_message_stays_in_scrollable_details(self):
         from diskos_installer.errors import WAIT_THEN_RECOVER
         message = '[E301] UNKNOWN ' + 'line of diagnostic output\n' * 35 + WAIT_THEN_RECOVER
-        app = gui.App.__new__(gui.App)
-        app.controller = gui.Controller(self.backend())
+        app = self.headless_app(gui.Controller(self.backend()))
         app.controller._state('failed', message)
-        app.root, app.log = Mock(), Mock()
-        app.started, app.inputs = None, []
-        app.status, app.bar, app.cancel_button = Mock(), Mock(), Mock()
         tkinter = types.ModuleType('tkinter')
         tkinter.messagebox = Mock()
         with patch.dict(sys.modules, {'tkinter': tkinter}):
             app.poll()
-        summary = app.status.configure.call_args.kwargs['text']
+        headline, summary, lines, _ = gui.stage_text('failed', 'install', app.message)
+        self.assertEqual(headline, 'Installer stopped')
         self.assertIn('E301', summary)
         self.assertIn('details', summary)
         self.assertIn('at least 25 minutes', summary)
         self.assertLess(len(summary), 150)
         app.log.assert_called_once_with(message)
+        app.open_details.assert_called_once_with()
 
     def test_broken_confirmation_dialog_declines_and_keeps_polling(self):
-        app = gui.App.__new__(gui.App)
-        app.controller = Mock(state='confirm', events=queue.Queue())
+        app = self.headless_app(Mock(state='confirm', events=queue.Queue()))
         app.controller.events.put(('confirm', {'summary': 'fixture'}))
-        app.root, app.log = Mock(), Mock()
-        app.started, app.inputs, app.cancel_button = None, [], Mock()
         tkinter = types.ModuleType('tkinter')
         tkinter.messagebox = Mock()
         tkinter.messagebox.askokcancel.side_effect = RuntimeError('dialog failed')
@@ -440,10 +444,11 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
                 with self.assertRaises(ValueError):
                     package.check_app_host(tags)
 
-    def test_native_app_host_accepts_all_targets_or_mac_only(self):
+    def test_native_app_host_accepts_target_sets_including_mac(self):
         with patch.object(package.sys, 'platform', 'darwin'), patch.object(package.platform, 'machine', return_value='arm64'), patch.dict(sys.modules, tkinter=Mock()):
             package.check_app_host(None)
             package.check_app_host(['macos-arm64'])
+            package.check_app_host(['macos-arm64', 'linux-x86_64'])
 
     def test_app_packaging_installs_hash_checked_wheels_then_freezes_signs_and_zips(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -488,10 +493,7 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
         controller.events.put(('confirm', {'summary': 'Full V2.57 summary'}))
         controller.state = 'confirm'
         controller.worker = Mock()
-        app = gui.App.__new__(gui.App)
-        app.root, app.controller = Mock(), controller
-        app.started, app.inputs = None, []
-        app.cancel_button, app.status, app.bar = Mock(), Mock(), Mock()
+        app = self.headless_app(controller)
         boxes = types.SimpleNamespace(askokcancel=Mock(return_value=False), showwarning=Mock())
         tkinter = types.ModuleType('tkinter')
         tkinter.messagebox = boxes
@@ -531,6 +533,260 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
                     sign_macos.sign(app, env)
                 self.assertFalse(any('staple' in call.args[0] for call in run.call_args_list))
 
+
+
+class FakeController:
+    """Stands in for Controller in the real window: records requests, never touches USB or firmware."""
+    def __init__(self):
+        self.events, self.state, self.worker = queue.Queue(), 'welcome', None
+        self.requests, self.answers, self.cancels = [], [], 0
+
+    def start(self, command, path=None, download=False):
+        self.requests.append((command, path, download))
+        self.emit('preparing', 'Checking / downloading the official FiiO V2.57 zip…')
+
+    def cancel(self):
+        self.cancels += 1
+        return True
+
+    def resolve(self, accepted):
+        self.answers.append(accepted)
+        return True
+
+    def emit(self, state, message=''):
+        self.state = state
+        self.events.put(('state', {'state': state, 'message': message or state}))
+
+
+class GuidedWindow(unittest.TestCase):
+    """Drives the real Tk window with a fake controller."""
+    def setUp(self):
+        try:
+            import tkinter
+            self.root = tkinter.Tk()
+        except ImportError as error:
+            self.skipTest(f'no Tk: {error}')
+        except tkinter.TclError as error:
+            self.skipTest(f'no display for Tk: {error}')
+        self.addCleanup(self.root.destroy)
+        self.root.withdraw()
+        self.controller = FakeController()
+        self.app = gui.App(self.root, self.controller)
+
+    def poll(self):
+        self.app.poll()
+        self.root.update_idletasks()
+
+    def shown(self, widget):
+        while widget is not self.root:
+            if not widget.winfo_manager():
+                return False
+            widget = widget.master
+        return True
+
+    def text(self):
+        from tkinter import ttk
+        found, stack = [], [self.root]
+        while stack:
+            widget = stack.pop()
+            stack.extend(widget.winfo_children())
+            if isinstance(widget, (ttk.Label, ttk.Button, ttk.Checkbutton)) and self.shown(widget):
+                found.append(str(widget.cget('text')))
+        return '\n'.join(found)
+
+    def disabled(self, widget):
+        return widget.instate(['disabled'])
+
+    def test_start_view_keeps_every_prerequisite_and_offers_one_main_action(self):
+        text = self.text()
+        for phrase in ('Install Riffnook', 'full FiiO V2.57', 'kernel and recovery', 'Charge',
+                       'back up', '20 minutes', 'several GB', 'Mac awake', 'unofficial', 'Spotify Premium',
+                       'Pre-release', 'Official FiiO V2.57', 'Automatic download and verification',
+                       'confirm before anything is written', 'Restore Stock Firmware'):
+            self.assertIn(phrase, text)
+        self.assertEqual(self.app.primary.cget('text'), 'Continue')
+        self.assertEqual(str(self.app.primary.cget('default')), 'active')
+        for hidden in (self.app.cancel_button, self.app.again, self.app.activity, self.app.details_frame):
+            self.assertFalse(self.shown(hidden))
+        self.assertLessEqual(self.root.winfo_reqwidth(), 560)
+
+    def test_main_action_uses_the_verified_official_download_then_locks_inputs(self):
+        self.app.primary.invoke()
+        self.assertEqual(self.controller.requests, [('install', None, True)])
+        self.poll()
+        self.assertEqual(self.app.headline.cget('text'), 'Preparing firmware')
+        self.assertIn('Nothing is written to the DISC yet', self.text())
+        self.assertNotIn('back up', self.text())
+        self.assertFalse(self.shown(self.app.primary))
+        self.assertTrue(all(self.disabled(widget) for widget in self.app.inputs))
+        self.assertTrue(self.shown(self.app.cancel_button))
+        self.assertFalse(self.disabled(self.app.cancel_button))
+        self.app.cancel_button.invoke()
+        self.assertEqual(self.controller.cancels, 1)
+
+    def test_local_zip_shows_its_name_and_can_switch_back_to_the_official_download(self):
+        chosen = '/Users/someone/Firmware/My V2.57.zip'
+        with patch('tkinter.filedialog.askopenfilename', return_value='') as ask:
+            self.app.source_button.invoke()
+            ask.assert_called_once()
+        self.assertEqual(self.app.source_name.cget('text'), 'Official FiiO V2.57')
+        with patch('tkinter.filedialog.askopenfilename', return_value=chosen):
+            self.app.source_button.invoke()
+        self.assertEqual(self.app.source_name.cget('text'), 'My V2.57.zip')
+        self.assertIn('Local ZIP', self.app.source_detail.cget('text'))
+        self.assertNotIn(chosen, self.text())
+        self.assertIn('Verified before use', self.text())
+        self.assertEqual(self.app.source_button.cget('text'), 'Use Download')
+        self.app.source_button.invoke()
+        self.assertEqual(self.app.source_name.cget('text'), 'Official FiiO V2.57')
+        with patch('tkinter.filedialog.askopenfilename', return_value=chosen):
+            self.app.source_button.invoke()
+        self.app.primary.invoke()
+        self.assertEqual(self.controller.requests, [('install', Path(chosen), False)])
+
+    def test_long_zip_name_is_shortened_without_widening_the_window(self):
+        name = 'SNOWSKY_DISC_update_20260909_v257 (copy from backup drive).zip'
+        self.app.path.set('/Volumes/Backup/' + name)
+        self.app.render()
+        self.root.update_idletasks()
+        shown = self.app.source_name.cget('text')
+        self.assertTrue(shown.startswith('SNOWSKY_DISC') and shown.endswith('.zip') and '…' in shown)
+        self.assertLessEqual(len(shown), 24)
+        self.assertLess(self.app.source_name.winfo_reqheight(), 2 * self.app.strong.metrics('linespace'))
+        self.assertLessEqual(self.root.winfo_reqwidth(), 560)
+
+    def test_restore_is_a_separate_flow_with_its_own_warning(self):
+        self.app.alternate.invoke()
+        text = self.text()
+        self.assertEqual(self.app.headline.cget('text'), 'Restore stock firmware')
+        for phrase in ('Saved files and your Spotify login stay', 'sign out in Riffnook', 'Charge', 'back up',
+                       'Mac awake', 'Back to Install'):
+            self.assertIn(phrase, text)
+        self.assertNotIn('kernel and recovery', text)
+        self.assertEqual(self.app.primary.cget('text'), 'Continue to Restore')
+        self.app.alternate.invoke()
+        self.assertEqual(self.app.primary.cget('text'), 'Continue')
+        self.app.alternate.invoke()
+        self.app.primary.invoke()
+        self.assertEqual(self.controller.requests, [('restore-stock', None, True)])
+
+    def test_usb_wait_shows_only_flash_mode_steps(self):
+        self.app.primary.invoke()
+        self.controller.emit('waiting', 'Power OFF the DISC. Waiting for exactly one DISC in flash mode (a108:eaef)…')
+        self.poll()
+        text = self.text()
+        for phrase in ('Connect the DISC in flash mode', 'Power off the DISC', 'Hold Volume Down',
+                       'plug the DISC into this Mac', 'only one DISC', 'Waiting for one DISC'):
+            self.assertIn(phrase, text)
+        for phrase in ('back up', 'Firmware', 'Continue'):
+            self.assertNotIn(phrase, text)
+        self.assertFalse(self.disabled(self.app.cancel_button))
+        self.assertIn('a108:eaef', self.app.details.get('1.0', 'end'))
+
+    def test_confirmation_uses_a_modal_that_defaults_to_cancel(self):
+        self.controller.emit('confirm')
+        self.controller.events.put(('confirm', {'summary': 'Full V2.57 summary\nProceed?'}))
+        with patch('tkinter.messagebox.askokcancel', return_value=False) as ask:
+            self.poll()
+        self.assertEqual(ask.call_args.args[1], 'Full V2.57 summary\nProceed?')
+        self.assertEqual(ask.call_args.kwargs['default'], 'cancel')
+        self.assertEqual(ask.call_args.kwargs['icon'], 'warning')
+        self.assertEqual(self.controller.answers, [False])
+        self.assertIn('Cancel is the default', self.text())
+        self.assertFalse(self.shown(self.app.cancel_button))
+
+    def test_running_cannot_be_cancelled_or_closed(self):
+        self.app.primary.invoke()
+        self.controller.emit('running')
+        self.controller.worker = Mock(is_alive=Mock(return_value=True))
+        self.poll()
+        text = self.text()
+        for phrase in ('Installing Riffnook', 'about 20 minutes', 'Keep the DISC connected', 'Mac awake'):
+            self.assertIn(phrase, text)
+        self.assertFalse(self.shown(self.app.cancel_button))
+        self.assertTrue(all(self.disabled(widget) for widget in self.app.inputs))
+        with patch('tkinter.messagebox.showwarning') as warn:
+            self.app.close()
+        warn.assert_called_once()
+        self.assertTrue(self.root.winfo_exists())
+
+    def test_failure_opens_scrollable_details_and_never_offers_a_retry(self):
+        from diskos_installer.errors import WAIT_THEN_RECOVER
+        message = '[E301] UNKNOWN ' + 'line of diagnostic output\n' * 35 + WAIT_THEN_RECOVER
+        self.app.primary.invoke()
+        self.controller.emit('failed', message)
+        self.poll()
+        self.assertEqual(self.app.headline.cget('text'), 'Installer stopped')
+        self.assertIn('at least 25 minutes', self.app.intro.cget('text'))
+        self.assertTrue(self.shown(self.app.details_frame))
+        self.assertIn(message, self.app.details.get('1.0', 'end'))
+        self.assertFalse(self.shown(self.app.primary))
+        self.assertEqual(self.app.again.cget('text'), 'Start Over')
+        self.app.again.invoke()
+        self.assertEqual(self.app.headline.cget('text'), 'Install Riffnook')
+        self.assertEqual(len(self.controller.requests), 1)
+        self.assertFalse(self.shown(self.app.details_frame))
+
+    def test_done_shows_the_next_steps_for_each_operation(self):
+        self.app.primary.invoke()
+        self.controller.emit('done')
+        self.poll()
+        text = self.text()
+        for phrase in ('Riffnook is installed', 'Power-cycle the DISC', 'Join Wi-Fi', 'https://spotify.com/pair',
+                       'Spotify Premium is required'):
+            self.assertIn(phrase, text)
+        self.assertEqual(self.app.again.cget('text'), 'Done')
+        with patch.object(self.app, 'close') as close:
+            self.app.again.invoke()
+            close.assert_called_once()
+
+    def test_restore_done_skips_sign_in_instructions(self):
+        self.app.alternate.invoke()
+        self.app.primary.invoke()
+        self.controller.emit('done')
+        self.poll()
+        self.assertIn('Stock firmware restored', self.text())
+        self.assertIn('not erased', self.text())
+        self.assertNotIn('spotify.com/pair', self.text())
+
+    def test_cancelled_reports_what_happened(self):
+        self.app.primary.invoke()
+        self.controller.emit('cancelled', 'Cancelled at the upstream confirmation. Nothing flashed.')
+        self.poll()
+        self.assertIn('Nothing flashed', self.text())
+        self.assertTrue(self.shown(self.app.again))
+
+    def test_download_status_and_progress_reach_the_window(self):
+        self.app.primary.invoke()
+        self.controller.events.put(('status', {'message': 'Downloading FiiO V2.57… 42%'}))
+        self.controller.events.put(('progress', {'completed': 42, 'total': 100}))
+        self.poll()
+        self.assertEqual(self.app.status.cget('text'), 'Downloading FiiO V2.57… 42%')
+        self.assertEqual(str(self.app.bar.cget('mode')), 'determinate')
+        self.assertEqual(float(self.app.bar.cget('value')), 42.0)
+
+    def test_start_errors_are_shown_and_leave_the_start_view(self):
+        self.controller.start = Mock(side_effect=ValueError('An installation is already active.'))
+        with patch('tkinter.messagebox.showerror') as error:
+            self.app.primary.invoke()
+        self.assertIn('already active', error.call_args.args[1])
+        self.assertEqual(self.app.headline.cget('text'), 'Install Riffnook')
+
+    def test_details_are_collapsed_until_asked_and_bounded(self):
+        self.assertFalse(self.shown(self.app.details_toggle))
+        self.app.primary.invoke()
+        self.poll()
+        self.assertTrue(self.shown(self.app.details_toggle))
+        self.assertFalse(self.shown(self.app.details_frame))
+        self.app.details_toggle.invoke()
+        self.assertTrue(self.shown(self.app.details_frame))
+        for number in range(400):
+            self.app.log(f'line {number}')
+        lines = int(self.app.details.index('end-1c').split('.')[0])
+        self.assertLessEqual(lines, 301)
+        self.assertIn('line 399', self.app.details.get('1.0', 'end'))
+        self.app.details_toggle.invoke()
+        self.assertFalse(self.shown(self.app.details_frame))
 
 if __name__ == '__main__':
     unittest.main()
