@@ -26,8 +26,8 @@ def require_flash_host():
     """Use diskOS's host check before asking for firmware or waiting for USB."""
     from diskos_installer import flasher
     if not flasher.flash_eligible(dev_requested=False):
-        raise ValueError('Install and restore require macOS or Linux. '
-                         'On Windows x86-64, use the installer CLI build command with your own firmware zip.')
+        raise ValueError('Install and restore require macOS, Linux or the packaged Windows x64 app. '
+                         'Windows source runs support the build command only.')
 
 
 def check_install_components():

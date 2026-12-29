@@ -21,6 +21,23 @@ Keep a [recovery plan](#restore-the-stock-ui) and read [Privacy and support](PRI
 You can cancel during preparation or while waiting for USB. The final confirmation defaults to Cancel.
 Never disconnect during a write. An uncertain result requires the [recovery instructions](#if-something-goes-wrong).
 
+## Windows 10 and 11 x64
+
+1. [Download the Windows ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/disc-spotify-0.1.0-alpha.2-app-windows-x86_64.zip).
+   Use **Extract All** to a local folder. Keep `_internal` beside **Riffnook Installer.exe**.
+   No Python or WSL needed.
+2. The app is unsigned. Compare the ZIP's SHA-256 with the
+   [release checksum](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/SHA256SUMS)
+   before opening the EXE. Stop if they differ.
+3. Power off the DISC. Hold **Volume Down** while plugging it into your PC. Its screen stays black.
+4. On first use choose **Set Up USB Driver…**. Confirm only for your DISC. Windows may ask for
+   administrator approval for the WinUSB helper. Choose **Back to Setup** when ready.
+5. Click **Continue** or **Choose ZIP…** to use a local copy. Review the separate write confirmation.
+   Keep the PC awake and the DISC connected until verification finishes, then restart and [sign in](#first-sign-in).
+
+This alpha has not been tested on a physical DISC from Windows. Driver setup never starts a write.
+If it reports an unfamiliar driver, stop. Do not replace other drivers.
+
 ## Mac or Linux terminal
 
 Download the portable ZIP for [Apple Silicon](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-installer-macos-arm64.zip)
@@ -43,7 +60,7 @@ To **build only** without connecting or writing to a player, run
 The output is `build/image/disc-spotify.bin` plus its audit report. Use `--output /path/to/new.bin`
 for a fresh destination on a filesystem supporting hard links. Existing outputs are never replaced.
 
-Windows flashing and restore are unsupported. Intel Macs and ARM Linux are not packaged.
+Intel Macs, ARM Linux and Windows on ARM are not supported.
 
 ## First sign-in
 
@@ -53,7 +70,7 @@ Only sign in on a player you control. The saved login and the means to decrypt i
 
 ## Restore the stock UI
 
-Open the Mac installer and choose **Restore Stock Firmware…**, or run `sh install.sh restore-stock` in the portable folder.
+Open the Mac or Windows installer and choose **Restore Stock Firmware…**, or run `sh install.sh restore-stock` in the portable folder.
 Use the same official V2.57 firmware and USB steps. Restore works without a saved image.
 **Restoring keeps your files and saved Spotify login.** [Sign out on the DISC](PRIVACY.md#how-do-i-remove-my-sign-in-before-lending-selling-or-restoring)
 first to remove the login.
@@ -63,7 +80,7 @@ first to remove the login.
 - **Uncertain write** — Keep the player powered and connected for the entire interval in the error.
   Follow the exact instructions in the details. The installer never retries a write automatically.
 - **Missing files or E232 before confirmation** — Nothing has been flashed. Check free space, compare
-  the ZIP with [SHA256SUMS](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/SHA256SUMS)
+  the ZIP with the Windows checksum above or the [Mac and Linux checksums](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/SHA256SUMS)
   and extract into a new folder. If the app components are damaged, restore is still available
   when the recovery tools are intact.
 - **Linux access denied** — Follow the diskOS guidance to install

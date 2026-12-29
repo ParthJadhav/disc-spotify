@@ -27,14 +27,14 @@ jobs:
       - run: python3 -m unittest discover -s scripts/tests -p test_dependency_notices.py -v
   portable-windows:
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.10'
           architecture: x64
       - name: Check installer host restrictions without USB
         run: python -B -m unittest discover -s installer/tests -p test_host_eligibility.py -v
@@ -42,3 +42,27 @@ jobs:
         run: python -B -m unittest discover -s installer/tests -p test_image_destination.py -v
       - name: Pack and export synthetic data with pinned diskOS tools
         run: python -B installer/tests/check_bundled_tools.py
+      - name: Check Windows image editing and driver prompts without USB
+        run: |
+          python -B -m unittest discover -s installer/tests -p test_windows.py -v
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -B -m unittest discover -s installer/tests -p test_guided.py -k windows -v
+      - name: Install pinned Windows build tools
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r firmware/image/upstream/build/windows-build.lock
+      - name: Build and check the extracted Windows app
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'push' -and $env:GITHUB_REF -eq 'refs/heads/main') {
+            python -B installer/package_windows.py --verify-image
+          } else {
+            python -B installer/package_windows.py
+          }
+      - name: Retain the tested installer from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/disc-spotify-*-app-windows-x86_64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

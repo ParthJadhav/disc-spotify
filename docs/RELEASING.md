@@ -166,14 +166,37 @@ Dev-key-only artifacts are separately marked `-devkey`. Never publish either.
   mksquashfs. POSIX names, links and metadata never need NTFS extraction.
   Its PE dependency closure is checked by upstream before launch. No Docker,
   WSL, manually installed MSYS shell or custom squashfs implementation is needed.
-  **Windows flashing stays disabled by upstream's source-runtime gate.** Do not
-  advertise qualified Windows flashing merely because the zip was produced.
+  Install and restore require the native Windows app below. The Python
+  source runtime stays build-only on Windows.
 
 The component-only tarball has no host tools; use it with qualified LZO-capable
-squashfs tools or the Docker recipe. Released installer zips include the tools.
-Python 3.10+ and network access for the hash-pinned PyUSB 1.3.1 / PyCryptodome
+squashfs tools or the Docker recipe. Portable ZIPs include the tools.
+For source-based launchers, Python 3.10+ and network access for the hash-pinned PyUSB 1.3.1 / PyCryptodome
 3.23.0 dependencies are required. No private venv, absolute developer path or
 prebuilt FiiO-derived image is shipped.
+
+## Build the Windows x64 app
+
+On a clean Windows x64 checkout with CPython 3.12.10, run
+
+```powershell
+python -m pip install --only-binary=:all: --require-hashes -r firmware/image/upstream/build/windows-build.lock
+python -B installer/package_windows.py --verify-image
+```
+
+The Windows installer uses the complete published Alpha 2 device component set.
+When targeting a new device release, update the version, commit and component
+archive SHA-256 in `installer/package_windows.py` together. The Windows build
+embeds the installer commit separately. Keep the pinned upstream sources, native
+tools, notices and corresponding source together. Only a clean frozen x64 build
+gets the diskOS Windows capability. Never use development flash flags.
+
+The packager tests the extracted EXE and verifies that a child without the
+parent's authorization refuses to run. With `--verify-image` it also downloads
+the official FiiO ZIP, builds and audits the image in temporary storage, then
+discards both. Neither check probes USB. The main-branch firmware workflow
+retains only the Windows installer ZIP. Publish it with its SHA-256 and identify
+both commits, signing status and outstanding device checks in the release notes.
 
 ## Build the macOS double-click app
 

@@ -32,7 +32,7 @@ class HostEligibility(unittest.TestCase):
         for command in ('install', 'restore-stock'):
             for flags in ([], ['--download'], ['--firmware', 'fixture.zip']):
                 with self.subTest(command=command, flags=flags), self.assertRaisesRegex(
-                        ValueError, 'macOS or Linux.*build'):
+                        ValueError, 'packaged Windows x64 app.*build'):
                     cli.main([command, *flags])
         self.components.assert_not_called()
         self.obtain.assert_not_called()
@@ -40,7 +40,7 @@ class HostEligibility(unittest.TestCase):
 
     def test_guided_refuses_before_file_selection_or_download(self):
         for download in (False, True):
-            with self.subTest(download=download), self.assertRaisesRegex(ValueError, 'macOS or Linux'):
+            with self.subTest(download=download), self.assertRaisesRegex(ValueError, 'packaged Windows x64 app'):
                 guided.DiskOSBackend().obtain('install', None, download, threading.Event(), threading.Lock())
         self.obtain.assert_not_called()
 

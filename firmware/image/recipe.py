@@ -5,7 +5,7 @@ from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import struct
@@ -216,13 +216,23 @@ def payload_modes(manifest):
         'opt/disc-spotify-resident/manifest.json', 'opt/disc-spotify-resident/README.txt')})
     files.update({'etc/disc-spotify-update/keys/' + name: 0o644
                   for name in manifest['update_public_keys']})
-    directories = {str(parent) for name in files for parent in Path(name).parents if str(parent) != '.'}
+    directories = {str(parent) for name in files for parent in PurePosixPath(name).parents if str(parent) != '.'}
     return files, directories
 
 
 @contextmanager
 def stock_repack_modes(stock, work, manifest):
     """Restore modes lost during unprivileged extraction without changing host permissions."""
+    if sys.platform == 'win32':
+        # The Windows editor works on Linux inodes in memory. Simulating
+        # unprivileged extraction here strips BusyBox's stock setuid bit.
+        original = imagebuild.archive_extraction_fs
+        imagebuild.archive_extraction_fs = imagebuild.ArchiveFS
+        try:
+            yield
+        finally:
+            imagebuild.archive_extraction_fs = original
+        return
     if sys.platform not in ('darwin', 'linux'):
         yield
         return
