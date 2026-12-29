@@ -512,7 +512,7 @@ class Installer(unittest.TestCase):
                         recipe.imagebuild.build_image('stock', 'ui', 'public', output, root)
                 audit.assert_called_once()
                 build.assert_called_once()
-                modes.assert_called_once_with('stock', root)
+                modes.assert_called_once_with('stock', root, recipe.component_manifest(root))
             self.assertFalse(output.exists())
             self.assertIs(recipe.imagebuild.build_image, original)
 
@@ -537,7 +537,7 @@ class Installer(unittest.TestCase):
 
             with patch.object(recipe.sys, 'platform', 'darwin'), patch.object(recipe, 'inventory', return_value=rows), patch.object(recipe.bundle, 'native', return_value='/mksquashfs'), patch.object(recipe.imagebuild, '_run', side_effect=run) as original:
                 with self.assertRaisesRegex(RuntimeError, 'pack failed'):
-                    with recipe.stock_repack_modes('stock', work):
+                    with recipe.stock_repack_modes('stock', work, {'update_public_keys': {}}):
                         recipe.imagebuild._run(['/mksquashfs', '/probe', '/probe.sq'])
                         recipe.imagebuild._run(pack)
                 self.assertIs(recipe.imagebuild._run, original)
@@ -578,12 +578,23 @@ class Installer(unittest.TestCase):
             (tree / 'bin/rm').unlink()
             (tree / 'bin/rm').write_bytes(b'our guard')
             (tree / 'bin/rm').chmod(0o755)
+            # New image directories inherit the user's umask during tree editing.
+            added = tree / 'etc/disc-spotify-update/keys'
+            added.mkdir(parents=True)
+            added.chmod(0o700)
+            manifest = tree / 'etc/diskos_manifest'
+            manifest.write_bytes(b'manifest')
+            manifest.chmod(0o600)
             output = work / 'out.squashfs'
-            with recipe.stock_repack_modes(stock, work):
+            with recipe.stock_repack_modes(stock, work, {'update_public_keys': {'release.pem': 'hash'}}):
                 run([mksq, str(tree), str(output), '-comp', 'lzo', '-all-root', '-noappend', '-no-xattrs'])
             before, after = recipe.inventory(stock, work), recipe.inventory(output, work)
             for name in before.keys() - {'bin/rm'}:
                 self.assertEqual(before[name], after[name], name)
+            self.assertEqual(after['etc/disc-spotify-update/keys']['mode'], '0755')
+            self.assertEqual(after['etc/diskos_manifest']['mode'], '0644')
+            self.assertEqual(manifest.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(added.stat().st_mode & 0o777, 0o700)
             self.assertEqual(after['bin/rm']['type'], 'R')
             self.assertEqual(after['bin/rm']['mode'], '0755')
 
@@ -605,6 +616,7 @@ class Installer(unittest.TestCase):
                 (root / 'helper').mkdir()
                 for name in ['ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'LICENSE', 'THIRD_PARTY.md', 'docs/DEVICE-LOG.md']:
                     (root / name).write_text('notice')
+                shutil.copy2(ROOT / 'installer/install.sh', root / 'installer/install.sh')
                 (root / 'docs/PRIVACY.md').write_text('Offline guide')
                 hook = root / 'firmware/init/S98disc_dev_ssh'
                 hook.write_text('dev hook')
@@ -652,6 +664,7 @@ class Installer(unittest.TestCase):
                 self.assertEqual(archives[0].name.endswith('-devssh.zip'), dev)
                 with zipfile.ZipFile(archives[0]) as archive:
                     names = archive.namelist()
+                    self.assertEqual(archive.read('disc-spotify/install.sh'), (ROOT / 'installer/install.sh').read_bytes())
                     self.assertEqual(archive.read('disc-spotify/SOURCE_COMMIT').decode().strip(), revision)
                     self.assertFalse(any(n.startswith('disc-spotify/build/') and n.endswith('.json') for n in names))
                     for license_path in ('ui/COPYING', 'ui/licenses/example.txt', 'helper/COPYING', 'cargo/SHA256SUMS'):

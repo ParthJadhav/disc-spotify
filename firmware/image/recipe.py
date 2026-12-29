@@ -189,7 +189,7 @@ def shipping_components(root):
             raise ValueError('output component manifest mismatch')
 
     def audited_build(stock, ui, variant, output, work, *args, **kwargs):
-        with stock_repack_modes(stock, work) as before:
+        with stock_repack_modes(stock, work, manifest) as before:
             result = original_build(stock, ui, variant, output, work, *args, **kwargs)
         try:
             audit(stock, output, work, manifest, before, root=root)
@@ -207,8 +207,21 @@ def shipping_components(root):
         imagebuild.build_image = original_build
 
 
+def payload_modes(manifest):
+    files = {name: 0o755 for name in COMPONENTS}
+    # bin/rm must replace the stock BusyBox link, never appear as an addition.
+    files.update({name: 0o755 for name in DISKOS_PAYLOAD if name != 'bin/rm'})
+    files.update({name: 0o644 for name in (
+        'etc/diskos_manifest', 'etc/disc-spotify-update/base-epoch',
+        'opt/disc-spotify-resident/manifest.json', 'opt/disc-spotify-resident/README.txt')})
+    files.update({'etc/disc-spotify-update/keys/' + name: 0o644
+                  for name in manifest['update_public_keys']})
+    directories = {str(parent) for name in files for parent in Path(name).parents if str(parent) != '.'}
+    return files, directories
+
+
 @contextmanager
-def stock_repack_modes(stock, work):
+def stock_repack_modes(stock, work, manifest):
     """Restore modes lost during unprivileged extraction without changing host permissions."""
     if sys.platform not in ('darwin', 'linux'):
         yield
@@ -227,6 +240,13 @@ def stock_repack_modes(stock, work):
                         continue
                     # Keep upstream's cross-platform -all-root ownership policy.
                     pseudo.write(quote(name.encode()) + f" m {row['mode']} 0 0\n".encode())
+                # TreeFS creates directories and diskOS writes its manifest
+                # with the host umask. Normalize only additions in the image.
+                files, directories = payload_modes(manifest)
+                for name in sorted((directories | {'etc/diskos_manifest'}) - rows.keys()):
+                    if (Path(command[1]) / name).exists():
+                        mode = files.get(name, 0o755)
+                        pseudo.write(quote(name.encode()) + f" m {mode:04o} 0 0\n".encode())
                 pseudo.flush()
                 command = [*command, '-pf', pseudo.name, '-root-mode', rows['/']['mode']]
                 return original_run(command, **kwargs)
@@ -261,15 +281,7 @@ def inventory(image, work):
 
 def validate_stock_deltas(delta, manifest):
     """Fail closed: named payload additions and three precise stock edits only."""
-    files = {name: 0o755 for name in COMPONENTS}
-    # bin/rm must replace the stock BusyBox link, never appear as an addition.
-    files.update({name: 0o755 for name in DISKOS_PAYLOAD if name != 'bin/rm'})
-    files.update({name: 0o644 for name in (
-        'etc/diskos_manifest', 'etc/disc-spotify-update/base-epoch',
-        'opt/disc-spotify-resident/manifest.json', 'opt/disc-spotify-resident/README.txt')})
-    files.update({'etc/disc-spotify-update/keys/' + name: 0o644
-                  for name in manifest['update_public_keys']})
-    directories = {str(parent) for name in files for parent in Path(name).parents if str(parent) != '.'}
+    files, directories = payload_modes(manifest)
     for row in delta:
         name, old, new = row['path'], row['stock'], row['image']
         allowed = False

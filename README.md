@@ -9,13 +9,14 @@
   <img src="docs/images/hero.png" width="880" alt="Four Riffnook screens on the round display: Home with a song playing, Now Playing with the cover filling the glass, Liked Songs, and synced lyrics">
 </p>
 
-> **Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
-> by Spotify or FiiO.**
->
-> **Pre-release** · [Downloads](https://github.com/ParthJadhav/disc-spotify/releases) · [CI checks](https://github.com/ParthJadhav/disc-spotify/actions) · [Roadmap](docs/ROADMAP.md)
->
-> For Apple Silicon Macs, look for the **app-macos-arm64.zip** installer in prereleases.
-> Source archives cannot be flashed.
+<p align="center">
+  <a href="https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-app-macos-arm64.zip"><b>Download for Apple Silicon</b></a>
+  · <a href="docs/INSTALL.md#mac-or-linux-terminal">Linux &amp; Terminal</a>
+  · <a href="https://github.com/ParthJadhav/disc-spotify/releases">Releases</a>
+</p>
+
+> **Alpha.** Requires Spotify Premium and a DISC already running complete official FiiO V2.57.
+> Unofficial and unaffiliated with Spotify or FiiO. [Read before installing](docs/INSTALL.md).
 
 ## What it does
 
@@ -54,9 +55,9 @@ To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
 
 ## Install
 
-The installer builds the firmware image locally from your own official FiiO V2.57 file. It can flash the DISC over USB
-or restore stock firmware. Back up your files before installing an alpha build. Read [Privacy and support](docs/PRIVACY.md) first, then follow
-[the install guide](docs/INSTALL.md).
+Back up and charge the DISC. Unzip the Mac app, open **Riffnook Installer** and follow the prompts.
+It builds your image locally and asks before writing. See [installation and recovery](docs/INSTALL.md)
+or [privacy and support](docs/PRIVACY.md).
 
 ## Build from source
 

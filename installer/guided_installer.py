@@ -251,79 +251,307 @@ class Controller:
                     self._state('failed', str(error))
 
 
+# What each stage tells the user. The controller's full messages stay in Details.
+OFFICIAL_SOURCE = 'Official FiiO V2.57'
+CHECKLIST = (
+    'Charge the DISC and back up your files.',
+    'Allow several GB of free space and keep the Mac awake.',
+)
+PREREQUISITES = ('Your DISC needs full FiiO V2.57, including kernel and recovery.', *CHECKLIST)
+NOTICE = 'Pre-release. ' + DISCLAIMER
+RESTORE_WARNING = (f'Saved files and your Spotify login stay on the DISC. '
+                   f'To remove the login, sign out in {PRODUCT_NAME} first.')
+STATUS = {
+    'preparing': 'Checking the firmware…',
+    'waiting': 'Waiting for one DISC in flash mode…',
+    'cancelling': 'Cancelling…',
+    'confirm': 'Waiting for your answer…',
+    'running': 'Working…',
+}
+
+
+def stage_text(state, command, message=''):
+    """(headline, intro, lines, numbered) for one stage: only what matters right now."""
+    install = command == 'install'
+    if state == 'preparing':
+        return ('Preparing firmware', 'Nothing is written to the DISC yet. Keep the ZIP and image private.',
+                (), False)
+    if state == 'waiting':
+        return ('Connect the DISC in flash mode', 'Connect only one DISC.',
+                ('Power off the DISC.', 'Hold Volume Down.', 'Keep holding it and plug the DISC into this Mac.'), True)
+    if state == 'cancelling':
+        return 'Cancelling', 'Finishing the current check. Nothing is written to the DISC.', (), False
+    if state == 'confirm':
+        return ('Confirm to flash', 'Read the summary before you choose OK. Cancel is the default '
+                'and writes nothing.', (), False)
+    if state == 'running':
+        return (f'Installing {PRODUCT_NAME}' if install else 'Restoring stock firmware',
+                'This takes about 20 minutes.',
+                ('Keep the DISC connected.', 'Keep this window open and the Mac awake.'), False)
+    if state == 'done':
+        if install:
+            return (f'{PRODUCT_NAME} is installed', 'Verified on the DISC.',
+                    ('Power-cycle the DISC.', f'Join Wi-Fi, then open {PRODUCT_NAME} → Sign in.',
+                     'Enter the code at https://spotify.com/pair. Spotify Premium is required.'), True)
+        return 'Stock firmware restored', 'Verified. Power-cycle the DISC. Saved files are not erased.', (), False
+    if state == 'cancelled':
+        return 'Cancelled', message or 'Nothing was flashed.', (), False
+    if state == 'failed':
+        return 'Installer stopped', failure_summary(message), (), False
+    if install:
+        return f'Install {PRODUCT_NAME}', '', PREREQUISITES, False
+    return 'Restore stock firmware', RESTORE_WARNING, CHECKLIST, False
+
+
+def source_text(raw):
+    if not raw.strip():
+        return OFFICIAL_SOURCE, 'Automatic download and verification', 'Choose ZIP…'
+    path = Path(raw.strip()).expanduser()
+    name = path.name if len(path.name) <= 24 else path.name[:12] + '…' + path.name[-11:]
+    return name, 'Local ZIP · Verified before use', 'Use Download'
+
+
 class App:
+    WRAP = 500
+    BUSY = {'preparing', 'waiting', 'cancelling', 'confirm', 'running'}
+    ACCENT = {'done': '#34a853', 'failed': '#d93025'}
+
     def __init__(self, root, controller=None):
         import tkinter as tk
-        from tkinter import ttk
+        from tkinter import font, ttk
         from tkinter.scrolledtext import ScrolledText
         self.root, self.controller = root, controller or Controller()
+        self.ttk = ttk
         self.started = None
-        root.title(f'{PRODUCT_NAME} Installer')
-        root.geometry('760x730')
-        root.minsize(740, 660)
-        body = ttk.Frame(root, padding=22)
-        body.pack(fill='both', expand=True)
-        ttk.Label(body, text=f'Install {PRODUCT_NAME}', font=('', 22, 'bold')).pack(anchor='w')
-        ttk.Label(body, text=DISCLAIMER, wraplength=690).pack(anchor='w', pady=10)
-        ttk.Label(body, wraplength=690, text='Before you begin: charge the DISC, back up personal files, '
-                  'and install the COMPLETE official FiiO V2.57 firmware (kernel and recovery). '
-                  'Allow several GB of disk space. Your image is built locally; never share it or the FiiO zip. '
-                  'This is pre-release software; keep a restore path available.').pack(anchor='w')
+        self.dismissed = False   # A finished run was acknowledged; show the start view again.
+        self.message = ''
+        self.shown = None
         self.command = tk.StringVar(value='install')
-        self.inputs = []
-        for title, value in [(f'Install {PRODUCT_NAME}', 'install'), ('Restore stock firmware', 'restore-stock')]:
-            button = ttk.Radiobutton(body, text=title,
-                                     variable=self.command, value=value)
-            button.pack(anchor='w', pady=3)
-            self.inputs.append(button)
-        ttk.Label(body, text='Restore keeps saved files and Spotify credentials. Sign out on the player first '
-                  'if you want to remove your saved login.', wraplength=690).pack(anchor='w', pady=5)
-        self.path = tk.StringVar()
-        entry = ttk.Entry(body, textvariable=self.path)
-        entry.pack(fill='x', pady=(10, 4))
-        choose = ttk.Button(body, text='Choose your FiiO V2.57 zip…', command=self.choose)
-        choose.pack(anchor='w')
-        self.download = tk.BooleanVar(value=False)
-        download = ttk.Checkbutton(body, text='Download the pinned official V2.57 zip from FiiO instead',
-                                   variable=self.download)
-        download.pack(anchor='w', pady=8)
-        self.inputs += [entry, choose, download]
-        self.start_button = ttk.Button(body, text='Continue', command=self.start)
-        self.start_button.pack(anchor='w')
-        self.inputs.append(self.start_button)
-        self.cancel_button = ttk.Button(body, text='Cancel preparation / USB waiting', command=self.controller.cancel)
-        self.cancel_button.pack(anchor='w', pady=5)
-        self.status = ttk.Label(body, text='Welcome. Choose an operation and your firmware source.', wraplength=690)
-        self.status.pack(fill='x', pady=10)
-        self.warning = ttk.Label(body, text='Keep the DISC connected throughout flashing and verification (~20 min).',
-                                 wraplength=690)
-        self.warning.pack(anchor='w')
-        self.bar = ttk.Progressbar(body, mode='indeterminate')
-        self.bar.pack(fill='x', pady=8)
-        self.elapsed = ttk.Label(body)
-        self.elapsed.pack(anchor='w')
-        self.details = ScrolledText(body, height=8, wrap='word', state='disabled')
-        self.details.pack(fill='both', expand=True, pady=6)
+        self.path = tk.StringVar()   # Empty: the official download.
+        self.show_details = tk.BooleanVar(value=False)
+        aqua = root.tk.call('tk', 'windowingsystem') == 'aqua'
+        self.muted = 'systemSecondaryLabelColor' if aqua else '#5f6368'
+        base = font.nametofont('TkDefaultFont')
+        family, size = base.cget('family'), abs(base.cget('size')) or 13
+        title = font.Font(root=root, family=family, size=size + 7, weight='bold')
+        self.strong = font.Font(root=root, family=family, size=size, weight='bold')
+        self.small = font.Font(root=root, family=family, size=max(size - 2, 10))
+        root.title(f'{PRODUCT_NAME} Installer')
+        body = ttk.Frame(root, padding=(28, 22, 28, 18))
+        body.pack(fill='both', expand=True)
+        body.columnconfigure(0, weight=1)
+        self.body = body
+
+        header = ttk.Frame(body)
+        header.grid(row=0, column=0, sticky='ew')
+        background = ttk.Style(root).lookup('TFrame', 'background') or root.cget('background')
+        self.record = tk.Canvas(header, width=48, height=48, highlightthickness=0, borderwidth=0,
+                                background=background)
+        self.record.pack(side='left')
+        self._draw_record(background)
+        names = ttk.Frame(header)
+        names.pack(side='left', padx=(14, 0))
+        self.headline = ttk.Label(names, font=title, wraplength=self.WRAP - 70)
+        self.headline.pack(anchor='w')
+        self.subtitle = ttk.Label(names, foreground=self.muted)
+        self.subtitle.pack(anchor='w')
+        ttk.Separator(body).grid(row=1, column=0, sticky='ew', pady=(16, 10))
+
+        self.intro = ttk.Label(body, wraplength=self.WRAP, justify='left')
+        self.intro.grid(row=3, column=0, sticky='w', pady=(6, 0))
+        self.lines = ttk.Frame(body)
+        self.lines.grid(row=4, column=0, sticky='ew', pady=(4, 0))
+
+        # Start view: firmware source, what the button does, and the notice.
+        self.welcome = ttk.Frame(body)
+        self.welcome.grid(row=5, column=0, sticky='ew', pady=(14, 0))
+        self.welcome.columnconfigure(0, weight=1)
+        source = ttk.Frame(self.welcome, padding=(0, 6))
+        source.grid(row=0, column=0, sticky='ew')
+        source.columnconfigure(0, weight=1)
+        self.source_name = ttk.Label(source, font=self.strong, wraplength=self.WRAP - 185)
+        self.source_name.grid(row=0, column=0, sticky='w')
+        self.source_detail = ttk.Label(source, font=self.small, foreground=self.muted, wraplength=self.WRAP - 185)
+        self.source_detail.grid(row=1, column=0, sticky='w')
+        self.source_button = ttk.Button(source, command=self.switch_source)
+        self.source_button.grid(row=0, column=1, rowspan=2, padx=(12, 0))
+        hint = ttk.Label(self.welcome, text='You’ll confirm before anything is written to the DISC.')
+        hint.grid(row=1, column=0, sticky='w', pady=(12, 0))
+        self.notice = ttk.Label(self.welcome, text=NOTICE, font=self.small, foreground=self.muted,
+                                wraplength=self.WRAP, justify='left')
+        self.notice.grid(row=2, column=0, sticky='w', pady=(8, 0))
+
+        # Busy view: progress, the latest status line and elapsed time.
+        self.activity = ttk.Frame(body)
+        self.activity.grid(row=6, column=0, sticky='ew', pady=(16, 0))
+        self.activity.columnconfigure(0, weight=1)
+        self.bar = ttk.Progressbar(self.activity, mode='indeterminate')
+        self.bar.grid(row=0, column=0, columnspan=2, sticky='ew')
+        self.status = ttk.Label(self.activity, font=self.small, foreground=self.muted, wraplength=self.WRAP - 90)
+        self.status.grid(row=1, column=0, sticky='w', pady=(6, 0))
+        self.elapsed = ttk.Label(self.activity, font=self.small, foreground=self.muted)
+        self.elapsed.grid(row=1, column=1, sticky='e', pady=(6, 0))
+
+        actions = ttk.Frame(body)
+        actions.grid(row=7, column=0, sticky='ew', pady=(18, 0))
+        self.alternate = ttk.Button(actions, command=self.switch_mode)
+        self.alternate.pack(side='left')
+        self.primary = ttk.Button(actions, default='active', command=self.start)
+        self.primary.pack(side='right')
+        self.cancel_button = ttk.Button(actions, text='Cancel', command=self.controller.cancel)
+        self.cancel_button.pack(side='right')
+        self.again = ttk.Button(actions, default='active', command=self.start_over)
+        self.again.pack(side='right')
+        self.inputs = [self.alternate, self.source_button, self.primary]
+        self.sides = {self.alternate: 'left', self.primary: 'right', self.cancel_button: 'right', self.again: 'right'}
+
+        self.details_toggle = ttk.Checkbutton(body, text='Show details', variable=self.show_details,
+                                              command=self._layout_details)
+        self.details_toggle.grid(row=8, column=0, sticky='w', pady=(14, 0))
+        self.details_frame = ttk.Frame(body)
+        self.details_frame.grid(row=9, column=0, sticky='nsew', pady=(6, 0))
+        self.details = ScrolledText(self.details_frame, height=12, width=60, wrap='word', state='disabled',
+                                    font='TkFixedFont', borderwidth=0, highlightthickness=1)
+        self.details.pack(fill='both', expand=True)
+        self._layout_details()
+
+        root.bind('<Return>', lambda _event: self.view() == 'welcome' and self.start())
         root.protocol('WM_DELETE_WINDOW', self.close)
+        self.render()
         root.after(100, self.poll)
+
+    def _draw_record(self, hole):
+        """The center label indicates success or failure."""
+        c = self.record
+        c.create_oval(2, 2, 46, 46, fill='#1c1c1e', outline='')
+        for radius in (19, 16, 13):
+            c.create_oval(24 - radius, 24 - radius, 24 + radius, 24 + radius, outline='#38383a')
+        c.create_arc(6, 6, 42, 42, start=90, extent=46, style='arc', outline='#8e8e93', width=2)
+        self.label = c.create_oval(16, 16, 32, 32, fill='#f67839', outline='')
+        c.create_oval(22, 22, 26, 26, fill=hole, outline='')
+
+    def view(self):
+        state = self.controller.state
+        return 'welcome' if state in Controller.TERMINAL and self.dismissed else state
+
+    def render(self):
+        state, command = self.view(), self.command.get()
+        key = (state, command, self.path.get(), self.message)
+        if key == self.shown:
+            return
+        if self.shown and self.shown[0] != state:
+            # Unmapping a focused button does not stop Tk dispatching Space to it.
+            self.root.focus_set()
+        self.shown = key
+        finished = state in {'done', 'cancelled', 'failed'}
+        for widget in self.inputs:
+            widget.configure(state='normal' if state == 'welcome' else 'disabled')
+        self.again.configure(state='normal' if finished else 'disabled')
+        self.cancel_button.configure(state='normal' if state in {'preparing', 'waiting'} else 'disabled')
+        self.record.itemconfigure(self.label, fill=self.ACCENT.get(state, '#f67839'))
+        headline, intro, lines, numbered = stage_text(state, command, self.message)
+        self.headline.configure(text=headline)
+        self.subtitle.configure(text='SNOWSKY DISC  ·  About 20 minutes' if state == 'welcome' else 'SNOWSKY DISC')
+        self.intro.configure(text=intro, font=self.strong if state == 'welcome' else '')
+        self._visible(self.intro, show=bool(intro))
+        for child in self.lines.winfo_children():
+            child.destroy()
+        for number, line in enumerate(lines, 1):
+            row = self.ttk.Frame(self.lines)
+            row.pack(fill='x', pady=1)
+            self.ttk.Label(row, text=f'{number}.' if numbered else '•', width=2).pack(side='left', anchor='n')
+            self.ttk.Label(row, text=line, wraplength=self.WRAP - 30, justify='left').pack(side='left', anchor='w')
+        self._visible(self.lines, show=bool(lines))
+        name, detail, switch = source_text(self.path.get())
+        self.source_name.configure(text=name)
+        self.source_detail.configure(text=detail)
+        self.source_button.configure(text=switch)
+        install = command == 'install'
+        self.primary.configure(text='Continue' if install else 'Continue to Restore')
+        self.alternate.configure(text='Restore Stock Firmware…' if install else 'Back to Install')
+        self.again.configure(text='Done' if state == 'done' else 'Start Over')
+        self._visible(self.welcome, self.alternate, self.primary, show=state == 'welcome')
+        self._visible(self.details_toggle, show=state != 'welcome')
+        self._visible(self.activity, show=state in self.BUSY)
+        self._visible(self.cancel_button, show=state in {'preparing', 'waiting', 'cancelling'})
+        self._visible(self.again, show=finished)
+        if state in STATUS:
+            self.status.configure(text=STATUS[state])
+        self._fit_window()
+
+    def _fit_window(self):
+        # A manually resized window otherwise keeps the previous stage's height.
+        self.root.update_idletasks()
+        self.root.minsize(max(560, self.body.winfo_reqwidth()), self.body.winfo_reqheight())
+
+    def _visible(self, *widgets, show):
+        for widget in widgets:
+            side = self.sides.get(widget)
+            if side is None:
+                widget.grid() if show else widget.grid_remove()
+            elif show:
+                widget.pack(side=side)
+            else:
+                widget.pack_forget()
+
+    def _layout_details(self):
+        if self.show_details.get():
+            self.details_frame.grid()
+            self.body.rowconfigure(9, weight=1)
+        else:
+            self.details_frame.grid_remove()
+            self.body.rowconfigure(9, weight=0)
+        self._fit_window()
+
+    def open_details(self):
+        self.show_details.set(True)
+        self._layout_details()
+
+    def switch_mode(self):
+        if self.view() != 'welcome':
+            return
+        self.command.set('restore-stock' if self.command.get() == 'install' else 'install')
+        self.render()
+
+    def switch_source(self):
+        if self.view() != 'welcome':
+            return
+        if self.path.get().strip():
+            self.path.set('')
+        else:
+            self.choose()
+        self.render()
 
     def choose(self):
         from tkinter import filedialog
         path = filedialog.askopenfilename(title='Choose official FiiO V2.57 firmware', filetypes=[('Firmware zip', '*.zip')])
         if path:
             self.path.set(path)
-            self.download.set(False)
 
     def start(self):
+        if self.view() != 'welcome':
+            return
         from tkinter import messagebox
+        raw = self.path.get().strip()
+        path = Path(raw).expanduser() if raw else None
         try:
-            path = Path(self.path.get()).expanduser() if self.path.get().strip() else None
-            if not self.download.get() and path is None:
-                raise ValueError('Choose a zip, or select Download from FiiO.')
-            self.controller.start(self.command.get(), None if self.download.get() else path, self.download.get())
-            self.started = time.monotonic()
+            self.controller.start(self.command.get(), path, path is None)
         except ValueError as error:
             messagebox.showerror(PRODUCT_NAME, str(error), parent=self.root)
+            return
+        self.dismissed, self.started = False, time.monotonic()
+        self.render()
+
+    def start_over(self):
+        if self.view() not in {'done', 'cancelled', 'failed'}:
+            return
+        if self.view() == 'done':
+            self.close()
+            return
+        self.show_details.set(False)
+        self._layout_details()
+        self.dismissed = True
+        self.render()
 
     def log(self, text):
         self.details.configure(state='normal')
@@ -342,13 +570,14 @@ class App:
             except queue.Empty:
                 break
             if kind == 'state':
-                message = data['message']
-                self.status.configure(text=failure_summary(message) if data['state'] == 'failed' else message)
-                self.log(message)
+                self.message = data['message']
+                self.log(self.message)
                 self.bar.stop()
                 if data['state'] not in Controller.TERMINAL:
                     self.bar.configure(mode='indeterminate')
                     self.bar.start()
+                if data['state'] == 'failed':
+                    self.open_details()
             elif kind == 'confirm':
                 try:
                     answer = messagebox.askokcancel('Confirm before flashing', data['summary'],
@@ -360,6 +589,7 @@ class App:
                     self.controller.resolve(answer)
             elif kind in {'phase', 'status'}:
                 text = data.get('name', data.get('message', ''))
+                self.render()
                 self.status.configure(text=text)
                 self.log(text)
             elif kind == 'progress' and data['total'] > 0:
@@ -372,19 +602,18 @@ class App:
                     self.bar.start()
             elif kind in {'log', 'warning', 'error', 'ok'}:
                 self.log(data.get('line', data.get('message', '')))
-        busy = self.controller.state not in Controller.TERMINAL
-        for widget in self.inputs:
-            widget.configure(state='disabled' if busy else 'normal')
-        self.cancel_button.configure(state='normal' if self.controller.state in {'preparing', 'waiting'} else 'disabled')
-        if busy and self.started:
-            self.elapsed.configure(text=f'Elapsed: {int(time.monotonic() - self.started)} seconds')
+        self.render()
+        state = self.controller.state
+        if state not in Controller.TERMINAL and self.started:
+            minutes, seconds = divmod(int(time.monotonic() - self.started), 60)
+            self.elapsed.configure(text=f'{minutes}:{seconds:02d} elapsed')
         self.root.after(100, self.poll)
 
     def close(self):
         from tkinter import messagebox
         if self.controller.state not in Controller.TERMINAL or (
                 self.controller.worker and self.controller.worker.is_alive()):
-            messagebox.showwarning(PRODUCT_NAME, 'An operation is active. Keep connected. '
+            messagebox.showwarning(PRODUCT_NAME, 'An operation is active. Keep the DISC connected. '
                                    'Cancel preparation / USB waiting or decline the flash confirmation, '
                                    'then wait for the operation to stop before closing.', parent=self.root)
             return

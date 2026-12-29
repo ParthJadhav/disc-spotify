@@ -39,6 +39,7 @@ exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name=name,
           console=False, target_arch='arm64', strip=False, upx=False)
 coll = COLLECT(exe, a.binaries, a.datas, name=name, strip=False, upx=False)
 app = BUNDLE(coll, name=name + '.app', bundle_identifier='org.spotidisc.installer',
+             icon=str(Path(SPECPATH) / 'art/record.icns'),
              info_plist={'NSHighResolutionCapable': True,
                          'CFBundleShortVersionString': (stage / 'firmware/VERSION').read_text().strip().split('-')[0]})
 verify_notices(Path(DISTPATH) / (name + '.app') / 'Contents/Resources', expected)
