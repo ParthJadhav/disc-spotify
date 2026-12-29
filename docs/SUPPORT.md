@@ -46,6 +46,25 @@ the reporting instructions below. Only use the
 [stock recovery procedure](INSTALL.md#restore-the-stock-ui) if you intend
 to restore the original interface.
 
+### Check a signed playback notice
+
+When a release includes `status.json` and `status.sig`, save both in a folder called
+`notice`. From the source checkout on a computer with Python 3.10+ and OpenSSL,
+use the public key from a previously verified portable installer. Never trust a
+key supplied with a notice. Substitute the **player** version from About, leaving
+off the build revision after `+`.
+
+```sh
+python3 firmware/update/status.py check notice --installed 0.1.0-alpha.2 \
+  --public-key /path/to/verified-installer/firmware/update/keys/release.pem
+```
+
+A notice can report an outage, a minimum supported version or an available
+update. It describes the situation on its issue date. It expires after 30 days
+and a newer notice might supersede it sooner. If the notice is absent, invalid
+or expired, status is unknown. Check the issue tracker. This optional check
+runs offline and cannot disable the player or install software.
+
 ## Report a problem without sending raw logs
 
 Use the short checklist in [Privacy and support](PRIVACY.md) or the copy

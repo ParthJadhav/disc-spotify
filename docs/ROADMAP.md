@@ -25,8 +25,20 @@ unsigned Windows app, WSL setup and stock recovery. Keep development SSH images 
   Installer tests check stock owner, mode and link preservation (#58).
 - [Source and notices](../THIRD_PARTY.md) and the [privacy and support guide](PRIVACY.md)
   cover naming, licensing and sanitized reports (#26, #27).
+- [Player controls](SPOTIFY-UI.md) and the real-pointer tests cover Home, retrying a
+  known song, gesture ownership and the paired heart and lyrics controls (#5, #7, #43, #45).
+  When the song cannot be identified safely, the user picks it again.
+- The [shared source module](DISKOS-FLAVORS.md) builds on diskOS 1.2.1 and Disco 2.5.9
+  without replacing the shipping host (#60). The [support guide](SUPPORT.md) includes
+  the offline signed status notice (#62). It does not automatically fetch notices.
+- The [native service](../native/service/src/enrollment.rs) separates sign-in storage
+  from IPC, shares request handling and keeps qualification commands out of normal builds (#64).
 
-## Still needs a DISC
+## Remaining decisions and device checks
+
+A Spotify Connect target (#16) is on hold pending the [client ID decision](PRODUCTION-SPOTIFY.md#41-our-own-client-id).
+Automatic helper replacement (#17) recovered in some device tests, but the receiver
+handshake still timed out in others. Recheck under active playback and across sleep.
 
 A newer Premium account needs its own playback test (#61). Hardware buttons (#8),
 Bluetooth headphones (#19), audible seeks (#42) and the signed updater's boot,

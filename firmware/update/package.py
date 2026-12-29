@@ -43,14 +43,7 @@ def package(build, output, key, public, version, epoch, min_base=1, required_fre
             or not version[0].isascii() or not version[0].isalnum() or version == 'baseline'
             or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-' for c in version)):
         raise ValueError('invalid version, epoch or base ABI')
-    fingerprint = update_trust.validate_public(public)
-    if fingerprint != update_trust.DEVELOPMENT_FINGERPRINT and public.resolve().is_relative_to(ROOT):
-        raise ValueError("production public key input must stay outside the repository")
-    if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
-        raise ValueError('signing key must be a private regular file (0600)')
-    # Prevent accidental inclusion in source/release tarballs, even with an explicit override.
-    if key.resolve().is_relative_to(ROOT):
-        raise ValueError('private key must stay outside the repository')
+    fingerprint = update_trust.signing_inputs(ROOT, key, public)
     payload = []
     for relative in COMPONENTS.values():
         path = build / relative
