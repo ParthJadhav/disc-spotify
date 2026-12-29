@@ -116,8 +116,9 @@ S99 script or use writable environment files to bypass its ownership checks.
 ## Host interface and audio ownership
 
 `integrations/host/spotidisc_host.h` contains the small admission policy.
-`spotidisc_catalog.c` wraps the unchanged shared `spotify_catalog.c`; compile
-the wrapper once instead of compiling both. It exposes whether the catalog has
+`spotidisc_catalog.c` wraps the shared `spotify_catalog.c`. Compile the
+wrapper once and link `spotify_gate.c` separately. The wrapper exposes
+whether the catalog has
 a valid, pinned native status and, for a queue-capable native, a current queue
 view that positively show the receiver free. There
 is no second IPC client, speculative release timer, or replacement audio owner.
@@ -131,7 +132,7 @@ Each adapter wires:
 | Source/output | Admit Riffnook only in local mode, outside source/output transitions, with no other receiver user. |
 | Local playback | Route list, playlist, queue jump, book, plan, and source-switch intents through the existing retained Stop-and-settle handoff. A Stop acknowledgement alone is insufficient. |
 | Transport/seek | Dispatch supported transport to the current owner; refuse stock seek and output rerouting while Riffnook owns the receiver. |
-| Screen lifecycle | Register a host-owned `SCR_SPOTIFY`, create the shared screen, propagate visibility/sleep/dim/back/scroll and scrub ownership. No screen ID is copied between hosts. |
+| Screen lifecycle | Register a host-owned `SCR_SPOTIFY`, create the shared screen, propagate visibility/sleep/dim/back/scroll and scrub ownership. Call `spotify_scrub_release()` on the release edge before handling navigation, even if a refresh dropped LVGL’s pressed widget. |
 | Now playing | Feed the shared home surface while Riffnook owns it; suppress receiver placeholder metadata and resynchronize local metadata after handoff. |
 | Fonts | Bind the module's Montserrat 14–28 sizes, including 26; preserve the host's other fonts and themes. |
 | Artwork | Use a separate bounded `disc-spotify-artdec` child; retain the host's own decoder and artwork path. |

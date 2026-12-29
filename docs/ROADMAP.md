@@ -31,6 +31,8 @@ unsigned Windows app, WSL setup and stock recovery. Keep development SSH images 
 - The [shared source module](DISKOS-FLAVORS.md) builds on diskOS 1.2.1 and Disco 2.5.9
   without replacing the shipping host (#60). The [support guide](SUPPORT.md) includes
   the offline signed status notice (#62). It does not automatically fetch notices.
+- The [player command rules](../ui/spotify_gate.c) now build and run independently
+  of the screen. Separate deadlines let a queue change settle while Pause is in flight (#63).
 - The [native service](../native/service/src/enrollment.rs) separates sign-in storage
   from IPC, shares request handling and keeps qualification commands out of normal builds (#64).
 

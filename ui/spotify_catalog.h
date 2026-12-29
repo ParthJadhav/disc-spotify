@@ -14,6 +14,8 @@ void spotify_catalog_dimmed(bool dimmed);
 bool spotify_catalog_back(void);
 /* true while a finger is scrubbing the Now Playing ring: main.c's nav gestures leave that touch alone */
 bool spotify_scrubbing(void);
+/* main.c's release edge, after lv_timer_handler() and before any gesture: the finger is up, so no scrub outlives it */
+void spotify_scrub_release(void);
 bool spotify_service_restarting(void);   /* Restart SpotiDisc's child is running (main.c holds a theme reload) */
 
 /* ---- shared playback ownership (the one catalog client keeps polling while the screen is hidden) ----

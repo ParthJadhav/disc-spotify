@@ -150,6 +150,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(modules['ui/spotify_catalog.c'], (ROOT / 'ui/spotify_catalog.c').read_bytes())
         self.assertEqual(modules['ui/tools/disc_spotify_artdec.c'], (ROOT / 'ui/tools/diskos_artdec.c').read_bytes())
         self.assertIn('ui/spotidisc_catalog.c', modules)
+        self.assertIn('ui/spotify_gate.c', modules)
+        self.assertIn('ui/spotify_gate.h', modules)
         self.assertIn('ui/spotify/trouble.h', modules)
         for flavor in ('diskos', 'disco'):
             directory = ROOT / 'integrations/flavors' / flavor
@@ -159,6 +161,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertNotIn('ui/tools/diskos_artdec.c', manifest['postimages'])
             self.assertIn(b'SCR_SPOTIFY', content)
             self.assertIn(b'if(spotify_scrubbing()) scrub_touch = 1;', content)
+            self.assertIn(b'spotify_scrub_release();', content)
             self.assertIn(b'sp_host_can_acquire', content)
         disco = (ROOT / 'integrations/flavors/disco/hooks.patch').read_text()
         self.assertIn('ui/spotify/product_mark.h', modules)

@@ -8,6 +8,7 @@ Short record of what was checked on a real DISC, newest first. Screenshots stay 
 | What | Build | Result |
 |---|---|---|
 | Check availability for Soft orbit and outstanding acceptance tests | Checkout `7f89657`, device build unknown | Debug SSH timed out before authentication. No player state was read or changed. No new screen, audio or update result. |
+| Retry debug access after the host tests | Checkout `c6af612`, device build unknown | SSH again timed out before authentication. No player changes or device test results. |
 
 ## 2026-12-28
 

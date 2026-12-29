@@ -257,7 +257,7 @@ static void art_schedule(void) {
     bool now=false,ctx=false;unsigned index=0,side=42;
     art_prune();
     bool stock=home_cover_wanted();
-    if((stock||(visible&&sheet==SHEET_NONE))&&!logout_pending&&art_usable()) {
+    if((stock||(visible&&sheet==SHEET_NONE))&&!pending.logout&&art_usable()) {
         if(stock||art_np||art_home) {
             /* Now Playing: the decode Settings wants, and the square one if a full-circle decode failed; Home's card: the
              * square one (the full-circle decode is darkened) */

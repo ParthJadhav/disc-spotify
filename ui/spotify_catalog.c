@@ -2,6 +2,7 @@
 #include "spotify_catalog.h"
 #include "spotify_paths.h"
 #include "catalog_ipc.h"
+#include "spotify_gate.h"
 #include "spotify_ipc.h"
 #include "screens.h"
 #include "theme.h"
@@ -131,12 +132,9 @@ typedef enum { ROOT_LIKED, ROOT_SEARCH, ROOT_ALBUMS, ROOT_PLAYLISTS, ROOT_RECENT
 typedef enum { SHEET_NONE, SHEET_ACCOUNT, SHEET_CONFIRM, SHEET_ABOUT } sheet_state;
 
 static cat_client client;
-static bool logout_pending;
+/* what was asked of native and is not settled yet; every rule about it is in spotify_gate.c */
+static gate_pending pending;
 static lv_obj_t *playback_label, *pause_button, *resume_button, *stop_button, *prev_button, *next_button;
-static cat_command control_wait=CAT_STATUS;
-/* the read-only polls: STATUS and, from a queue-capable native, the queue view chained after it */
-static bool poll_command(cat_command command) { return command==CAT_STATUS||command==CAT_QUEUE_STATUS; }
-static uint64_t control_generation, control_deadline;
 static lv_timer_t *timer;
 static lv_obj_t *panel, *back_button, *header_logo, *title_back, *title_chevron, *title_label;
 /* Home */
@@ -197,8 +195,6 @@ static bool restart_refused, restart_sent;
 static void begin(cat_command command,const char *text,uint32_t offset,uint64_t generation,unsigned index);
 static void ownership_step(int result,uint64_t now);
 static void release_cancel(const char *why);
-static bool queue_holds(void);
-static bool queue_hold_latch;   /* set/cleared only by a fresh queue view; see queue_holds() */
 static void render(void);
 static uint32_t poll_interval(void);   /* commands.c: the status cadence (the service screen's countdown reads it) */
 /* the round search keyboard (spotify_keyboard.c, #included below the construction helpers) */
@@ -233,10 +229,8 @@ static uint64_t now_before, now_generation;
  * generation, window and row. Anything ambiguous cancels it; nothing retries. */
 static struct {
     bool active, acked;
-    char instance[33], uri[37];
-    uint64_t catalog_generation, playback_generation;
-    uint32_t offset;
-    unsigned index;
+    gate_row row;
+    uint64_t playback_generation;
     list_root root;
 } sw;
 typedef struct { bool pressed; uint64_t generation; uint32_t offset; char instance[33]; } catalog_gesture;
@@ -358,10 +352,6 @@ static bool catalog_busy(void) {
     return s->busy&&(!strcmp(p,"searching")||!strcmp(p,"library_loading")||!strcmp(p,"signing_out")||!strcmp(p,"recovering")
         ||!strcmp(p,"restoring")||s->reconnecting);
 }
-static bool library_command(cat_command command) { return (command>=CAT_LIBRARY_PLAYLISTS&&command<=CAT_LIBRARY_BACK)||command==CAT_SEARCH_CATEGORIES||command==CAT_LIBRARY_RECENT||command==CAT_LIBRARY_FILTER; }
-static bool catalog_request(void) {
-    return cat_busy(&client)&&(client.command==CAT_SEARCH||client.command==CAT_SAVED_TRACKS||library_command(client.command));
-}
 
 /* render() runs on every poll and sets every view's whole state. LVGL 9.2 repaints on every flag or style write, even
  * one that changes nothing (a HIDDEN removal invalidates the object, lv_obj.c), so these setters write only what differs:
@@ -446,57 +436,48 @@ static const char *notice_live(uint64_t now) {
     if(now>=notice_until) { notice_forget();return NULL; }
     return notice;
 }
-static bool can_act(void) {
-    return visible&&valid&&!logout_pending&&control_wait==CAT_STATUS&&!client.state.playback.control_pending&&client.state.grant_present&&!client.state.load_queued&&!client.state.busy&&(!cat_busy(&client)||poll_command(client.command));
-}
-static bool can_interrupt(void) {
-    return valid&&!logout_pending&&control_wait==CAT_STATUS&&!client.state.playback.control_pending
-        &&client.state.grant_present&&client.native_pinned
-        &&(!strcmp(client.state.authorization.phase,"complete"))
-        &&(!cat_busy(&client)||poll_command(client.command)||catalog_request());
+/* ---- what may be asked of native now ----
+ * spotify_gate.c decides from native's state and what is pending; what only the screen knows is added here. */
+static gate_view gate_now(void) { return (gate_view){ .client=&client,.pending=&pending,.visible=visible,.valid=valid }; }
+static bool playback_failed(void) { return gate_playback_failed(&client.state); }
+static const cat_queue *queue_view(void) { return gate_queue(gate_now()); }
+static const cat_queue *queue_now(void) { return gate_queue_now(gate_now()); }
+static bool queue_holds(void) { return gate_queue_holds(gate_now()); }
+static bool can_act(void) { return gate_browse(gate_now()); }
+static bool can_control(cat_command command) { return gate_control(gate_now(),command); }
+static bool can_queue(cat_command command) { return gate_step(gate_now(),command); }
+static bool can_setting(cat_command command) { return gate_setting(gate_now(),command); }
+static bool can_enroll(void) { return gate_enroll(gate_now()); }
+static bool can_logout(void) { return gate_logout(gate_now()); }
+static bool can_erase_logout(void) { return gate_erase(gate_now()); }
+static bool can_cancel_auth(void) { return gate_cancel_auth(gate_now()); }
+static bool signin_error(void) { return gate_signin_error(gate_now()); }
+static bool awaiting_code(void) { return gate_awaiting_code(gate_now()); }
+/* Send a command whose effect is followed after its reply, fenced to the current playback generation. The slot is taken
+ * first: begin() renders, and the buttons must already show it. False when the command did not go out. */
+static bool send_pending(gate_op *op,cat_command command,int value,uint64_t deadline) {
+    uint64_t generation=client.state.playback.generation;
+    *op=(gate_op){ .command=command,.value=value,.generation=generation,.deadline=deadline };
+    begin(command,NULL,0,generation,(unsigned)value);
+    if(cat_busy(&client)&&client.command==command) return true;
+    gate_clear(op);return false;
 }
 /* native signs in again from the saved grant, or restores a track across a lost session. The shape alone also reads the
  * last STATUS through a brief poll miss (each failed recovery attempt rebinds native's socket). */
-static bool recovery_shape(void) {
-    const cat_state *s=&client.state;
-    return s->reconnecting||(!strcmp(s->phase,"recovering")&&!s->grant_present&&!s->error[0]
-        &&!strcmp(s->authorization.phase,"idle")&&!s->authorization.phone_url[0]);
-}
-static bool recovering(void) { return valid&&recovery_shape(); }
+static bool recovering(void) { return valid&&gate_recovery_shape(&client.state); }
 /* still bringing up the saved sign-in (no STATUS yet since this UI started, a recovery, native's first restore):
  * a refused tap says so rather than "unavailable" */
 static bool connecting(void) {
-    return !ever_valid||recovery_shape()||(!client.state.grant_present&&!strcmp(client.state.phase,"restoring"));
+    return !ever_valid||gate_recovery_shape(&client.state)||(!client.state.grant_present&&!strcmp(client.state.phase,"restoring"));
 }
-static bool can_recovery_interrupt(void) {
-    return recovering()&&client.native_pinned&&!logout_pending
-        &&(!cat_busy(&client)||poll_command(client.command));
-}
-/* Try again cuts native's backoff short (recovery_retry). Not while an attempt runs (retry_in_ms 0), nor for 1.5 s after
- * a tap, until STATUS has had the chance to show the attempt. */
+/* Try again cuts native's backoff short (recovery_retry). Not for 1.5 s after a tap, until STATUS has had the chance to
+ * show the attempt. */
 static uint64_t retry_hold;
 static bool can_recovery_retry(void) {
-    const cat_recovery *r=&client.state.recovery;
     uint64_t now=sp_now_ms();
     /* Spotify asked DISC to wait (v8.8 rate_limited): cutting native's backoff short would only be refused again */
-    bool asked_to_wait=rate_wait.active&&rate_wait.until>now&&!strcmp(r->reason,"rate_limited");
-    return client.recovery_retry_capable&&can_recovery_interrupt()&&!client.state.reconnecting
-        &&(!r->present||r->retry_in_ms>0)&&now>=retry_hold&&!asked_to_wait;
-}
-static bool can_erase_logout(void);
-static bool can_logout(void) {
-    return can_interrupt()||can_recovery_interrupt()||can_erase_logout();
-}
-static bool can_control(cat_command command) {
-    const cat_playback *p=&client.state.playback;
-    if((command==CAT_STOP||((command==CAT_PAUSE||command==CAT_RESUME)&&client.state.reconnecting))&&recovering()) return can_recovery_interrupt()&&control_wait==CAT_STATUS;
-    if(!can_interrupt()||p->failed||p->join_complete) return false;
-    if(command!=CAT_STOP&&catalog_request()) return false;
-    if(command==CAT_PAUSE) return !p->load_pending&&!strcmp(p->phase,"playing")&&p->sink_running;
-    if(command==CAT_RESUME) return !p->load_pending&&!strcmp(p->phase,"paused")&&!p->sink_running;
-    if(command==CAT_STOP) return catalog_request()||client.state.busy||client.state.load_queued||p->load_pending||!strcmp(p->phase,"loading")||!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused")||!strcmp(p->phase,"ended")
-        ||queue_holds()||queue_hold_latch;   /* a stopped Player with a pending/armed (or unproven) queue: native Stop drops the refill and disarms */
-    return false;
+    bool asked_to_wait=rate_wait.active&&rate_wait.until>now&&!strcmp(client.state.recovery.reason,"rate_limited");
+    return gate_recovery_retry(gate_now())&&now>=retry_hold&&!asked_to_wait;
 }
 /* ---- what the current state is: list family, library view ---- */
 static const cat_library *library(void) { return &client.state.library; }
@@ -515,21 +496,16 @@ static bool filter_window(void) {
     const cat_library *l=&client.state.library;const char *r=filter_root_name();
     return r&&l->present&&!strcmp(l->view,"filter")&&!strcmp(l->filter_root,r);
 }
-/* list_serial counts opened lists. A library window is this list's own only after one of its requests was accepted
- * (loading_serial, on loading_instance at the catalog generation it advanced to) and the first state that settled it
- * (not busy, at or after that generation) showed a window with no error (owned_serial): native keeps the last good
- * window through loading and errors, and Search's "albums" category looks like saved Albums (#46). An admission
- * settles once: a later state that merely clears the error (any admitted Pause or Save does) owns nothing. Ownership
- * is per native instance. */
-static uint64_t list_serial, loading_serial, loading_generation, owned_serial;
-static bool admission_pending;
-static char loading_instance[33];
+/* list_serial counts opened lists. A library window is this list's own only after one of its requests was accepted and
+ * the state that settled it showed a window with no error (pending.load, gate_load_reply; per native instance): native
+ * keeps the last good window through loading and errors, and Search's "albums" category looks like saved Albums (#46). */
+static uint64_t list_serial;
 static bool containers(void) { return cat_library_is_container(library()); }
 /* the state belongs to the list the user opened: never show one list's rows under another's title */
 static bool family_ok(void) {
     const cat_state *s=&client.state;const cat_library *l=library();
     if(root_kind==ROOT_LIKED&&!filtering) return !l->present&&!s->query[0];
-    if(library_root()&&owned_serial!=list_serial) return false;
+    if(library_root()&&pending.load.owned!=list_serial) return false;
     if(filtering) return filter_window()||(l->present&&((root_kind==ROOT_ALBUMS&&!strcmp(l->view,"album"))||(root_kind==ROOT_PLAYLISTS&&!strcmp(l->view,"playlist"))));
     if(root_kind==ROOT_SEARCH&&search_lib) {
         static const char *const views[]={"search","tracks","artists","albums","playlists","artist","album","playlist","track"};
@@ -552,46 +528,17 @@ static bool retained_window(void) {
     return !strcmp(client.state.error,"playback_failed")&&family_ok()&&!containers()&&client.state.count>0;
 }
 static bool page_current(void) { return page_visible&&rendered&&rendered_generation==client.state.generation; }
-/* Native Select refuses ("playback_busy") unless playback is idle or stopped with no load or
- * control pending (enrollment.rs dispatch). Container windows refuse Select entirely. */
-static bool playback_failed(void);
+/* the open list's own rows, as last drawn: every tap on them needs it */
+static bool window_current(void) { return page_current()&&family_ok(); }
 static bool clicked(lv_event_t *event);
 static int retry_index(void);
 static bool can_retry_reopen(void);
 static bool screen_off;   /* main.c's panel state (spotify_catalog_screen_off) */
-/* After a failure only an explicit row tap retries. Native admits that Select despite the failed Player's own
- * sink/load/control flags (it retires the old Player first), so those flags are not checked here; the screen,
- * page, client, auth and catalog fences are. A queued control is refused by native (playback_busy): shown, never
- * retried and never read as a release. */
-static bool can_retry_failed(void) {
-    const cat_state *s=&client.state;
-    return visible&&valid&&!logout_pending&&control_wait==CAT_STATUS&&s->grant_present&&client.native_pinned
-        &&!strcmp(s->authorization.phase,"complete")&&!s->load_queued&&!s->busy&&(!cat_busy(&client)||poll_command(client.command))
-        &&(!s->error[0]||!strcmp(s->error,"playback_failed"));
-}
-static bool can_select(void) {
-    const cat_playback *p=&client.state.playback;const cat_state *s=&client.state;
-    if(!page_current()||!family_ok()||containers()) return false;
-    if(playback_failed()) return can_retry_failed();
-    if(!can_act()||p->load_pending) return false;
-    return !s->error[0]&&!p->join_complete&&(!strcmp(p->phase,"idle")||!strcmp(p->phase,"stopped"));
-}
+static bool can_select(void) { return window_current()&&gate_select(gate_now()); }
 /* Another row while a track plays: Stop first (native Stop admits playing/paused/ended only). */
-static bool can_switch(void) {
-    const cat_playback *p=&client.state.playback;
-    return !sw.active&&page_current()&&family_ok()&&!containers()&&can_act()&&client.native_pinned&&!client.state.error[0]
-        &&!p->failed&&!p->join_complete&&!p->load_pending&&!p->control_pending
-        &&(!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused")||!strcmp(p->phase,"ended"))&&can_control(CAT_STOP);
-}
-static bool can_open(unsigned index) {
-    return page_current()&&family_ok()&&containers()&&can_act()&&client.native_pinned&&index<library()->entry_count;
-}
-static bool can_page(bool forward) {
-    const cat_state *s=&client.state;
-    if(!page_current()||!family_ok()||!can_act()||!client.native_pinned) return false;
-    if(library_root()) return s->library.present&&(forward?s->has_more:s->library.can_previous);
-    return s->paging_qualified&&!s->error[0]&&(forward?(s->has_more&&s->offset<=UINT32_MAX-page_rows()):s->offset>=page_rows());
-}
+static bool can_switch(void) { return !sw.active&&window_current()&&gate_switch(gate_now()); }
+static bool can_open(unsigned index) { return window_current()&&gate_open(gate_now(),index); }
+static bool can_page(bool forward) { return window_current()&&gate_page(gate_now(),library_root(),forward,page_rows()); }
 static bool gesture_current(catalog_gesture *gesture) {
     bool current=gesture->pressed&&client.native_pinned&&gesture->generation==client.state.generation
         &&gesture->offset==client.state.offset&&!strcmp(gesture->instance,client.native_instance);
@@ -603,14 +550,6 @@ static void catalog_press(lv_event_t *event) {
     if(!page_visible||!rendered||!valid||!client.native_pinned) return;
     gesture->pressed=true;gesture->generation=rendered_generation;gesture->offset=client.state.offset;
     snprintf(gesture->instance,sizeof gesture->instance,"%s",client.native_instance);
-}
-static bool control_confirmed(void) {
-    const cat_playback *p=&client.state.playback;
-    if(p->generation!=control_generation||p->control_pending||p->load_pending) return false;
-    if(control_wait==CAT_PAUSE) return !strcmp(p->phase,"paused")&&!p->sink_running;
-    if(control_wait==CAT_RESUME) return !strcmp(p->phase,"playing")&&p->sink_running;
-    if(control_wait==CAT_STOP) return (!strcmp(p->phase,"stopped")||(!strcmp(p->phase,"idle")&&!client.state.load_queued))&&!p->sink_running;
-    return false;
 }
 static void hidden(lv_obj_t *object,bool value) {
     if(lv_obj_has_flag(object,LV_OBJ_FLAG_HIDDEN)==value) return;
@@ -660,13 +599,13 @@ static const char *command_failed(cat_command command) {
     case CAT_SAVED_TRACKS: return root_kind==ROOT_SEARCH?"Couldn't search right now":"Couldn't load your liked songs";
     default:
         if(command==CAT_LIBRARY_FILTER) return "Couldn't search right now";
-        if(library_command(command)) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
+        if(gate_is_library(command)) return root_kind==ROOT_SEARCH&&view==VIEW_LIST?"Couldn't search right now":"Couldn't load your library";
         return NULL;
     }
 }
 /* the words for native's refusal of command with error */
 static const char *refusal_message(cat_command command,const char *error) {
-    const char *e=error;bool browse=library_command(command)||command==CAT_SAVED_TRACKS||command==CAT_SEARCH;
+    const char *e=error;bool browse=gate_is_library(command)||command==CAT_SAVED_TRACKS||command==CAT_SEARCH;
     if(!strcmp(e,"stale_selection")||!strcmp(e,"stale_catalog")||!strcmp(e,"invalid_page")) return "This list changed. Try again";
     if(!strcmp(e,"stale_playback")) return "Playback changed. Tap again";
     if(!strcmp(e,"stale_instance")) return PRODUCT_NAME " restarted. Try again";
@@ -718,63 +657,12 @@ static void clear_code(void) {
     cat_clear_pairing(&client);
     if(auth_code&&lv_obj_is_valid(auth_code)) lv_label_set_text_static(auth_code,shown_code);
 }
-/* v8.7: why native refused the saved sign-in and stayed up signed out (credentials_refused, premium_required,
- * client_banned, authentication_failed), or logout_failed when erasing a sign-in failed. Read from the last STATUS
- * (also through a brief poll miss); NULL otherwise. */
-static const char *refusal(void) {
-    static const char *const reasons[]={"credentials_refused","premium_required","client_banned","authentication_failed","logout_failed"};
-    const cat_state *s=&client.state;
-    if(s->grant_present||s->busy||s->reconnecting) return NULL;
-    bool signed_out=!strcmp(s->phase,"signed_out");
-    for(unsigned i=0;i<sizeof reasons/sizeof *reasons;i++)
-        if(!strcmp(s->error,reasons[i])) return signed_out||!strcmp(reasons[i],"logout_failed")?reasons[i]:NULL;
-    return NULL;
-}
-/* the saved sign-in failed to save or may not be saved: native keeps it, refused (vault_failed / vault_unconfirmed) */
-static bool vault_trouble(void) {
-    const cat_state *s=&client.state;
-    return !s->grant_present&&!s->busy&&!s->reconnecting&&(!strcmp(s->error,"vault_failed")||!strcmp(s->error,"vault_unconfirmed")
-        ||!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed"));
-}
-/* native admits Authorize (erase, then pair) and Logout (erase) on a refused or unsaved sign-in: after a refusal reason
- * (only an opted-in STATUS to an auth_recovery native carries one), and in the vault states when INFO advertised it */
-static bool erasable(void) {
-    return refusal()||(client.auth_recovery_capable&&vault_trouble());
-}
-static bool can_enroll(void) {
-    const cat_state *s=&client.state;
-    if(!visible||!valid||!client.native_pinned||s->busy||s->grant_present||logout_pending) return false;
-    if(!strcmp(s->phase,"signed_out")||!strcmp(s->phase,"canceled")||!strcmp(s->phase,"expired")||!strcmp(s->phase,"denied")) return true;
-    if(!strcmp(s->error,"setup_required")) return true;   /* native admits a new sign-in there */
-    if(erasable()) return true;
-    return !strcmp(s->phase,"error")&&s->authorization.id&&!strcmp(s->error,"authorization_failed");
-}
-/* Logout without a grant: native erases the refused or unsaved sign-in */
-static bool can_erase_logout(void) {
-    return visible&&valid&&client.native_pinned&&!logout_pending&&!client.state.busy&&erasable()
-        &&(!cat_busy(&client)||poll_command(client.command));
-}
 /* Signed out on an error a new sign-in cannot clear (the saved sign-in failed to save or verify, an operation failed):
  * the only way on is to restart Spotify's sign-in, recovery_retry (v8.6) or else authorize. Native may refuse both
  * until the service itself restarts; the screen then says to restart the DISC. */
-static bool signin_error(void) {
-    const cat_state *s=&client.state;
-    if(!valid||s->grant_present||s->reconnecting||logout_pending) return false;
-    if(!strcmp(s->phase,"recovering")||!strcmp(s->phase,"signing_out")||!strcmp(s->authorization.phase,"awaiting_user")) return false;
-    return !strcmp(s->phase,"error")||!strcmp(s->phase,"save_unconfirmed")||!strcmp(s->authorization.phase,"save_unconfirmed")||s->error[0];
-}
 static bool can_restart(void) {
-    bool ok=visible&&signin_error()&&!can_enroll()&&client.native_pinned&&!client.state.busy&&(!cat_busy(&client)||poll_command(client.command));
     /* after native refused, the same button restarts the service: once a minute */
-    return ok&&(!restart_refused||!service_restart_available()||trouble_restart_ready(&restart_job,sp_now_ms()));
-}
-static bool can_cancel_auth(void) {
-    return visible&&valid&&client.native_pinned&&!client.state.grant_present&&client.state.authorization.id
-        &&client.state.authorization.cancelable&&(!cat_busy(&client)||poll_command(client.command)||client.command==CAT_PAIRING);
-}
-static bool awaiting_code(void) {
-    return valid&&!client.state.grant_present&&!strcmp(client.state.authorization.phase,"awaiting_user")
-        &&client.state.authorization.cancelable&&client.state.authorization.remaining_ms;
+    return gate_restart(gate_now())&&(!restart_refused||!service_restart_available()||trouble_restart_ready(&restart_job,sp_now_ms()));
 }
 static void forget_code_attempt(void) {
     clear_code();code_fetched=false;code_attempt=code_deadline=0;code_instance[0]=0;code_failures=0;code_retry_at=0;
@@ -784,9 +672,7 @@ static uint64_t pair_backoff(unsigned n) { return n<=1?2000u:n==2?4000u:n==3?800
 static void pair_failed(uint64_t now) { code_fetched=false;code_failures++;code_retry_at=now+pair_backoff(code_failures); }
 /* the pair code could not be fetched and none shows: the screen says so and offers Try again */
 static bool pair_trouble(void) { return awaiting_code()&&code_failures&&!shown_code[0]; }
-static bool can_retry_code(void) {
-    return visible&&pair_trouble()&&client.native_pinned&&(!cat_busy(&client)||poll_command(client.command));
-}
+static bool can_retry_code(void) { return pair_trouble()&&gate_pairing(gate_now()); }
 static void update_deadline(uint64_t now) {
     const cat_authorization *a=&client.state.authorization;
     if(!awaiting_code()) { forget_code_attempt();return; }
@@ -802,13 +688,6 @@ static void update_deadline(uint64_t now) {
 static void forget_now(void) {
     now_known=now_accepted=now_bound=false;now_before=now_generation=0;
     now_track[0]=now_by[0]=now_instance[0]=0;
-}
-static bool playback_active(const cat_playback *p) {
-    return p->load_pending||!strcmp(p->phase,"loading")||!strcmp(p->phase,"playing")||!strcmp(p->phase,"paused")||!strcmp(p->phase,"ended");
-}
-static bool playback_failed(void) {
-    const cat_state *s=&client.state;
-    return s->playback.failed||!strcmp(s->playback.phase,"failed")||!strcmp(s->error,"playback_failed");
 }
 /* The rest of the screen, in dependency order (one translation unit, so the parts share the state above):
  *   queue.c      native queue view, next/previous, the armed-progression hold
@@ -843,7 +722,7 @@ void spotify_catalog_create(lv_obj_t *root) {
     cat_init(&client);auth_code=NULL;settings_load();
     memset(shown_code,0,sizeof shown_code);forget_code_attempt();restart_refused=restart_sent=false;
     visible=valid=rendered=ever_valid=screen_off=false;invalid_since=0;memset(&link_trouble,0,sizeof link_trouble);   /* restart_job survives: its child is reaped */
-     query[0]=0; logout_pending=false;control_wait=CAT_STATUS;control_generation=control_deadline=0;
+    query[0]=0;pending=(gate_pending){ .queue_latch=pending.queue_latch };   /* a rebuilt screen has seen no fresh queue view */
     view=playing_return=VIEW_HOME;root_kind=ROOT_LIKED;sheet=SHEET_NONE;forget_now();memset(&sw,0,sizeof sw);filtering=false;filter_query[0]=0;
     last_library=CAT_STATUS;list_refusal[0]=0;
     clear_page();

@@ -34,7 +34,7 @@
     "ui/ui.c": "045e221023199435f3f7790659ccd08fce2bdc0ab2a9201e6503d11b28fe5692"
   },
   "postimages": {
-    "ui/Makefile": "284c63ff61490f1e51255e759e35f3ee4fed4b7412c183a9fb51b48c0d1eff2b",
+    "ui/Makefile": "0863d56383ef04b0b500bd1174aa503349d6f217c1697ed187daa2dd5adefc95",
     "ui/apps.c": "f1a6f297a132ba0749ed6c2c015718b6ae46361c31bb1d93b66180e90451a859",
     "ui/appshelf.c": "59b2741265c875b1938b3e1aea4428218c8aefc2360bf2ba89b1559c573966e8",
     "ui/art.c": "c65dc413b4071240836f460bc5e3e126829a9fbaedc64a388db16c83491ce10f",
@@ -44,7 +44,7 @@
     "ui/lv_conf.h": "50b5271efd4eed7af520cb3da4238e468453ae58e72c60fa09d6079e376bb4de",
     "ui/ma.c": "95bac6c50cc42aa2afd4b0974b2bc860852b3a2edfd718554050a1aec28f902e",
     "ui/ma.h": "7d663e7ced27ad622e2b24f1136a1b72a9c77580b01c3f9cd1f4950929ddcfdf",
-    "ui/main.c": "f759a278a0c6a100e871ecb682c9041dd67f76cdc9c884c99d6f701ed1e171b6",
+    "ui/main.c": "c0b2fb8dc72ade2f530d71b6782e7675a152be02a317ac941873c495a2ff80dd",
     "ui/modes.c": "9a53ae62cb62efed20a54f3f24d35f9ed5db7ca208277208572070a55c49a44c",
     "ui/null_theme.c": "fd37c4bc082a769050b075fc3ee7029c50e5fa355f1ac30a4af410ade9672284",
     "ui/roulette.c": "be8eae004dd2f6b1d52e6fcf54173f635a3b5cf8cb45bdf2d0bf09494771d681",
@@ -55,7 +55,7 @@
     "ui/toast.c": "c1f05257d4fc1e9c0ad4f3f21ae325c83d30fff1cf38a43528105819a88b4a4c",
     "ui/ui.c": "8b1a00fa151cefa2e1facd3222ed69cece3deecaf32119b36f9cc6ef00f045b1"
   },
-  "patch_sha256": "78f2b5c0ba4b4bd555a4ec31039852d14bfa18894e758405e072e1013eb0a3ba",
+  "patch_sha256": "273b4967773c5c4f6c20dc09edfab7fd77fb115376d55dd104ec1d8e9e256a79",
   "required_artifact": "disc-spotify-artdec",
   "trust": "host-signed-rootfs-only; no upstream UI-only updater may replace the integrated mq_ui"
 }
