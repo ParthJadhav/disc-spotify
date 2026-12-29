@@ -72,26 +72,51 @@ static void queue_settle(uint64_t now) {
     /* moved on, or native answered the step authoritatively for the same generation: an error or no queue left */
     if((p->generation!=queue_wait_generation&&q->generation==p->generation)||q->error[0]||!strcmp(q->kind,"none")) queue_wait=CAT_STATUS;
 }
-/* The row this UI last selected, so a failed track can be retried from Now Playing with one tap. Only while that
- * exact window is still the current page (same root, catalog generation, offset, instance and track URI): a retry is
- * the same explicit row Select a list tap would send, never a replay of anything else. */
-static struct { bool set; list_root root; uint64_t generation; uint32_t offset; unsigned index; char uri[37], instance[33]; } last_pick;
+/* The row this UI last selected, so a failed track can be retried from Now Playing with one tap. The song is found by its
+ * URI in the window native holds now, never by a remembered row number: a list that was reloaded, paged or replaced may
+ * have another song there. A retry is then the explicit row Select a list tap would send, on the current generation. */
+static struct { bool set, filtered; list_root root; uint32_t offset; unsigned index; char uri[37], instance[33]; } last_pick;
+/* the failed playback is the one that pick started (now_known), not a later queue item, on the same native */
+static bool pick_failed(void) { return now_known&&last_pick.set&&last_pick.uri[0]&&!strcmp(last_pick.instance,client.native_instance); }
 static int retry_index(void) {
     const cat_state *s=&client.state;
-    /* now_known: the failing playback is the one this pick started, not a later queue item */
-    if(!now_known||!last_pick.set||last_pick.root!=root_kind||last_pick.generation!=s->generation||last_pick.offset!=s->offset
-       ||last_pick.index>=s->count||strcmp(last_pick.uri,s->tracks[last_pick.index].uri)||strcmp(last_pick.instance,client.native_instance)) return -1;
-    return can_select()?(int)last_pick.index:-1;
+    if(!pick_failed()||!can_select()) return -1;
+    if(last_pick.index<s->count&&!strcmp(last_pick.uri,s->tracks[last_pick.index].uri)) return (int)last_pick.index;   /* a playlist may hold it twice */
+    for(unsigned i=0;i<s->count;i++) if(!strcmp(last_pick.uri,s->tracks[i].uri)) return (int)i;
+    return -1;
 }
+/* The song is not in the current window, but it came from the top of Liked Songs, which can be asked for again: Try again
+ * opens that list and selects the song once it is there (retry_step). Other lists cannot be reached in one request. */
+static bool can_retry_reopen(void) {
+    return pick_failed()&&last_pick.root==ROOT_LIKED&&!last_pick.filtered&&!last_pick.offset&&can_act();
+}
+static void open_list(list_root kind);
+static struct { bool active; uint64_t serial, deadline; } retry_find;
 static void retry_playing(lv_event_t *event) {
     if(!clicked(event)) return;
     int index=retry_index();
-    if(index<0) { spotify_catalog_back();return; }
-    select_row((unsigned)index);
+    if(index>=0) { select_row((unsigned)index);return; }
+    if(!can_retry_reopen()) { spotify_catalog_back();return; }
+    clear_page();control_generation=control_deadline=0;
+    open_list(ROOT_LIKED);
+    retry_find.active=true;retry_find.serial=list_serial;retry_find.deadline=sp_now_ms()+15000;
+    begin(CAT_SAVED_TRACKS,NULL,0,0,0);render();
+}
+/* after each reply: the reopened list settled, so select the song in it, or leave the user on the list. Leaving the list,
+ * opening another, or a failed load ends it: nothing starts later by itself. True while it waits or has just acted. */
+static bool retry_step(void) {
+    if(!retry_find.active) return false;
+    bool here=view==VIEW_LIST&&sheet==SHEET_NONE&&list_serial==retry_find.serial&&pick_failed()&&playback_failed();
+    if(!here||sp_now_ms()>=retry_find.deadline||(client.state.error[0]&&strcmp(client.state.error,"playback_failed"))) { retry_find.active=false;return false; }
+    if(!can_act()||list_loading()||!page_current()||!family_ok()||client.state.offset) return true;   /* not its first window yet */
+    retry_find.active=false;
+    int index=retry_index();
+    if(index>=0) select_row((unsigned)index); else sp_say("Couldn't find that song.\nPick another");
+    return true;
 }
 static void start_select(unsigned index) {
     const cat_track *track=&client.state.tracks[index];
-    last_pick.set=true;last_pick.root=root_kind;last_pick.generation=client.state.generation;last_pick.offset=client.state.offset;last_pick.index=index;
+    last_pick.set=true;last_pick.root=root_kind;last_pick.filtered=filtering;last_pick.offset=client.state.offset;last_pick.index=index;
     snprintf(last_pick.uri,sizeof last_pick.uri,"%s",track->uri);snprintf(last_pick.instance,sizeof last_pick.instance,"%s",client.native_instance);
     release_cancel("Local play canceled");
     forget_now();
@@ -138,7 +163,6 @@ static void reload_once(void) {
  * its result shows within a frame or two instead of half a second later; then 500 ms on screen, and 5 s hidden,
  * signed out or with the panel off (spotify_catalog_screen_off). A reconnect is not a request: it waits at the normal pace. */
 #define POLL_SETTLE 120u
-static bool screen_off;
 static bool settling(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;const cat_queue *q=queue_view();
     if(rel.active||control_wait!=CAT_STATUS||queue_wait!=CAT_STATUS) return true;   /* also hidden: Home, Quick Settings */
@@ -329,7 +353,7 @@ static void tick(lv_timer_t *unused) {
             return;
         }
         if(visible&&valid&&awaiting_code()&&!code_fetched&&now<code_deadline&&now>=code_retry_at) { code_fetched=true;begin(CAT_PAIRING,NULL,0,0,0); }
-        else if(visible&&!back_step()) reload_once();
+        else if(visible&&!retry_step()&&!back_step()) reload_once();
         /* the queue view follows every STATUS, a queued next/previous and a control reply from a queue-capable native;
          * with the panel off only while Spotify holds the audio (its verdict and hand-off read the view) */
         if(!cat_busy(&client)&&valid&&client.queue_capable&&(command==CAT_STATUS||queue_command||setting||control)
@@ -340,7 +364,7 @@ static void tick(lv_timer_t *unused) {
     else if(visible&&trouble_second(now)!=trouble_shown) render();   /* the service screen's countdown or restart progress */
 }
 static void open_list(list_root kind) {
-    cancel_switch(NULL);list_serial++;forget_levels();back_pending.active=false;
+    cancel_switch(NULL);list_serial++;forget_levels();back_pending.active=false;retry_find.active=false;
     root_kind=kind;view=VIEW_LIST;list_refusal[0]=0;last_library=CAT_STATUS;peek_stop();
     filtering=false;filter_query[0]=0;
     lv_obj_scroll_to_y(list,0,LV_ANIM_OFF);
@@ -645,8 +669,13 @@ static bool can_seek(void) {
     return client.seek_capable&&valid&&!client.state.reconnecting&&!playback_failed()&&(playback_active(p)||!strcmp(p->phase,"paused"))&&!p->load_pending
         &&!p->control_pending&&control_wait==CAT_STATUS&&queue_wait==CAT_STATUS&&!catalog_request()&&progress_numbers(&at,&length);
 }
-/* The ring band along the glass also holds the back-swipe strip (left edge) and the pull-down strip (top): those
- * presses stay with the screen's gestures (#43) */
+/* The side the host's back swipe starts from: the left, unless a flavor that can mirror its gestures says otherwise */
+#ifndef SPOTIFY_BACK_RIGHT
+#define SPOTIFY_BACK_RIGHT() false
+#endif
+/* The ring band along the glass also holds the back-swipe strip (9 o'clock; 3 o'clock when mirrored) and the pull-down strip (top,
+ * 12 o'clock). A press there is nobody's until it moves (#43): along the ring it is handed to the scrubber, across it
+ * (the swipes go inward) it stays the screen's gesture and the ring lets go of it. */
 #define RING_BACK_STRIP 64
 #define RING_PULL_STRIP 40
 /* px a finger travels ALONG the ring before a press is a scrub: this panel's taps wobble 10-16 px (the tap guard in
@@ -657,52 +686,99 @@ static bool ring_travelled(lv_point_t from,lv_point_t to) {
     int64_t cross=dx*ry-dy*rx;   /* |cross| / |r| = travel along the tangent at the press point */
     return cross*cross>=(int64_t)RING_DRAG_MIN*RING_DRAG_MIN*(rx*rx+ry*ry);
 }
+static bool ring_strip(lv_point_t p) { return (SPOTIFY_BACK_RIGHT()?p.x>360-RING_BACK_STRIP:p.x<RING_BACK_STRIP)||p.y<RING_PULL_STRIP; }
+/* where a press in a strip goes: 1 to the scrubber (16 px along the ring, at least twice what it moved across it: a level
+ * swipe from the strip's far corners is up to 1.2 times), -1 to the screen's gestures, 0 not clear yet */
+static int ring_strip_owner(lv_point_t from,lv_point_t to) {
+    int64_t rx=from.x-180,ry=from.y-180,dx=to.x-from.x,dy=to.y-from.y;
+    int64_t along=llabs(dx*ry-dy*rx),across=llabs(dx*rx+dy*ry);
+    if(ring_travelled(from,to)&&along>=2*across) return 1;
+    return across*across>=(int64_t)RING_DRAG_MIN*RING_DRAG_MIN*(rx*rx+ry*ry)?-1:0;
+}
+/* a press in a strip: OFFERED until it moves, then the scrubber's, or REFUSED (the screen's gesture) until it lifts. Also
+ * REFUSED: any press while native takes no seek, and what is left of one whose scrub was cancelled. LVGL's arc turns
+ * under every finger, so the ring is put back at each event */
+static enum { STRIP_NONE, STRIP_OFFERED, STRIP_REFUSED } strip_press;
+/* the ring is a line bent round, not a loop: a drag past 12 o'clock stays at the end it left by until it comes back */
+static lv_point_t scrub_last;
+static int scrub_pin;        /* 1 held at the end, -1 at the start */
+/* The ring's value is the finger's own angle: LVGL's arc turns toward it at a limited rate, so a quick drag from far off
+ * the playhead would let go somewhere in between */
+static void scrub_follow(lv_point_t p) {
+    if(p.y<180&&scrub_last.y<180) {
+        if(scrub_last.x<180&&p.x>=180) scrub_pin++;
+        else if(scrub_last.x>=180&&p.x<180) scrub_pin--;
+    }
+    scrub_last=p;
+    float turn=atan2f((float)(p.x-180),(float)(180-p.y))/6.2831853f;   /* clockwise from 12 o'clock */
+    int32_t value=(int32_t)((turn<0?turn+1:turn)*1000);
+    lv_arc_set_value(now_ring,scrub_pin>0?1000:scrub_pin<0?0:value);
+}
 static lv_point_t scrub_from;
 static bool scrub_moved;
-static int32_t scrub_restore;
 /* the playback a scrub started on, and its length: a scrub never seeks another track (an auto-advance under the finger)
  * nor maps the finger onto another length */
 static uint64_t scrub_generation, scrub_length;
+static lv_indev_t *scrub_indev;
 /* every way a scrub ends: the ring back to its thin, knobless look; restore puts the arc back where the finger found it */
 static void scrub_end(bool restore) {
-    scrubbing=false;
+    scrubbing=false;strip_press=STRIP_REFUSED;scrub_pin=0;
     lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,4,LV_PART_MAIN);
     lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);
     if(restore) lv_arc_set_value(now_ring,scrub_restore);
+    /* cancelled under the finger: that touch is over until it lifts. LVGL forgets a pressed object whenever a poll disables
+     * or hides some widget, and would press the ring anew: the old song's drag would seek in the new one */
+    if(scrub_indev&&lv_indev_get_state(scrub_indev)==LV_INDEV_STATE_PRESSED) lv_indev_wait_release(scrub_indev);
+    scrub_indev=NULL;
 }
 /* the scrub still belongs to what is playing: same playback generation, same known length */
 static bool scrub_current(uint64_t *length) {
     uint64_t at;
     return progress_numbers(&at,length)&&client.state.playback.generation==scrub_generation&&*length==scrub_length;
 }
+/* the finger-down look, bound to the track it starts on */
+static void scrub_start(bool moved) {
+    uint64_t at;
+    progress_numbers(&at,&scrub_length);scrub_generation=client.state.playback.generation;
+    scrubbing=true;scrub_moved=moved;scrub_pin=0;
+    lv_obj_set_style_arc_width(now_ring,8,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,8,LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(now_ring,LV_OPA_COVER,LV_PART_KNOB);
+}
 static void ring_scrub(lv_event_t *event) {
-    lv_event_code_t code=lv_event_get_code(event);uint64_t at,length;
-    if(code==LV_EVENT_HIT_TEST) {
-        lv_hit_test_info_t *info=lv_event_get_param(event);
-        if(info->point->x<RING_BACK_STRIP||info->point->y<RING_PULL_STRIP) info->res=false;
+    lv_event_code_t code=lv_event_get_code(event);uint64_t length;
+    lv_indev_t *indev=lv_indev_active();lv_point_t p={0};
+    if(indev) lv_indev_get_point(indev,&p);
+    if(code==LV_EVENT_PRESSED) {
+        strip_press=STRIP_NONE;
+        scrub_restore=lv_arc_get_value(now_ring);
+        if(indev) scrub_from=p;
+        scrub_indev=indev;
+        if(!can_seek()) { strip_press=STRIP_REFUSED;return; }
+        if(indev&&ring_strip(p)) { strip_press=STRIP_OFFERED;return; }
+        scrub_start(!indev);   /* no pointer to measure (synthetic events): every press counts as a drag */
         return;
     }
-    lv_indev_t *indev=lv_indev_active();
-    if(code==LV_EVENT_PRESSED) {
-        if(!can_seek()) return;
-        scrub_restore=lv_arc_get_value(now_ring);
-        scrub_moved=!indev;   /* no pointer to measure (synthetic events): every press counts as a drag */
-        if(indev) lv_indev_get_point(indev,&scrub_from);
-        progress_numbers(&at,&scrub_length);scrub_generation=client.state.playback.generation;
-        scrubbing=true;lv_obj_set_style_arc_width(now_ring,8,LV_PART_INDICATOR);lv_obj_set_style_arc_width(now_ring,8,LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(now_ring,LV_OPA_COVER,LV_PART_KNOB);
-        return;
+    if(strip_press!=STRIP_NONE) {
+        bool over=code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST;
+        if(!over&&code!=LV_EVENT_PRESSING&&code!=LV_EVENT_VALUE_CHANGED) return;
+        int owner=over||strip_press==STRIP_REFUSED?0:ring_strip_owner(scrub_from,p);
+        if(owner>0&&can_seek()) { strip_press=STRIP_NONE;scrub_start(true);scrub_last=scrub_from; }
+        else {
+            lv_arc_set_value(now_ring,scrub_restore);   /* LVGL's arc follows every press: put it back */
+            if(over) strip_press=STRIP_NONE; else if(owner) strip_press=STRIP_REFUSED;
+            return;
+        }
     }
     if(!scrubbing) return;
     if(indev&&!scrub_moved&&(code==LV_EVENT_PRESSING||code==LV_EVENT_VALUE_CHANGED)) {
-        lv_point_t p;lv_indev_get_point(indev,&p);
-        scrub_moved=ring_travelled(scrub_from,p);
+        scrub_moved=ring_travelled(scrub_from,p);scrub_last=p;
     }
+    if(indev&&scrub_moved&&(code==LV_EVENT_PRESSING||code==LV_EVENT_VALUE_CHANGED)) scrub_follow(p);
     /* the track moved on (or its position/length became unknown) under the finger: cancel, nothing is sought */
     if(!scrub_current(&length)) { scrub_end(true);render();return; }
     uint64_t target=(uint64_t)lv_arc_get_value(now_ring)*length/1000u;
     if(code==LV_EVENT_VALUE_CHANGED&&!scrub_moved) { lv_arc_set_value(now_ring,scrub_restore);return; }   /* not a drag yet */
-    if(code==LV_EVENT_VALUE_CHANGED) {   /* preview only: the time follows the finger */
+    if(code==LV_EVENT_VALUE_CHANGED||(code==LV_EVENT_PRESSING&&scrub_moved)) {   /* preview only: the time follows the finger */
         char a[16],b[16],text[40];clock_text(a,sizeof a,target);clock_text(b,sizeof b,length);
         snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);return;
     }

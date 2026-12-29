@@ -7,7 +7,7 @@ HERE := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 UI   := $(abspath $(HERE)/../..)
 OVL  := $(UI)
 UP   := $(HERE)/fixtures/upstream
-PARTS := $(wildcard $(UI)/spotify/*.c) $(UI)/spotify_keyboard.c $(UI)/spotify_keyboard.h
+PARTS := $(wildcard $(UI)/spotify/*.c) $(UI)/spotify/product_mark.h $(UI)/spotify_keyboard.c $(UI)/spotify_keyboard.h
 OUT  ?= $(error set OUT to a private build directory)
 CC   := cc
 CFLAGS := -O1 -std=gnu11 -DDISKOS_HOST -DLV_CONF_INCLUDE_SIMPLE '-DLV_SHIPPING_CONF="$(UI)/lv_conf.h"' \
@@ -105,8 +105,11 @@ trouble: $(OUT)/trouble_test
 $(OUT)/trouble_test: $(HERE)/trouble_test.c $(UI)/spotify/trouble.c $(UI)/spotify/trouble.h
 	@mkdir -p $(OUT)/trouble-stage && chmod 700 $(OUT)/trouble-stage
 	@$(CC) -O1 -std=gnu11 -Wall -Wextra -Werror -Wno-unused-function '-DTROUBLE_RESTART_SCRIPT="$(abspath $(OUT))/trouble-stage/S99-fixture"' -I$(UI) -o $@ $< -lpthread
-all: run guard metadata volume parser auth-status worker artdec theme gates trouble
-.PHONY: all run guard parser worker artdec theme gates trouble
+# the mark's coverage masks are what its artwork gives (ui/tools/gen_product_mark.py)
+mark:
+	python3 -I -B $(UI)/tools/gen_product_mark.py --check
+all: mark run guard metadata volume parser auth-status worker artdec theme gates trouble
+.PHONY: all mark run guard parser worker artdec theme gates trouble
 
 # Shared native serialization fixtures through the unchanged shipping C parser.
 auth-status: $(OUT)/auth_status_test

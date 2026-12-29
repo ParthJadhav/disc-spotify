@@ -36,7 +36,7 @@
     "ui/home.c": "d5732df18ccab7b2898d310e5e9b95a945a47a16ccd4b979ff79053d1b12c8f0",
     "ui/ipc.c": "1d290290ebc134e45722e971da29b153a1e665838ecfb1ed3d5eff1bfb2f29a8",
     "ui/lv_conf.h": "97eb2049cef45015e90f2a045171cbe33c5065e747a5fa0a2af98c6f4b541d75",
-    "ui/main.c": "a3cd5bcfa74c9ba974cd9a658c8092b45e844d4552f27dfcd2963c566ac901c1",
+    "ui/main.c": "235e006315a3a56c3fa7df4011200d7c9d974d619d792a347b1c1a6104146b34",
     "ui/modes.c": "555431eb583375952af0ec1dc6d799e8f5445ee22432d278d76c1a48bec1df2d",
     "ui/screenmgr.c": "a2cc7160ff7aae885fc1e310aa7bed77698887aeb1ab766f7f7a881afb5b064a",
     "ui/screens.h": "279f1de908a8fff74e7d0379fbf43e14576790ee037fdae6594cec41b23abaf3",
@@ -45,7 +45,7 @@
     "ui/toast.c": "7aa46907c6c1a0fa6eb53f16f87da5aaf44702b2271daa5257d418dd0a4406d6",
     "ui/ui.c": "e42e4e0691d667cc5c8fb166d3533d8ccd33afe05ad3f755bb4620524d2f238a"
   },
-  "patch_sha256": "6e90c1cbe7585050f8ce6af1a9dfbeb296de2707ad65c492fb27178b99655b5e",
+  "patch_sha256": "526f8081f1fc6f46b3d320674bbc6c40f4ec9c4af3d1d42145449226a628cd84",
   "required_artifact": "disc-spotify-artdec",
   "trust": "host-signed-rootfs-only; no upstream UI-only updater may replace the integrated mq_ui"
 }

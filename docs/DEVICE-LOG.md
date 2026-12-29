@@ -3,6 +3,12 @@
 Short record of what was checked on a real DISC, newest first. Screenshots stay on the development Mac
 (`artifacts/device-testing/<date>/<label>` in the research tree); this log keeps the outcome.
 
+## 2026-12-30
+
+| What | Build | Result |
+|---|---|---|
+| Check availability for Soft orbit and outstanding acceptance tests | Checkout `7f89657`, device build unknown | Debug SSH timed out before authentication. No player state was read or changed. No new screen, audio or update result. |
+
 ## 2026-12-28
 
 | What | Build | Result |

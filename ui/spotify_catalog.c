@@ -9,7 +9,6 @@
 #include "spotify_art.h"
 #include "product.h"
 #include "spotify_keyboard.h"
-#include "lvgl/src/core/lv_obj_event_private.h"   /* lv_hit_test_info_t: the ring leaves the edge gesture strips alone */
 #if __has_include("disc_version.h")
 #include "disc_version.h"   /* generated at build time; never committed */
 #endif
@@ -18,6 +17,7 @@
 #endif
 #include <stdio.h>
 #include <inttypes.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
@@ -94,7 +94,8 @@
  * docs/LICENSING.md 3.6) on a pure black canvas; the greys and the error pink are design choices
  * (circular-experience/DESIGN.md section 1). */
 enum { SP_BG=0x000000, SP_SURFACE=0x1F1F1F, SP_RAISED=0x2A2A2A, SP_PRESSED=0x3E3E3E, SP_TEXT=0xFFFFFF,
-       SP_TEXT2=0xB3B3B3, SP_GREEN=0x1ED760, SP_INK=0x000000, SP_DANGER=0xF3727F };
+       SP_TEXT2=0xB3B3B3, SP_GREEN=0x1ED760, SP_INK=0x000000, SP_DANGER=0xF3727F,
+       SP_IVORY=0xF2EEE6, SP_ORANGE=0xBB4926 };   /* the last two: the Riffnook mark only (product_mark) */
 /* Home's collection tiles, diagonal (top-left to bottom-right) gradients in Spotify's manner: Liked Songs is Spotify's own
  * purple-blue to pale mint; Albums a deep raspberry to apricot; Playlists a deep navy to soft sky */
 #define SP_LIKED_A 0x450AF5
@@ -247,6 +248,7 @@ static char held_title[129], held_artist[97];   /* Now Playing's last named trac
 /* ring scrubbing (v8.3 seek): a finger on the ring previews a position; release seeks once, and the display holds the
  * target until native's position arrives there (or 4 s) */
 static bool scrubbing;
+static int32_t scrub_restore;   /* the ring's own value, put back when a press turns out not to be a scrub */
 static void toast_front(void);                /* build.c: Spotify's toast stays the top layer */
 static void toast_hide(lv_timer_t *unused);
 static void scrub_end(bool restore);          /* commands.c: the ring back to its resting look */
@@ -553,6 +555,8 @@ static bool page_current(void) { return page_visible&&rendered&&rendered_generat
 static bool playback_failed(void);
 static bool clicked(lv_event_t *event);
 static int retry_index(void);
+static bool can_retry_reopen(void);
+static bool screen_off;   /* main.c's panel state (spotify_catalog_screen_off) */
 /* After a failure only an explicit row tap retries. Native admits that Select despite the failed Player's own
  * sink/load/control flags (it retires the old Player first), so those flags are not checked here; the screen,
  * page, client, auth and catalog fences are. A queued control is refused by native (playback_busy): shown, never

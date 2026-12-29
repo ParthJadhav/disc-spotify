@@ -44,6 +44,12 @@ bool ui_local_audio_playing(void);
 int ui_local_pause(void);
 bool ui_spotify_source_ok(void);   /* DISC is on the local source with no source/output switch in flight */
 void ui_stock_now_playing_resync(void);   /* Home returns to the stock player: push its metadata again */
-/* the Apps launcher's SpotiDisc tile: its mark and PRODUCT_NAME (apps.c) */
+/* the Apps launcher's Riffnook tile: its mark and PRODUCT_NAME (apps.c) */
 lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *action);
+/* the mark alone, centred on black, for a flavor's own app rows: large (40 px, Disco's 46 px tiles) or 24 px (its 28 px
+ * icon slots). The caller gives the tile its shape and an opaque ground */
+void spotify_shelf_mark(lv_obj_t *tile, bool large);
+/* the mark at 80 px, centred in parent, for a flavor's app landing page (Disco's 128 px circle). The ground is the
+ * caller's, and black */
+lv_obj_t *spotify_landing_mark(lv_obj_t *parent);
 #endif

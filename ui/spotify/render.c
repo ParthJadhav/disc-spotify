@@ -407,7 +407,7 @@ static void render_progress(bool failed,bool between) {
         if(scrubbing) scrub_end(true);
         /* the held name keeps the last song's ring where it ended; the next song's own playback, once named, starts it
          * empty (no position claimed), in the same frame its name (and in the full-circle look its art) arrives */
-        if(!np_hold&&p->generation!=ring_generation) { lv_arc_set_value(now_ring,0);ring_generation=p->generation; }
+        if(!np_hold&&p->generation!=ring_generation) { lv_arc_set_value(now_ring,scrub_restore=0);ring_generation=p->generation; }
         lv_obj_remove_flag(now_ring,LV_OBJ_FLAG_CLICKABLE);hidden(now_time,true);return;
     }
     if(known) ring_generation=p->generation;
@@ -417,7 +417,7 @@ static void render_progress(bool failed,bool between) {
     uint64_t scrub_len;
     if(scrubbing&&(!known||!scrub_current(&scrub_len))) scrub_end(false);
     if(!known||scrubbing) return;   /* while a finger scrubs, the ring and time follow the finger */
-    lv_arc_set_value(now_ring,(int32_t)(at*1000u/length));
+    lv_arc_set_value(now_ring,scrub_restore=(int32_t)(at*1000u/length));   /* a press the ring refused goes back to here */
     char a[16],b[16],text[40];clock_text(a,sizeof a,at);clock_text(b,sizeof b,length);
     snprintf(text,sizeof text,"%s / %s",a,b);label_text(now_time,text);
 }
@@ -425,24 +425,31 @@ static void setting_look(lv_obj_t *button,lv_obj_t *dot,bool on,bool pending) {
     text_color(lv_obj_get_child(button,0),on?SP_GREEN:SP_TEXT);
     hidden(dot,!on);style_num(button,LV_STYLE_OPA,pending?LV_OPA_60:LV_OPA_COVER,0);
 }
-static void render_settings(bool failed,bool between) {
+/* The heart mirrors the lyrics button across the title. Until native says whether this song is saved it shows as a
+ * disabled outline, so lyrics never sits alone on one side (#45). */
+static void render_like(const cat_queue *q,bool lyrics) {
+    bool known=q&&client.save_capable&&q->has_saved, saved=known&&q->saved;
+    hidden(like_button,!known&&!lyrics);
+    if(!known&&!lyrics) return;
+    label_text(like_glyph,saved?"\xEF\x80\x84":"\xEF\x82\x8A");
+    text_color(like_glyph,saved?SP_GREEN:SP_TEXT);
+    style_num(like_button,LV_STYLE_OPA,known&&setting_wait==CAT_SAVE?LV_OPA_60:LV_OPA_COVER,0);
+    enabled(like_button,known&&can_setting(CAT_SAVE));
+}
+static void render_settings(bool failed,bool between,bool lyrics) {
     const cat_queue *q=failed?NULL:queue_now();
     /* between two songs: shuffle, repeat and the heart stay as they were until the next is named (and shown) */
-    if((!q&&between)||art_wait) return;
+    if((!q&&between)||art_wait) {
+        if(lyrics&&lv_obj_has_flag(like_button,LV_OBJ_FLAG_HIDDEN)) render_like(NULL,true);   /* no earlier heart to keep */
+        return;
+    }
+    render_like(q,lyrics);
     hidden(shuffle_button,!q||!client.shuffle_capable);hidden(repeat_button,!q||!client.repeat_capable);
-    if(!q) { hidden(like_button,true);return; }
+    if(!q) return;
     setting_look(shuffle_button,shuffle_dot,q->shuffle,setting_wait==CAT_SHUFFLE);
     setting_look(repeat_button,repeat_dot,q->repeat!=CAT_REPEAT_OFF,setting_wait==CAT_REPEAT);
     hidden(repeat_one,q->repeat!=CAT_REPEAT_TRACK);
     enabled(shuffle_button,can_setting(CAT_SHUFFLE));enabled(repeat_button,can_setting(CAT_REPEAT));
-    bool like=client.save_capable&&q->has_saved;
-    hidden(like_button,!like);
-    if(like) {
-        label_text(like_glyph,q->saved?"\xEF\x80\x84":"\xEF\x82\x8A");
-        text_color(like_glyph,q->saved?SP_GREEN:SP_TEXT);
-        style_num(like_button,LV_STYLE_OPA,setting_wait==CAT_SAVE?LV_OPA_60:LV_OPA_COVER,0);
-        enabled(like_button,can_setting(CAT_SAVE));
-    }
 }
 static bool circle_look;       /* Now Playing is laid out over the full-circle art */
 static uint64_t circle_wait;   /* that art went with its track: how long the layout waits for the next decode */
@@ -481,10 +488,10 @@ static void render_playing(bool np) {
     style_color(now_ring,LV_STYLE_ARC_COLOR,sp(full?SP_TEXT:SP_RAISED),LV_PART_MAIN);style_num(now_ring,LV_STYLE_ARC_OPA,full?LV_OPA_30:LV_OPA_COVER,LV_PART_MAIN);
     if(!np) return;
     bool failed=playback_failed()&&!s->reconnecting, active=playback_active(p)&&!failed;
-    /* a failed track offers Try again when its row is still on the current page, else the way back to the list; a track
+    /* a failed track offers Try again when it is in the current window or can be found again, else the way back; a track
      * Spotify does not offer (v8.8 "unavailable") only the way back: trying again cannot help. Without Try again on the
      * glass the words do not ask for it. */
-    bool retry=failed&&strcmp(p->failure,"unavailable")&&retry_index()>=0;
+    bool retry=failed&&strcmp(p->failure,"unavailable")&&(retry_index()>=0||can_retry_reopen());
     /* between two queue items (a next/previous in flight, native's own skip or load) the last named track stays on
      * screen until native names the next one, instead of flashing a generic title and source */
     const cat_queue *qv=queue_view();
@@ -536,13 +543,15 @@ static void render_playing(bool np) {
     /* no new track's length under the held old title; while reconnecting the position is frozen, so no ring or time
      * (a frozen green arc reads as a hung player and must not be scrubbed, #51) */
     render_progress(failed||s->reconnecting,between);
-    render_settings(failed,between);
+    bool lyrics=client.lyrics_capable&&!failed&&(active||paused);
+    render_settings(failed,between,lyrics);
     /* the end fades only while the title is too long and scrolls */
     const char *tt=lv_label_get_text(now_title);
     bool scrolls=lv_text_get_width(tt,(uint32_t)strlen(tt),lv_obj_get_style_text_font(now_title,0),0)>lv_obj_get_width(now_title);
     hidden(title_fade_l,!scrolls||full);hidden(title_fade_r,!scrolls||full);   /* black fades would read as bars over art */
-    hidden(lyrics_button,!client.lyrics_capable||failed||!(active||paused));
+    hidden(lyrics_button,!lyrics);
     hidden(now_retry,!retry);hidden(now_back,!failed||retry);
+    label_text(lv_obj_get_child(now_back,0),playing_return==VIEW_LIST?"Back to list":"Pick a song");   /* where it leads */
     hidden(pause_button,failed||paused||gap);hidden(resume_button,failed||!paused||gap);
     if(!between) { enabled(pause_button,can_control(CAT_PAUSE));enabled(resume_button,can_control(CAT_RESUME)); }
     enabled(stop_button,can_control(CAT_STOP)&&!sw.active);

@@ -16,7 +16,7 @@ static struct { bool active, acked, recovering; uint64_t serial, generation, dea
 static uint64_t queue_reads;   /* successful queue views read so far: a release needs one read after its Stop ACK */
 static uint64_t rel_serials;
 /* Spotify Select while local music plays: one pause, then the Select once local playback is observed stopped */
-static struct { bool active; unsigned index; uint64_t catalog_generation, deadline; uint32_t offset; char instance[33], uri[37]; list_root root; } lp;
+static struct { bool active; unsigned index; uint64_t catalog_generation, deadline; uint32_t offset; char instance[33], uri[37]; list_root root; spotify_view view; } lp;
 static bool audio_held(void) {
     const cat_state *s=&client.state;const cat_playback *p=&s->playback;
     if(playback_failed()) return true;   /* failed / unjoined Player: uncertain until native shows it cleaned up */
@@ -91,6 +91,9 @@ uint64_t spotify_release_begin(void) {
 /* Home / Quick Settings play-pause while Spotify is the source; next/prev/seek have no Spotify meaning here */
 int spotify_transport(int which) {
     if(!spotify_home_source()) return SPOTIFY_TRANSPORT_LOCAL;
+    /* a failed song has nothing to pause or skip, and stock Home shows no reason: its key opens the screen that says why
+     * and offers Try again, instead of doing nothing (#7) */
+    if(!visible&&!screen_off&&valid&&!rel.active&&playback_failed()) { spotify_open_now_playing();return -1; }
     if(which!=SPOTIFY_TOGGLE) {
         cat_command command=which==SPOTIFY_NEXT?CAT_QUEUE_NEXT:CAT_QUEUE_PREVIOUS;
         if(!queue_view()) { sp_answer("Not available for Spotify");return -1; }
@@ -125,10 +128,46 @@ static bool holding;   /* render.c: the last named song stays on every surface b
 static uint64_t advance_since;   /* render.c: when native's own move to the next song began (0: none) */
 static char pub_title[129], pub_artist[97];
 static bool pub_shown, pub_playing;
+/* The stock Home card's cover (#5): it draws a native 42 px image 1:1, so the 148 px decode is averaged down into a buffer
+ * of its own, which outlives the artwork cache. One cover per song: kept through a hold, a reconnect or a brief miss with
+ * the name it belongs to, taken down when another song is named before its own cover is there, or the song failed. */
+#define HOME_COVER 42u
+typedef struct art_entry art_entry;
+static const art_entry *home_cover_art(void);           /* artwork.c: the square decode bound to what plays now */
+static const uint8_t *home_cover_pixels(const art_entry *e);
+static uint8_t home_pixels[HOME_COVER*HOME_COVER*3];
+static lv_image_dsc_t home_dsc;
+static struct { bool shown; uint64_t epoch, generation; char instance[33]; } home_cover;
+static void home_cover_draw(const uint8_t *in) {
+    for(unsigned y=0;y<HOME_COVER;y++) for(unsigned x=0;x<HOME_COVER;x++) {
+        unsigned x0=x*148/HOME_COVER,x1=(x+1)*148/HOME_COVER,y0=y*148/HOME_COVER,y1=(y+1)*148/HOME_COVER,n=(x1-x0)*(y1-y0),sum[3]={0};
+        for(unsigned v=y0;v<y1;v++) for(unsigned u=x0;u<x1;u++) for(unsigned c=0;c<3;c++) sum[c]+=in[(v*148+u)*3+c];
+        for(unsigned c=0;c<3;c++) home_pixels[(y*HOME_COVER+x)*3+c]=(uint8_t)((sum[c]+n/2)/n);
+    }
+    home_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;home_dsc.header.cf=LV_COLOR_FORMAT_RGB888;
+    home_dsc.header.w=home_dsc.header.h=HOME_COVER;home_dsc.header.stride=HOME_COVER*3;
+    home_dsc.data_size=sizeof home_pixels;home_dsc.data=home_pixels;
+    lv_image_cache_drop(&home_dsc);
+}
+static void publish_cover(void) {
+    const cat_state *s=&client.state;uint64_t generation=s->playback.generation;
+    bool same=home_cover.shown&&home_cover.generation==generation&&!strcmp(home_cover.instance,client.native_instance);
+    const art_entry *e=home_cover_art();
+    if(e&&!(same&&home_cover.epoch==s->art.epoch)) {
+        home_cover_draw(home_cover_pixels(e));
+        home_cover.shown=true;home_cover.epoch=s->art.epoch;home_cover.generation=generation;
+        snprintf(home_cover.instance,sizeof home_cover.instance,"%s",client.native_instance);
+        home_set_art_src(&home_dsc);
+        return;
+    }
+    if(e||!home_cover.shown||!valid||holding||(s->reconnecting&&held_title[0])) return;
+    if(same&&s->grant_present&&!playback_failed()) return;
+    home_cover.shown=false;home_set_art_src(NULL);
+}
 static void publish_home(void) {
     bool source=spotify_home_source();
     if(!source) {
-        if(pub_shown) { pub_shown=false;pub_title[0]=pub_artist[0]=0;ui_stock_now_playing_resync(); }
+        if(pub_shown) { pub_shown=home_cover.shown=false;pub_title[0]=pub_artist[0]=0;ui_stock_now_playing_resync(); }
         return;
     }
     /* between two songs (render's track_hold) the card keeps the last one's name, artist and play glyph: the stock Home
@@ -145,12 +184,13 @@ static void publish_home(void) {
     else if(rel.active) artist="Stopping Spotify...";
     else artist=named()&&(plain||advance_since)?named_artist():holding?held_artist:state;
     bool playing=(holding||advance_since)&&pub_shown?pub_playing:spotify_home_playing();
-    if(pub_shown&&playing==pub_playing&&!strcmp(title,pub_title)&&!strcmp(artist,pub_artist)) return;
+    if(pub_shown&&playing==pub_playing&&!strcmp(title,pub_title)&&!strcmp(artist,pub_artist)) { publish_cover();return; }
     bool first=!pub_shown;
     pub_shown=true;pub_playing=playing;
     snprintf(pub_title,sizeof pub_title,"%s",title);snprintf(pub_artist,sizeof pub_artist,"%s",artist);
     home_set_now_playing(pub_title,pub_artist,sp(SP_GREEN),playing);
-    if(first) { home_set_art_src(NULL);home_set_backdrop(NULL); }
+    if(first) { home_cover.shown=false;home_set_art_src(NULL);home_set_backdrop(NULL); }
+    publish_cover();
     quicksettings_refresh(playing);
 }
 void spotify_open_now_playing(void) {
@@ -168,7 +208,7 @@ void spotify_open_now_playing(void) {
 static bool local_pause_fenced(void) {
     const cat_state *s=&client.state;
     return valid&&visible&&client.native_pinned&&!strcmp(lp.instance,client.native_instance)&&s->generation==lp.catalog_generation
-        &&s->offset==lp.offset&&view==VIEW_LIST&&root_kind==lp.root&&sheet==SHEET_NONE&&family_ok()&&!containers()
+        &&s->offset==lp.offset&&view==lp.view&&root_kind==lp.root&&sheet==SHEET_NONE&&family_ok()&&!containers()
         &&lp.index<s->count&&!strcmp(s->tracks[lp.index].uri,lp.uri);
 }
 static void start_select(unsigned index);
@@ -189,7 +229,7 @@ static void select_row(unsigned index) {
     if(ui_local_pause()<0) { sp_say("Couldn't pause local music");return; }
     const cat_state *s=&client.state;
     memset(&lp,0,sizeof lp);
-    lp.active=true;lp.index=index;lp.catalog_generation=s->generation;lp.offset=s->offset;lp.root=root_kind;lp.deadline=sp_now_ms()+4000;
+    lp.active=true;lp.index=index;lp.catalog_generation=s->generation;lp.offset=s->offset;lp.root=root_kind;lp.view=view;lp.deadline=sp_now_ms()+4000;
     snprintf(lp.instance,sizeof lp.instance,"%s",client.native_instance);snprintf(lp.uri,sizeof lp.uri,"%s",s->tracks[index].uri);
     sp_say("Pausing local music...");
     if(timer) lv_timer_set_period(timer,100);

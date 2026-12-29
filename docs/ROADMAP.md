@@ -1,24 +1,40 @@
-# Roadmap to the first installer release
+# Riffnook roadmap
 
 Public name: **Riffnook** (owner decision, 20 October 2026), formerly SpotiDisc. Internal identifiers remain unchanged.
 
-Updated 12 December 2026. Each item has a GitHub issue; this page is the ordered plan. "Device" means the item is only
-done after it was seen working on a real DISC (screenshots/taps over SSH, or a person listening).
+Updated 30 December 2026. [Open issues](https://github.com/ParthJadhav/disc-spotify/issues?q=is%3Aissue+is%3Aopen)
+track remaining work. The original milestone tables below are historical.
 
-## Where we are
+## Current release
 
-The 19 October device record confirms installed firmware from `7c13cbc`,
-native `cc932be8`, helper `1022fe9e`, UI `72b677b1` and art decoder `9e6920e8`.
-Saved sign-in, library playback, categorized search, a 90% seek on the tested
-track, and Wi-Fi-loss detection/resume passed. On 20 October SSH inspection
-confirmed the same running native/helper/UI hashes. See [DEVICE-LOG.md](DEVICE-LOG.md).
+[Alpha 2](../CHANGELOG.md) has installers for Apple Silicon, Windows x64 and Linux x86-64.
+The Windows package uses the same player build. See [installation](INSTALL.md) for the
+unsigned Windows app, WSL setup and stock recovery. Keep development SSH images private.
 
-The portable installer now builds from the user's own FiiO zip. The test device
-uses a development SSH image; that image must not be distributed. Production
-release qualification, a fresh-account test (#61), and macOS signing/notarization
-remain separate work.
+## Evidence for completed work
 
-## Current delivery
+- The [DISC log](DEVICE-LOG.md) records both Home and mini-player navigation (#4),
+  radio on track end (#13), synchronized lyrics (#14), categorized search and artist pages
+  (#15, #46), and a cold boot with the saved sign-in (#21).
+- The [catalog contract](../native/CONTRACT-v8.md) defines per-session Recent (#18) and
+  advertising Save at sign-in until a refusal (#30). The [seek measurements](research/seek-resilience.md)
+  cover the progress watchdog and indexed rewind (#65). Clock retries have a persistent
+  T-01 regression in `trouble_test.c` and geometry scene E19d (#70).
+- [Builds](BUILDING.md), [releases](RELEASING.md) and the [changelog](../CHANGELOG.md)
+  cover the repository builds, CI, image recipe and installers (#20, #22, #23, #25, #31).
+  Installer tests check stock owner, mode and link preservation (#58).
+- [Source and notices](../THIRD_PARTY.md) and the [privacy and support guide](PRIVACY.md)
+  cover naming, licensing and sanitized reports (#26, #27).
+
+## Still needs a DISC
+
+A newer Premium account needs its own playback test (#61). Hardware buttons (#8),
+Bluetooth headphones (#19), audible seeks (#42) and the signed updater's boot,
+power-loss and space checks (#24, #32, #59, #137) need separate evidence.
+[Update tests](UPDATING.md) using a simulated volume cannot measure NAND space returned
+by the player's filesystem. See [the device log](DEVICE-LOG.md) for tested revisions.
+
+## December development history
 
 [Startup and browsing](research/browsing-costs.md) and the smaller service
 passed CI in PRs #72 and #73. The [combined recovery candidate](research/fleet-readiness.md)

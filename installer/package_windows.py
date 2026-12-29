@@ -37,6 +37,8 @@ def stage_release(components, tools, work):
     # The executable embeds the current Python modules. Keep the original
     # source tarball but never import loose Python from the component archive.
     shutil.rmtree(stage / 'installer')
+    (stage / 'installer').mkdir()
+    shutil.copyfile(ROOT / 'installer/soft-orbit.png', stage / 'installer/soft-orbit.png')
     shutil.copyfile(ROOT / 'docs/INSTALL.md', stage / 'docs/INSTALL.md')
     for path in (stage / 'firmware').rglob('*.py'):
         path.unlink()

@@ -722,6 +722,10 @@ class WindowFixture(unittest.TestCase):
 
 class GuidedWindow(WindowFixture):
     def test_start_view_keeps_every_prerequisite_and_offers_one_main_action(self):
+        self.assertEqual((self.app.icon.width(), self.app.icon.height()), (48, 48))
+        self.assertEqual(self.app.icon.get(24, 14), (27, 25, 22))
+        self.assertEqual(self.app.icon.get(27, 32), (187, 73, 38))
+        self.assertEqual(self.app.icon.get(32, 32), (242, 238, 230))
         text = self.text()
         for phrase in ('Install Riffnook', 'full FiiO V2.57', 'kernel and recovery', 'Charge',
                        'back up', '20 minutes', 'several GB', 'Mac awake', 'unofficial', 'Spotify Premium',

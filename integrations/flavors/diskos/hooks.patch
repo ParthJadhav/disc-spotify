@@ -651,7 +651,15 @@
                      sleep_touch = ui_np_overlay_active(); /* latch: the sleep popover owns this whole gesture */
                      if(fsart_touch || sleep_touch){
                          /* a modal overlay is up -> LVGL handles it; arm no ring seek / rim scroll here */
-@@ -3657,7 +3823,7 @@
+@@ -3630,6 +3796,7 @@
+             } else if(ts==LV_INDEV_STATE_PRESSED){
+                 last_activity = lv_tick_get();
+                 lastx=p.x; lasty=p.y; g_press_lx=p.x; g_press_ly=p.y;
++                if(spotify_scrubbing()) scrub_touch = 1;
+                 if(screen_current()==SCR_NOWPLAYING && !ui_np_fsart_active() && !sleep_touch) ui_np_seek_move(p.x, p.y);
+                 else if(rim_move(p.x, p.y)){ /* rim drag owns the gesture (list or cover flow) */ }
+                 else if(screen_current()==SCR_ALBUMWALL && rim_state==RIM_IDLE) albumwall_drag(p.x);  /* linear drag only when no rim gesture is armed */
+@@ -3657,7 +3824,7 @@
                       * it must still fall through to nav (back/hub). Order-independent: only LVGL
                       * mutates fsart state, so there's no open/close race. */
                      int cover_tap_gesture = cover_tap && adx < 20 && ady < 20;
@@ -660,7 +668,7 @@
                      /* a committed seek on Now Playing consumes the gesture. Replay the (fused) final
                       * position through the move handler first so the ring commits the release point, not
                       * the last PRESSED sample. */
-@@ -3675,7 +3841,7 @@
+@@ -3675,7 +3842,7 @@
                      } else if(cur!=SCR_QUICK && cur!=SCR_SAVER && sy<40 &&
                                vert && dy>0 && dy>=g_swipe_thresh && dt<700){
                          screen_show(SCR_QUICK);              /* pull down from top edge */
@@ -669,7 +677,7 @@
                      } else if(cur==SCR_NOWPLAYING){
                          /* On Now Playing a nav swipe must be a LONG, STRAIGHT,
                           * horizontal slide (so it's not confused with a seek drag
-@@ -3704,8 +3870,9 @@
+@@ -3704,8 +3871,9 @@
                      } else if(horiz && dx>0 && adx>=g_swipe_thresh && dt<700 &&
                                sx < BACK_START_MAX_X){
                          fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",sx,dx,dy,dt); fflush(stderr);
@@ -681,7 +689,7 @@
                      }
                      }
                  }
-@@ -3718,8 +3885,13 @@
+@@ -3718,8 +3886,13 @@
           * transiently wrong), disarm without toggling if already paused, and keep the timer armed if the
           * pause command fails to send. */
          int sleep_guarded = lv_tick_get() < g_sleep_seek_guard;
@@ -696,7 +704,7 @@
                                    cfg_get_int("sleep_action", POWER_SLEEP_PAUSE))){
          case PW_SLEEP_SHUTDOWN:        /* stock "sleep" powers off: close the card, sync, then the player's own power-off */
              g_sleep_ms = 0; cfg_set_int("sleep_idx", 0);
-@@ -3727,7 +3899,12 @@
+@@ -3727,7 +3900,12 @@
              break;
          case PW_SLEEP_DISARM: g_sleep_ms = 0; cfg_set_int("sleep_idx", 0); break;                 /* already stopped -> just disarm */
          case PW_SLEEP_PAUSE:
@@ -710,7 +718,7 @@
              /* else: send failed -> keep armed, retry next loop */
              break;
          case PW_SLEEP_WAIT: break;
-@@ -3855,7 +4032,7 @@
+@@ -3855,7 +4033,7 @@
                  if(screen_current() == SCR_SAVER) screen_back();
              }
          }
@@ -719,7 +727,7 @@
          power_tick(last_activity, playing);   /* AFTER all input is consumed (a pending touch must win the race): SD-safe shutdown, diskOS idle power-off, temperature notice */
          int in_saver = (screen_current()==SCR_SAVER);
          /* a manual Sleep request ends the moment the panel is woken (we leave SCR_SAVER) */
-@@ -3908,6 +4085,8 @@
+@@ -3908,6 +4086,8 @@
              }
          }
  

@@ -48,20 +48,38 @@ static lv_obj_t *box(lv_obj_t *parent,int x,int y,int width,int height,int radiu
     lv_obj_set_style_radius(object,radius,0);lv_obj_set_style_bg_color(object,sp(color),0);lv_obj_set_style_bg_opa(object,LV_OPA_COVER,0);
     return object;
 }
-/* The SpotiDisc mark (original; product.h names the product): a disc seen from above, an outer ring, one faint groove
- * and the spindle, drawn from LVGL primitives in the accent green. Not Spotify's logo, which we have no licence for:
- * no filled green circle, no curved bars. 40 px (sign-in, launcher, About) or 24 px (Home header). */
+/* The Riffnook mark (Soft orbit; product.h names the product): an ivory orbit around a burnt-orange record, the reverse
+ * for this black screen. Not Spotify's logo, which we have no licence for. The coverage masks come from the artwork
+ * (ui/tools/gen_product_mark.py; LVGL here has no vector renderer), at 40 px (sign-in, launcher, About) and 24 px (Home
+ * header); each size is coloured once into a static image with a transparent ground. */
+#include "product_mark.h"
 static void keep_spotify_styles(lv_obj_t *object);
-static lv_obj_t *product_mark(lv_obj_t *parent,int x,int y,int size) {
-    bool large=size>=40;size=large?40:24;
-    lv_obj_t *mark=box(parent,x,y,size,size,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(mark,LV_OPA_TRANSP,0);
-    lv_obj_set_style_border_width(mark,large?4:3,0);lv_obj_set_style_border_color(mark,sp(SP_GREEN),0);
-    if(large) {
-        lv_obj_t *groove=box(mark,0,0,24,24,LV_RADIUS_CIRCLE,SP_BG);lv_obj_set_style_bg_opa(groove,LV_OPA_TRANSP,0);
-        lv_obj_set_style_border_width(groove,2,0);lv_obj_set_style_border_color(groove,sp(SP_GREEN),0);
-        lv_obj_set_style_border_opa(groove,LV_OPA_50,0);lv_obj_center(groove);
+static const lv_image_dsc_t *mark_image(bool large) {
+    static uint8_t pixels_large[40*40*4],pixels_small[24*24*4];
+    static lv_image_dsc_t images[2];
+    lv_image_dsc_t *d=&images[large];
+    if(d->data) return d;
+    unsigned size=large?40:24;uint8_t *p=large?pixels_large:pixels_small;
+    const uint8_t *orbit=large?mark_orbit_40:mark_orbit_24,*record=large?mark_record_40:mark_record_24;
+    for(unsigned i=0;i<size*size;i++) {
+        /* the two shapes never overlap; a pixel in the narrow gap may hold a little of each */
+        unsigned a=orbit[i],b=record[i],sum=a+b;
+        for(unsigned c=0;c<3;c++) p[i*4+c]=sum?(uint8_t)((((SP_IVORY>>(8*c))&0xFF)*a+((SP_ORANGE>>(8*c))&0xFF)*b+sum/2)/sum):0;   /* B, G, R */
+        p[i*4+3]=(uint8_t)LV_MIN(sum,255u);
     }
-    lv_obj_t *spindle=box(mark,0,0,large?10:8,large?10:8,LV_RADIUS_CIRCLE,SP_GREEN);lv_obj_center(spindle);
+    d->header.magic=LV_IMAGE_HEADER_MAGIC;d->header.cf=LV_COLOR_FORMAT_ARGB8888;d->header.w=d->header.h=size;d->header.stride=size*4;
+    d->data_size=size*size*4;d->data=p;
+    return d;
+}
+static lv_obj_t *product_mark(lv_obj_t *parent,int x,int y,int size) {
+    lv_obj_t *mark=lv_image_create(parent);lv_image_set_src(mark,mark_image(size>=40));lv_obj_set_pos(mark,x,y);
+    lv_obj_remove_flag(mark,LV_OBJ_FLAG_CLICKABLE);lv_obj_add_flag(mark,LV_OBJ_FLAG_EVENT_BUBBLE);
+    return mark;
+}
+/* A flavor's app landing page (Disco): the large mark at twice its size, 80 px, centred in the caller's circle */
+lv_obj_t *spotify_landing_mark(lv_obj_t *parent) {
+    lv_obj_t *mark=product_mark(parent,0,0,40);
+    lv_obj_set_size(mark,80,80);lv_image_set_antialias(mark,true);lv_image_set_scale(mark,2*LV_SCALE_NONE);lv_obj_center(mark);
     return mark;
 }
 /* the Spotify account (Settings row, account sheet): a head and shoulders from primitives, the shoulders a pill the
@@ -73,7 +91,12 @@ static lv_obj_t *account_glyph(lv_obj_t *parent,int x,int y,int size,uint32_t co
     box(glyph_box,(size-body)/2,size*7/12,body,size*2/3,LV_RADIUS_CIRCLE,color);
     return glyph_box;
 }
-/* The Apps launcher tile (apps.c): the SpotiDisc mark and name. Black whatever the theme like the screen it opens,
+/* A flavor's own app row (Disco's 46 px Apps and Choose tiles, its 28 px All apps icons): the mark on black, centred */
+void spotify_shelf_mark(lv_obj_t *tile, bool large) {
+    lv_obj_set_style_bg_color(tile, sp(SP_INK), 0);
+    lv_obj_center(product_mark(tile, 0, 0, large ? 40 : 24));
+}
+/* The Apps launcher tile (apps.c): the Riffnook mark and name. Black whatever the theme like the screen it opens,
  * with a white caption; same size/radius as its neighbours. */
 lv_obj_t *spotify_launcher_tile(lv_obj_t *grid,lv_event_cb_t cb,const char *action) {
     lv_obj_t *tile=lv_button_create(grid);lv_obj_remove_style_all(tile);
@@ -342,7 +365,7 @@ static void build_playing(lv_obj_t *root) {
     lv_obj_set_style_arc_width(now_ring,4,LV_PART_INDICATOR);lv_obj_set_style_arc_color(now_ring,sp(SP_GREEN),LV_PART_INDICATOR);
     lv_obj_set_style_arc_rounded(now_ring,true,LV_PART_INDICATOR);
     lv_obj_set_style_bg_opa(now_ring,LV_OPA_TRANSP,LV_PART_KNOB);lv_obj_set_style_pad_all(now_ring,4,LV_PART_KNOB);
-    lv_obj_set_style_bg_color(now_ring,sp(SP_TEXT),LV_PART_KNOB);
+    lv_obj_set_style_bg_color(now_ring,sp(SP_TEXT),LV_PART_KNOB);lv_obj_set_style_radius(now_ring,LV_RADIUS_CIRCLE,LV_PART_KNOB);
     /* scrubbing: a 28 px band along the glass grabs the ring (buttons drawn above it keep their own taps) */
     lv_obj_set_ext_click_area(now_ring,24);
     lv_obj_add_flag(now_ring,LV_OBJ_FLAG_ADV_HITTEST);   /* only the ring band, never the cover/title inside it (#43) */

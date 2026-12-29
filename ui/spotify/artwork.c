@@ -15,7 +15,7 @@
  * cover (360 x 360 x 4 = 506 KiB, XRGB8888) together, with room to spare: about 1/8 of the UI's ~8 MB */
 #define ART_BUDGET (1024u*1024u)
 #define ART_FAILED 16
-typedef struct {
+struct art_entry {
     bool used, now, ctx;   /* ctx: the album/playlist cover (300 -> 148), bound like a row to the catalog generation */
     bool baked;            /* the full-circle decode: darkened XRGB8888 in lv_malloc memory (art_bake), not the worker's */
     unsigned side;         /* 42, 148 or 360 (now only: the full-circle decode) */
@@ -23,7 +23,7 @@ typedef struct {
     uint64_t epoch, generation, playback_generation, stamp;
     uint8_t *pixels;
     lv_image_dsc_t dsc;
-} art_entry;
+};
 static art_entry art_cache[ART_SLOTS];
 static uint64_t art_clock, art_serial;
 static struct { bool active, now, ctx; unsigned side; char instance[33], image_id[33]; uint64_t serial, epoch, generation, playback_generation; } art_job;
@@ -69,6 +69,11 @@ static art_entry *art_find_now_side(unsigned side) {
 }
 /* Home's 40 px card: the square decode only (the full-circle one is darkened for Now Playing's text) */
 static art_entry *art_find_now(void) { return art_find_now_side(148); }
+static const art_entry *home_cover_art(void) { return art_find_now(); }
+static const uint8_t *home_cover_pixels(const art_entry *e) { return e->pixels; }
+/* the stock Home is on the lit glass with Spotify's song on its card: that cover, and nothing else, is fetched while
+ * this screen is hidden */
+static bool home_cover_wanted(void) { return !visible&&!screen_off&&spotify_home_source()&&screen_current()==SCR_HOME; }
 /* the decode Settings asks for: the full-circle look wants the 360 px one */
 static unsigned art_now_want(void) { return album_art==ART_CIRCLE?360u:148u; }
 /* the open album/playlist's own cover, only the large (300) handle */
@@ -251,11 +256,12 @@ static void art_schedule(void) {
     const cat_state *s=&client.state;const cat_art_ref *ref=NULL;
     bool now=false,ctx=false;unsigned index=0,side=42;
     art_prune();
-    if(visible&&sheet==SHEET_NONE&&!logout_pending&&art_usable()) {
-        if(art_np||art_home) {
+    bool stock=home_cover_wanted();
+    if((stock||(visible&&sheet==SHEET_NONE))&&!logout_pending&&art_usable()) {
+        if(stock||art_np||art_home) {
             /* Now Playing: the decode Settings wants, and the square one if a full-circle decode failed; Home's card: the
              * square one (the full-circle decode is darkened) */
-            ref=art_now_ref();now=true;side=art_np?art_now_want():148u;
+            ref=art_now_ref();now=true;side=art_np&&!stock?art_now_want():148u;
             if(ref&&art_find_now_side(side)) ref=NULL;
             else if(ref&&art_failed_match_kind(true,false,side,ref)) {
                 if(side==360&&!art_find_now_side(148)&&!art_failed_match_kind(true,false,148,ref)) side=148; else ref=NULL;
