@@ -290,6 +290,28 @@ runtime packaging, not a production component set, firmware build, flash,
 quarantined Gatekeeper launch or Apple notarization. Exact runtime license and
 dependency inventory remains part of public-release acceptance above.
 
+## Verify the Apple Silicon installer
+
+For a Mac-only prerelease, build the full versioned component set from the
+merged commit. Configure the production key, epoch and Apple credentials
+above, then use a Python 3.10+ environment with Tk.
+
+```sh
+python3 installer/package_release.py --platform macos-arm64 --app
+scripts/verify-macos-release.sh
+```
+
+The verifier checks the checksum list, extracts the shipped zip, checks the
+signature, stapled ticket and Gatekeeper assessment, compares the manifest with
+the local build receipts, then runs the app self-check without build overrides.
+Also test the extracted portable installer in build-only mode using your own
+official zip. Keep the image private.
+
+Tag the tested commit as `v<firmware/VERSION>`. Attach the app zip, portable
+installer, components, source and their SHA256SUMS from this run to a GitHub
+prerelease. List the supported host, device tests still outstanding, base epoch,
+public key fingerprint and component hashes in the release notes.
+
 ## Licenses and release acceptance
 
 Retain root LICENSE/THIRD_PARTY.md, UI COPYING, native/helper dependency licenses,
