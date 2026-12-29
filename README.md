@@ -12,9 +12,10 @@
 > **Riffnook is an unofficial client for the SNOWSKY DISC. Requires Spotify Premium. Not affiliated with or endorsed
 > by Spotify or FiiO.**
 >
-> **Source preview** · [Releases](https://github.com/ParthJadhav/disc-spotify/releases) · [CI checks](https://github.com/ParthJadhav/disc-spotify/actions) · [Roadmap](docs/ROADMAP.md)
+> **Pre-release** · [Downloads](https://github.com/ParthJadhav/disc-spotify/releases) · [CI checks](https://github.com/ParthJadhav/disc-spotify/actions) · [Roadmap](docs/ROADMAP.md)
 >
-> The source is public. There is no installable release yet.
+> For Apple Silicon Macs, look for the **app-macos-arm64.zip** installer in prereleases.
+> Source archives cannot be flashed.
 
 ## What it does
 
@@ -53,9 +54,8 @@ To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
 
 ## Install
 
-Source archives cannot be flashed. The planned installer will build the firmware image on your
-computer from your own official FiiO V2.57 file and flash it over USB, from an Apple Silicon Mac or a Linux x86-64
-computer. It can also restore the stock firmware. Read [Privacy and support](docs/PRIVACY.md) first, then follow
+The installer builds the firmware image locally from your own official FiiO V2.57 file. It can flash the DISC over USB
+or restore stock firmware. Back up your files before installing an alpha build. Read [Privacy and support](docs/PRIVACY.md) first, then follow
 [the install guide](docs/INSTALL.md).
 
 ## Build from source
