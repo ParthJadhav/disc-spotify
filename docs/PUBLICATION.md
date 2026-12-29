@@ -1,24 +1,21 @@
 # Public-source and release readiness
 
-Updated 12 December 2026. The product plan is **free open source with optional
+Updated 29 December 2026. The product plan is **free open source with optional
 donations**, under the existing component licenses. The chosen name is
 Riffnook. Historical proprietary-sale alternatives in [LICENSING.md](LICENSING.md)
 are research, not implementation tasks. This page tracks delivery evidence;
 it does not resolve the service-policy or trademark questions in that memo.
 
-## Before publishing the repository
+## Public repository
 
-- [ ] Review the exact Git history and assets that will become public. The
-  current tree's removal of an asset does not remove it from earlier commits.
-  The removed Spotify logo remains in historical commits; the device log also
-  contains development observations. Decide whether to publish reviewed existing
-  history or a separately prepared source snapshot, preserving required notices
-  and attribution. Do not rewrite shared history or change visibility as part
-  of an automated source check.
-- [ ] Check that publication set for credentials, account data, private keys,
-  device captures, FiiO files and development binaries. Release-tar exclusions
-  do not exclude files from Git history. A bounded path review is not complete
-  history clearance.
+- [x] Published the existing history on 29 December 2026. The review covered
+  702 commits across the advertised branches, tags and pull request refs, plus
+  issues, pull requests and comments. Historical commits include an earlier
+  logo removed from the app. Development observations remain in the device log.
+- [x] Checked for secrets and restricted files before publication. The seven
+  Gitleaks findings were an Ubuntu signing-key fingerprint and SQLite code.
+  Binary review found artwork, audio fixtures and pinned diskOS tools.
+  Review new changes and assets before each release.
 - [x] State the free/open-source plan, optional donations, unofficial status
   and Premium requirement in user-facing documentation.
 - [x] Disclose that successful sign-in does not guarantee account playback.

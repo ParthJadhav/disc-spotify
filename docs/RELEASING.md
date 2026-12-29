@@ -1,4 +1,22 @@
-# Releasing firmware and installers
+# Releasing Riffnook
+
+## Source previews
+
+Run **Publish source preview** from [Actions](https://github.com/ParthJadhav/disc-spotify/actions/workflows/source-release.yml)
+on `main`, or use `gh workflow run source-release.yml --ref main`. The workflow
+runs all host suites, including the Linux native fixtures and Windows installer
+checks, against the selected commit. Only the final job can write a release.
+
+The prerelease tag is `source-<first 12 commit digits>`. The attached archive
+contains the tracked tree and notices. Download it with `SHA256SUMS` and run
+`shasum -a 256 -c SHA256SUMS`. GitHub's automatic zip and tar links are separate
+downloads. Clone the tag for builds that require Git history.
+
+To check packaging locally, run `scripts/package-source.sh build/source-preview`
+from the repository root with an existing `build/` and a new output directory.
+These previews leave `firmware/VERSION` and the updater channel unchanged.
+
+## Firmware and installers
 
 Work from the exact release source revision with a clean tracked tree. Never distribute FiiO's zip,
 extracted filesystem, generated image, userdata, vault, or device captures.
