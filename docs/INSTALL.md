@@ -8,14 +8,27 @@ your computer. Your DISC must already run **complete official FiiO V2.57**, incl
 recovery. The installer replaces only the root filesystem. Stop if you are unsure about the version.
 Keep a [recovery plan](#restore-the-stock-ui) and read [Privacy and support](PRIVACY.md).
 
+## Choose your computer
+
+| Platform | Recommended installer | Alternative |
+| --- | --- | --- |
+| Mac with Apple Silicon | [Mac app](#apple-silicon-mac) | [Terminal](#mac-or-linux-terminal) |
+| Windows 10 or 11 x64 | [Windows app](#windows-10-and-11-x64) | [WSL 2 without the Riffnook EXE](#windows-without-the-exe) |
+| Linux x86-64 | [Terminal](#mac-or-linux-terminal) | |
+
+Intel Macs, ARM Linux and Windows on ARM are unsupported. Choose your **computer’s** download.
+The installer builds the image locally. Never flash the release ZIP, source or component archives directly.
+Allow about 20 minutes. You can use the installer’s automatic download or supply the original, unopened
+[official FiiO V2.57 ZIP](https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip).
+
 ## Apple Silicon Mac
 
 1. [Download the Mac app](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-app-macos-arm64.zip).
    Unzip it and open **Riffnook Installer**. No Terminal or Python needed.
 2. Click **Continue** to download and verify the firmware, or **Choose ZIP…** to use a local copy.
 3. When prompted, power off the DISC. Hold **Volume Down** while connecting it by USB.
-4. Review the summary. Confirm only if you are ready to write. Keep the DISC connected and the
-   computer awake until verification finishes. Allow about 20 minutes.
+4. Review the summary. Confirm only if you are ready to write. The screen stays black in flash mode. Keep the DISC connected and the
+   computer awake until verification finishes.
 5. After verification, restart the DISC and [sign in](#first-sign-in).
 
 You can cancel during preparation or while waiting for USB. The final confirmation defaults to Cancel.
@@ -26,23 +39,30 @@ Never disconnect during a write. An uncertain result requires the [recovery inst
 Prefer a terminal? See [Windows without the EXE](#windows-without-the-exe).
 
 1. [Download the Windows ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/disc-spotify-0.1.0-alpha.2-app-windows-x86_64.zip).
-   Use **Extract All** to a local folder. Keep `_internal` beside **Riffnook Installer.exe**.
-   No Python or WSL needed.
-2. The app is unsigned. Compare the ZIP's SHA-256 with the
-   [release checksum](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/SHA256SUMS)
-   before opening the EXE. Stop if they differ.
+   The app is unsigned. Open PowerShell in the download folder and run
+
+   ```powershell
+   Get-FileHash .\disc-spotify-0.1.0-alpha.2-app-windows-x86_64.zip -Algorithm SHA256
+   ```
+
+   Compare the hash with the Windows ZIP entry in [SHA256SUMS](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/SHA256SUMS).
+   Ignore letter case. Stop if they differ.
+2. Choose **Extract All**, then open **Riffnook Installer.exe** in the extracted folder.
+   Leave `_internal` beside it. You don’t need Python or WSL.
 3. Power off the DISC. Hold **Volume Down** while plugging it into your PC. Its screen stays black.
-4. On first use choose **Set Up USB Driver…**. Confirm only for your DISC. Windows may ask for
-   administrator approval for the WinUSB helper. Choose **Back to Setup** when ready.
-5. Click **Continue** or **Choose ZIP…** to use a local copy. Review the separate write confirmation.
-   Keep the PC awake and the DISC connected until verification finishes, then restart and [sign in](#first-sign-in).
+4. On first use, choose **Set Up USB Driver…**. Confirm only for your DISC. Windows may ask for
+   administrator approval. If asked to restart Windows, restart and repeat steps 2 and 3.
+   Otherwise choose **Back to Setup** when ready.
+5. Choose **Continue** for automatic download or **Choose ZIP…** for a local copy.
+   Review the separate write confirmation. Keep the PC awake and the DISC connected until verification
+   finishes, then restart the player and [sign in](#first-sign-in).
 
 This alpha has not been tested on a physical DISC from Windows. Driver setup never starts a write.
 If it reports an unfamiliar driver, stop. Do not replace other drivers.
 
 ## Windows without the EXE
 
-Use the Linux installer in **Ubuntu on WSL 2** on an x64 PC. This experimental route skips the
+Use the Linux installer in [Ubuntu on WSL 2](https://learn.microsoft.com/en-us/windows/wsl/install) on an x64 PC. This experimental route skips the
 Riffnook Windows app. Building an image needs no USB access. Installing and restoring require
 [USB forwarding with usbipd-win](https://learn.microsoft.com/en-us/windows/wsl/connect-usb).
 Physical USB writes from WSL have not been verified.
@@ -103,7 +123,7 @@ To **build only** without connecting or writing to a player, run
 The output is `build/image/disc-spotify.bin` plus its audit report. Use `--output /path/to/new.bin`
 for a fresh destination on a filesystem supporting hard links. Existing outputs are never replaced.
 
-Intel Macs, ARM Linux and Windows on ARM are not supported.
+After verification finishes, restart the DISC and [sign in](#first-sign-in).
 
 ## First sign-in
 
@@ -113,7 +133,10 @@ Only sign in on a player you control. The saved login and the means to decrypt i
 
 ## Restore the stock UI
 
-Open the Mac or Windows installer and choose **Restore Stock Firmware…**, or run `sh install.sh restore-stock` in the portable folder.
+- **Mac or Windows app** — Choose **Restore Stock Firmware…**.
+- **Mac or Linux terminal** — Run `sh install.sh restore-stock` from the extracted folder.
+- **WSL 2** — Attach the DISC as above and run `python3 -I ~/riffnook.py restore-stock`.
+
 Use the same official V2.57 firmware and USB steps. Restore works without a saved image.
 **Restoring keeps your files and saved Spotify login.** [Sign out on the DISC](PRIVACY.md#how-do-i-remove-my-sign-in-before-lending-selling-or-restoring)
 first to remove the login.
