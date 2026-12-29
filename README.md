@@ -9,16 +9,32 @@
   <img src="docs/images/hero.png" width="880" alt="Four Riffnook screens on the round display: Home with a song playing, Now Playing with the cover filling the glass, Liked Songs, and synced lyrics">
 </p>
 
-<p align="center">
-  <a href="https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-app-macos-arm64.zip"><b>Download for Apple Silicon</b></a>
-  · <a href="docs/INSTALL.md#windows-10-and-11-x64"><b>Windows x64</b></a>
-  · <a href="docs/INSTALL.md#windows-without-the-exe">Windows without EXE</a>
-  · <a href="docs/INSTALL.md#mac-or-linux-terminal">Linux &amp; Terminal</a>
-  · <a href="https://github.com/ParthJadhav/disc-spotify/releases">Releases</a>
-</p>
+## Install Riffnook
 
-> **Alpha.** Requires Spotify Premium and a DISC already running complete official FiiO V2.57.
-> Unofficial and unaffiliated with Spotify or FiiO. [Read before installing](docs/INSTALL.md).
+**[Website](https://www.parthjadhav.com/products/riffnook)** · [Installation guide](docs/INSTALL.md) · [Restore stock](docs/INSTALL.md#restore-the-stock-ui) · [All releases](https://github.com/ParthJadhav/disc-spotify/releases)
+
+> [!IMPORTANT]
+> **Alpha 2** requires Spotify Premium, Wi-Fi and a SNOWSKY DISC already running **full official FiiO V2.57**,
+> including kernel and recovery. Stop if you’re unsure. Back up your files, charge the player and allow about 20 minutes.
+
+| Your computer | Download | First step |
+| --- | --- | --- |
+| Mac with Apple Silicon | [Mac app](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-app-macos-arm64.zip) | Unzip and open **Riffnook Installer**. |
+| Windows 10 or 11 x64 | [Windows app](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2-windows.1/disc-spotify-0.1.0-alpha.2-app-windows-x86_64.zip) | [Check the unsigned ZIP](docs/INSTALL.md#windows-10-and-11-x64), then **Extract All**. |
+| Linux x86-64 | [Linux ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-installer-linux-x86_64.zip) | Extract it and [run the terminal installer](docs/INSTALL.md#mac-or-linux-terminal). |
+
+Also available for [Mac Terminal](docs/INSTALL.md#mac-or-linux-terminal) and [Windows without the Riffnook EXE](docs/INSTALL.md#windows-without-the-exe).
+Windows and WSL USB writes remain unverified on hardware.
+
+1. **Prepare the firmware.** Follow your [computer’s steps](docs/INSTALL.md). The installer can download the
+   official ZIP and builds the image locally. On Windows, set up the USB driver first.
+2. **Connect when prompted.** Power off the DISC. Hold **Volume Down** while plugging in USB.
+   The screen stays black. Review the summary before confirming. Keep the computer awake and the DISC
+   connected until verification finishes.
+3. **Sign in.** Restart the DISC, join Wi-Fi and open Riffnook. Choose **Sign in** and enter the code at
+   [spotify.com/pair](https://spotify.com/pair) on your phone.
+
+[Installation help](docs/INSTALL.md#if-something-goes-wrong) · [Privacy and saved logins](docs/PRIVACY.md)
 
 ## What it does
 
@@ -54,12 +70,6 @@ To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
   at any time.
 - **Free and open source.** All features are available without payment to the project.
   See [support and contributions](docs/SUPPORT.md).
-
-## Install
-
-Back up and charge the DISC. Unzip the Mac app, open **Riffnook Installer** and follow the prompts.
-It builds your image locally and asks before writing. See [installation and recovery](docs/INSTALL.md)
-or [privacy and support](docs/PRIVACY.md).
 
 ## Build from source
 
