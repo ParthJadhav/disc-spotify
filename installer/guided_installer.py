@@ -337,7 +337,6 @@ class App:
         self.strong = font.Font(root=root, family=family, size=size, weight='bold')
         self.small = font.Font(root=root, family=family, size=max(size - 2, 10))
         root.title(f'{PRODUCT_NAME} Installer')
-        root.minsize(560, 1)
         body = ttk.Frame(root, padding=(28, 22, 28, 18))
         body.pack(fill='both', expand=True)
         body.columnconfigure(0, weight=1)
@@ -436,14 +435,18 @@ class App:
         return 'welcome' if state in Controller.TERMINAL and self.dismissed else state
 
     def render(self):
-        busy = self.controller.state not in Controller.TERMINAL
         state, command = self.view(), self.command.get()
         key = (state, command, self.path.get(), self.message)
         if key == self.shown:
             return
+        if self.shown and self.shown[0] != state:
+            # Unmapping a focused button does not stop Tk dispatching Space to it.
+            self.root.focus_set()
         self.shown = key
+        finished = state in {'done', 'cancelled', 'failed'}
         for widget in self.inputs:
-            widget.configure(state='disabled' if busy else 'normal')
+            widget.configure(state='normal' if state == 'welcome' else 'disabled')
+        self.again.configure(state='normal' if finished else 'disabled')
         self.cancel_button.configure(state='normal' if state in {'preparing', 'waiting'} else 'disabled')
         self.record.itemconfigure(self.label, fill=self.ACCENT.get(state, '#f67839'))
         headline, intro, lines, numbered = stage_text(state, command, self.message)
@@ -471,9 +474,15 @@ class App:
         self._visible(self.details_toggle, show=state != 'welcome')
         self._visible(self.activity, show=state in self.BUSY)
         self._visible(self.cancel_button, show=state in {'preparing', 'waiting', 'cancelling'})
-        self._visible(self.again, show=state in {'done', 'cancelled', 'failed'})
+        self._visible(self.again, show=finished)
         if state in STATUS:
             self.status.configure(text=STATUS[state])
+        self._fit_window()
+
+    def _fit_window(self):
+        # A manually resized window otherwise keeps the previous stage's height.
+        self.root.update_idletasks()
+        self.root.minsize(max(560, self.body.winfo_reqwidth()), self.body.winfo_reqheight())
 
     def _visible(self, *widgets, show):
         for widget in widgets:
@@ -492,16 +501,21 @@ class App:
         else:
             self.details_frame.grid_remove()
             self.body.rowconfigure(9, weight=0)
+        self._fit_window()
 
     def open_details(self):
         self.show_details.set(True)
         self._layout_details()
 
     def switch_mode(self):
+        if self.view() != 'welcome':
+            return
         self.command.set('restore-stock' if self.command.get() == 'install' else 'install')
         self.render()
 
     def switch_source(self):
+        if self.view() != 'welcome':
+            return
         if self.path.get().strip():
             self.path.set('')
         else:
@@ -515,6 +529,8 @@ class App:
             self.path.set(path)
 
     def start(self):
+        if self.view() != 'welcome':
+            return
         from tkinter import messagebox
         raw = self.path.get().strip()
         path = Path(raw).expanduser() if raw else None
@@ -527,6 +543,8 @@ class App:
         self.render()
 
     def start_over(self):
+        if self.view() not in {'done', 'cancelled', 'failed'}:
+            return
         if self.view() == 'done':
             self.close()
             return

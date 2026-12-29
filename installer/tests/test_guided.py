@@ -710,6 +710,39 @@ class GuidedWindow(unittest.TestCase):
         warn.assert_called_once()
         self.assertTrue(self.root.winfo_exists())
 
+    def test_hidden_keyboard_actions_cannot_restart_or_hide_a_failed_run(self):
+        self.app.primary.invoke()
+        self.controller.emit('failed', 'Uncertain write')
+        self.poll()
+        self.app.primary.invoke()
+        self.app.start()
+        self.assertEqual(len(self.controller.requests), 1)
+        self.assertTrue(all(self.disabled(widget) for widget in self.app.inputs))
+        self.app.again.invoke()
+        self.app.primary.invoke()
+        self.assertTrue(self.disabled(self.app.again))
+        self.app.again.invoke()
+        self.app.start_over()
+        self.controller.emit('failed', 'Uncertain write')
+        self.poll()
+        self.assertEqual(self.app.headline.cget('text'), 'Installer stopped')
+        self.assertTrue(self.shown(self.app.details_frame))
+
+    def test_resized_window_keeps_actions_in_bounds_after_cancelling(self):
+        self.root.deiconify()
+        self.app.primary.invoke()
+        self.poll()
+        self.root.geometry('650x277')
+        self.root.update()
+        self.controller.emit('cancelled')
+        self.poll()
+        self.app.again.invoke()
+        self.root.update()
+        for button in (self.app.primary, self.app.alternate):
+            self.assertTrue(button.winfo_ismapped())
+            bottom = button.winfo_rooty() + button.winfo_height()
+            self.assertLessEqual(bottom, self.root.winfo_rooty() + self.root.winfo_height())
+
     def test_failure_opens_scrollable_details_and_never_offers_a_retry(self):
         from diskos_installer.errors import WAIT_THEN_RECOVER
         message = '[E301] UNKNOWN ' + 'line of diagnostic output\n' * 35 + WAIT_THEN_RECOVER
