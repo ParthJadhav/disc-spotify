@@ -6,6 +6,7 @@
 #ifndef DISC_SD_APP_H
 #define DISC_SD_APP_H
 #include <stdbool.h>
+#include <stdint.h>
 
 /* Leave the app at the next loop turn. Async-signal-safe. */
 void sd_app_exit(void);
@@ -24,4 +25,9 @@ int sd_volume_step(int steps);   /* the new volume, or -1 when it could not be w
 /* x2000_key codes, as libdisc_hw's disc_hw_key_from_code() folds them (short, long and double presses of one key) */
 typedef enum { SD_KEY_NONE, SD_KEY_POWER, SD_KEY_PLAY, SD_KEY_VOLUME_DOWN, SD_KEY_VOLUME_UP } sd_key;
 sd_key sd_key_from_code(unsigned code);
+/* One press may report more than one code: true for the first report, false for more of them within SD_KEY_GAP_MS.
+ * now: lv_tick_get(). A zeroed sd_press has seen none. */
+#define SD_KEY_GAP_MS 250u
+typedef struct { bool seen; uint32_t at; } sd_press;
+bool sd_key_once(sd_press *last, uint32_t now);
 #endif

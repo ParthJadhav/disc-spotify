@@ -5,6 +5,7 @@
 #include "fb_pan.h"
 #include "screens.h"
 #include "spotify.h"
+#include "spotify_art.h"
 #include "spotify_catalog.h"
 #include "spotify_keyboard.h"
 #include "lvgl/src/drivers/evdev/lv_evdev.h"
@@ -23,7 +24,6 @@
 #define PANEL 360
 #define DIM_MS 60000u            /* idle time until the screen dims, then until it turns off */
 #define OFF_MS 180000u
-#define KEY_GAP_MS 250u          /* one press may report more than one code: power and play act once */
 #define BACK_EDGE 64             /* the back swipe, as in main.c: from the left edge, mostly horizontal */
 #define BACK_TRAVEL 60
 #define BACK_MS 700u
@@ -128,23 +128,18 @@ static void touch_poll(void) {
 
 /* ---- hardware keys (shared, never grabbed: the firmware watches the long power press that exits an app) ---- */
 static int key_fd = -1;
-static bool once(uint32_t *last) {
-    if(*last && lv_tick_elaps(*last) < KEY_GAP_MS) return false;
-    *last = lv_tick_get() | 1;
-    return true;
-}
 static void key_press(sd_key key) {
-    static uint32_t power_at, play_at;
+    static sd_press power, play;
     char text[24];
     if(key == SD_KEY_POWER) {
-        if(once(&power_at)) screen_set(screen == SCREEN_LIT ? SCREEN_OFF : SCREEN_LIT);
+        if(sd_key_once(&power, lv_tick_get())) screen_set(screen == SCREEN_LIT ? SCREEN_OFF : SCREEN_LIT);
         return;
     }
     if(key == SD_KEY_NONE) return;
     if(screen == SCREEN_DIM) screen_set(SCREEN_LIT);   /* a dark screen stays dark: volume and play work in a pocket */
     last_activity = lv_tick_get();
     if(key == SD_KEY_PLAY) {
-        if(once(&play_at) && spotify_transport(SPOTIFY_TOGGLE) == SPOTIFY_TRANSPORT_LOCAL) ui_toast("Pick a song to start");
+        if(sd_key_once(&play, lv_tick_get()) && spotify_transport(SPOTIFY_TOGGLE) == SPOTIFY_TRANSPORT_LOCAL) ui_toast("Pick a song to start");
         return;
     }
     int volume = sd_volume_step(key == SD_KEY_VOLUME_UP ? 1 : -1);
@@ -240,6 +235,9 @@ int main(void) {
     result = EXIT_SUCCESS;
     spotify_visibility(false);              /* drops a pair code and any artwork work */
     backlight(lit_level);
+    /* exiting would end the artwork worker before it removes its files, and /tmp is RAM. Killing and collecting the
+     * decoder takes at most about 1 s (art.c), well inside the 6 s the launcher allows after its TERM. */
+    if(!spotify_art_shutdown(1500)) fprintf(stderr, "riffnook: artwork files may be left in /tmp\n");
 
 restore:
     if(key_fd >= 0) close(key_fd);

@@ -61,6 +61,14 @@ static void key_test(void) {
     CHECK(sd_key_from_code(259) == SD_KEY_POWER && sd_key_from_code(250) == SD_KEY_PLAY);
     CHECK(sd_key_from_code(252) == SD_KEY_VOLUME_DOWN && sd_key_from_code(251) == SD_KEY_VOLUME_UP);
     CHECK(sd_key_from_code(249) == SD_KEY_NONE && sd_key_from_code(253) == SD_KEY_NONE && sd_key_from_code(270) == SD_KEY_NONE);
+    /* one press, several reports: acted on once, also within one tick, at tick 0 and over the tick's wrap */
+    static const uint32_t starts[] = { 100, 101, 0, 1, UINT32_MAX, UINT32_MAX - 100 };
+    for(unsigned i = 0; i < sizeof starts / sizeof *starts; i++) {
+        sd_press press = { 0 }; uint32_t t = starts[i];
+        CHECK(sd_key_once(&press, t)); CHECK(!sd_key_once(&press, t)); CHECK(!sd_key_once(&press, t + 1));
+        CHECK(!sd_key_once(&press, t + SD_KEY_GAP_MS - 1)); CHECK(sd_key_once(&press, t + SD_KEY_GAP_MS));
+        CHECK(!sd_key_once(&press, t + SD_KEY_GAP_MS));
+    }
 }
 
 int main(int argc, char **argv) {

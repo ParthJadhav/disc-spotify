@@ -161,3 +161,8 @@ sd_key sd_key_from_code(unsigned code) {
     default: return SD_KEY_NONE;
     }
 }
+bool sd_key_once(sd_press *last, uint32_t now) {
+    if(last->seen && now - last->at < SD_KEY_GAP_MS) return false;
+    *last = (sd_press){ true, now };
+    return true;
+}

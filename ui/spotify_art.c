@@ -46,6 +46,9 @@ void ui_decode_unlock(void);
 static pthread_mutex_t sa_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t sa_cv = PTHREAD_COND_INITIALIZER;
 static bool sa_started, sa_decoding;
+static bool sa_closing;                     /* spotify_art_shutdown(): no job is taken any more */
+static bool sa_staging;                     /* under sa_mu: the worker's staging directory exists, or is about to */
+static int sa_done_fd = -1;                 /* under sa_mu: a shutdown waits here for sa_staging to end */
 static spotify_art_job sa_wanted;           /* sa_wanted.serial 0: nothing wanted */
 static uint64_t sa_decoding_serial;
 static spotify_art_result sa_done;          /* sa_done.serial 0: nothing to take */
@@ -183,12 +186,24 @@ static uint8_t *sa_read_bmp(const char *path,unsigned side) {
 done:
     close(fd);return pixels;
 }
+/* the stage is gone: tell a shutdown that waits for it */
+static void sa_unstaged(void) {
+    pthread_mutex_lock(&sa_mu);
+    sa_staging=false;
+    if(sa_done_fd>=0) { ssize_t n=write(sa_done_fd,"",1);(void)n; }
+    pthread_mutex_unlock(&sa_mu);
+}
 /* takes bytes (freed once written, so they never sit in RAM beside the decoder) */
 static int sa_decode(const spotify_art_job *job,uint8_t *bytes,uint32_t total,uint8_t **pixels) {
     unsigned side=sa_side(job->size);
     char dir[160], input[192], bmp[192];
     snprintf(dir,sizeof dir,"%s/.disc-spotify-art-XXXXXX",SPOTIFY_ART_STAGE);
-    if(!mkdtemp(dir)) { free(bytes);return SPOTIFY_ART_FAILED; }
+    /* the mark is made with the check, so a shutdown either finds it or no stage is made at all */
+    pthread_mutex_lock(&sa_mu);
+    bool staging=sa_staging=sa_wanted.serial==job->serial;
+    pthread_mutex_unlock(&sa_mu);
+    if(!staging) { free(bytes);return SPOTIFY_ART_STALE; }
+    if(!mkdtemp(dir)) { free(bytes);sa_unstaged();return SPOTIFY_ART_FAILED; }
     snprintf(input,sizeof input,"%s/in",dir);snprintf(bmp,sizeof bmp,"%s/s.bmp",dir);
     int status=SPOTIFY_ART_FAILED;
     int fd=open(input,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
@@ -218,6 +233,7 @@ static int sa_decode(const spotify_art_job *job,uint8_t *bytes,uint32_t total,ui
     if(rc==0&&art_bmp_valid(bmp,(int)side)&&(*pixels=sa_read_bmp(bmp,side))) status=SPOTIFY_ART_DONE;
 clean:
     unlink(bmp);unlink(input);rmdir(dir);
+    sa_unstaged();
     return status;
 }
 static void *sa_worker(void *unused) {
@@ -245,6 +261,7 @@ static void *sa_worker(void *unused) {
 bool spotify_art_submit(const spotify_art_job *job) {
     if(!job||!job->serial) return false;
     pthread_mutex_lock(&sa_mu);
+    if(sa_closing) { pthread_mutex_unlock(&sa_mu);return false; }
     if(sa_decoding&&sa_decoding_serial!=job->serial) art_spotify_cancel();
     sa_wanted=*job;
     if(!sa_started) {
@@ -271,6 +288,28 @@ void spotify_art_cancel(void) {
     sa_poke();
     free(sa_done.pixels);memset(&sa_done,0,sizeof sa_done);
     pthread_mutex_unlock(&sa_mu);
+}
+/* Only a stage is waited for: a transfer holds nothing that outlives the process, and once cancelled it is never staged.
+ * The wait is one poll() on a pipe the worker writes: its timeout is monotonic, where a condition variable's would
+ * follow the wall clock, which steps when NTP first sets it. */
+bool spotify_art_shutdown(unsigned ms) {
+    uint64_t until=sa_now()+ms;
+    int fd[2]={-1,-1};
+    spotify_art_cancel();
+    pthread_mutex_lock(&sa_mu);
+    sa_closing=true;
+    if(sa_staging&&!pipe(fd)) sa_done_fd=fd[1];
+    bool staging=sa_staging;
+    pthread_mutex_unlock(&sa_mu);
+    for(uint64_t now;staging&&(now=sa_now())<until;) {
+        struct pollfd p={fd[0],POLLIN,0};
+        unsigned left=(unsigned)(until-now);
+        poll(&p,1,(int)(fd[0]>=0||left<10?left:10));   /* no pipe: look every 10 ms (poll skips fd -1) */
+        pthread_mutex_lock(&sa_mu);staging=sa_staging;pthread_mutex_unlock(&sa_mu);
+    }
+    pthread_mutex_lock(&sa_mu);sa_done_fd=-1;pthread_mutex_unlock(&sa_mu);
+    if(fd[0]>=0) { close(fd[0]);close(fd[1]); }
+    return !staging;
 }
 bool spotify_art_take(spotify_art_result *out) {
     pthread_mutex_lock(&sa_mu);
