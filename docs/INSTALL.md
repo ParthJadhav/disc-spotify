@@ -3,6 +3,16 @@
 Riffnook is an unofficial Spotify client for the SNOWSKY DISC. It requires Spotify Premium and Wi-Fi.
 Spotify and FiiO do not endorse it. Some accounts can [sign in but cannot play music](https://github.com/librespot-org/librespot/issues/1649).
 
+## microSD app for stock FiiO V2.73
+
+Use the [app preview](../README.md#install-riffnook) on a DISC with third-party app support.
+It runs from the card. Keep the card inserted and use wired headphones. The preview still needs
+hardware testing. See [app installation and removal](../sdapp/README.md).
+
+## Legacy Alpha 2 firmware installer for V2.57
+
+The rest of this guide applies only to the firmware installer. **Do not use it on V2.73 or downgrade.**
+
 **Before you start** — This is an alpha. Back up your files, charge the DISC and allow several GB on
 your computer.
 

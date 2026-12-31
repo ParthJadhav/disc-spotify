@@ -4,3 +4,5 @@
 /scripts/build-image.sh text eol=lf
 /scripts/package-release.sh text eol=lf
 /installer/support-report.sh text eol=lf
+/sdapp/wifi.sh text eol=lf
+/scripts/build-sd-app.sh text eol=lf

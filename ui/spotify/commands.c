@@ -800,7 +800,14 @@ static void leave_playing(lv_event_t *event) {
     if(lv_event_get_code(event)==LV_EVENT_CLICKED) spotify_catalog_back();
 }
 static void header_back(lv_event_t *event) {
-    if(lv_event_get_code(event)==LV_EVENT_CLICKED&&!spotify_catalog_back()) screen_back();
+    if(lv_event_get_code(event)!=LV_EVENT_CLICKED||spotify_catalog_back()) return;
+#ifdef RIFFNOOK_SD_APP
+    /* the second tap of a double Back out of a list lands on Home's own Back: leaving ends the music, so it has to be a
+     * tap of its own. Each early tap starts the wait again. */
+    uint64_t now=sp_now_ms();
+    if(root_since&&now-root_since<ROOT_BACK_MS) { root_since=now;return; }
+#endif
+    screen_back();
 }
 bool spotify_catalog_back(void) {
     if(!panel) return false;

@@ -68,6 +68,18 @@ mq_ui: $(OBJS)
 	 } > $@.manifest
 	@cat $@.manifest
 
+# Riffnook as a microSD app for the stock firmware (sd_app.h): the same screen, IPC and artwork code with its own small
+# entry point, and none of the diskOS UI, the stock player's IPC or SQLite. Its objects are .sd.o: they are built with
+# -DRIFFNOOK_SD_APP and never mixed with mq_ui's. LVGL is the same build for both.
+SD_SRCS := $(addprefix $(APP)/,sd_app.c sd_adapters.c spotify.c spotify_ipc.c catalog_ipc.c spotify_gate.c spotify_catalog.c art.c fb_pan.c \
+  theme_kit.c font_icons_20.c font_icons_28.c font_intl_14.c font_intl_16.c font_intl_18.c font_intl_20.c font_cjk_extra_16.c)
+SD_OBJS := $(SD_SRCS:.c=.sd.o)
+riffnook-ui: $(LVGL_SRCS:.c=.o) $(SD_OBJS)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+	cp -f $@ $@.debug                 # unstripped twin for crash symbolication (not shipped)
+	$(CROSS)strip $@ || true
+	@ls -l $@
+
 # Boot-selector probe (installed read-only at /opt/diskos/bin/diskos-bootprobe by the installer).
 diskos-bootprobe: $(APP)/tools/diskos_bootprobe.c
 	$(CC) -Os -static -Wall -Wextra -Werror $(FP_FLAGS) -o $@ $<
@@ -89,9 +101,12 @@ checkpunct:   # AI-tell / device-tofu scrub of app sources (em/en dash, ellipsis
 $(APP)/sqlite3.o: $(APP)/sqlite3.c
 	$(CC) $(SQLITE_FLAGS) -c $< -o $@
 
+%.sd.o: %.c
+	$(CC) $(CFLAGS) -DRIFFNOOK_SD_APP -c $< -o $@
+
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f $(OBJS) $(OBJS:.o=.d) mq_ui mq_ui.debug mq_ui.manifest ipodos-ui diskos-bootprobe diskos-artdec
--include $(OBJS:.o=.d)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(SD_OBJS) $(SD_OBJS:.o=.d) riffnook-ui riffnook-ui.debug mq_ui mq_ui.debug mq_ui.manifest ipodos-ui diskos-bootprobe diskos-artdec
+-include $(OBJS:.o=.d) $(SD_OBJS:.o=.d)

@@ -1,5 +1,25 @@
 # Building
 
+## microSD app
+
+Start with the [fresh machine setup](#fresh-machine-setup) for the soft and hard float SDKs.
+Install librsvg for `rsvg-convert`, and enable Linux amd64 containers for the FiiO toolchain.
+From a clean commit, run `scripts/build-sd-app.sh`. The output is `dist/riffnook-sd-preview.zip`.
+The build verifies pinned SDK and compiler dependency downloads, then cross-compiles the
+launcher, UI, artwork decoder and wired audio worker. It checks the Rust player service against
+the same commit and builds it if needed. A stale notice report requires
+`scripts/generate-dependency-notices.sh`. No stock image or firmware signing key is involved.
+
+On Linux, run `python3 -B -m unittest discover -s sdapp/tests -v` for the launcher and
+audio transport fixtures. The round-screen tests include the standalone UI.
+
+If you have a local DISC runtime, run `scripts/test-sd-app.sh /path/to/sysroot` after building.
+This mounts only its `lib/ld-linux-mipsn8.so.1` and `lib/libc.so.6` read-only alongside
+the ZIP in a network-isolated Docker container. The SDK's Debian development loader uses a
+different MIPS NaN mode and cannot load the vendor libraries. QEMU boots the packaged service
+and audio worker twice, queries the catalog and checks socket cleanup. The test never signs
+in. It cannot establish Wi-Fi association, physical output or the stock launcher handoff.
+
 ## Toolchain
 
 Native and helper device binaries are static `mipsel` (MIPS32r2, O32,

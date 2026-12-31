@@ -19,6 +19,8 @@ jobs:
       - name: Check the production UI theme rules
         run: make -C ui check-theme
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends python3-pil
+      - name: Test the microSD launcher and direct audio protocol
+        run: python3 -B -m unittest discover -s sdapp/tests -v
       - name: DISC checks with synthetic responses
         run: python3 -I -B -m unittest discover -s tools/device/queue-status
       - name: UI host tests (geometry against the round glass, parser, art, guards)

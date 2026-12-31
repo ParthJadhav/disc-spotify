@@ -23,6 +23,11 @@ installable-release checks and optional donation setup.
 
 ## Status and common questions
 
+**Do I need to replace my firmware?** On stock FiiO V2.73 use the experimental
+[microSD app](../README.md#install-riffnook). It needs the card to run. If Install
+is missing, check the firmware version and make sure you extracted the ZIP and
+opened `app.json`. The legacy Alpha 2 installer targets V2.57 only.
+
 The [release history](https://github.com/ParthJadhav/disc-spotify/releases)
 lists installer builds. Check [open reports](https://github.com/ParthJadhav/disc-spotify/issues)
 for ongoing playback problems. This project has no live monitor of Spotify accounts.
@@ -35,7 +40,7 @@ Reinstalling the firmware cannot fix an account restriction.
 **Can I use my phone as a remote?** The phone completes pairing. You choose
 music and control playback on the DISC. This build has no Spotify Connect target.
 
-**Can I use Bluetooth headphones?** Stop playback before changing the audio
+**Can I use Bluetooth headphones?** The microSD preview is wired only. On Alpha 2, stop playback before changing the audio
 output. The stock player can pair headphones, but Riffnook playback over that
 route is unverified. A connection indicator alone cannot confirm audio.
 Use wired headphones if the Bluetooth output stays silent.

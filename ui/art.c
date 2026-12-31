@@ -28,7 +28,11 @@ static int64_t art_now_ms(void){ struct timespec t; clock_gettime(CLOCK_MONOTONI
  * BMPs. It replaced the stock `ffmpeg` command, which stock V2.57 ships without any image decoders. It runs as a
  * separate process (no shell): a hostile file can only kill the helper, and the kill/timeout/cancel logic below
  * applies unchanged. See tools/diskos_artdec.c for its limits and exit statuses. */
+#ifdef RIFFNOOK_SD_APP
+#define ARTDEC_PATH "./diskos-artdec"   /* beside the app; its launcher starts it in its own directory (sd_app.h) */
+#else
 #define ARTDEC_PATH "/opt/diskos/bin/diskos-artdec"
+#endif
 /* The exact artwork layout the readers (LVGL BMP decoder, cover/accent/Album Wall readers) assume: 14-byte file
  * header + 40-byte BITMAPINFOHEADER, pixel offset 54, n x n (positive height = bottom-up), 1 plane, 24 bpp,
  * BI_RGB, rows padded to 4 bytes, and a file of exactly that length. Every field is checked in full. Used for

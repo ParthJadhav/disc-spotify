@@ -31,6 +31,36 @@
 #else
 #define TROUBLE_FAKE_SPAWN   /* host tests script the Restart SpotiDisc child (trouble_spawn / trouble_reap below) */
 #endif
+/* What stands in for a service the UI cannot restart, and the way to Wi-Fi. The microSD app (sd_app.h) is started with its
+ * service by the firmware's launcher: it runs no init script and never reboots; leaving and reopening it restarts both. */
+#ifdef RIFFNOOK_SD_APP
+#include <sys/wait.h>
+#include "sd_app.h"
+#define TROUBLE_FAKE_SPAWN
+#define DISC_RESTART_LABEL "Exit " PRODUCT_NAME
+#define DISC_RESTART_THIS "Exit, then open it again."
+#define DISC_RESTART_IT "Exit, then open it again."
+/* Wi-Fi is joined in the stock settings, so these screens say so themselves and their button leaves the app */
+#define WIFI_LABEL "Exit " PRODUCT_NAME
+#define WIFI_PILL "Exit"
+#define WIFI_LISTEN "Exit, then connect in\nDISC's Wi-Fi settings"
+#define WIFI_CODE WIFI_LISTEN
+#define WIFI_RECOVERY WIFI_LISTEN
+#define WIFI_ERASE "Exit to turn on Wi-Fi,\nor sign out on this DISC"
+#define WIFI_LIST "DISC isn't on Wi-Fi.\nExit, then connect in\nDISC's Wi-Fi settings."
+#define ROOT_BACK_MS 800u   /* Back leaves the app only this long after its root came back (header_back) */
+#else
+#define DISC_RESTART_LABEL "Restart DISC"
+#define DISC_RESTART_THIS "Restart DISC to fix this."
+#define DISC_RESTART_IT "Restart DISC to fix it."
+#define WIFI_LABEL "Wi-Fi settings"
+#define WIFI_PILL "Wi-Fi"
+#define WIFI_LISTEN "Spotify streams over Wi-Fi.\nTurn it on to listen."
+#define WIFI_CODE "Spotify sends your sign-in\ncode over Wi-Fi"
+#define WIFI_RECOVERY "Connect to Wi-Fi to listen.\nYour sign-in is saved."
+#define WIFI_ERASE "Turn on Wi-Fi to sign in,\nor sign out on this DISC"
+#define WIFI_LIST "DISC isn't on Wi-Fi.\nConnect to load this list."
+#endif
 /* error layers, escalation, reference codes and the Restart SpotiDisc child (docs/ERROR-UX.md): pure C, no screen state */
 #include "spotify/trouble.c"
 
@@ -295,9 +325,16 @@ static unsigned uptime_s(void) {
     return up=n>0?(unsigned)strtoul(text,NULL,10):TROUBLE_BOOT_S;
 }
 static int64_t wall_s(void) { return (int64_t)time(NULL); }
+#ifdef RIFFNOOK_SD_APP
+static bool service_restart_available(void) { return false; }
+pid_t trouble_spawn(void) { return -1; }
+int trouble_reap(pid_t pid,int *status) { (void)pid;(void)status;return -1; }
+static void disc_restart(void) { sd_app_exit(); }
+#else
 static bool service_restart_available(void) { static int known=-1;if(known<0) known=!access(TROUBLE_RESTART_SCRIPT,X_OK);return known==1; }
 void settings_restart_prompt(const char *note);   /* settings.c: the safe DISC restart (drains SD writers, syncs), confirmed */
 static void disc_restart(void) { settings_restart_prompt("Restarts DISC. Your Spotify sign-in stays saved."); }
+#endif
 #endif
 /* the link to the player service and the one Restart SpotiDisc child (trouble.h) */
 static trouble_link link_trouble;

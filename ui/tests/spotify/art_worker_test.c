@@ -45,6 +45,7 @@ static void measure_reset(void) {
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/resource.h>
+#include <sys/time.h>
 
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if(!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while(0)
@@ -180,6 +181,8 @@ static int registered(void) { int n = 0; pthread_mutex_lock(&g_pid_mu); for(int 
 static void decoder_action(const char *mode, const char *action, const char *bmp) {
     setenv("EXPECT_MODE", mode, 1); setenv("DECODER_ACTION", action, 1); setenv("BMP", bmp, 1); setenv("EXPECT_INPUT", expect_in, 1);
 }
+
+static void on_alarm(int number) { (void)number; }
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
@@ -371,6 +374,48 @@ int main(void) {
     spotify_art_free(r.pixels);
     pthread_mutex_lock(&sa_heap_mu); peak = sa_peak - live0; live = sa_live - live0; pthread_mutex_unlock(&sa_heap_mu);
     CHECK(peak == 7000 && live == 0, "42: peak %zu bytes (the 7000 fetched; the 5376-byte padded read comes after they are freed)", peak);
+
+    /* 16. shutdown, the process's last word before it exits. When it returns, a decode's stage and child are gone. */
+    CHECK(spotify_art_shutdown(1500), "idle: nothing to wait for"); sa_closing = false;
+    native_reset(N_SERVE, 0, 98304); decoder_action("spotify360", "sleep", bmp360);
+    spotify_art_job j16 = job(40, 360); spotify_art_submit(&j16);
+    for(int i = 0; i < 3000 && !g_spotify_pid; i++) usleep(1000);
+    CHECK(g_spotify_pid && stage_dirs() == stages0 + 1, "decoding, with a stage");
+    /* signals (a TERM on top of Back) end no wait early */
+    struct sigaction ring = { .sa_handler = on_alarm }, was; sigaction(SIGALRM, &ring, &was);
+    struct itimerval every = { { 0, 2000 }, { 0, 2000 } }, off = { { 0, 0 }, { 0, 0 } }; setitimer(ITIMER_REAL, &every, NULL);
+    uint64_t t16 = mono(); bool clean = spotify_art_shutdown(1500); uint64_t took16 = mono() - t16;
+    int left = stage_dirs() - stages0, children = registered();
+    setitimer(ITIMER_REAL, &off, NULL); sigaction(SIGALRM, &was, NULL);
+    CHECK(clean && !left && !children && took16 < 1000, "shutdown mid-decode: clean %d, %d stages and %d children left after %llu ms", clean, left, children, (unsigned long long)took16);
+    CHECK(!spotify_art_submit(&j16) && !sa_wanted.serial, "after shutdown no job starts");
+    for(int i = 0; i < 1000 && stage_dirs() != stages0; i++) usleep(1000);
+    sa_closing = false;
+    /* a decode that was cancelled just before (the screen hid first, as on exit) is waited for too, asleep */
+    decoder_action("spotify360", "sleep", bmp360); spotify_art_job j17 = job(41, 360); spotify_art_submit(&j17);
+    for(int i = 0; i < 3000 && !g_spotify_pid; i++) usleep(1000);
+    measure_reset(); spotify_art_cancel(); clean = spotify_art_shutdown(1500);
+    CHECK(clean && stage_dirs() == stages0 && !registered(), "cancelled, then shutdown: clean");
+    CHECK(!sa_sleeps && sa_sock_polls + sa_wake_polls <= 1, "one sleep, no ticking (%u sleeps, %u polls)", sa_sleeps, sa_sock_polls + sa_wake_polls);
+    for(int i = 0; i < 1000 && stage_dirs() != stages0; i++) usleep(1000);
+    sa_closing = false;
+    /* a transfer has no stage: not waited for, and what it fetched is never staged */
+    native_reset(N_SERVE, 0, 7000); native.delay_ms = 400; decoder_action("spotify64", "copy", bmp42);
+    spotify_art_job j18 = job(42, 64); spotify_art_submit(&j18); usleep(50000);
+    uint64_t t18 = mono(); CHECK(spotify_art_shutdown(1500) && mono() - t18 < 100, "shutdown mid-transfer: at once");
+    uint8_t *late = counted_malloc(4), *none = NULL;
+    CHECK(sa_decode(&j18, late, 4, &none) == SPOTIFY_ART_STALE && !none && stage_dirs() == stages0, "an unwanted fetch is not staged");
+    usleep(500000); native.delay_ms = 0; sa_closing = false;
+    /* bounded: a worker that cannot finish (the decode lock is held) costs the given time, and still cleans up after */
+    native_reset(N_SERVE, 0, 7000); ui_decode_lock();
+    spotify_art_job j19 = job(43, 64); spotify_art_submit(&j19);
+    /* past its last check for a cancel: a stage alone is not enough, a cancel before that check cleans up at once */
+    bool stuck = false;
+    for(int i = 0; i < 3000 && !stuck; i++) { usleep(1000); pthread_mutex_lock(&sa_mu); stuck = sa_decoding; pthread_mutex_unlock(&sa_mu); }
+    CHECK(stuck && stage_dirs() == stages0 + 1, "staged, waiting for the decode lock");
+    uint64_t t19 = mono(); clean = spotify_art_shutdown(200); uint64_t took19 = mono() - t19;
+    CHECK(!clean && took19 >= 195 && took19 < 600, "stuck worker: refused after %llu ms", (unsigned long long)took19);
+    ui_decode_unlock(); CHECK(spotify_art_shutdown(1500) && stage_dirs() == stages0, "a second shutdown sees it finish");
 
     CHECK(stage_dirs() == stages0 && registered() == 0, "no stage or child left");
     close(listener); unlink(sock);

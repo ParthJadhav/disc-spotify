@@ -40,12 +40,12 @@ static bool list_card(const char **text,card_action *action) {
         /* a failed track says which part failed when native does (v8.8 playback.failure) */
         *text=!strcmp(s->error,"playback_failed")?trouble_playback_words(s->playback.failure):message(s->error);
         if(strcmp(s->error,"playback_failed")&&strcmp(s->error,"library_limit")) *action=CARD_RETRY;
-        if(*action==CARD_RETRY&&!wifi_link()) { *text="DISC isn't on Wi-Fi.\nConnect to load this list.";*action=CARD_WIFI; }
+        if(*action==CARD_RETRY&&!wifi_link()) { *text=WIFI_LIST;*action=CARD_WIFI; }
         return true;
     }
     if(library_root()&&list_refusal[0]&&!family_ok()) {
         *text=message(list_refusal);*action=strcmp(list_refusal,"invalid_request")?CARD_RETRY:CARD_NONE;
-        if(*action==CARD_RETRY&&!wifi_link()) { *text="DISC isn't on Wi-Fi.\nConnect to load this list.";*action=CARD_WIFI; }
+        if(*action==CARD_RETRY&&!wifi_link()) { *text=WIFI_LIST;*action=CARD_WIFI; }
         return true;
     }
     if(!family_ok()) {
@@ -242,7 +242,7 @@ static void render_list(bool in_list) {
         bool trouble=!valid||(client.state.error[0]&&strcmp(client.state.error,"library_limit"))||list_refusal[0];   /* an error, not an answer */
         text_color(state_label,trouble&&action==CARD_RETRY?SP_DANGER:SP_TEXT2);
         hidden(state_button,action==CARD_NONE);
-        label_text(state_button_label,action==CARD_CONTINUE?"Continue":action==CARD_WIFI?"Wi-Fi settings":"Try again");
+        label_text(state_button_label,action==CARD_CONTINUE?"Continue":action==CARD_WIFI?WIFI_LABEL:"Try again");
         {   /* the pill fits its words (the card centres it) */
             const char *words=lv_label_get_text(state_button_label);
             int32_t width=lv_text_get_width(words,(uint32_t)strlen(words),lv_obj_get_style_text_font(state_button_label,0),0)+40;
@@ -567,7 +567,7 @@ static void fit_pill(lv_obj_t *pill,int32_t min) {
     style_num(pill,LV_STYLE_WIDTH,width,0);style_num(pill,LV_STYLE_X,180-width/2,0);
 }
 static const char *trouble_words(trouble_action action) {
-    return action==TROUBLE_ACT_RESTART?"Restart " PRODUCT_NAME:action==TROUBLE_ACT_DISC?"Restart DISC":action==TROUBLE_ACT_WIFI?"Wi-Fi settings":"Try now";
+    return action==TROUBLE_ACT_RESTART?"Restart " PRODUCT_NAME:action==TROUBLE_ACT_DISC?DISC_RESTART_LABEL:action==TROUBLE_ACT_WIFI?WIFI_LABEL:"Try now";
 }
 /* The second the service screen shows (its countdown to the next automatic check, or how long a restart has run). tick()
  * redraws when it changes; trouble_shown is what the glass shows now (UINT64_MAX: no such number on the glass). */
@@ -603,8 +603,8 @@ static void render_service(trouble_stage stage,uint64_t now,const char **title,c
         bool failed=!strcmp(ref,"S-21")||!strcmp(ref,"S-22");
         *title=failed?"Couldn't restart " PRODUCT_NAME:!strcmp(ref,"S-20")?"Restart is taking too long":!strcmp(ref,"S-17")?PRODUCT_NAME " keeps stopping"
             :!strcmp(ref,"S-16")||!strcmp(ref,"S-14")?PRODUCT_NAME " hit a problem":PRODUCT_NAME " isn't responding";
-        if(restart_job.pid) snprintf(text,sizeof text,"Restart DISC to fix this.\n%u s so far",(unsigned)second);
-        else snprintf(text,sizeof text,"Restart DISC to fix this.\n%s",again);
+        if(restart_job.pid) snprintf(text,sizeof text,DISC_RESTART_THIS "\n%u s so far",(unsigned)second);
+        else snprintf(text,sizeof text,DISC_RESTART_THIS "\n%s",again);
         /* S-16 is this UI's own socket setup: the service may be playing fine and restarting it cannot help. S-17: its
          * supervisor already restarts it over and over (v8.8 uptime); another restart would not either */
         a=TROUBLE_ACT_DISC;b=service&&!tried&&!restart_job.pid&&strcmp(ref,"S-16")&&strcmp(ref,"S-17")&&trouble_restart_ready(&restart_job,now)?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;
@@ -658,7 +658,7 @@ static void render_recovery(bool restoring,bool link,uint64_t now,const char **t
     switch(cause) {
     case RECOVERY_WIFI:
         if(booting()) { *title="Connecting to Wi-Fi";*hint="DISC is still starting up.\nYour sign-in is saved."; }
-        else { *title="DISC isn't on Wi-Fi";*hint="Connect to Wi-Fi to listen.\nYour sign-in is saved."; }
+        else { *title="DISC isn't on Wi-Fi";*hint=WIFI_RECOVERY; }
         break;
     case RECOVERY_INTERNET: *title="Waiting for the internet";*hint="DISC is on Wi-Fi, but the\ninternet isn't reachable yet.";break;
     case RECOVERY_CLOCK:
@@ -688,6 +688,10 @@ static void render_recovery(bool restoring,bool link,uint64_t now,const char **t
     }
     if(restoring) *title="Reconnecting to Spotify";   /* a track waits to be restored: the cause stays in the hint */
 }
+#ifdef RIFFNOOK_SD_APP
+static bool at_root=true;      /* Home, or a sign-in or service screen, with nothing over it: Back there leaves the app */
+static uint64_t root_since;    /* when a list, a sheet or another view last gave way to it */
+#endif
 static void render(void) {
     const cat_state *s=&client.state;render_calls++;
     uint64_t now=sp_now_ms();
@@ -779,16 +783,16 @@ static void render(void) {
             title=unsure?"Sign-in may not be saved":!strcmp(s->error,"vault_failed")?"Couldn't save your sign-in":"Sign-in needs a restart";
             /* native refused to restart its sign-in: a fresh service clears that state (Restart SpotiDisc), else the DISC */
             hint=!restart_refused?"Restart sign-in to check\nthe sign-in saved on DISC"
-                :service_restart_available()?"Couldn't restart sign-in.\nRestart " PRODUCT_NAME " to fix it.":"Couldn't restart sign-in.\nRestart DISC to fix it.";
+                :service_restart_available()?"Couldn't restart sign-in.\nRestart " PRODUCT_NAME " to fix it.":"Couldn't restart sign-in.\n" DISC_RESTART_IT;
             /* v8.7: no restart needed. Offline the left pill is Wi-Fi, so the hint points there; Sign out works either way */
-            if(erase) hint=no_link?"Turn on Wi-Fi to sign in,\nor sign out on this DISC":"Sign in again, or sign out\nof Spotify on this DISC";
+            if(erase) hint=no_link?WIFI_ERASE:"Sign in again, or sign out\nof Spotify on this DISC";
             code=trouble_account_ref(s->error,s->phase,s->authorization.phase);
         }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
         /* an erase screen keeps its own words without Wi-Fi: Sign out (and the logout_failed retry) need no network, and
          * its left pill already offers Wi-Fi settings. Only the plain signed-out/error screens become the Wi-Fi screen. */
-        if(auth&&no_link&&!erase&&(!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen.";code=NULL; }
-        else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
+        if(auth&&no_link&&!erase&&(!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint=WIFI_LISTEN;code=NULL; }
+        else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint=WIFI_CODE; }
         label_text(auth_title,title);label_text(auth_hint,hint);
         /* a two-line title (client_banned) pushes the hint down a line; the buttons stay where they are */
         int32_t title_line=lv_obj_get_style_text_font(auth_title,0)->line_height,title_lines=strchr(title,'\n')?2:1;
@@ -833,7 +837,7 @@ static void render(void) {
     if(valid) restart_seen=signin_error()&&!can_enroll();
     hidden(restart_button,!restart);enabled(restart_button,can_restart());
     /* Restart sign-in; once native refused that, the service itself (Restart SpotiDisc), or the DISC without one */
-    if(restart) { label_text(lv_obj_get_child(restart_button,0),!restart_refused?"Restart sign-in":service_restart_available()?"Restart " PRODUCT_NAME:"Restart DISC");fit_pill(restart_button,160); }
+    if(restart) { label_text(lv_obj_get_child(restart_button,0),!restart_refused?"Restart sign-in":service_restart_available()?"Restart " PRODUCT_NAME:DISC_RESTART_LABEL);fit_pill(restart_button,160); }
     bool code_retry=auth&&!display_code&&trouble;
     hidden(pair_retry,!code_retry);enabled(pair_retry,can_retry_code());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());
@@ -842,6 +846,11 @@ static void render(void) {
     bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, lyr_view=body&&view==VIEW_LYRICS;
     bool np=body&&view==VIEW_PLAYING&&visible;   /* hidden (another screen, or asleep): nothing of Now Playing animates */
     bool settings_view=body&&view==VIEW_SETTINGS;
+#ifdef RIFFNOOK_SD_APP
+    bool root=(home_view||auth||offline)&&sheet==SHEET_NONE;
+    if(root&&!at_root) root_since=now;
+    at_root=root;
+#endif
     bool showable=now_showable();
     /* Home and the sign-in screens keep the corner Back; a list has its own "< Title" header and no logo; sign-in/offline
      * screens carry their own large mark */

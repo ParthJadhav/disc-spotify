@@ -444,7 +444,7 @@ static void build_auth(lv_obj_t *root) {
     auth_time=caption(auth_panel,90,258,180,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");
     sign_in=primary(auth_panel,100,248,160,52,"Sign in",authorize,NULL,"spotify.signin.begin");
     sign_in_label=lv_obj_get_child(sign_in,0);   /* "Sign in", "Get a new code" or "Try again": the hint's own words */
-    wifi_button=primary(auth_panel,100,248,160,52,"Wi-Fi settings",open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
+    wifi_button=primary(auth_panel,100,248,160,52,WIFI_LABEL,open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
     /* every signed-out error has its one action: Restart sign-in where a new sign-in cannot help (render relabels it
      * Restart SpotiDisc once native refused) */
     restart_button=primary(auth_panel,100,248,160,52,"Restart sign-in",restart_spotify,NULL,"spotify.signin.restart");hidden(restart_button,true);
@@ -454,7 +454,7 @@ static void build_auth(lv_obj_t *root) {
     erase_signin_label=lv_obj_get_child(erase_signin,0);
     erase_signout=outline(auth_panel,RECOVERY_RIGHT_X,RECOVERY_Y,104,48,"Sign out",ask_logout,NULL,"spotify.signin.erase_signout");hidden(erase_signout,true);
     /* without Wi-Fi the left pill opens Wi-Fi settings instead of authorizing (which needs the network); Sign out stays */
-    erase_wifi=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Wi-Fi",open_wifi,NULL,"spotify.signin.erase_wifi");hidden(erase_wifi,true);
+    erase_wifi=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,WIFI_PILL,open_wifi,NULL,"spotify.signin.erase_wifi");hidden(erase_wifi,true);
     logout_retry=primary(auth_panel,100,248,160,52,"Try again",retry_logout,NULL,"spotify.signin.logout_retry");hidden(logout_retry,true);
     /* a failed pair-code fetch: Try again where the code goes, Cancel stays under it (212..260 and 284..324) */
     pair_retry=primary(auth_panel,100,212,160,48,"Try again",retry_code,NULL,"spotify.signin.code_retry");hidden(pair_retry,true);
@@ -464,7 +464,7 @@ static void build_auth(lv_obj_t *root) {
     playback_label=caption(auth_panel,60,214,240,user_face(14)->line_height+2,user_face(14),SP_TEXT,"");
     recovery_stop=button(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Stop",playback_control,(void*)(uintptr_t)CAT_STOP,"spotify.recovery.stop");
     recovery_retry=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Try again",retry_recovery,NULL,"spotify.recovery.retry");
-    recovery_wifi=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,"Wi-Fi",open_wifi,NULL,"spotify.recovery.wifi");
+    recovery_wifi=primary(auth_panel,RECOVERY_LEFT_X,RECOVERY_Y,104,48,WIFI_PILL,open_wifi,NULL,"spotify.recovery.wifi");
     recovery_signout=outline(auth_panel,RECOVERY_RIGHT_X,RECOVERY_Y,104,48,"Sign out",ask_logout,NULL,"spotify.recovery.signout");
     /* the service screen (SpotiDisc's own player not answering, docs/ERROR-UX.md): the stage's main action as a green pill
      * that grows to its words (214..262), a second one as an outline pill under it (272..312), the reference code under

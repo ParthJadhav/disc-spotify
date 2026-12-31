@@ -213,6 +213,26 @@ $(OUT)/showcase/showcase: $(HERE)/showcase.c $(HERE)/geometry_test.c $(PARTS) $(
 all: showcase
 .PHONY: showcase
 
+# The microSD app (ui/sd_app.h): its real adapters, the shipping screen, IPC and artwork worker, linked as `make riffnook-ui`
+# links them (a missing adapter fails the link), on a memory display with a scripted pointer. Only sd_app.c, the Linux
+# device loop, is left to the cross build.
+SD_APP := $(addprefix $(UI)/,sd_adapters.c spotify.c spotify_ipc.c catalog_ipc.c spotify_catalog.c art.c theme_kit.c \
+  font_icons_20.c font_icons_28.c font_intl_14.c font_intl_16.c font_intl_18.c font_intl_20.c font_cjk_extra_16.c)
+sd-app: $(OUT)/sd_app_test
+	@$(call fresh_fixture,cd $(OUT) && ./sd_app_test)
+
+$(OUT)/sd_app_test: $(HERE)/sd_app_test.c $(SD_APP) $(PARTS) $(UI)/sd_app.h $(UI)/spotify_art.c $(HERE)/lv_conf.h $(LVGL_OBJS) $(GATE_OBJ)
+	@$(CC) $(filter-out -DDISKOS_HOST,$(CFLAGS)) $(CAT_IPC) -DRIFFNOOK_SD_APP -DSYS_getdents64=0 '-DSD_VOLUME_DIR="sd-volume"' -Wno-deprecated-declarations \
+	  -o $@ $(HERE)/sd_app_test.c $(SD_APP) $(LVGL_OBJS) $(GATE_OBJ) -lm -lpthread
+# every scene again in the microSD app's own words
+sd-geometry: $(OUT)/sd/geometry_test
+	cd $(OUT)/sd && ./geometry_test
+$(OUT)/sd/geometry_test: $(HERE)/geometry_test.c $(PARTS) $(OVL)/local_handoff.c $(OVL)/local_handoff.h $(OVL)/spotify_catalog.c $(OVL)/spotify_catalog.h $(OVL)/product.h $(OVL)/spotify_keyboard.c $(OVL)/spotify_keyboard.h $(OVL)/catalog_ipc.h $(OVL)/screens.h $(HERE)/lv_conf.h $(LVGL_OBJS) $(GATE_OBJ)
+	@mkdir -p $(@D)
+	@$(CC) $(CFLAGS) -DRIFFNOOK_SD_APP -o $@ $(HERE)/geometry_test.c $(UI)/font_icons_20.c $(UI)/font_icons_28.c $(LVGL_OBJS) $(GATE_OBJ) -lm
+all: sd-app sd-geometry
+.PHONY: sd-app sd-geometry
+
 # The real screen, client and socket code, driven by a pointer against the native service's synthetic paging fixture.
 # scripts/test-native.sh runs it in its container as `catalog_touch_test browse <instance>`; here it is only built, and
 # told apart from a bad call, which it refuses before it opens anything.

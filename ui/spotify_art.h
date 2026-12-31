@@ -24,6 +24,9 @@ typedef struct {
 } spotify_art_result;
 bool spotify_art_submit(const spotify_art_job *job);   /* false: no worker could be started */
 void spotify_art_cancel(void);
+/* The process is about to end: cancel, take no more jobs, and wait at most ms for the worker to stop its decoder and remove
+ * its own staging files. False: it did not finish in time. */
+bool spotify_art_shutdown(unsigned ms);
 bool spotify_art_take(spotify_art_result *out);
 void spotify_art_free(uint8_t *pixels);
 #endif
