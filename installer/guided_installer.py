@@ -93,6 +93,10 @@ class Transcript(io.StringIO):
         return super().write(text)
 
 
+class FirmwareSourceError(Exception):
+    """Only firmware acquisition failures can be recovered by choosing a ZIP."""
+
+
 class DiskOSBackend:
     def __init__(self, report=print):
         self.report = report
@@ -104,8 +108,11 @@ class DiskOSBackend:
         cli.check_portable_tools()
         if command == 'install':
             cli.check_install_components()
-        return cli.obtain_firmware(path, download, Path.home() / '.disc-spotify/firmware',
-                                   cancelled, publish_lock, self.report)
+        try:
+            return cli.obtain_firmware(path, download, Path.home() / '.disc-spotify/firmware',
+                                       cancelled, publish_lock, self.report)
+        except (OSError, ValueError) as error:
+            raise FirmwareSourceError(str(error)) from error
 
     def count(self):
         # Upstream filters a108:eaef; no other hardware inventory is requested.
@@ -169,7 +176,7 @@ class DiskOSBackend:
 
 class Controller:
     """One run at a time. Widgets only consume events on Tk's main thread."""
-    TERMINAL = {'welcome', 'done', 'cancelled', 'failed', 'restart'}
+    TERMINAL = {'welcome', 'done', 'cancelled', 'failed', 'firmware_failed', 'restart'}
 
     def __init__(self, backend=None):
         self.backend = backend or DiskOSBackend(self._download_status)
@@ -210,7 +217,7 @@ class Controller:
             if command == DRIVER:
                 self._state('driver', 'Checking the USB driver. Nothing is flashed.')
             else:
-                self._state('preparing', 'Checking / downloading the official FiiO V2.57 zip…')
+                self._state('preparing', 'Preparing official FiiO V2.57 firmware…')
             self.worker = threading.Thread(target=target, args=args, daemon=False)
             try:
                 self.worker.start()
@@ -308,14 +315,13 @@ class Controller:
             with self.lock:
                 if self.cancelled.is_set():
                     self._state('cancelled', 'Cancelled before starting the device operation.')
+                elif isinstance(error, FirmwareSourceError):
+                    self._state('firmware_failed', str(error))
                 else:
                     self._state('failed', str(error))
 
 
 # What each stage tells the user. The controller's full messages stay in Details.
-OFFICIAL_SOURCE = 'Official FiiO V2.57'
-
-
 def checklist():
     return ('Charge the DISC and back up your files.',
             f'Allow several GB of free space and keep the {computer()} awake.')
@@ -335,7 +341,7 @@ STATUS = {
 }
 
 
-def stage_text(state, command, message=''):
+def stage_text(state, command, message='', local=False):
     """(headline, intro, lines, numbered) for one stage: only what matters right now."""
     install, driver = command == 'install', command == DRIVER
     if state == 'driver':
@@ -373,6 +379,10 @@ def stage_text(state, command, message=''):
         return 'Stock firmware restored', 'Verified. Power-cycle the DISC. Saved files are not erased.', (), False
     if state == 'cancelled':
         return 'Cancelled', message or 'Nothing was flashed.', (), False
+    if state == 'firmware_failed':
+        return ('That ZIP can’t be used' if local else 'Firmware download failed',
+                'Retry the download or choose the official FiiO V2.57 ZIP. Nothing was written to the DISC.',
+                (), False)
     if state == 'failed':
         return 'Installer stopped', failure_summary(message), (), False
     if install:
@@ -380,18 +390,10 @@ def stage_text(state, command, message=''):
     return 'Restore stock firmware', RESTORE_WARNING, checklist(), False
 
 
-def source_text(raw):
-    if not raw.strip():
-        return OFFICIAL_SOURCE, 'Automatic download and verification', 'Choose ZIP…'
-    path = Path(raw.strip()).expanduser()
-    name = path.name if len(path.name) <= 24 else path.name[:12] + '…' + path.name[-11:]
-    return name, 'Local ZIP · Verified before use', 'Use Download'
-
-
 class App:
     WRAP = 500
     BUSY = {'preparing', 'waiting', 'cancelling', 'confirm', 'running', 'driver'}
-    ACCENT = {'done': '#34a853', 'failed': '#d93025'}
+    ACCENT = {'done': '#34a853', 'failed': '#d93025', 'firmware_failed': '#d93025'}
 
     def __init__(self, root, controller=None):
         import tkinter as tk
@@ -405,7 +407,7 @@ class App:
         self.message = ''
         self.shown = None
         self.command = tk.StringVar(root, value='install')
-        self.path = tk.StringVar(root)   # Empty: the official download.
+        self.local = False       # The current run uses a chosen ZIP, not the download.
         self.show_details = tk.BooleanVar(root, value=False)
         aqua = root.tk.call('tk', 'windowingsystem') == 'aqua'
         self.muted = 'systemSecondaryLabelColor' if aqua else '#5f6368'
@@ -439,29 +441,21 @@ class App:
         self.lines = ttk.Frame(body)
         self.lines.grid(row=4, column=0, sticky='ew', pady=(4, 0))
 
-        # Start view: firmware source, what the button does, and the notice.
+        # Start view: what the button does, and the notice.
         self.welcome = ttk.Frame(body)
         self.welcome.grid(row=5, column=0, sticky='ew', pady=(14, 0))
         self.welcome.columnconfigure(0, weight=1)
-        source = ttk.Frame(self.welcome, padding=(0, 6))
-        source.grid(row=0, column=0, sticky='ew')
-        source.columnconfigure(0, weight=1)
-        self.source_name = ttk.Label(source, font=self.strong, wraplength=self.WRAP - 185)
-        self.source_name.grid(row=0, column=0, sticky='w')
-        self.source_detail = ttk.Label(source, font=self.small, foreground=self.muted, wraplength=self.WRAP - 185)
-        self.source_detail.grid(row=1, column=0, sticky='w')
-        self.source_button = ttk.Button(source, command=self.switch_source)
-        self.source_button.grid(row=0, column=1, rowspan=2, padx=(12, 0))
-        hint = ttk.Label(self.welcome, text='You’ll confirm before anything is written to the DISC.')
-        hint.grid(row=1, column=0, sticky='w', pady=(12, 0))
+        hint = ttk.Label(self.welcome, text='Downloads official FiiO V2.57. You’ll confirm before anything is '
+                         'written to the DISC.', wraplength=self.WRAP, justify='left')
+        hint.grid(row=0, column=0, sticky='w')
         self.notice = ttk.Label(self.welcome, text=NOTICE, font=self.small, foreground=self.muted,
                                 wraplength=self.WRAP, justify='left')
-        self.notice.grid(row=2, column=0, sticky='w', pady=(8, 0))
+        self.notice.grid(row=1, column=0, sticky='w', pady=(8, 0))
         self.inputs = []
         if WINDOWS:
             # A separate, explicit step: binds only the mask-ROM DISC to WinUSB. Never downloads or flashes.
             driver = ttk.Frame(self.welcome, padding=(0, 6))
-            driver.grid(row=3, column=0, sticky='ew', pady=(10, 0))
+            driver.grid(row=2, column=0, sticky='ew', pady=(10, 0))
             driver.columnconfigure(0, weight=1)
             ttk.Label(driver, text='First use only. Turn off the DISC, hold Volume Down and connect USB.',
                       font=self.small, foreground=self.muted, wraplength=self.WRAP - 185,
@@ -487,12 +481,16 @@ class App:
         self.alternate.pack(side='left')
         self.primary = ttk.Button(actions, default='active', command=self.start)
         self.primary.pack(side='right')
+        # Only offered after the firmware could not be downloaded or verified.
+        self.zip_button = ttk.Button(actions, text='Choose ZIP…', command=self.choose_zip)
+        self.zip_button.pack(side='right')
         self.cancel_button = ttk.Button(actions, text='Cancel', command=self.controller.cancel)
         self.cancel_button.pack(side='right')
-        self.again = ttk.Button(actions, default='active', command=self.start_over)
+        self.again = ttk.Button(actions, command=self.start_over)
         self.again.pack(side='right')
-        self.inputs += [self.alternate, self.source_button, self.primary]
-        self.sides = {self.alternate: 'left', self.primary: 'right', self.cancel_button: 'right', self.again: 'right'}
+        self.inputs += [self.alternate, self.primary]
+        self.sides = {self.alternate: 'left', self.primary: 'right', self.zip_button: 'right',
+                      self.cancel_button: 'right', self.again: 'right'}
 
         self.details_toggle = ttk.Checkbutton(body, text='Show details', variable=self.show_details,
                                               command=self._layout_details)
@@ -504,7 +502,7 @@ class App:
         self.details.pack(fill='both', expand=True)
         self._layout_details()
 
-        root.bind('<Return>', lambda _event: self.view() == 'welcome' and self.start())
+        root.bind('<Return>', lambda _event: self.start())
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.render()
         root.after(100, self.poll)
@@ -516,7 +514,7 @@ class App:
     def render(self):
         state, command = self.view(), self.command.get()
         operation = command if state == 'welcome' else self.operation or command
-        key = (state, operation, command, self.path.get(), self.message)
+        key = (state, operation, command, self.local, self.message)
         if key == self.shown:
             return
         if self.shown and self.shown[0] != state:
@@ -524,11 +522,15 @@ class App:
             self.root.focus_set()
         self.shown = key
         finished = state in Controller.TERMINAL and state != 'welcome'
+        retry = state == 'firmware_failed'
         for widget in self.inputs:
             widget.configure(state='normal' if state == 'welcome' else 'disabled')
-        self.again.configure(state='normal' if finished else 'disabled')
+        if retry:
+            self.primary.configure(state='normal')
+        self.zip_button.configure(state='normal' if retry else 'disabled')
+        self.again.configure(state='normal' if finished else 'disabled', default='normal' if retry else 'active')
         self.cancel_button.configure(state='normal' if state in {'preparing', 'waiting'} else 'disabled')
-        headline, intro, lines, numbered = stage_text(state, operation, self.message)
+        headline, intro, lines, numbered = stage_text(state, operation, self.message, self.local)
         self.headline.configure(text=headline, foreground=self.ACCENT.get(state, ''))
         self.subtitle.configure(text='SNOWSKY DISC  ·  About 20 minutes' if state == 'welcome' else 'SNOWSKY DISC')
         self.intro.configure(text=intro, font=self.strong if state == 'welcome' else '')
@@ -541,16 +543,14 @@ class App:
             self.ttk.Label(row, text=f'{number}.' if numbered else '•', width=2).pack(side='left', anchor='n')
             self.ttk.Label(row, text=line, wraplength=self.WRAP - 30, justify='left').pack(side='left', anchor='w')
         self._visible(self.lines, show=bool(lines))
-        name, detail, switch = source_text(self.path.get())
-        self.source_name.configure(text=name)
-        self.source_detail.configure(text=detail)
-        self.source_button.configure(text=switch)
         install = command == 'install'
-        self.primary.configure(text='Continue' if install else 'Continue to Restore')
+        self.primary.configure(text='Retry Download' if retry else 'Download Firmware')
         self.alternate.configure(text='Restore Stock Firmware…' if install else 'Back to Install')
         finish_label = 'Back to Setup' if operation == DRIVER else 'Done'
         self.again.configure(text='Close' if state == 'restart' else finish_label if state == 'done' else 'Start Over')
-        self._visible(self.welcome, self.alternate, self.primary, show=state == 'welcome')
+        self._visible(self.welcome, self.alternate, show=state == 'welcome')
+        self._visible(self.primary, show=state == 'welcome' or retry)
+        self._visible(self.zip_button, show=retry)
         self._visible(self.details_toggle, show=state != 'welcome')
         self._visible(self.activity, show=state in self.BUSY)
         self._visible(self.cancel_button, show=state in {'preparing', 'waiting', 'cancelling'})
@@ -593,33 +593,27 @@ class App:
         self.command.set('restore-stock' if self.command.get() == 'install' else 'install')
         self.render()
 
-    def switch_source(self):
-        if self.view() != 'welcome':
+    def choose_zip(self):
+        if self.view() != 'firmware_failed':
             return
-        if self.path.get().strip():
-            self.path.set('')
-        else:
-            self.choose()
-        self.render()
-
-    def choose(self):
         from tkinter import filedialog
-        path = filedialog.askopenfilename(title='Choose official FiiO V2.57 firmware', filetypes=[('Firmware zip', '*.zip')])
-        if path:
-            self.path.set(path)
+        path = filedialog.askopenfilename(title='Choose official FiiO V2.57 firmware', parent=self.root,
+                                          filetypes=[('Firmware zip', '*.zip')])
+        # The chooser runs the event loop, so another run may have started meanwhile.
+        if path and self.view() == 'firmware_failed':
+            self.start(Path(path))
 
-    def start(self):
-        if self.view() != 'welcome':
+    def start(self, path=None):
+        """Download the official firmware, or use a ZIP chosen for this attempt only."""
+        if self.view() not in {'welcome', 'firmware_failed'}:
             return
         from tkinter import messagebox
-        raw = self.path.get().strip()
-        path = Path(raw).expanduser() if raw else None
         try:
             self.controller.start(self.command.get(), path, path is None)
         except ValueError as error:
             messagebox.showerror(PRODUCT_NAME, str(error), parent=self.root)
             return
-        self.operation = self.command.get()
+        self.operation, self.local = self.command.get(), path is not None
         self.dismissed, self.started = False, time.monotonic()
         self.render()
 

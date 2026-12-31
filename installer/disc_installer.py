@@ -84,8 +84,7 @@ def check_portable_tools():
 def _download_firmware(output, check_cancelled, report):
     """Keep a partial transfer only for one in-process retry of the pinned ZIP."""
     limit = 512 * 1024 * 1024
-    interrupted = ('The FiiO download stopped early. Check your connection and try again, '
-                   'or choose the official V2.57 zip.')
+    interrupted = 'The FiiO download stopped early. Check your connection.'
     request = recipe.FIRMWARE_URL
     expected = None
     total = 0
@@ -151,13 +150,9 @@ def obtain_firmware(path, download, cache, cancelled=None, publish_lock=nullcont
             raise InterruptedError('Download cancelled')
 
     check_cancelled()
-    if path is None and not download:
-        answer = input('Path to official FiiO V2.57 zip (Enter to download from FiiO): ').strip().strip('"')
-        path = Path(answer) if answer else None
-        download = path is None
-    if download:
-        if path is not None:
-            raise ValueError('choose --firmware or --download')
+    if path is not None and download:
+        raise ValueError('choose --firmware or --download')
+    if path is None:
         cache.mkdir(parents=True, exist_ok=True)
         path = cache / 'SNOWSKY_DISC_update_20260909_v257.zip'
         if path.is_symlink() or (path.exists() and not path.is_file()):
@@ -173,7 +168,7 @@ def obtain_firmware(path, download, cache, cancelled=None, publish_lock=nullcont
                 try:
                     _download_firmware(output, check_cancelled, report)
                 except http.client.HTTPException as exc:
-                    raise ValueError('FiiO download interrupted. Try again or choose the official V2.57 zip.') from exc
+                    raise ValueError('FiiO download interrupted.') from exc
             check_cancelled()
             report('Checking the FiiO V2.57 zip checksum...')
             recipe.verify_firmware(temporary)
@@ -207,7 +202,7 @@ def main(argv=None):
     parser.add_argument('command', choices=['build', 'install', 'restore-stock', 'setup-driver'])
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--firmware', type=Path, help='your official FiiO V2.57 zip')
-    inputs.add_argument('--download', action='store_true', help='download the pinned official zip from FiiO')
+    inputs.add_argument('--download', action='store_true', help='download the pinned official zip from FiiO (default)')
     parser.add_argument('--cache', type=Path, default=Path.home() / '.disc-spotify/firmware')
     parser.add_argument('--output', type=Path, default=ROOT / 'build/image/disc-spotify.bin')
     args = parser.parse_args(argv)
@@ -223,7 +218,12 @@ def main(argv=None):
         return run_diskos(args.command)
     if args.command in ('build', 'install'):
         print(DISCLAIMER)
-    firmware = obtain_firmware(args.firmware, args.download, args.cache)
+    try:
+        firmware = obtain_firmware(args.firmware, args.download, args.cache)
+    except (OSError, ValueError) as error:
+        if args.firmware is not None:
+            raise
+        raise ValueError(f'{error} Retry the download or use --firmware "/path/to/official.zip".') from error
     if args.command == 'build':
         recipe.build(firmware, args.output)
         return 0

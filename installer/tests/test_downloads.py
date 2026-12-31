@@ -99,6 +99,20 @@ class DownloadTests(unittest.TestCase):
                 self.assertTrue(target.is_symlink())
                 self.assertEqual(original.read_bytes(), b'existing')
 
+    def test_terminal_default_downloads_without_prompt_and_offers_file_only_on_failure(self):
+        with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_tools'), \
+             patch.object(cli, 'check_install_components'), patch.object(cli, 'run_diskos', return_value=0) as run, \
+             patch('builtins.input', side_effect=AssertionError('unexpected firmware prompt')), \
+             patch('urllib.request.urlopen', side_effect=[TimeoutError('offline'), io.BytesIO(self.data)]) as fetch:
+            with self.assertRaisesRegex(ValueError, 'offline.*--firmware'):
+                cli.main(['install', '--cache', str(self.cache)])
+            run.assert_not_called()
+            self.assertEqual(cli.main(['restore-stock', '--cache', str(self.cache)]), 0)
+            self.assertEqual(fetch.call_count, 2)
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0], 'restore-stock')
+            self.assertEqual(run.call_args.args[1].read_bytes(), self.data)
+
     def test_explicit_input_is_never_replaced_or_downloaded(self):
         source = self.cache/'provided.zip'
         source.write_bytes(b'user file')

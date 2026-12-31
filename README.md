@@ -28,8 +28,8 @@
 Also available for [Mac Terminal](docs/INSTALL.md#mac-or-linux-terminal) and [Windows without the Riffnook EXE](docs/INSTALL.md#windows-without-the-exe).
 Windows and WSL USB writes remain unverified on hardware.
 
-1. **Prepare the firmware.** Follow your [computer’s steps](docs/INSTALL.md). The installer can download the
-   official ZIP and builds the image locally. On Windows, set up the USB driver first.
+1. **Prepare the firmware.** Follow your [computer’s steps](docs/INSTALL.md). The installer downloads and verifies
+   the official firmware, then builds the image locally. On Windows, set up the USB driver first.
 2. **Connect when prompted.** Power off the DISC. Hold **Volume Down** while plugging in USB.
    The screen stays black. Review the summary before confirming. Keep the computer awake and the DISC
    connected until verification finishes.

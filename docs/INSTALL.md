@@ -18,14 +18,13 @@ Keep a [recovery plan](#restore-the-stock-ui) and read [Privacy and support](PRI
 
 Intel Macs, ARM Linux and Windows on ARM are unsupported. Choose your **computer’s** download.
 The installer builds the image locally. Never flash the release ZIP, source or component archives directly.
-Allow about 20 minutes. You can use the installer’s automatic download or supply the original, unopened
-[official FiiO V2.57 ZIP](https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip).
+Allow about 20 minutes. The installer downloads and verifies the official FiiO firmware for you.
 
 ## Apple Silicon Mac
 
 1. [Download the Mac app](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-app-macos-arm64.zip).
    Unzip it and open **Riffnook Installer**. No Terminal or Python needed.
-2. Click **Continue** to download and verify the firmware, or **Choose ZIP…** to use a local copy.
+2. Click **Download Firmware** (**Continue** in Alpha 2).
 3. When prompted, power off the DISC. Hold **Volume Down** while connecting it by USB.
 4. Review the summary. Confirm only if you are ready to write. The screen stays black in flash mode. Keep the DISC connected and the
    computer awake until verification finishes.
@@ -53,7 +52,7 @@ Prefer a terminal? See [Windows without the EXE](#windows-without-the-exe).
 4. On first use, choose **Set Up USB Driver…**. Confirm only for your DISC. Windows may ask for
    administrator approval. If asked to restart Windows, restart and repeat steps 2 and 3.
    Otherwise choose **Back to Setup** when ready.
-5. Choose **Continue** for automatic download or **Choose ZIP…** for a local copy.
+5. Click **Download Firmware** (**Continue** in Alpha 2).
    Review the separate write confirmation. Keep the PC awake and the DISC connected until verification
    finishes, then restart the player and [sign in](#first-sign-in).
 
@@ -97,10 +96,6 @@ sudo udevadm control --reload-rules
    Leave the already attached DISC connected. Run as your normal user. Check the summary before
    confirming and wait for verification. Never reconnect or retry during an uncertain write.
 
-Use `--firmware "/path/to/official.zip"` to supply the stock ZIP or `--bundle "/path/to/installer.zip"`
-to reuse the [Linux x86-64 ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-installer-linux-x86_64.zip).
-Both are checked before use.
-
 ## Mac or Linux terminal
 
 Download the portable ZIP for [Apple Silicon](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-installer-macos-arm64.zip)
@@ -111,15 +106,14 @@ Open a terminal in the extracted `disc-spotify` folder.
 Power off the DISC, hold **Volume Down** and connect USB. Run this command and follow the prompts.
 
 ```sh
-sh install.sh
+sh install.sh --download
 ```
 
-Press Enter to get the official firmware, or enter the path to your ZIP. Review the final
-confirmation before proceeding. The same backup and verification steps apply. The launcher
+Review the final confirmation before proceeding. The same backup and verification steps apply. The launcher
 installs pinned Python dependencies in a temporary environment and removes it on exit.
 
 To **build only** without connecting or writing to a player, run
-`sh install.sh build --download`. Substitute `--firmware "/path/to/official.zip"` to use a local file.
+`sh install.sh build --download`.
 The output is `build/image/disc-spotify.bin` plus its audit report. Use `--output /path/to/new.bin`
 for a fresh destination on a filesystem supporting hard links. Existing outputs are never replaced.
 
@@ -134,7 +128,7 @@ Only sign in on a player you control. The saved login and the means to decrypt i
 ## Restore the stock UI
 
 - **Mac or Windows app** — Choose **Restore Stock Firmware…**.
-- **Mac or Linux terminal** — Run `sh install.sh restore-stock` from the extracted folder.
+- **Mac or Linux terminal** — Run `sh install.sh restore-stock --download` from the extracted folder.
 - **WSL 2** — Attach the DISC as above and run `python3 -I ~/riffnook.py restore-stock`.
 
 Use the same official V2.57 firmware and USB steps. Restore works without a saved image.
@@ -152,7 +146,12 @@ first to remove the login.
 - **Linux access denied** — Follow the diskOS guidance to install
   `firmware/image/upstream/udev/70-diskos-maskrom.rules` in `/etc/udev/rules.d/`, reload udev
   and reconnect. Do not run the installer with sudo.
-- **Download failed** — Try the [official V2.57 ZIP](https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip).
+- **WSL installer download failed** — Download the [Linux x86-64 ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/v0.1.0-alpha.2/disc-spotify-0.1.0-alpha.2-installer-linux-x86_64.zip)
+  and add `--bundle "/path/to/installer.zip"` to the Ubuntu command.
+- **Firmware download failed** — Retry the download. If it still fails, use **Choose ZIP…**
+  in the app. In a terminal, replace `--download` with `--firmware "/path/to/official.zip"`.
+  In WSL, add `--firmware "/path/to/official.zip"` to the Ubuntu command.
+  Use the unopened [official V2.57 ZIP](https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip).
   Downloads use a verified cache at `~/.disc-spotify/firmware`. A local file is never modified.
   The expected SHA-256 is `2bfad000609440bcbf492468e9e5f8f3d5e0bade797323431a15b5755688bfcf`.
 
