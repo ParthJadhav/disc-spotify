@@ -5,6 +5,9 @@ The version on the DISC is in **Settings → About**. The final digits after
 
 ## Unreleased
 
+- Added an experimental microSD app for stock FiiO V2.73 with its own launcher and wired audio.
+  Hardware validation is pending. The legacy Alpha 2 firmware installer still targets V2.57.
+
 - Mac and Windows now show **Choose ZIP…** only if firmware download or verification fails.
   The terminal installer downloads firmware by default. You still confirm before writing to the DISC.
 - Soft orbit replaces the record icon in the installers and on the player.

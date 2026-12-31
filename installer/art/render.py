@@ -15,10 +15,14 @@ def framed(view_box, content):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{view_box}">{content}</svg>'
 
 
-def render():
+def tile_svg():
     mark = (ART / 'record.svg').read_text()
-    tile = framed('-8 -8 80 80', '<rect x="-8" y="-8" width="80" height="80" rx="17" fill="#f2eee6"/>'
+    return framed('-8 -8 80 80', '<rect x="-8" y="-8" width="80" height="80" rx="17" fill="#f2eee6"/>'
                   + mark.replace('<svg ', '<svg width="64" height="64" ', 1))
+
+
+def render():
+    tile = tile_svg()
     (ART.parent / 'soft-orbit.png').write_bytes(png(tile, 48))
     with tempfile.TemporaryDirectory() as work:
         icons = Path(work) / 'record.iconset'

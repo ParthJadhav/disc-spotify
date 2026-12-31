@@ -1,5 +1,19 @@
 # Building
 
+## microSD app
+
+Start with the [fresh machine setup](#fresh-machine-setup) for the soft and hard float SDKs.
+Install librsvg for `rsvg-convert`, and enable Linux amd64 containers for the FiiO toolchain.
+From a clean commit, run `scripts/build-sd-app.sh`. The output is `dist/riffnook-sd-preview.zip`.
+The build verifies pinned SDK and compiler dependency downloads, then cross-compiles the
+launcher, UI, artwork decoder and wired audio worker. It checks the Rust player service against
+the same commit and builds it if needed. A stale notice report requires
+`scripts/generate-dependency-notices.sh`. No stock image or firmware signing key is involved.
+
+On Linux, run `python3 -B -m unittest discover -s sdapp/tests -v` for the launcher and
+audio transport fixtures. The round-screen tests include the standalone UI. These tests
+cannot establish real Wi-Fi association, DAC behavior, or firmware handoff.
+
 ## Toolchain
 
 Native and helper device binaries are static `mipsel` (MIPS32r2, O32,

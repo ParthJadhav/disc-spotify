@@ -1,5 +1,13 @@
 # Releasing Riffnook
 
+## microSD preview (stock V2.73)
+
+[Build the app](BUILDING.md#microsd-app) from the exact commit published alongside the ZIP.
+Include its SHA-256, the corresponding source, and the wired-only and hardware-test status.
+This is a separate third-party app. Keep the firmware release tags, V2.57 checks and update
+channel separate. Before promoting the preview, verify installation, saved Wi-Fi after cold boot,
+sign-in, low-volume wired playback, volume and mute, Back, re-entry, sign-out and removal on V2.73.
+
 ## Source previews
 
 Run **Publish source preview** from [Actions](https://github.com/ParthJadhav/disc-spotify/actions/workflows/source-release.yml)

@@ -4,6 +4,13 @@ Read this before installing or signing in. Riffnook is an unofficial client
 for the SNOWSKY DISC. It needs Spotify Premium and Wi-Fi. Spotify can change
 or restrict access. Only sign in on a player you control.
 
+## microSD preview on V2.73
+
+The app uses the networks saved on the DISC and may contact pool.ntp.org to set the clock.
+Your saved sign-in stays on the player. Sign out in Riffnook before uninstalling, lending
+or selling the device. Removing the card or uninstalling in App management leaves that data in place.
+Only install trusted files and keep the card under your control.
+
 ## What happens when I sign in?
 
 Use https://spotify.com/pair on a trusted phone or computer. Only enter the

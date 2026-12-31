@@ -1,5 +1,12 @@
 # Source and license boundaries
 
+## microSD preview
+
+The app uses the [DISC SDK](https://github.com/GoldMinerFangFish/snowsky_disc_third_party_application/tree/f07d73cf53cc8dfded18adace614bf0d843d3d6a).
+Only the standalone MIT audio worker links the unmodified vendor hardware library
+and tinyalsa. Their licenses and redistribution notices are in the ZIP under `notices/`.
+The GPL UI runs in its own process. No FiiO firmware or cross compiler is distributed.
+
 ## Production native/helper import (2026-10-16)
 
 `native/third_party/librespot` contains the six compiled librespot 0.8.0 crates

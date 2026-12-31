@@ -242,7 +242,7 @@ static void render_list(bool in_list) {
         bool trouble=!valid||(client.state.error[0]&&strcmp(client.state.error,"library_limit"))||list_refusal[0];   /* an error, not an answer */
         text_color(state_label,trouble&&action==CARD_RETRY?SP_DANGER:SP_TEXT2);
         hidden(state_button,action==CARD_NONE);
-        label_text(state_button_label,action==CARD_CONTINUE?"Continue":action==CARD_WIFI?"Wi-Fi settings":"Try again");
+        label_text(state_button_label,action==CARD_CONTINUE?"Continue":action==CARD_WIFI?WIFI_LABEL:"Try again");
         {   /* the pill fits its words (the card centres it) */
             const char *words=lv_label_get_text(state_button_label);
             int32_t width=lv_text_get_width(words,(uint32_t)strlen(words),lv_obj_get_style_text_font(state_button_label,0),0)+40;
@@ -567,7 +567,7 @@ static void fit_pill(lv_obj_t *pill,int32_t min) {
     style_num(pill,LV_STYLE_WIDTH,width,0);style_num(pill,LV_STYLE_X,180-width/2,0);
 }
 static const char *trouble_words(trouble_action action) {
-    return action==TROUBLE_ACT_RESTART?"Restart " PRODUCT_NAME:action==TROUBLE_ACT_DISC?"Restart DISC":action==TROUBLE_ACT_WIFI?"Wi-Fi settings":"Try now";
+    return action==TROUBLE_ACT_RESTART?"Restart " PRODUCT_NAME:action==TROUBLE_ACT_DISC?DISC_RESTART_LABEL:action==TROUBLE_ACT_WIFI?WIFI_LABEL:"Try now";
 }
 /* The second the service screen shows (its countdown to the next automatic check, or how long a restart has run). tick()
  * redraws when it changes; trouble_shown is what the glass shows now (UINT64_MAX: no such number on the glass). */
@@ -603,8 +603,8 @@ static void render_service(trouble_stage stage,uint64_t now,const char **title,c
         bool failed=!strcmp(ref,"S-21")||!strcmp(ref,"S-22");
         *title=failed?"Couldn't restart " PRODUCT_NAME:!strcmp(ref,"S-20")?"Restart is taking too long":!strcmp(ref,"S-17")?PRODUCT_NAME " keeps stopping"
             :!strcmp(ref,"S-16")||!strcmp(ref,"S-14")?PRODUCT_NAME " hit a problem":PRODUCT_NAME " isn't responding";
-        if(restart_job.pid) snprintf(text,sizeof text,"Restart DISC to fix this.\n%u s so far",(unsigned)second);
-        else snprintf(text,sizeof text,"Restart DISC to fix this.\n%s",again);
+        if(restart_job.pid) snprintf(text,sizeof text,DISC_RESTART_THIS "\n%u s so far",(unsigned)second);
+        else snprintf(text,sizeof text,DISC_RESTART_THIS "\n%s",again);
         /* S-16 is this UI's own socket setup: the service may be playing fine and restarting it cannot help. S-17: its
          * supervisor already restarts it over and over (v8.8 uptime); another restart would not either */
         a=TROUBLE_ACT_DISC;b=service&&!tried&&!restart_job.pid&&strcmp(ref,"S-16")&&strcmp(ref,"S-17")&&trouble_restart_ready(&restart_job,now)?TROUBLE_ACT_RESTART:TROUBLE_ACT_RETRY;
@@ -779,7 +779,7 @@ static void render(void) {
             title=unsure?"Sign-in may not be saved":!strcmp(s->error,"vault_failed")?"Couldn't save your sign-in":"Sign-in needs a restart";
             /* native refused to restart its sign-in: a fresh service clears that state (Restart SpotiDisc), else the DISC */
             hint=!restart_refused?"Restart sign-in to check\nthe sign-in saved on DISC"
-                :service_restart_available()?"Couldn't restart sign-in.\nRestart " PRODUCT_NAME " to fix it.":"Couldn't restart sign-in.\nRestart DISC to fix it.";
+                :service_restart_available()?"Couldn't restart sign-in.\nRestart " PRODUCT_NAME " to fix it.":"Couldn't restart sign-in.\n" DISC_RESTART_IT;
             /* v8.7: no restart needed. Offline the left pill is Wi-Fi, so the hint points there; Sign out works either way */
             if(erase) hint=no_link?"Turn on Wi-Fi to sign in,\nor sign out on this DISC":"Sign in again, or sign out\nof Spotify on this DISC";
             code=trouble_account_ref(s->error,s->phase,s->authorization.phase);
@@ -833,7 +833,7 @@ static void render(void) {
     if(valid) restart_seen=signin_error()&&!can_enroll();
     hidden(restart_button,!restart);enabled(restart_button,can_restart());
     /* Restart sign-in; once native refused that, the service itself (Restart SpotiDisc), or the DISC without one */
-    if(restart) { label_text(lv_obj_get_child(restart_button,0),!restart_refused?"Restart sign-in":service_restart_available()?"Restart " PRODUCT_NAME:"Restart DISC");fit_pill(restart_button,160); }
+    if(restart) { label_text(lv_obj_get_child(restart_button,0),!restart_refused?"Restart sign-in":service_restart_available()?"Restart " PRODUCT_NAME:DISC_RESTART_LABEL);fit_pill(restart_button,160); }
     bool code_retry=auth&&!display_code&&trouble;
     hidden(pair_retry,!code_retry);enabled(pair_retry,can_retry_code());
     hidden(cancel_auth,!auth||!can_cancel_auth());enabled(cancel_auth,can_cancel_auth());

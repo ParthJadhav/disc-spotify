@@ -444,7 +444,7 @@ static void build_auth(lv_obj_t *root) {
     auth_time=caption(auth_panel,90,258,180,user_face(14)->line_height+2,user_face(14),SP_TEXT2,"");
     sign_in=primary(auth_panel,100,248,160,52,"Sign in",authorize,NULL,"spotify.signin.begin");
     sign_in_label=lv_obj_get_child(sign_in,0);   /* "Sign in", "Get a new code" or "Try again": the hint's own words */
-    wifi_button=primary(auth_panel,100,248,160,52,"Wi-Fi settings",open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
+    wifi_button=primary(auth_panel,100,248,160,52,WIFI_LABEL,open_wifi,NULL,"spotify.wifi.open");hidden(wifi_button,true);
     /* every signed-out error has its one action: Restart sign-in where a new sign-in cannot help (render relabels it
      * Restart SpotiDisc once native refused) */
     restart_button=primary(auth_panel,100,248,160,52,"Restart sign-in",restart_spotify,NULL,"spotify.signin.restart");hidden(restart_button,true);

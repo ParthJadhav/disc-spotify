@@ -15,7 +15,25 @@
 
 **[Website](https://www.parthjadhav.com/products/riffnook)** · [Installation guide](docs/INSTALL.md) · [Restore stock](docs/INSTALL.md#restore-the-stock-ui) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/ParthJadhav/disc-spotify/releases)
 
+### microSD app preview · stock FiiO V2.73
+
+[FiiO V2.73](https://www.fiio.com/newsinfo/1156495.html) adds third-party apps to the SNOWSKY DISC.
+If you already have that version, keep your firmware. No desktop installer or USB driver is needed.
+The preview requires Spotify Premium, saved Wi-Fi and wired headphones. **Hardware testing is pending.**
+
+1. [Build the preview ZIP](docs/BUILDING.md#microsd-app) and extract it. Copy the folder to
+   `apps/riffnook` at the root of your microSD card.
+2. On the DISC, connect to Wi-Fi. Open **Browse Files → apps → riffnook → app.json → Install**.
+3. Leave the card in, open **Riffnook** from Home and sign in at [spotify.com/pair](https://spotify.com/pair).
+
+[App help and removal](sdapp/README.md) · [Privacy](docs/PRIVACY.md)
+
+<details>
+<summary>Legacy Alpha 2 firmware installer · FiiO V2.57 only</summary>
+
 > [!IMPORTANT]
+> This method writes firmware. Never use it on V2.73 or downgrade to run it.
+>
 > **Alpha 2** requires Spotify Premium, Wi-Fi and a SNOWSKY DISC already running **FiiO V2.57**.
 > If your DISC runs an older version, install FiiO’s full V2.57 update first.
 > Back up your files, charge the player and allow about 20 minutes.
@@ -39,6 +57,8 @@ Windows and WSL USB writes remain unverified on hardware.
 
 [Installation help](docs/INSTALL.md#if-something-goes-wrong) · [Status and FAQ](docs/SUPPORT.md#status-and-common-questions) · [Privacy and saved logins](docs/PRIVACY.md)
 
+</details>
+
 ## What it does
 
 - **Plays your Spotify library.** Liked Songs, albums and playlists, with covers.
@@ -47,7 +67,7 @@ Windows and WSL USB writes remain unverified on hardware.
   whole glass.
 - **Scrolls synced lyrics** with the sung line in the middle.
 - **Signs in once.** Type a code on your phone; the DISC remembers the sign-in after that.
-- **Keeps the DISC's own sound.** Audio goes through the stock output path, and the local music player still works.
+- **Returns to the stock player.** Exit the microSD app with Back to play local music again.
 
 <table>
   <tr>
@@ -65,7 +85,7 @@ To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
 ## Before you rely on it
 
 - **It is pre-release.** Playback, the library, search, covers, lyrics, seek and Next/Previous have worked on our
-  test DISC, with older builds than today's `main`. Recent changes have passed computer tests only.
+  test DISC with older firmware builds than today's `main`. Recent changes have passed computer tests only.
 - **Only the 3.5 mm headphone output has been tried.** Bluetooth and other outputs are untested, and a recorded
   listening test is still open.
 - **Not every Premium account plays.** Some accounts sign in but are refused audio
@@ -90,9 +110,10 @@ More: [contributing rules](AGENTS.md), [release workflow](docs/RELEASING.md),
 
 | Part | Path | What it does |
 |---|---|---|
-| UI (`mq_ui`) | [`ui/`](ui/) | The device UI in C and LVGL 9.2: a fork of the [diskOS](https://github.com/b0hemia/diskos) UI with the Riffnook screens added. |
+| microSD app | [`sdapp/`](sdapp/) | V2.73 launcher, standalone UI entry point and direct wired playback through the DISC SDK. |
+| Firmware UI (`mq_ui`) | [`ui/`](ui/) | The device UI in C and LVGL 9.2: a fork of the [diskOS](https://github.com/b0hemia/diskos) UI with the Riffnook screens added. |
 | Player service | [`native/`](native/) | Rust on librespot 0.8: sign-in, the saved login, library, search, covers, queue and decoding. |
-| Audio helper (`disc-audio`) | [`helper/`](helper/) | Feeds the decoded sound to the stock player, so the DISC's own output path plays it. |
+| Firmware audio helper (`disc-audio`) | [`helper/`](helper/) | Feeds the decoded sound to the stock player, so the DISC's own output path plays it. |
 | Artwork decoder | [`ui/tools/diskos_artdec.c`](ui/tools/diskos_artdec.c) | Decodes covers in a separate process. |
 | Firmware | [`firmware/`](firmware/) | Init scripts, the signed app updater and the image recipe on top of diskOS. |
 | Installer | [`installer/`](installer/) | Builds and flashes the image from the user's own FiiO file. |

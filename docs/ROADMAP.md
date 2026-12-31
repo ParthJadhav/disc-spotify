@@ -5,6 +5,11 @@ Public name: **Riffnook** (owner decision, 20 October 2026), formerly SpotiDisc.
 Updated 30 December 2026. [Open issues](https://github.com/ParthJadhav/disc-spotify/issues?q=is%3Aissue+is%3Aopen)
 track remaining work. The original milestone tables below are historical.
 
+## microSD preview
+
+The [standalone app](../sdapp/README.md) targets stock V2.73. Physical installation,
+Wi-Fi, playback and return to the stock player still need [verification](RELEASING.md#microsd-preview-stock-v273).
+
 ## Current release
 
 [Alpha 2](../CHANGELOG.md) has installers for Apple Silicon, Windows x64 and Linux x86-64.

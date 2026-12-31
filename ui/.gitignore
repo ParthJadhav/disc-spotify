@@ -24,3 +24,5 @@ mq_ui.manifest
 # host test binaries (built under tests/)
 tests/config_test
 tests/playstate_test
+riffnook-ui
+riffnook-ui.debug
