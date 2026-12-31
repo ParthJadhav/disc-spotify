@@ -5,6 +5,8 @@ The version on the DISC is in **Settings → About**. The final digits after
 
 ## Unreleased
 
+- Mac and Windows now show **Choose ZIP…** only if firmware download or verification fails.
+  The terminal installer downloads firmware by default. You still confirm before writing to the DISC.
 - Soft orbit replaces the record icon in the installers and on the player.
 - Home shows cover art on supported layouts and opens playback errors so you can retry.
 - A swipe to go back or open quick settings no longer drags the seek ring.

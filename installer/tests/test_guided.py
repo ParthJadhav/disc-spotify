@@ -131,15 +131,32 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
 """], cwd=stage, capture_output=True, text=True, timeout=15)
                     self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_bad_zip_never_probes_usb_or_runs_backend(self):
-        backend = self.backend()
-        backend.obtain.side_effect = ValueError('zip SHA-256 mismatch')
-        controller = gui.Controller(backend)
-        controller.start('install', Path('/wrong.zip'))
-        self.finish(controller)
-        self.assertEqual(controller.state, 'failed')
-        backend.count.assert_not_called()
-        backend.run.assert_not_called()
+    def test_firmware_failure_allows_verified_local_retry_before_usb(self):
+        for command in ('install', 'restore-stock'):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as home, \
+                 patch.object(gui.cli, 'require_flash_host'), patch.object(gui.cli, 'check_portable_tools'), \
+                 patch.object(gui.cli, 'check_install_components'), patch.object(Path, 'home', return_value=Path(home)), \
+                 patch.object(gui.cli.recipe, 'FIRMWARE_SHA256', hashlib.sha256(b'official').hexdigest()), \
+                 patch('urllib.request.urlopen', side_effect=TimeoutError('offline')) as fetch:
+                controller = gui.Controller()
+                controller.backend.count = Mock(return_value=1)
+                controller.backend.driver_ready = Mock(return_value=True)
+                controller.backend.run = Mock(return_value=0)
+                source = Path(home) / 'local.zip'
+                source.write_bytes(b'wrong')
+                for path in (None, source):
+                    controller.start(command, path, download=path is None)
+                    self.finish(controller)
+                    self.assertEqual(controller.state, 'firmware_failed')
+                    self.assertIn(controller.state, gui.Controller.TERMINAL)
+                    controller.backend.count.assert_not_called()
+                    controller.backend.run.assert_not_called()
+                source.write_bytes(b'official')
+                controller.start(command, source)
+                self.finish(controller)
+                self.assertEqual(controller.state, 'done')
+                self.assertEqual(controller.backend.run.call_args.args[:2], (command, source.resolve()))
+                fetch.assert_called_once()
 
     def test_multiple_devices_and_missing_backend_fail_closed(self):
         for count in (-1, 2):
@@ -239,7 +256,7 @@ with patch.object(cli, 'require_flash_host'), patch.object(cli, 'check_portable_
                 self.assertIn('100%', messages[2])
                 self.assertIn('checksum', messages[3])
                 if suffix == b'bad':
-                    self.assertEqual(controller.state, 'failed')
+                    self.assertEqual(controller.state, 'firmware_failed')
                     controller.backend.count.assert_not_called()
                     controller.backend.run.assert_not_called()
                 else:
@@ -688,6 +705,8 @@ class WindowFixture(unittest.TestCase):
         except tkinter.TclError as error:
             self.skipTest(f'no display for Tk: {error}')
         self.addCleanup(self.root.destroy)
+        self.addCleanup(lambda: [self.root.tk.call('after', 'cancel', job) for job in self.root.tk.splitlist(
+            self.root.tk.call('after', 'info'))])   # poll() reschedules itself.
         self.root.withdraw()
         host = patch.object(gui, 'WINDOWS', self.windows)
         host.start()
@@ -729,12 +748,13 @@ class GuidedWindow(WindowFixture):
         text = self.text()
         for phrase in ('Install Riffnook', 'full FiiO V2.57', 'kernel and recovery', 'Charge',
                        'back up', '20 minutes', 'several GB', 'Mac awake', 'unofficial', 'Spotify Premium',
-                       'Pre-release', 'Official FiiO V2.57', 'Automatic download and verification',
+                       'Pre-release', 'Downloads official FiiO V2.57',
                        'confirm before anything is written', 'Restore Stock Firmware'):
             self.assertIn(phrase, text)
-        self.assertEqual(self.app.primary.cget('text'), 'Continue')
+        self.assertNotIn('ZIP', text)
+        self.assertEqual(self.app.primary.cget('text'), 'Download Firmware')
         self.assertEqual(str(self.app.primary.cget('default')), 'active')
-        for hidden in (self.app.cancel_button, self.app.again, self.app.activity, self.app.details_frame):
+        for hidden in (self.app.zip_button, self.app.cancel_button, self.app.again, self.app.activity, self.app.details_frame):
             self.assertFalse(self.shown(hidden))
         self.assertLessEqual(self.root.winfo_reqwidth(), 560)
 
@@ -752,36 +772,125 @@ class GuidedWindow(WindowFixture):
         self.app.cancel_button.invoke()
         self.assertEqual(self.controller.cancels, 1)
 
-    def test_local_zip_shows_its_name_and_can_switch_back_to_the_official_download(self):
-        chosen = '/Users/someone/Firmware/My V2.57.zip'
-        with patch('tkinter.filedialog.askopenfilename', return_value='') as ask:
-            self.app.source_button.invoke()
-            ask.assert_called_once()
-        self.assertEqual(self.app.source_name.cget('text'), 'Official FiiO V2.57')
-        with patch('tkinter.filedialog.askopenfilename', return_value=chosen):
-            self.app.source_button.invoke()
-        self.assertEqual(self.app.source_name.cget('text'), 'My V2.57.zip')
-        self.assertIn('Local ZIP', self.app.source_detail.cget('text'))
-        self.assertNotIn(chosen, self.text())
-        self.assertIn('Verified before use', self.text())
-        self.assertEqual(self.app.source_button.cget('text'), 'Use Download')
-        self.app.source_button.invoke()
-        self.assertEqual(self.app.source_name.cget('text'), 'Official FiiO V2.57')
-        with patch('tkinter.filedialog.askopenfilename', return_value=chosen):
-            self.app.source_button.invoke()
-        self.app.primary.invoke()
-        self.assertEqual(self.controller.requests, [('install', Path(chosen), False)])
+    def fail_firmware(self, message='Could not download the firmware. Check your connection.'):
+        self.controller.emit('firmware_failed', message)
+        self.poll()
 
-    def test_long_zip_name_is_shortened_without_widening_the_window(self):
-        name = 'SNOWSKY_DISC_update_20260909_v257 (copy from backup drive).zip'
-        self.app.path.set('/Volumes/Backup/' + name)
-        self.app.render()
-        self.root.update_idletasks()
-        shown = self.app.source_name.cget('text')
-        self.assertTrue(shown.startswith('SNOWSKY_DISC') and shown.endswith('.zip') and '…' in shown)
-        self.assertLessEqual(len(shown), 24)
-        self.assertLess(self.app.source_name.winfo_reqheight(), 2 * self.app.strong.metrics('linespace'))
-        self.assertLessEqual(self.root.winfo_reqwidth(), 560)
+    def choose(self, path):
+        with patch('tkinter.filedialog.askopenfilename', return_value=path) as ask:
+            self.app.zip_button.invoke()
+        return ask
+
+    def test_failed_download_reveals_retry_and_local_zip_for_each_operation(self):
+        for command in ('install', 'restore-stock'):
+            with self.subTest(command=command):
+                self.controller.requests.clear()
+                if command == 'restore-stock':
+                    self.app.alternate.invoke()
+                self.app.primary.invoke()
+                self.poll()
+                self.assertFalse(self.shown(self.app.zip_button))
+                self.fail_firmware()
+                self.assertEqual(self.app.headline.cget('text'), 'Firmware download failed')
+                for phrase in ('Nothing was written to the DISC', 'FiiO V2.57 ZIP'):
+                    self.assertIn(phrase, self.text())
+                self.assertEqual(self.app.primary.cget('text'), 'Retry Download')
+                self.assertEqual(self.app.zip_button.cget('text'), 'Choose ZIP…')
+                for button in (self.app.primary, self.app.zip_button, self.app.again):
+                    self.assertTrue(self.shown(button))
+                    self.assertFalse(self.disabled(button))
+                self.assertFalse(self.shown(self.app.alternate))
+                self.assertTrue(self.disabled(self.app.alternate))
+                self.assertFalse(self.shown(self.app.details_frame))
+                self.assertLessEqual(self.root.winfo_reqwidth(), 560)
+                self.app.primary.invoke()
+                self.assertEqual(self.controller.requests, [(command, None, True)] * 2)
+                self.fail_firmware()
+                self.app.again.invoke()
+                self.assertEqual(self.app.primary.cget('text'), 'Download Firmware')
+                self.assertFalse(self.shown(self.app.zip_button))
+
+    def test_invalid_zip_can_be_reselected_and_is_never_reused(self):
+        first, second = '/Users/someone/wrong.zip', '/Users/someone/right.zip'
+        self.app.primary.invoke()
+        self.fail_firmware()
+        self.choose(first)
+        self.assertEqual(self.controller.requests[1:], [('install', Path(first), False)])
+        self.fail_firmware(f'Could not read {first}')
+        self.assertEqual(self.app.headline.cget('text'), 'That ZIP can’t be used')
+        self.assertIn('official FiiO V2.57 ZIP', self.text())
+        self.assertNotIn('/Users/someone', self.text())
+        self.choose(second)
+        self.assertEqual(self.controller.requests[-1], ('install', Path(second), False))
+        self.fail_firmware()
+        self.app.primary.invoke()
+        self.assertEqual(self.controller.requests[-1], ('install', None, True))
+        self.fail_firmware()
+        self.assertEqual(self.app.headline.cget('text'), 'Firmware download failed')
+        self.choose(first)
+        self.fail_firmware()
+        self.app.again.invoke()
+        self.app.primary.invoke()
+        self.assertEqual(self.controller.requests[-1], ('install', None, True))
+
+    def test_cancelling_the_zip_chooser_changes_nothing(self):
+        self.app.primary.invoke()
+        self.fail_firmware()
+        for empty in ('', ()):
+            self.choose(empty).assert_called_once()
+            self.assertEqual(len(self.controller.requests), 1)
+            self.assertEqual(self.app.headline.cget('text'), 'Firmware download failed')
+            self.assertFalse(self.disabled(self.app.zip_button))
+
+    def test_zip_chooser_is_unreachable_outside_a_firmware_failure(self):
+        for state in ('welcome', 'preparing', 'waiting', 'confirm', 'running', 'failed', 'cancelled', 'done'):
+            with self.subTest(state=state):
+                self.controller.emit(state)
+                self.poll()
+                self.choose('/x.zip').assert_not_called()
+                with patch('tkinter.filedialog.askopenfilename', return_value='/x.zip') as ask:
+                    self.app.choose_zip()
+                ask.assert_not_called()
+                self.assertEqual(self.controller.requests, [])
+
+    def test_zip_is_ignored_if_the_state_changed_while_choosing(self):
+        self.app.primary.invoke()
+        self.fail_firmware()
+
+        def retry_then_choose(**_options):
+            self.app.start()
+            return '/x.zip'
+        with patch('tkinter.filedialog.askopenfilename', side_effect=retry_then_choose):
+            self.app.zip_button.invoke()
+        self.assertEqual(self.controller.requests, [('install', None, True)] * 2)
+
+    def test_return_only_triggers_a_visible_download_action(self):
+        self.root.deiconify()
+        self.root.update()
+
+        def press():
+            self.root.focus_force()
+            self.root.update()
+            self.root.event_generate('<Return>')
+            self.root.update()
+        press()
+        self.assertEqual(self.controller.requests, [('install', None, True)])
+        for state in ('preparing', 'waiting', 'confirm', 'running', 'failed', 'cancelled', 'restart', 'done'):
+            self.controller.emit(state)
+            self.poll()
+            press()
+            self.assertEqual(len(self.controller.requests), 1, state)
+        self.fail_firmware()
+        press()
+        self.assertEqual(self.controller.requests, [('install', None, True)] * 2)
+
+    def test_long_firmware_error_stays_short_and_points_to_details(self):
+        message = 'Download failed. ' + 'diagnostic ' * 40
+        self.app.primary.invoke()
+        self.fail_firmware(message)
+        self.assertNotIn(message, self.text())
+        self.assertIn('Show details', self.text())
+        self.assertIn(message.strip(), self.app.details.get('1.0', 'end'))
 
     def test_restore_is_a_separate_flow_with_its_own_warning(self):
         self.app.alternate.invoke()
@@ -791,9 +900,10 @@ class GuidedWindow(WindowFixture):
                        'Mac awake', 'Back to Install'):
             self.assertIn(phrase, text)
         self.assertNotIn('kernel and recovery', text)
-        self.assertEqual(self.app.primary.cget('text'), 'Continue to Restore')
+        self.assertEqual(self.app.primary.cget('text'), 'Download Firmware')
+        self.assertNotIn('ZIP', text)
         self.app.alternate.invoke()
-        self.assertEqual(self.app.primary.cget('text'), 'Continue')
+        self.assertEqual(self.app.headline.cget('text'), 'Install Riffnook')
         self.app.alternate.invoke()
         self.app.primary.invoke()
         self.assertEqual(self.controller.requests, [('restore-stock', None, True)])
@@ -806,7 +916,7 @@ class GuidedWindow(WindowFixture):
         for phrase in ('Connect the DISC in flash mode', 'Power off the DISC', 'Hold Volume Down',
                        'plug the DISC into this Mac', 'only one DISC', 'Waiting for one DISC'):
             self.assertIn(phrase, text)
-        for phrase in ('back up', 'Firmware', 'Continue'):
+        for phrase in ('back up', 'Firmware', 'Download'):
             self.assertNotIn(phrase, text)
         self.assertFalse(self.disabled(self.app.cancel_button))
         self.assertIn('a108:eaef', self.app.details.get('1.0', 'end'))
@@ -960,13 +1070,14 @@ class WindowsWindow(WindowFixture):
     def test_windows_driver_step_is_separate_fits_and_never_starts_a_flash(self):
         app = self.app
         text = self.text()
-        for phrase in ('PC awake', 'First use only', 'Volume Down', 'Set Up USB Driver…', 'Continue'):
+        for phrase in ('PC awake', 'First use only', 'Volume Down', 'Set Up USB Driver…', 'Download Firmware'):
             self.assertIn(phrase, text)
         self.assertNotIn('Mac', text)
+        self.assertNotIn('ZIP', text)
         self.root.deiconify()
         self.root.update()
         self.assertLessEqual(self.root.winfo_reqwidth(), 560)
-        for button in (app.driver_button, app.primary, app.alternate, app.source_button):
+        for button in (app.driver_button, app.primary, app.alternate):
             self.assertTrue(button.winfo_ismapped())
             self.assertGreaterEqual(button.winfo_rootx(), self.root.winfo_rootx())
             self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
@@ -1002,6 +1113,25 @@ class WindowsWindow(WindowFixture):
         self.assertEqual(app.headline.cget('text'), 'Install Riffnook')
         self.assertFalse(self.disabled(app.primary))
         self.assertEqual(self.controller.requests, [('setup-driver',)])
+
+    def test_windows_firmware_failure_offers_recovery_without_the_driver_step(self):
+        app = self.app
+        app.primary.invoke()
+        self.controller.emit('firmware_failed', 'Download failed.')
+        self.poll()
+        self.root.deiconify()
+        self.root.update()
+        self.assertFalse(self.shown(app.driver_button))
+        self.assertTrue(self.disabled(app.driver_button))
+        for button in (app.primary, app.zip_button, app.again):
+            self.assertTrue(button.winfo_ismapped())
+            self.assertGreaterEqual(button.winfo_rootx(), self.root.winfo_rootx())
+            self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                 self.root.winfo_rootx() + self.root.winfo_width())
+        # The default action keeps the rightmost position.
+        self.assertGreater(app.primary.winfo_rootx(), app.zip_button.winfo_rootx())
+        self.assertGreater(app.zip_button.winfo_rootx(), app.again.winfo_rootx())
+
 
 if __name__ == '__main__':
     unittest.main()
