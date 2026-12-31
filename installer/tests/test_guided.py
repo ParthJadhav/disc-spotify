@@ -739,19 +739,35 @@ class WindowFixture(unittest.TestCase):
         return widget.instate(['disabled'])
 
 
+    def check_start_copy(self):
+        """The start view keeps what the user must know and nothing else, on either host."""
+        text = self.text()
+        for phrase in ('Install Riffnook', 'Your DISC must already run FiiO V2.57.', 'Charge', 'back up',
+                       'About 20 minutes', 'several GB', 'Spotify Premium required',
+                       'You’ll confirm before anything is written to the DISC.', 'Restore Stock Firmware'):
+            self.assertEqual(text.count(phrase), 1, phrase)
+        self.assertEqual(text.count('V2.57'), 1)
+        for phrase in ('pre-release', 'unofficial', 'affiliated', 'endorsed', 'kernel', 'recovery',
+                       'downloads official', 'zip'):
+            self.assertNotIn(phrase, text.lower())
+        self.app.alternate.invoke()
+        text = self.text()
+        self.assertIn('About 20 minutes', text)
+        self.assertIn('You’ll confirm before anything is written to the DISC.', text)
+        for phrase in ('Premium', 'must already run', 'unofficial', 'Pre-release'):
+            self.assertNotIn(phrase, text)
+        self.app.alternate.invoke()
+        self.assertEqual(self.app.headline.cget('text'), 'Install Riffnook')
+
+
 class GuidedWindow(WindowFixture):
     def test_start_view_keeps_every_prerequisite_and_offers_one_main_action(self):
         self.assertEqual((self.app.icon.width(), self.app.icon.height()), (48, 48))
         self.assertEqual(self.app.icon.get(24, 14), (27, 25, 22))
         self.assertEqual(self.app.icon.get(27, 32), (187, 73, 38))
         self.assertEqual(self.app.icon.get(32, 32), (242, 238, 230))
-        text = self.text()
-        for phrase in ('Install Riffnook', 'full FiiO V2.57', 'kernel and recovery', 'Charge',
-                       'back up', '20 minutes', 'several GB', 'Mac awake', 'unofficial', 'Spotify Premium',
-                       'Pre-release', 'Downloads official FiiO V2.57',
-                       'confirm before anything is written', 'Restore Stock Firmware'):
-            self.assertIn(phrase, text)
-        self.assertNotIn('ZIP', text)
+        self.check_start_copy()
+        self.assertIn('Mac awake', self.text())
         self.assertEqual(self.app.primary.cget('text'), 'Download Firmware')
         self.assertEqual(str(self.app.primary.cget('default')), 'active')
         for hidden in (self.app.zip_button, self.app.cancel_button, self.app.again, self.app.activity, self.app.details_frame):
@@ -899,7 +915,6 @@ class GuidedWindow(WindowFixture):
         for phrase in ('Saved files and your Spotify login stay', 'sign out in Riffnook', 'Charge', 'back up',
                        'Mac awake', 'Back to Install'):
             self.assertIn(phrase, text)
-        self.assertNotIn('kernel and recovery', text)
         self.assertEqual(self.app.primary.cget('text'), 'Download Firmware')
         self.assertNotIn('ZIP', text)
         self.app.alternate.invoke()
@@ -1069,6 +1084,7 @@ class WindowsWindow(WindowFixture):
 
     def test_windows_driver_step_is_separate_fits_and_never_starts_a_flash(self):
         app = self.app
+        self.check_start_copy()
         text = self.text()
         for phrase in ('PC awake', 'First use only', 'Volume Down', 'Set Up USB Driver…', 'Download Firmware'):
             self.assertIn(phrase, text)

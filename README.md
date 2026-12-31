@@ -16,8 +16,9 @@
 **[Website](https://www.parthjadhav.com/products/riffnook)** · [Installation guide](docs/INSTALL.md) · [Restore stock](docs/INSTALL.md#restore-the-stock-ui) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/ParthJadhav/disc-spotify/releases)
 
 > [!IMPORTANT]
-> **Alpha 2** requires Spotify Premium, Wi-Fi and a SNOWSKY DISC already running **full official FiiO V2.57**,
-> including kernel and recovery. Stop if you’re unsure. Back up your files, charge the player and allow about 20 minutes.
+> **Alpha 2** requires Spotify Premium, Wi-Fi and a SNOWSKY DISC already running **FiiO V2.57**.
+> If your DISC runs an older version, install FiiO’s full V2.57 update first.
+> Back up your files, charge the player and allow about 20 minutes.
 
 | Your computer | Download | First step |
 | --- | --- | --- |

@@ -19,7 +19,7 @@ if getattr(sys, 'frozen', False):
     recipe.bundle.resource_root = lambda: str(recipe.HERE / 'upstream')
 from update_trust import check_development_ssh
 from diskos_installer.errors import DiskOSError
-from product import DISCLAIMER, PRODUCT_NAME
+from product import PRODUCT_NAME
 
 
 def require_flash_host():
@@ -198,7 +198,7 @@ def run_diskos(command, firmware=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=f"Portable {PRODUCT_NAME} installer. 'build' never enumerates or opens USB devices. {DISCLAIMER}")
+    parser = argparse.ArgumentParser(description=f"Portable {PRODUCT_NAME} installer. 'build' never enumerates or opens USB devices.")
     parser.add_argument('command', choices=['build', 'install', 'restore-stock', 'setup-driver'])
     inputs = parser.add_mutually_exclusive_group()
     inputs.add_argument('--firmware', type=Path, help='your official FiiO V2.57 zip')
@@ -216,8 +216,8 @@ def main(argv=None):
         recipe.check_image_destination(args.output)
     if args.command == 'setup-driver':
         return run_diskos(args.command)
-    if args.command in ('build', 'install'):
-        print(DISCLAIMER)
+    if args.command == 'install':
+        print(f'{PRODUCT_NAME} requires Spotify Premium. You will confirm before writing to the DISC.')
     try:
         firmware = obtain_firmware(args.firmware, args.download, args.cache)
     except (OSError, ValueError) as error:
@@ -227,8 +227,6 @@ def main(argv=None):
     if args.command == 'build':
         recipe.build(firmware, args.output)
         return 0
-    if args.command == 'install':
-        print(f'{PRODUCT_NAME} (unofficial); Spotify Premium required. This command will ask before flashing.')
     return run_diskos(args.command, firmware)
 
 

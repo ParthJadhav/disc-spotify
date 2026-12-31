@@ -46,7 +46,7 @@ def _bundle_development_env():
 
 _bundle_development_env()
 import disc_installer as cli
-from product import DISCLAIMER, PRODUCT_NAME
+from product import PRODUCT_NAME
 from diskos_installer import platform_probe, ui
 from diskos_installer.errors import WAIT_THEN_RECOVER
 from diskos_installer.reporter import QueueReporter
@@ -327,8 +327,7 @@ def checklist():
             f'Allow several GB of free space and keep the {computer()} awake.')
 
 
-PREREQUISITE = 'Your DISC needs full FiiO V2.57, including kernel and recovery.'
-NOTICE = 'Pre-release. ' + DISCLAIMER
+PREREQUISITE = 'Your DISC must already run FiiO V2.57.'
 RESTORE_WARNING = (f'Saved files and your Spotify login stay on the DISC. '
                    f'To remove the login, sign out in {PRODUCT_NAME} first.')
 STATUS = {
@@ -441,21 +440,18 @@ class App:
         self.lines = ttk.Frame(body)
         self.lines.grid(row=4, column=0, sticky='ew', pady=(4, 0))
 
-        # Start view: what the button does, and the notice.
+        # Start view: reassurance and, on Windows, the driver step.
         self.welcome = ttk.Frame(body)
         self.welcome.grid(row=5, column=0, sticky='ew', pady=(14, 0))
         self.welcome.columnconfigure(0, weight=1)
-        hint = ttk.Label(self.welcome, text='Downloads official FiiO V2.57. You’ll confirm before anything is '
-                         'written to the DISC.', wraplength=self.WRAP, justify='left')
+        hint = ttk.Label(self.welcome, text='You’ll confirm before anything is written to the DISC.',
+                         wraplength=self.WRAP, justify='left')
         hint.grid(row=0, column=0, sticky='w')
-        self.notice = ttk.Label(self.welcome, text=NOTICE, font=self.small, foreground=self.muted,
-                                wraplength=self.WRAP, justify='left')
-        self.notice.grid(row=1, column=0, sticky='w', pady=(8, 0))
         self.inputs = []
         if WINDOWS:
             # A separate, explicit step: binds only the mask-ROM DISC to WinUSB. Never downloads or flashes.
             driver = ttk.Frame(self.welcome, padding=(0, 6))
-            driver.grid(row=2, column=0, sticky='ew', pady=(10, 0))
+            driver.grid(row=1, column=0, sticky='ew', pady=(10, 0))
             driver.columnconfigure(0, weight=1)
             ttk.Label(driver, text='First use only. Turn off the DISC, hold Volume Down and connect USB.',
                       font=self.small, foreground=self.muted, wraplength=self.WRAP - 185,
@@ -532,7 +528,12 @@ class App:
         self.cancel_button.configure(state='normal' if state in {'preparing', 'waiting'} else 'disabled')
         headline, intro, lines, numbered = stage_text(state, operation, self.message, self.local)
         self.headline.configure(text=headline, foreground=self.ACCENT.get(state, ''))
-        self.subtitle.configure(text='SNOWSKY DISC  ·  About 20 minutes' if state == 'welcome' else 'SNOWSKY DISC')
+        subtitle = ['SNOWSKY DISC']
+        if state == 'welcome':
+            subtitle.append('About 20 minutes')
+            if command == 'install':
+                subtitle.append('Spotify Premium required')
+        self.subtitle.configure(text='  ·  '.join(subtitle))
         self.intro.configure(text=intro, font=self.strong if state == 'welcome' else '')
         self._visible(self.intro, show=bool(intro))
         for child in self.lines.winfo_children():

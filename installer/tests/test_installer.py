@@ -407,17 +407,18 @@ class Installer(unittest.TestCase):
             with patch('sys.stdout', new_callable=io.StringIO) as out:
                 self.assertEqual(cli.main(['build', '--download', '--output', str(self.public.parent / 'image.bin')]), 0)
             build.assert_called_once()
-            self.assertIn(product.DISCLAIMER, out.getvalue())
+            self.assertNotIn(product.DISCLAIMER, out.getvalue())
 
     @patch.object(recipe.bundle.platform_probe, 'host', lambda: ('macos', 'arm64'))
-    def test_install_names_the_product_and_prints_the_disclaimer(self):
+    def test_install_shows_requirements_and_confirmation_without_the_disclaimer(self):
         self.assertEqual(product.PRODUCT_NAME, 'Riffnook')
         self.assertIn('Not affiliated with or endorsed by Spotify or FiiO.', product.DISCLAIMER)
         with patch.object(recipe, 'component_manifest', return_value={}), patch.object(cli, 'obtain_firmware', return_value=Path('/official.zip')), patch.object(cli, 'run_diskos', return_value=0) as run, patch('sys.stdout', new_callable=io.StringIO) as out:
             self.assertEqual(cli.main(['install', '--download']), 0)
         run.assert_called_once_with('install', Path('/official.zip'))
-        self.assertIn(product.DISCLAIMER, out.getvalue())
-        self.assertIn('Riffnook (unofficial); Spotify Premium required.', out.getvalue())
+        self.assertNotIn(product.DISCLAIMER, out.getvalue())
+        self.assertIn('Riffnook requires Spotify Premium.', out.getvalue())
+        self.assertIn('confirm before', out.getvalue())
         self.assertNotIn('DISC Spotify', out.getvalue())
 
     def test_restore_does_not_require_our_component_bundle(self):
