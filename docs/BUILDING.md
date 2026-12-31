@@ -11,8 +11,14 @@ the same commit and builds it if needed. A stale notice report requires
 `scripts/generate-dependency-notices.sh`. No stock image or firmware signing key is involved.
 
 On Linux, run `python3 -B -m unittest discover -s sdapp/tests -v` for the launcher and
-audio transport fixtures. The round-screen tests include the standalone UI. These tests
-cannot establish real Wi-Fi association, DAC behavior, or firmware handoff.
+audio transport fixtures. The round-screen tests include the standalone UI.
+
+If you have a local DISC runtime, run `scripts/test-sd-app.sh /path/to/sysroot` after building.
+This mounts only its `lib/ld-linux-mipsn8.so.1` and `lib/libc.so.6` read-only alongside
+the ZIP in a network-isolated Docker container. The SDK's Debian development loader uses a
+different MIPS NaN mode and cannot load the vendor libraries. QEMU boots the packaged service
+and audio worker twice, queries the catalog and checks socket cleanup. The test never signs
+in. It cannot establish Wi-Fi association, physical output or the stock launcher handoff.
 
 ## Toolchain
 

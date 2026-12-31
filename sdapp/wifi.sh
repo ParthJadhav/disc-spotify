@@ -36,7 +36,13 @@ delay=2
 while [ "$(date +%Y)" -lt 2026 ] && ! pidof ntpd; do
     kill -0 "$radio" && kill -0 "$dhcp" || exit 1
     if [ "$(cat /sys/class/net/wlan0/operstate)" = up ] && ip -4 route | grep -q '^default '; then
-        ntpd -n -q -p pool.ntp.org &
+        # The DISC ships the full ntpd. Its -p takes a PID filename, not a peer.
+        if command -v ntpdate >/dev/null; then
+            ntpdate -b -u pool.ntp.org &
+        else
+            # Use the firmware's configured servers and permit a large initial step.
+            ntpd -n -g -q &
+        fi
         clock=$!
         wait "$clock"
         clock=
