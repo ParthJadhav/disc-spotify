@@ -409,7 +409,10 @@ int main(void) {
     /* bounded: a worker that cannot finish (the decode lock is held) costs the given time, and still cleans up after */
     native_reset(N_SERVE, 0, 7000); ui_decode_lock();
     spotify_art_job j19 = job(43, 64); spotify_art_submit(&j19);
-    for(int i = 0; i < 3000 && stage_dirs() == stages0; i++) usleep(1000);
+    /* past its last check for a cancel: a stage alone is not enough, a cancel before that check cleans up at once */
+    bool stuck = false;
+    for(int i = 0; i < 3000 && !stuck; i++) { usleep(1000); pthread_mutex_lock(&sa_mu); stuck = sa_decoding; pthread_mutex_unlock(&sa_mu); }
+    CHECK(stuck && stage_dirs() == stages0 + 1, "staged, waiting for the decode lock");
     uint64_t t19 = mono(); clean = spotify_art_shutdown(200); uint64_t took19 = mono() - t19;
     CHECK(!clean && took19 >= 195 && took19 < 600, "stuck worker: refused after %llu ms", (unsigned long long)took19);
     ui_decode_unlock(); CHECK(spotify_art_shutdown(1500) && stage_dirs() == stages0, "a second shutdown sees it finish");
