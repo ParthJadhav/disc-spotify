@@ -21,7 +21,7 @@ fi
 if [ "$1" != build ]; then
     echo "Back up your files and charge the DISC."
     if [ "$1" = install ]; then
-        echo "The DISC must already run full official FiiO V2.57, including kernel and recovery."
+        echo "Your DISC must already run FiiO V2.57."
     else
         echo "Restore keeps your files and Spotify login. Sign out on the DISC first to remove it."
     fi
