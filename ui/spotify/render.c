@@ -40,12 +40,12 @@ static bool list_card(const char **text,card_action *action) {
         /* a failed track says which part failed when native does (v8.8 playback.failure) */
         *text=!strcmp(s->error,"playback_failed")?trouble_playback_words(s->playback.failure):message(s->error);
         if(strcmp(s->error,"playback_failed")&&strcmp(s->error,"library_limit")) *action=CARD_RETRY;
-        if(*action==CARD_RETRY&&!wifi_link()) { *text="DISC isn't on Wi-Fi.\nConnect to load this list.";*action=CARD_WIFI; }
+        if(*action==CARD_RETRY&&!wifi_link()) { *text=WIFI_LIST;*action=CARD_WIFI; }
         return true;
     }
     if(library_root()&&list_refusal[0]&&!family_ok()) {
         *text=message(list_refusal);*action=strcmp(list_refusal,"invalid_request")?CARD_RETRY:CARD_NONE;
-        if(*action==CARD_RETRY&&!wifi_link()) { *text="DISC isn't on Wi-Fi.\nConnect to load this list.";*action=CARD_WIFI; }
+        if(*action==CARD_RETRY&&!wifi_link()) { *text=WIFI_LIST;*action=CARD_WIFI; }
         return true;
     }
     if(!family_ok()) {
@@ -658,7 +658,7 @@ static void render_recovery(bool restoring,bool link,uint64_t now,const char **t
     switch(cause) {
     case RECOVERY_WIFI:
         if(booting()) { *title="Connecting to Wi-Fi";*hint="DISC is still starting up.\nYour sign-in is saved."; }
-        else { *title="DISC isn't on Wi-Fi";*hint="Connect to Wi-Fi to listen.\nYour sign-in is saved."; }
+        else { *title="DISC isn't on Wi-Fi";*hint=WIFI_RECOVERY; }
         break;
     case RECOVERY_INTERNET: *title="Waiting for the internet";*hint="DISC is on Wi-Fi, but the\ninternet isn't reachable yet.";break;
     case RECOVERY_CLOCK:
@@ -688,6 +688,10 @@ static void render_recovery(bool restoring,bool link,uint64_t now,const char **t
     }
     if(restoring) *title="Reconnecting to Spotify";   /* a track waits to be restored: the cause stays in the hint */
 }
+#ifdef RIFFNOOK_SD_APP
+static bool at_root=true;      /* Home, or a sign-in or service screen, with nothing over it: Back there leaves the app */
+static uint64_t root_since;    /* when a list, a sheet or another view last gave way to it */
+#endif
 static void render(void) {
     const cat_state *s=&client.state;render_calls++;
     uint64_t now=sp_now_ms();
@@ -781,14 +785,14 @@ static void render(void) {
             hint=!restart_refused?"Restart sign-in to check\nthe sign-in saved on DISC"
                 :service_restart_available()?"Couldn't restart sign-in.\nRestart " PRODUCT_NAME " to fix it.":"Couldn't restart sign-in.\n" DISC_RESTART_IT;
             /* v8.7: no restart needed. Offline the left pill is Wi-Fi, so the hint points there; Sign out works either way */
-            if(erase) hint=no_link?"Turn on Wi-Fi to sign in,\nor sign out on this DISC":"Sign in again, or sign out\nof Spotify on this DISC";
+            if(erase) hint=no_link?WIFI_ERASE:"Sign in again, or sign out\nof Spotify on this DISC";
             code=trouble_account_ref(s->error,s->phase,s->authorization.phase);
         }
         else if(!strcmp(s->phase,"signing_out")) { title="Signing out...";hint="Please wait"; }
         /* an erase screen keeps its own words without Wi-Fi: Sign out (and the logout_failed retry) need no network, and
          * its left pill already offers Wi-Fi settings. Only the plain signed-out/error screens become the Wi-Fi screen. */
-        if(auth&&no_link&&!erase&&(!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint="Spotify streams over Wi-Fi.\nTurn it on to listen.";code=NULL; }
-        else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint="Spotify sends your sign-in\ncode over Wi-Fi"; }
+        if(auth&&no_link&&!erase&&(!strcmp(s->phase,"signed_out")||s->error[0])) { title="Connect DISC to Wi-Fi";hint=WIFI_LISTEN;code=NULL; }
+        else if(no_link&&trouble) { title="Connect DISC to Wi-Fi";hint=WIFI_CODE; }
         label_text(auth_title,title);label_text(auth_hint,hint);
         /* a two-line title (client_banned) pushes the hint down a line; the buttons stay where they are */
         int32_t title_line=lv_obj_get_style_text_font(auth_title,0)->line_height,title_lines=strchr(title,'\n')?2:1;
@@ -842,6 +846,11 @@ static void render(void) {
     bool home_view=body&&view==VIEW_HOME, in_list=body&&view==VIEW_LIST, lyr_view=body&&view==VIEW_LYRICS;
     bool np=body&&view==VIEW_PLAYING&&visible;   /* hidden (another screen, or asleep): nothing of Now Playing animates */
     bool settings_view=body&&view==VIEW_SETTINGS;
+#ifdef RIFFNOOK_SD_APP
+    bool root=(home_view||auth||offline)&&sheet==SHEET_NONE;
+    if(root&&!at_root) root_since=now;
+    at_root=root;
+#endif
     bool showable=now_showable();
     /* Home and the sign-in screens keep the corner Back; a list has its own "< Title" header and no logo; sign-in/offline
      * screens carry their own large mark */

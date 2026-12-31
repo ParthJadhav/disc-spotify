@@ -80,19 +80,16 @@ int main(int argc, char **argv) {
     spotify_create(root); spotify_visibility(true); run(200);
     CHECK(shown(find_label(root, "Starting Riffnook")));
 
-    CHECK(!find_label(root, "Restart DISC") && !find_label(root, "Wi-Fi settings") && find_label(root, "Wi-Fi help"));
+    CHECK(!find_label(root, "Restart DISC") && !find_label(root, "Wi-Fi settings") && find_label(root, "Exit Riffnook"));
     CHECK(!spotify_catalog_back() && !sd_app_exiting());        /* the root has nothing to go back to, and asking exits nothing */
     CHECK(spotify_transport(SPOTIFY_TOGGLE) == SPOTIFY_TRANSPORT_LOCAL && ui_spotify_source_ok() && !ui_local_audio_playing());
 
-    /* a two-line toast and the volume: inside the glass by 6 px, taken down by themselves */
-    static const char *const toasts[] = { "Volume 100%", NULL };
-    for(unsigned i = 0; i < 2; i++) {
-        if(toasts[i]) ui_toast(toasts[i]); else wifi_open();
-        lv_obj_t *label = find_label(root, toasts[i] ? toasts[i] : "Exit, then connect"); CHECK(label && shown(label));
-        lv_obj_update_layout(root); lv_area_t a; lv_obj_get_coords(label, &a);
-        CHECK(hypot(a.x1 - 180, a.y1 - 180) <= 174 && hypot(a.x2 - 180, a.y1 - 180) <= 174);
-        run(2400); CHECK(!shown(label));
-    }
+    /* the volume toast: inside the glass by 6 px, taken down by itself */
+    ui_toast("Volume 100%");
+    lv_obj_t *label = find_label(root, "Volume 100%"); CHECK(label && shown(label));
+    lv_obj_update_layout(root); lv_area_t a; lv_obj_get_coords(label, &a);
+    CHECK(hypot(a.x1 - 180, a.y1 - 180) <= 174 && hypot(a.x2 - 180, a.y1 - 180) <= 174);
+    run(2400); CHECK(!shown(label));
     /* panel off and on again keeps the screen */
     spotify_screen_sleep(true); run(300); spotify_screen_sleep(false); run(100);
     CHECK(shown(find_label(root, "Starting Riffnook")));

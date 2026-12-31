@@ -25,6 +25,13 @@ class Runtime(unittest.TestCase):
         self.run = self.root / 'run'
         self.data = self.root / 'data'
 
+    def test_real_output_with_stub_dac(self):
+        binary = self.root / "output"
+        compile_program(binary, '-I', APP / 'tests', '-DVOLUME_PATH="volume"',
+                        APP / "output.c", APP / "tests/test_output.c")
+        subprocess.run([binary], cwd=self.root, check=True, timeout=3)
+
+
     def helper(self):
         fake = self.root / 'fake.c'
         fake.write_text("""

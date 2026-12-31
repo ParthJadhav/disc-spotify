@@ -2588,7 +2588,7 @@ static void boot_recovery_flows(void) {
     sp_test_wifi = false; repin(&r);
     CHECK(client.recovery_retry_capable, "boot: recovery_retry advertised");
     scene("A10-boot-no-wifi");
-    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "DISC isn't on Wi-Fi") && !strcmp(text(auth_hint), "Connect to Wi-Fi to listen.\nYour sign-in is saved."),
+    CHECK(shown(auth_panel) && !strcmp(text(auth_title), "DISC isn't on Wi-Fi") && !strcmp(text(auth_hint), WIFI_RECOVERY),
           "boot without Wi-Fi says so: %s", text(auth_hint));
     CHECK(shown(recovery_wifi) && !shown(recovery_retry) && !shown(recovery_stop) && !shown(playback_label) && !shown(wifi_button) && shown(recovery_signout),
           "no Wi-Fi: the Wi-Fi pill beside Sign out; no Stop, no overlapping sign-in Wi-Fi button");
@@ -3161,15 +3161,15 @@ static void error_ux_flows(void) {
     CHECK(shown(trouble_primary) && !lv_obj_has_state(trouble_primary, LV_STATE_DISABLED), "a minute on: Restart SpotiDisc offered again");
     click(trouble_primary); CHECK(restart_job.pid, "second restart");
     sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 1 << 8; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(-1, false, false, "catalog_unavailable", NULL);
-    service_screen("E4-service-restart-failed", "Couldn't restart " PRODUCT_NAME, NULL, "Restart DISC", "Try now", "S-21");
-    CHECK(!strncmp(text(auth_hint), "Restart DISC to fix this.\nChecking again in ", 44), "stuck: what fixes it, and the check that goes on (%s)", text(auth_hint));
+    service_screen("E4-service-restart-failed", "Couldn't restart " PRODUCT_NAME, NULL, DISC_RESTART_LABEL, "Try now", "S-21");
+    CHECK(!strncmp(text(auth_hint), DISC_RESTART_THIS "\nChecking again in ", strlen(DISC_RESTART_THIS "\nChecking again in ")), "stuck: what fixes it, and the check that goes on (%s)", text(auth_hint));
     int discs = sp_test_disc_restarts; click(trouble_primary); CHECK(sp_test_disc_restarts == discs + 1, "Restart DISC opens the DISC restart");
     reset_service(&in);
     /* a restart that never ends: reported at 90 s (never killed: the init script's lock must not be left behind) */
     fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, TROUBLE_CONNECT_MS);
     click(trouble_primary); uint64_t began = fake_now;
     fail_until("catalog_unavailable", began, RESTART_OVERDUE_MS);
-    service_screen("E4b-service-restart-overdue", "Restart is taking too long", NULL, "Restart DISC", "Try now", "S-20");
+    service_screen("E4b-service-restart-overdue", "Restart is taking too long", NULL, DISC_RESTART_LABEL, "Try now", "S-20");
     CHECK(restart_job.pid && strstr(text(auth_hint), "s so far"), "overdue: still followed, not killed (%s)", text(auth_hint));
     sp_test_reap = sp_test_spawn_pid; sp_test_reap_status = 0; fake_now += 1000; tick(NULL); if(cat_busy(&client)) respond(1, true, false, NULL, NULL);
     if(cat_busy(&client)) respond(1, true, false, NULL, &in);
@@ -3203,7 +3203,7 @@ static void error_ux_flows(void) {
     reset_service(&in);
     /* stuck by time (3 min), never restarted: Restart DISC, and Restart SpotiDisc still on offer */
     fake_now += RESTART_MIN_GAP_MS; fail_poll("request_timeout"); since = link_trouble.since; fail_until("request_timeout", since, TROUBLE_STUCK_MS);
-    service_screen("E5-service-stuck", PRODUCT_NAME " isn't responding", NULL, "Restart DISC", "Restart " PRODUCT_NAME, "S-12");
+    service_screen("E5-service-stuck", PRODUCT_NAME " isn't responding", NULL, DISC_RESTART_LABEL, "Restart " PRODUCT_NAME, "S-12");
     reset_service(&in);
     /* unreadable replies three times: a mismatch or a bug, said at once (no waiting) */
     fail_poll("invalid_response"); fail_poll("invalid_response"); fail_poll("invalid_response");
@@ -3215,7 +3215,7 @@ static void error_ux_flows(void) {
     fail_poll("private_socket_required"); since = link_trouble.since; fail_until("private_socket_required", since, 3000);
     CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !shown(trouble_code), "setup, 3 s: still connecting (%s)", text(auth_title));
     fail_until("private_socket_required", since, TROUBLE_CONNECT_MS);
-    service_screen("E7-service-setup", PRODUCT_NAME " hit a problem", NULL, "Restart DISC", "Try now", "S-16");
+    service_screen("E7-service-setup", PRODUCT_NAME " hit a problem", NULL, DISC_RESTART_LABEL, "Try now", "S-16");
     reset_service(&in);
     sp_test_uptime = 20; fail_poll("private_socket_required"); since = link_trouble.since; fail_until("private_socket_required", since, 30000);
     CHECK(!strcmp(text(auth_title), "Starting " PRODUCT_NAME) && !strcmp(text(auth_hint), "DISC is still starting up.\nThis can take a minute.") && !shown(trouble_code),
@@ -3245,7 +3245,7 @@ static void error_ux_flows(void) {
     reset_service(&in);
     /* no init script (a development run): Try now, and Restart DISC */
     sp_test_restart_script = false; fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, TROUBLE_CONNECT_MS);
-    service_screen("E8-service-failed-no-restart", PRODUCT_NAME " isn't responding", NULL, "Try now", "Restart DISC", "S-10");
+    service_screen("E8-service-failed-no-restart", PRODUCT_NAME " isn't responding", NULL, "Try now", DISC_RESTART_LABEL, "S-10");
     sp_test_restart_script = true; reset_service(&in);
     /* boot: the service is not up yet; nothing has failed, DISC is starting */
     sp_test_uptime = 30; fail_poll("catalog_unavailable"); since = link_trouble.since; fail_until("catalog_unavailable", since, 20000);
@@ -3287,13 +3287,27 @@ static void error_ux_flows(void) {
     cat_state loading = admitted(&in); respond(1, true, true, NULL, &loading);
     cat_state failed = library_failed(&loading, "library_unavailable"); sp_test_wifi = false; status(&failed);
     scene("E13-list-no-wifi");
-    CHECK(shown(state_card) && !strcmp(text(state_label), "DISC isn't on Wi-Fi.\nConnect to load this list.") && shown(state_button)
-          && !strcmp(text(state_button_label), "Wi-Fi settings") && !lv_obj_has_state(state_button, LV_STATE_DISABLED), "list, no Wi-Fi: %s", text(state_label));
+    CHECK(shown(state_card) && !strcmp(text(state_label), WIFI_LIST) && shown(state_button)
+          && !strcmp(text(state_button_label), WIFI_LABEL) && !lv_obj_has_state(state_button, LV_STATE_DISABLED), "list, no Wi-Fi: %s", text(state_label));
     CHECK(lv_obj_get_width(state_button) >= lv_obj_get_width(state_button_label) + 24, "list, no Wi-Fi: the pill fits \"Wi-Fi settings\" (%d for %d)",
           (int)lv_obj_get_width(state_button), (int)lv_obj_get_width(state_button_label));
     int wo = wifi_opens; click(state_button); CHECK(wifi_opens == wo + 1, "the card opens Wi-Fi settings");
     sp_test_wifi = true; status(&failed);
     CHECK(!strcmp(text(state_button_label), "Try again"), "Wi-Fi back: Try again");
+#ifdef RIFFNOOK_SD_APP
+    /* a double Back out of a list: its second tap lands on Home's Back and must not leave the app; a later one does */
+    {
+        view = VIEW_HOME; render(); fake_now += 5000; int left = screen_backs;
+        view = VIEW_LIST; render(); fake_now += 5000;
+        lv_obj_send_event(back_button, LV_EVENT_CLICKED, NULL); CHECK(view == VIEW_HOME && screen_backs == left, "Back from the list: Home");
+        fake_now += 200; lv_obj_send_event(back_button, LV_EVENT_CLICKED, NULL); CHECK(screen_backs == left, "a double Back stops at Home");
+        fake_now += ROOT_BACK_MS - 1; lv_obj_send_event(back_button, LV_EVENT_CLICKED, NULL); CHECK(screen_backs == left, "an early Back starts the wait again");
+        render(); fake_now += ROOT_BACK_MS; lv_obj_send_event(back_button, LV_EVENT_CLICKED, NULL); CHECK(screen_backs == left + 1, "a Back of its own leaves");
+        sheet = SHEET_ACCOUNT; render(); lv_obj_send_event(back_button, LV_EVENT_CLICKED, NULL); fake_now += 200;
+        lv_obj_send_event(back_button, LV_EVENT_CLICKED, NULL); CHECK(sheet == SHEET_NONE && screen_backs == left + 1, "a double Back closes a sheet and stays");
+        fake_now += 5000; view = VIEW_LIST; render();
+    }
+#endif
     view = VIEW_HOME; render();
     /* Now Playing while native restores a track across a lost session, without Wi-Fi */
     cat_state rec = in; rec.reconnecting = true; sp_test_wifi = false; status(&rec);
@@ -3461,8 +3475,8 @@ static void diagnostic_flows(void) {
     fail_poll("catalog_unavailable"); uint64_t since = link_trouble.since; render();
     CHECK(shown(home) && !shown(auth_panel), "crash loop: a brief miss is still held");
     fail_until("catalog_unavailable", since, TROUBLE_GRACE_MS);
-    service_screen("E20-service-crash-loop", PRODUCT_NAME " keeps stopping", NULL, "Restart DISC", "Try now", "S-17");
-    CHECK(!strncmp(text(auth_hint), "Restart DISC to fix this.\n", 26), "crash loop: what fixes it (%s)", text(auth_hint));
+    service_screen("E20-service-crash-loop", PRODUCT_NAME " keeps stopping", NULL, DISC_RESTART_LABEL, "Try now", "S-17");
+    CHECK(!strncmp(text(auth_hint), DISC_RESTART_THIS "\n", strlen(DISC_RESTART_THIS "\n")), "crash loop: what fixes it (%s)", text(auth_hint));
     int discs = sp_test_disc_restarts; click(trouble_primary); CHECK(sp_test_disc_restarts == discs + 1, "crash loop: Restart DISC");
     /* review 3: the same process answers on; 30 s after its start the loop is over, and a brief miss is an ordinary one */
     fake_now += poll_gap(600); tick(NULL); fake_uptime = (uint64_t)((int64_t)fake_now - native_process.start); respond(1, true, false, NULL, NULL); respond(1, true, false, NULL, &in);

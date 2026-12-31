@@ -82,15 +82,16 @@ static uint32_t last_activity;
 static lv_indev_t *touch;
 static int touch_raw = -1;       /* a second reader of the touch node: a new contact wakes a dark screen */
 static bool finger;              /* from touch_raw */
-static bool gesture_dropped;     /* the screen turned off under this touch */
+static bool gesture_dropped;     /* the screen turned off under this touch, or this touch woke it */
+static void touch_drop(void) {   /* the touch on the panel presses nothing; touch_poll() lets the next one through */
+    spotify_scrub_release();
+    lv_indev_reset(touch, NULL);
+    lv_indev_enable(touch, false);
+    gesture_dropped = true;
+}
 static void screen_set(int state) {
     if(screen == state) return;
-    if(state == SCREEN_OFF) {    /* no tap may land on a screen nobody sees */
-        spotify_scrub_release();
-        lv_indev_reset(touch, NULL);
-        lv_indev_enable(touch, false);
-        gesture_dropped = true;
-    }
+    if(state == SCREEN_OFF) touch_drop();   /* no tap may land on a screen nobody sees */
     screen = state;
     spotify_catalog_dimmed(state != SCREEN_LIT);
     spotify_screen_sleep(state == SCREEN_OFF);
@@ -116,7 +117,10 @@ static void touch_poll(void) {
             finger = down;
         }
     }
-    if(contact) screen_set(SCREEN_LIT);   /* a new touch only: lifting the finger that was down at sleep wakes nothing */
+    if(contact && screen != SCREEN_LIT) {   /* a new touch only: lifting the finger that was down at sleep wakes nothing */
+        touch_drop();                       /* also on a dimmed screen: the touch that lights it only lights it */
+        screen_set(SCREEN_LIT);
+    }
     if(any) last_activity = lv_tick_get();
     /* the touch that woke the screen presses nothing: LVGL hears of the panel again once the finger is up */
     if(screen != SCREEN_OFF && !finger) lv_indev_enable(touch, true);

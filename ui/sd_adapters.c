@@ -28,8 +28,8 @@ int screen_current(void) { return SCR_SPOTIFY; }
 void screen_show(int which) { (void)which; }
 void screen_back(void) { sd_app_exit(); }
 lv_obj_t *screen_get_root(int which) { return which == SCR_SPOTIFY ? lv_screen_active() : NULL; }
-/* the launcher brought the DISC's own Wi-Fi settings up; they are changed in the stock UI */
-void wifi_open(void) { ui_toast("Exit, then connect in\nDISC's Wi-Fi settings"); }
+/* Wi-Fi is joined in the stock settings: the screens say so, and their button is an Exit */
+void wifi_open(void) { sd_app_exit(); }
 
 /* ---- toasts: always the screen's own pill ---- */
 static int (*toast_route)(const char *msg);

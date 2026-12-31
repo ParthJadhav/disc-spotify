@@ -40,12 +40,26 @@
 #define DISC_RESTART_LABEL "Exit " PRODUCT_NAME
 #define DISC_RESTART_THIS "Exit, then open it again."
 #define DISC_RESTART_IT "Exit, then open it again."
-#define WIFI_LABEL "Wi-Fi help"
+/* Wi-Fi is joined in the stock settings, so these screens say so themselves and their button leaves the app */
+#define WIFI_LABEL "Exit " PRODUCT_NAME
+#define WIFI_PILL "Exit"
+#define WIFI_LISTEN "Exit, then connect in\nDISC's Wi-Fi settings"
+#define WIFI_CODE WIFI_LISTEN
+#define WIFI_RECOVERY WIFI_LISTEN
+#define WIFI_ERASE "Exit to turn on Wi-Fi,\nor sign out on this DISC"
+#define WIFI_LIST "DISC isn't on Wi-Fi.\nExit, then connect in\nDISC's Wi-Fi settings."
+#define ROOT_BACK_MS 800u   /* Back leaves the app only this long after its root came back (header_back) */
 #else
 #define DISC_RESTART_LABEL "Restart DISC"
 #define DISC_RESTART_THIS "Restart DISC to fix this."
 #define DISC_RESTART_IT "Restart DISC to fix it."
 #define WIFI_LABEL "Wi-Fi settings"
+#define WIFI_PILL "Wi-Fi"
+#define WIFI_LISTEN "Spotify streams over Wi-Fi.\nTurn it on to listen."
+#define WIFI_CODE "Spotify sends your sign-in\ncode over Wi-Fi"
+#define WIFI_RECOVERY "Connect to Wi-Fi to listen.\nYour sign-in is saved."
+#define WIFI_ERASE "Turn on Wi-Fi to sign in,\nor sign out on this DISC"
+#define WIFI_LIST "DISC isn't on Wi-Fi.\nConnect to load this list."
 #endif
 /* error layers, escalation, reference codes and the Restart SpotiDisc child (docs/ERROR-UX.md): pure C, no screen state */
 #include "spotify/trouble.c"

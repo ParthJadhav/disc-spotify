@@ -17,6 +17,10 @@ cleanup() {
             wait "$child" 2>/dev/null
         fi
     done
+    if [ -n "$dhcp" ]; then
+        interface=wlan0 /usr/share/udhcpc/default.script deconfig
+        ifconfig wlan0 down
+    fi
 }
 trap cleanup EXIT
 trap 'exit 0' INT TERM HUP
@@ -26,19 +30,23 @@ wpa_supplicant -i wlan0 -c "$config" &
 radio=$!
 udhcpc -i wlan0 -f &
 dhcp=$!
-# The DISC has no RTC. Only request a clock sync if it still has the factory date.
-if [ "$(date +%Y)" -lt 2026 ] && ! pidof ntpd; then
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$radio" && kill -0 "$dhcp" || exit 1
-        if [ "$(cat /sys/class/net/wlan0/operstate)" = up ] && ip -4 route | grep -q '^default '; then
-            ntpd -n -q -p pool.ntp.org &
-            clock=$!
-            wait "$clock"
-            clock=
-            break
-        fi
-        sleep 2
-    done
-fi
+# The DISC has no RTC. DHCP may take longer than the first TLS attempt.
+# Retry while the clock still has the factory date and we own the connection.
+delay=2
+while [ "$(date +%Y)" -lt 2026 ] && ! pidof ntpd; do
+    kill -0 "$radio" && kill -0 "$dhcp" || exit 1
+    if [ "$(cat /sys/class/net/wlan0/operstate)" = up ] && ip -4 route | grep -q '^default '; then
+        ntpd -n -q -p pool.ntp.org &
+        clock=$!
+        wait "$clock"
+        clock=
+        [ "$(date +%Y)" -lt 2026 ] || break
+    fi
+    sleep "$delay" &
+    clock=$!
+    wait "$clock"
+    clock=
+    if [ "$delay" -lt 30 ]; then delay=$((delay * 2)); fi
+done
 wait "$radio"
 radio=

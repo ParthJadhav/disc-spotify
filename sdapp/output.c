@@ -7,13 +7,17 @@
 #include <disc_hw.h>
 #include "output.h"
 
+#ifndef VOLUME_PATH
+#define VOLUME_PATH "/run/disc-spotify/volume"
+#endif
+
 static disc_hw_audio *dac;
 static struct pcm *device;
 static int volume;
 static unsigned refresh;
 
 static int set_volume(void) {
-    FILE *in = fopen("/run/disc-spotify/volume", "r");
+    FILE *in = fopen(VOLUME_PATH, "r");
     int level = 15;
     if (in) {
         if (fscanf(in, "%3d", &level) != 1 || level < 0 || level > 100) level = 15;
@@ -55,7 +59,9 @@ int output_write(const int16_t *pcm, unsigned frames) {
         samples[i] = volume ? (int32_t)pcm[i] * 65536 : 0;
     for (unsigned offset = 0; offset < frames;) {
         int n = pcm_writei(device, samples + 2 * offset, frames - offset);
-        if (n <= 0 || (unsigned)n > frames - offset) return -1;
+        // Bundled tinyalsa 1.1.1 returns zero for a complete first blocking write.
+        if (n == 0) return 0;
+        if (n < 0 || (unsigned)n > frames - offset) return -1;
         offset += n;
     }
     return 0;

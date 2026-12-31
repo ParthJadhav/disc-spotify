@@ -13,7 +13,7 @@
 
 ## Install Riffnook
 
-**[Website](https://www.parthjadhav.com/products/riffnook)** · [Installation guide](docs/INSTALL.md) · [Restore stock](docs/INSTALL.md#restore-the-stock-ui) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/ParthJadhav/disc-spotify/releases)
+**[Website](https://www.parthjadhav.com/products/riffnook)** · [Installation guide](docs/INSTALL.md) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/ParthJadhav/disc-spotify/releases)
 
 ### microSD app preview · stock FiiO V2.73
 
@@ -21,12 +21,12 @@
 If you already have that version, keep your firmware. No desktop installer or USB driver is needed.
 The preview requires Spotify Premium, saved Wi-Fi and wired headphones. **Hardware testing is pending.**
 
-1. [Build the preview ZIP](docs/BUILDING.md#microsd-app) and extract it. Copy the folder to
+1. [Download the preview ZIP](https://github.com/ParthJadhav/disc-spotify/releases/download/sd-preview-1/riffnook-sd-preview.zip) and extract it. Copy the folder to
    `apps/riffnook` at the root of your microSD card.
 2. On the DISC, connect to Wi-Fi. Open **Browse Files → apps → riffnook → app.json → Install**.
 3. Leave the card in, open **Riffnook** from Home and sign in at [spotify.com/pair](https://spotify.com/pair).
 
-[App help and removal](sdapp/README.md) · [Privacy](docs/PRIVACY.md)
+[Build from source](docs/BUILDING.md#microsd-app) · [App help and removal](sdapp/README.md) · [Privacy](docs/PRIVACY.md)
 
 <details>
 <summary>Legacy Alpha 2 firmware installer · FiiO V2.57 only</summary>
@@ -85,7 +85,7 @@ To redraw them, see [BUILDING.md](docs/BUILDING.md#readme-pictures).</sub>
 ## Before you rely on it
 
 - **It is pre-release.** Playback, the library, search, covers, lyrics, seek and Next/Previous have worked on our
-  test DISC with older firmware builds than today's `main`. Recent changes have passed computer tests only.
+  test DISC with older firmware builds. The microSD app has only been tested on computers.
 - **Only the 3.5 mm headphone output has been tried.** Bluetooth and other outputs are untested, and a recorded
   listening test is still open.
 - **Not every Premium account plays.** Some accounts sign in but are refused audio
