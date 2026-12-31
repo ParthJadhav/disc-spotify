@@ -431,7 +431,7 @@ class App:
         names.pack(side='left', padx=(14, 0))
         self.headline = ttk.Label(names, font=title, wraplength=self.WRAP - 70)
         self.headline.pack(anchor='w')
-        self.subtitle = ttk.Label(names, foreground=self.muted)
+        self.subtitle = ttk.Label(names, foreground=self.muted, wraplength=self.WRAP - 70)
         self.subtitle.pack(anchor='w')
         ttk.Separator(body).grid(row=1, column=0, sticky='ew', pady=(16, 10))
 
@@ -533,7 +533,7 @@ class App:
             subtitle.append('About 20 minutes')
             if command == 'install':
                 subtitle.append('Spotify Premium required')
-        self.subtitle.configure(text='  ·  '.join(subtitle))
+        self.subtitle.configure(text=' · '.join(subtitle))
         self.intro.configure(text=intro, font=self.strong if state == 'welcome' else '')
         self._visible(self.intro, show=bool(intro))
         for child in self.lines.winfo_children():

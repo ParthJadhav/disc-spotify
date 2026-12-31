@@ -774,6 +774,15 @@ class GuidedWindow(WindowFixture):
             self.assertFalse(self.shown(hidden))
         self.assertLessEqual(self.root.winfo_reqwidth(), 560)
 
+    def test_wide_subtitle_wraps_inside_the_welcome_window(self):
+        from tkinter import font
+        wide = font.nametofont('TkDefaultFont', root=self.root).copy()
+        wide.configure(size=18)
+        self.app.subtitle.configure(font=wide)
+        self.root.update_idletasks()
+        self.assertLessEqual(self.root.winfo_reqwidth(), 560)
+        self.assertGreater(self.app.subtitle.winfo_reqheight(), wide.metrics('linespace'))
+
     def test_main_action_uses_the_verified_official_download_then_locks_inputs(self):
         self.app.primary.invoke()
         self.assertEqual(self.controller.requests, [('install', None, True)])
